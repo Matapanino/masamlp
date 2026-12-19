@@ -11,7 +11,7 @@ metric**. The sibling library of
 [repleafgbm](https://github.com/Matapanino/repleafgbm) (same author, same API
 philosophy), for the neural side of tabular ML.
 
-> **Status: alpha (0.2.x).** Built with heavy use of
+> **Status: alpha.** Built with heavy use of
 > [Claude Code](https://claude.com/claude-code) (coding and architecture
 > design).
 
@@ -100,13 +100,34 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `objective` | `None` | Training loss: task default, a built-in name (`"huber"`, `"quantile"`, ...), or a custom per-sample torch loss. |
 | `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name, `make_metric(...)`, or a NumPy callable; the first one drives early stopping. |
 | `early_stopping_rounds` | `None` | Patience in epochs; restores the best epoch's weights. |
-| `n_epochs` | `256` | Maximum epochs. |
+| `n_epochs` | `256` | Planned training length used by the schedules. |
+| `stop_epoch` | `None` | Stop after this many epochs while keeping the original schedule. |
 | `batch_size` | `"auto"` | Full-batch ≤ 4096 rows, else minibatches of 1024. |
 | `learning_rate` | `1e-3` | Optimizer learning rate. |
 | `n_ens` | `1` | Seed-ensemble members (averaged predictions; multi-GPU aware). Per-member predictions: `predict_members` / `predict_proba_members`. |
 | `class_weight` | `None` | (classifier) `"balanced"` or a `{label: weight}` dict. |
 | `device` | `"auto"` | cuda > mps > cpu. |
 | `random_state` | `42` | Seed; same seed ⇒ same model. |
+
+### Refit at the epoch selected on validation data
+
+Suppose validation peaked at epoch 40 of a 100-epoch learning-rate schedule.
+Setting `n_epochs=40` would compress the whole schedule into 40 epochs.
+Since 0.15.0, you can keep the 100-epoch schedule and run its first 40 epochs.
+For a single estimator, add one to the zero-based `best_iteration_` to get the count.
+
+```python
+from sklearn.base import clone
+
+# search is a fitted single estimator trained with early stopping.
+refit = clone(search).set_params(
+    early_stopping_rounds=None, stop_epoch=search.best_iteration_ + 1
+)
+refit.fit(X_all, y_all)
+```
+
+The schedule uses the same epoch budget. Adding rows can still change
+the number of optimizer steps in each epoch.
 
 ### RealMLP insights are composable options
 
