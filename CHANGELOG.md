@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-19)
 
 - Add optional `stop_epoch` to limit executed epochs while retaining the original
   `n_epochs` schedule horizon in both loop and vectorized ensemble training;
