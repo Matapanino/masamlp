@@ -94,7 +94,7 @@ Built-in metrics (string values):
 |---|---|---|
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. Requires `eval_set`. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
-| `stop_epoch` | `None` | Optional number of epochs to execute, an integer from 1 through `n_epochs`. Keeps every schedule on the original `n_epochs` horizon. For a refit selected at epoch 5 of a 6-epoch search, use `n_epochs=6, stop_epoch=5`. Early stopping, when enabled, may stop earlier. This does not select an epoch or refit automatically. |
+| `stop_epoch` | `None` | Optional number of epochs to execute, an integer from 1 through `n_epochs`. Keeps every schedule on the original `n_epochs` horizon. For a refit selected at epoch 5 (`best_iteration_=4`) of a 6-epoch search, use `n_epochs=6, stop_epoch=5`. Early stopping, when enabled, may stop earlier. This does not select an epoch or refit automatically. |
 | `batch_size` | `"auto"` | `"auto"`: full-batch when the training set has ≤ 4096 rows, else minibatches of 1024. `None`: always full-batch. An int is used as-is (capped at the row count). |
 | `eval_batch_size` | `8192` | Forward-pass batch for evaluation and `predict`; a pure memory knob with no effect on results. Lower it on models whose per-call memory scales with a model-internal axis (e.g. `ft_transformer`'s inner `k`, which folds members into the batch dim — see its sizing notes). |
 | `learning_rate` | `1e-3` | Optimizer learning rate. Models may scale it per parameter group (RealMLP does). |

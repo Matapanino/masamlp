@@ -91,6 +91,9 @@ DATA_INIT_ROWS = 65536
 class BaseMasaModel(BaseEstimator):
     """Do not instantiate directly; use MasaRegressor or MasaClassifier."""
 
+    # Pre-0.15 pickles restore the instance without calling __init__.
+    stop_epoch: int | None = None
+
     def __init__(
         self,
         *,

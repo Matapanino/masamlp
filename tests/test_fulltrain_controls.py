@@ -28,6 +28,7 @@ from masamlp.core.schedules import (
 from masamlp.core.trainer import Trainer, TrainerConfig, _coslog4
 from masamlp.core.trainer import flat_cos as legacy_flat_cos
 from masamlp.data.dataset import TabularData
+from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import BaseMasaModel
 
 
@@ -245,3 +246,16 @@ def test_remote_zero_epoch_initialization_remains_supported(mode, monkeypatch):
     ).fit(x, y)
     assert model.best_iteration_ is None
     assert np.isfinite(model.predict_proba(x)).all()
+
+
+@pytest.mark.parametrize("estimator_type", [MasaClassifier, MasaRegressor])
+def test_no_fit_estimator_state_before_stop_epoch(estimator_type):
+    # An older pickle restores attributes without running the new constructor.
+    state = estimator_type(n_epochs=100).__getstate__()
+    del state["stop_epoch"]
+    restored = estimator_type.__new__(estimator_type)
+    restored.__setstate__(state)
+    assert restored.get_params()["stop_epoch"] is None
+    assert clone(restored).stop_epoch is None
+    restored.set_params(stop_epoch=40)
+    assert clone(restored).stop_epoch == 40

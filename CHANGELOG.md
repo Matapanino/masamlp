@@ -11,6 +11,11 @@
 - Add RealMLP SiLU and `std+negud2` data-driven initialization, including grouped
   and tower layers. Existing defaults and recipes remain unchanged. These
   controls alone do not imply prediction equivalence with pytabkit.
+- Keep `get_params` and cloning available for pre-0.15 estimator state
+  that lacks the optional stopping count.
+- Both ensemble modes now validate the weight-decay schedule. In vectorized
+  mode, supported names previously ignored now take effect and unknown
+  names raise an error. Epoch counts must be nonnegative integers.
 
 ## 0.14.0 (2026-09-07)
 
