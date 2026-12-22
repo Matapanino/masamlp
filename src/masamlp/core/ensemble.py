@@ -28,7 +28,7 @@ from torch.nn.modules.batchnorm import _BatchNorm
 
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
 from masamlp.core.metrics import BaseMetric
-from masamlp.core.objectives import BaseObjective
+from masamlp.core.objectives import _OBJECTIVE_REGISTRY, BaseObjective
 from masamlp.core.schedules import resolve_epoch_count, resolve_schedule
 from masamlp.core.trainer import (
     EarlyStopper,
@@ -37,6 +37,7 @@ from masamlp.core.trainer import (
     TrainResult,
     _make_epoch_batches,
     _make_optimizer,
+    _may_have_zero_weight_batch,
     _resolve_batch_size,
     weighted_loss,
 )
@@ -77,6 +78,37 @@ def _name_factors(model: nn.Module) -> dict[str, tuple[float, float]]:
             for p in group["params"]:
                 by_id[id(p)] = (group.get("lr_factor", 1.0), group.get("wd_factor", 1.0))
     return {name: by_id.get(id(p), (1.0, 1.0)) for name, p in model.named_parameters()}
+
+
+def member_losses(
+    objective: BaseObjective,
+    y: torch.Tensor,
+    raw: torch.Tensor,
+    weight: torch.Tensor | None,
+    member_batches: bool = False,
+) -> torch.Tensor:
+    """Each member's weighted loss, shape ``(k,)``, from ``(k, n, ..., out)``.
+
+    Built-in objectives score rows independently, so all members go through
+    one call. Custom objectives may couple the rows of a batch (ranking
+    losses) and inner ensembles have their own reduction; both keep one
+    :func:`weighted_loss` call per member.
+    """
+    raw = raw.float()
+    if raw.ndim != 3 or type(objective) not in _ROWWISE_OBJECTIVES:
+        return torch.stack(
+            [weighted_loss(objective, y, r, weight, member_batches=member_batches) for r in raw]
+        )
+    k, n, out_dim = raw.shape
+    y_rows = y.expand(k, *y.shape).reshape(k * n, *y.shape[1:])
+    loss = objective.per_sample_loss(y_rows, raw.reshape(k * n, out_dim)).reshape(k, n)
+    if weight is None:
+        return loss.mean(dim=1)
+    total = weight.sum()
+    return (loss * weight).sum(dim=1) / torch.where(total > 0, total, torch.ones_like(total))
+
+
+_ROWWISE_OBJECTIVES = frozenset(_OBJECTIVE_REGISTRY.values())
 
 
 def fit_vectorized(
@@ -128,7 +160,16 @@ def fit_vectorized(
     def fmodel(p: dict, b: dict, x_num: torch.Tensor, x_cat: torch.Tensor) -> torch.Tensor:
         return functional_call(base, (p, b), (x_num, x_cat))
 
-    vmodel = torch.vmap(fmodel, in_dims=(0, 0, None, None), randomness="different")
+    # Non-persistent buffers hold no per-member state: they are schedule values
+    # (ScheduledDropout's keep probability) and fixed index selectors. Members
+    # share member 0's live tensors, so ``set_schedule_t`` on that member moves
+    # every member without copying buffers each step.
+    persistent_names = set(models[0].state_dict())
+    for name, live in models[0].named_buffers():
+        if name not in persistent_names:
+            buffers[name] = live
+    buffer_dims = {name: 0 if name in persistent_names else None for name in buffers}
+    vmodel = torch.vmap(fmodel, in_dims=(0, buffer_dims, None, None), randomness="different")
 
     factors = _name_factors(models[0])
     group_map: dict[tuple[float, float], list[torch.Tensor]] = {}
@@ -160,23 +201,6 @@ def fit_vectorized(
         per_step_schedule = resolve_schedule(config.lr_scheduler, parameter="lr_scheduler")
     wd_schedule = resolve_schedule(config.weight_decay_schedule, parameter="weight_decay_schedule")
     model_has_schedule = hasattr(base, "set_schedule_t")
-    # ``set_schedule_t`` moves non-persistent buffers (ScheduledDropout's keep
-    # probability), but ``base`` sits on the meta device and every buffer the
-    # vmapped forward reads comes from the stacked ``buffers`` dict. Run the
-    # hook on a live member instead and broadcast the buffers it owns into
-    # their stacked slices, so the members follow the loop path's schedule.
-    # Those buffers hold no per-member state (they are schedule values and
-    # fixed index selectors), which is why member 0's copy speaks for all k.
-    persistent_names = set(models[0].state_dict())
-    sched_pairs = (
-        [
-            (buffers[name], live)
-            for name, live in models[0].named_buffers()
-            if name in buffers and name not in persistent_names
-        ]
-        if model_has_schedule
-        else []
-    )
     # pytabkit's `ls_eps_sched`: the smoothing epsilon is scaled per step and
     # enters the LABELS, so the objective's attribute is what moves.
     ls_schedule = resolve_schedule(
@@ -220,7 +244,11 @@ def fit_vectorized(
         if tracking
         else None
     )
-    best_slices: list[dict[str, torch.Tensor] | None] = [None] * k
+    # Best-epoch weights stay on the device, stacked like ``params``: a host
+    # copy per member and parameter would sync the device k * n_params times.
+    best_params = (
+        {name: p.detach().clone() for name, p in params.items()} if stoppers is not None else {}
+    )
 
     def predict_members(data: TabularData) -> list[np.ndarray]:
         base.eval()
@@ -243,6 +271,7 @@ def fit_vectorized(
             preds.append(pred)
         return preds
 
+    check_zero_weight = _may_have_zero_weight_batch(train.weight)
     for epoch in range(executed_epochs):
         base.train()
         epoch_loss = torch.zeros((), device=device)
@@ -259,7 +288,7 @@ def fit_vectorized(
             batch = train if idx is None else train.slice(idx)
             # Match Trainer.fit: an all-zero-weight minibatch has no training
             # objective, so skip its optimizer step instead of dividing by 0.
-            if batch.weight is not None and not torch.any(batch.weight > 0):
+            if check_zero_weight and not torch.any(batch.weight > 0):
                 continue
             t = global_step / total_steps
             if per_step_schedule is not None:
@@ -272,27 +301,19 @@ def fit_vectorized(
                     group["weight_decay"] = wd_now * group["wd_factor"]
             if model_has_schedule:
                 models[0].set_schedule_t(t)
-                for stacked, live in sched_pairs:
-                    stacked.copy_(live.expand_as(stacked))
             if ls_schedule is not None:
                 objective.label_smoothing = ls_base * ls_schedule(t)
             global_step += 1
 
             raw = vmodel(params, buffers, batch.x_num, batch.x_cat)  # (k, n, out)
-            # weighted_loss also flattens inner-ensemble members (models whose
-            # raw[j] is (n, k_inner, out), e.g. tabm) — the two axes compose.
-            member_losses = [
-                weighted_loss(
-                    objective,
-                    batch.y,
-                    raw[j].float(),
-                    batch.weight,
-                    member_batches=not config.share_training_batches,
-                )
-                for j in range(k)
-            ]
             # Sum keeps each member's gradients identical to training alone.
-            loss = torch.stack(member_losses).sum()
+            loss = member_losses(
+                objective,
+                batch.y,
+                raw,
+                batch.weight,
+                member_batches=not config.share_training_batches,
+            ).sum()
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
@@ -319,12 +340,17 @@ def fit_vectorized(
             print("  ".join(parts))
 
         if stoppers is not None:
-            for j, stopper in enumerate(stoppers):
-                monitor = results[j].evals_result[eval_sets[0].name][metrics[0].name][-1]
-                if stopper.update(monitor, epoch):
-                    best_slices[j] = {
-                        name: params[name][j].detach().to("cpu", copy=True) for name in params
-                    }
+            improved = [
+                j
+                for j, stopper in enumerate(stoppers)
+                if stopper.update(
+                    results[j].evals_result[eval_sets[0].name][metrics[0].name][-1], epoch
+                )
+            ]
+            if improved:
+                rows = torch.tensor(improved, device=device)
+                for name, p in params.items():
+                    best_params[name][rows] = p.detach()[rows]
             if all(stopper.should_stop for stopper in stoppers):
                 break
 
@@ -334,31 +360,29 @@ def fit_vectorized(
         # last step happened to set.
         objective.label_smoothing = ls_base
     if stoppers is not None:
+        # A member that never improved keeps its last weights, as in the loop.
+        rows = torch.tensor([j for j, s in enumerate(stoppers) if s.best_epoch >= 0], device=device)
         with torch.no_grad():
-            for j, best in enumerate(best_slices):
-                if best is not None:
-                    for name in params:
-                        params[name][j].copy_(best[name].to(device))
-            for j, stopper in enumerate(stoppers):
-                results[j].best_iteration = stopper.best_epoch
-                results[j].best_score = float(stopper.best_value)
+            for name in params:
+                params[name][rows] = best_params[name][rows]
+        for j, stopper in enumerate(stoppers):
+            results[j].best_iteration = stopper.best_epoch
+            results[j].best_score = float(stopper.best_value)
     elif config.stop_epoch is not None:
         for result in results:
             result.best_iteration = epoch
 
     # Unstack back into the individual member modules. Non-persistent buffers
-    # (ScheduledDropout's keep probability, the input-routing index selectors)
-    # are stacked like any other buffer but are absent from ``state_dict``, so
-    # they are copied in place instead of going through a strict load.
+    # are shared rather than stacked and absent from ``state_dict``, so they
+    # are copied in place instead of going through a strict load.
     with torch.no_grad():
         for j, model in enumerate(models):
-            persistent = set(model.state_dict())
             state = {name: params[name][j] for name in params}
-            state.update({name: buffers[name][j] for name in buffers if name in persistent})
+            state.update({name: buffers[name][j] for name in buffers if name in persistent_names})
             model.load_state_dict(state)
             named = dict(model.named_buffers())
             for name, value in buffers.items():
-                if name not in persistent:
-                    named[name].copy_(value[j])
+                if name not in persistent_names:
+                    named[name].copy_(value)
             model.eval()
     return results

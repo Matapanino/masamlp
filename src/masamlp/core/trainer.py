@@ -357,8 +357,18 @@ def _make_optimizer(
 def _update_ema(model: nn.Module, ema_params: dict[str, Tensor], decay: float) -> None:
     """In-place EMA update of the shadow parameters after an optimizer step."""
     with torch.no_grad():
-        for name, param in model.named_parameters():
-            ema_params[name].mul_(decay).add_(param.detach(), alpha=1.0 - decay)
+        live = dict(model.named_parameters())
+        shadow = [ema_params[name] for name in live]
+        # Grouped kernels: two launches per step instead of two per parameter.
+        torch._foreach_mul_(shadow, decay)
+        torch._foreach_add_(shadow, list(live.values()), alpha=1.0 - decay)
+
+
+def _may_have_zero_weight_batch(weight: Tensor | None) -> bool:
+    """Whether a minibatch could carry no weight at all. Checked once per fit:
+    asking every batch forces a device sync per optimizer step (and an extra
+    graph break on XLA), which strictly positive weights never need."""
+    return weight is not None and not bool(torch.all(weight > 0))
 
 
 def _swap_in_params(model: nn.Module, new_params: dict[str, Tensor]) -> dict[str, Tensor]:
@@ -590,6 +600,7 @@ class Trainer:
         wants_batch_indices = getattr(model, "wants_batch_indices", False)
         full_idx = torch.arange(n, device=device) if wants_batch_indices else None
 
+        check_zero_weight = _may_have_zero_weight_batch(train.weight)
         first_step = True
         for epoch in range(executed_epochs):
             run_model.train()
@@ -610,7 +621,7 @@ class Trainer:
                 # entire shuffled minibatch has zero weight, there is no
                 # objective to optimize and the normalized reduction would
                 # divide by zero, so skip that optimizer step altogether.
-                if batch.weight is not None and not torch.any(batch.weight > 0):
+                if check_zero_weight and not torch.any(batch.weight > 0):
                     continue
                 t = global_step / total_steps
                 if per_step_schedule is not None:

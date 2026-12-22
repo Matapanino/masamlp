@@ -102,7 +102,10 @@ class BalancedAccuracy(BaseMetric):
 
 
 class AUC(BaseMetric):
-    """ROC AUC via the rank-sum (Mann-Whitney U) formulation with tie handling."""
+    """ROC AUC via the Mann-Whitney U statistic; ties count one half.
+
+    Sorting each class and merging is several times faster than ranking all
+    rows, and ``2U`` is an integer, so the value is exactly the rank-sum one."""
 
     name = "auc"
     minimize = False
@@ -113,13 +116,11 @@ class AUC(BaseMetric):
         n_neg = len(y_true) - n_pos
         if n_pos == 0 or n_neg == 0:
             raise ValueError("AUC is undefined when y_true contains a single class")
-        # Average (1-based) ranks of the scores, ties sharing their mean rank.
-        _, inverse, counts = np.unique(y_pred, return_inverse=True, return_counts=True)
-        group_start = np.cumsum(counts) - counts
-        avg_rank = group_start + (counts + 1) / 2.0
-        ranks = avg_rank[inverse]
-        u = ranks[pos].sum() - n_pos * (n_pos + 1) / 2.0
-        return float(u / (n_pos * n_neg))
+        scores_pos, scores_neg = np.sort(y_pred[pos]), np.sort(y_pred[~pos])
+        # Negatives strictly below each positive, plus those at or below it.
+        below = np.searchsorted(scores_neg, scores_pos, side="left").sum()
+        at_or_below = np.searchsorted(scores_neg, scores_pos, side="right").sum()
+        return float((int(below) + int(at_or_below)) / 2.0 / (n_pos * n_neg))
 
 
 class _CallableMetric(BaseMetric):
