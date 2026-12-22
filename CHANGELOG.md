@@ -20,6 +20,10 @@ Fitting:
   interrupted fit and gives the same model as an uninterrupted one.
 - `restore_best=True` runs the whole schedule and keeps the best epoch. Without it
   or `early_stopping_rounds`, a fit still ends with its last epoch.
+- `epoch_selection="ensemble"` stops a vectorized ensemble at the epoch where its
+  averaged prediction is best, instead of each member at its own best epoch.
+- `fit(..., callbacks=[fn])` calls `fn` after every epoch with the losses, the metric
+  history and the weights. Returning `True` stops training.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
 - A one-hot expansion beyond 2,048 inputs warns and names the alternative.
 
@@ -92,6 +96,8 @@ Speed, with unchanged results except for floating-point rounding:
   equal-but-distinct objects (`1`, `True`, `1.0`) keep the per-cell path.
 - Vectorized ensembles score every member in one call for built-in objectives
   and keep best-epoch weights on the training device.
+- Scheduled dropout and vectorized ensembles no longer walk the whole model on every
+  training step.
 - EMA updates use foreach kernels. Fits whose sample weights are all positive, and
   retrieval models, no longer read a value back from the device on every step.
 - AUC sorts each class separately.

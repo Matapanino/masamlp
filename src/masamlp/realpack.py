@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import os
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,7 @@ from sklearn.model_selection import ParameterSampler
 from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
+from masamlp.core.callbacks import EpochInfo
 from masamlp.core.objectives import apply_transform
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
@@ -110,6 +112,7 @@ class _RealPack(BaseEstimator):
         *,
         eval_set: Any,
         checkpoint_dir: str | os.PathLike[str] | None = None,
+        callbacks: Sequence[Callable[[EpochInfo], Any]] | None = None,
     ) -> _RealPack:
         """Train every configuration and select on ``eval_set``.
 
@@ -132,6 +135,8 @@ class _RealPack(BaseEstimator):
         candidates = self._template()
         if candidates.n_epochs < 1:
             raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
+        if candidates.epoch_selection != "member":
+            raise ValueError("RealPack ranks members one by one; use epoch_selection='member'")
         members = self._sample(candidates)
         candidates.set_params(
             n_ens=self.n_members,
@@ -141,7 +146,7 @@ class _RealPack(BaseEstimator):
         )
         candidates._tolerate_divergence = True
         candidates.fit(
-            X, y, sample_weight, eval_set=pairs, checkpoint_dir=checkpoint_dir
+            X, y, sample_weight, eval_set=pairs, checkpoint_dir=checkpoint_dir, callbacks=callbacks
         )
 
         results = candidates._member_results

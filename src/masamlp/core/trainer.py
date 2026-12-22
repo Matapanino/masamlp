@@ -26,6 +26,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import (
     maybe_compile,
@@ -518,6 +519,7 @@ class Trainer:
         config: TrainerConfig,
         inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
         checkpoint: FitCheckpoint | None = None,
+        on_epoch: EpochHook | None = None,
     ) -> TrainResult:
         from masamlp.core.optimizers import (
             muon_param_groups,
@@ -851,10 +853,13 @@ class Trainer:
                     }
                 should_stop = stopper.should_stop
 
+            halted = on_epoch is not None and on_epoch(
+                epoch, [epoch_loss_val], [result.evals_result], lambda _: model.state_dict()
+            )
             if saved_params is not None:
                 _swap_in_params(model, saved_params)
             if checkpoint is not None and (
-                should_stop or epoch == executed_epochs - 1 or checkpoint.due()
+                should_stop or halted or epoch == executed_epochs - 1 or checkpoint.due()
             ):
                 checkpoint.save(
                     {
@@ -875,7 +880,7 @@ class Trainer:
                         "rng": rng_state(device, gen),
                     }
                 )
-            if should_stop:
+            if should_stop or halted:
                 break
 
         if wants_batch_indices:
@@ -913,14 +918,15 @@ def fit_member(
     *args: object,
     tolerate_divergence: bool = False,
     checkpoint: FitCheckpoint | None = None,
+    on_epoch: EpochHook | None = None,
 ) -> TrainResult:
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
     puts the initial weights back instead of raising."""
     if not tolerate_divergence:
-        return Trainer().fit(model, *args, checkpoint=checkpoint)
+        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch)
     initial = copy.deepcopy(model.state_dict())
     try:
-        return Trainer().fit(model, *args, checkpoint=checkpoint)
+        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch)
     except NonFiniteError:
         model.load_state_dict(initial)
         return TrainResult(diverged=True)

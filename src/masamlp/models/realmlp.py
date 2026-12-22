@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from functools import cached_property
 
 import torch
 from torch import Tensor, nn
@@ -436,14 +437,17 @@ class RealMLPNet(nn.Module):
             shared["dropout"] = "scheduled"
         return shared
 
+    @cached_property
+    def _scheduled_dropouts(self) -> list[nn.Module]:
+        return [m for m in self.modules() if isinstance(m, ScheduledDropout)]
+
     def set_schedule_t(self, t: float) -> None:
         """Trainer hook: update scheduled dropout with training progress."""
         schedule = resolve_schedule(self.dropout_schedule, parameter="dropout_schedule")
         if schedule is not None:
             factor = schedule(t)
-            for module in self.modules():
-                if isinstance(module, ScheduledDropout):
-                    module.set_factor(factor)
+            for module in self._scheduled_dropouts:
+                module.set_factor(factor)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         h = self.embedding(x_num, x_cat)

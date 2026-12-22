@@ -49,6 +49,7 @@ Shapes and memory: one ``(n, k, d)`` activation at ``n=2048, k=32, d=384`` is
 from __future__ import annotations
 
 import math
+from functools import cached_property
 
 import torch
 from torch import Tensor, nn
@@ -301,13 +302,16 @@ class RealMNet(nn.Module):
             return torch.randint(0, 2, (k, d), dtype=torch.float32) * 2.0 - 1.0
         return torch.empty(k, d).normal_(1.0, std)
 
+    @cached_property
+    def _scheduled_dropouts(self) -> list[nn.Module]:
+        return [m for m in self.modules() if isinstance(m, ScheduledDropout)]
+
     def set_schedule_t(self, t: float) -> None:
         """Trainer hook: update scheduled dropout with training progress."""
         if self.dropout_schedule == "flat_cos":
             factor = flat_cos(t)
-            for module in self.modules():
-                if isinstance(module, ScheduledDropout):
-                    module.set_factor(factor)
+            for module in self._scheduled_dropouts:
+                module.set_factor(factor)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         member_batches = x_num.ndim == 3

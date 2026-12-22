@@ -31,6 +31,7 @@ from torch import Tensor, nn
 from torch.func import functional_call, stack_module_state
 from torch.nn.modules.batchnorm import _BatchNorm
 
+from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
@@ -244,6 +245,8 @@ def fit_vectorized(
     inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
     tolerate_divergence: bool = False,
     checkpoint: FitCheckpoint | None = None,
+    on_epoch: EpochHook | None = None,
+    shared_epoch: bool = False,
 ) -> list[TrainResult]:
     """Train ``k`` models of one architecture together.
 
@@ -256,6 +259,9 @@ def fit_vectorized(
     With ``tolerate_divergence`` a member whose loss becomes non-finite drops
     out (``diverged`` in its result) and falls back to its best epoch, or
     to its initial weights, while the others keep training.
+
+    ``shared_epoch`` scores the average of the members' predictions and gives
+    all of them its best epoch, instead of each member its own.
     """
     k = len(models)
     configs = _per_member(config, k, "config")
@@ -320,9 +326,14 @@ def fit_vectorized(
     params = {n: p.detach().clone().requires_grad_(trainable[n]) for n, p in stacked_params.items()}
     buffers = {n: b.detach().clone() for n, b in stacked_buffers.items()}
     base = copy.deepcopy(models[0]).to("meta")
+    # Looking for shared parameters walks the whole model on every step.
+    tied = any(
+        len(list(named())) != len(list(named(remove_duplicate=False)))
+        for named in (base.named_parameters, base.named_buffers)
+    )
 
     def fmodel(p: dict, b: dict, x_num: Tensor, x_cat: Tensor) -> Tensor:
-        return functional_call(base, (p, b), (x_num, x_cat))
+        return functional_call(base, (p, b), (x_num, x_cat), tie_weights=tied)
 
     # Non-persistent buffers hold no per-member state: they are schedule values
     # (ScheduledDropout's keep probability) and fixed index selectors. Members
@@ -445,6 +456,11 @@ def fit_vectorized(
             preds[j] = pred
         return preds
 
+    def member_state(j: int) -> dict[str, Tensor]:
+        state = {name: p[j] for name, p in final_params.items()}
+        state.update({name: buffers[name][j] for name in buffers if name in persistent_names})
+        return state
+
     training = list(range(k))  # members still collecting epochs of their own
     lost: set[int] = set()
 
@@ -566,6 +582,7 @@ def fit_vectorized(
             scheduler.step()
 
         optimizer_eval(optimizer)
+        shared_score = None
         for es in eval_sets:
             preds = predict_members(es.data, training)
             if tolerate_divergence:
@@ -577,6 +594,9 @@ def fit_vectorized(
                     results[j].evals_result[es.name][metric.name].append(
                         evaluate_metric(metric, es.y_metric, preds[j])
                     )
+            if shared_epoch and es is eval_sets[0]:
+                mean = np.mean([preds[j] for j in training], axis=0)
+                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
 
         if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
             parts = [f"[{epoch}] mean_train_loss: {np.mean(epoch_values[training]):.5f}"]
@@ -588,18 +608,22 @@ def fit_vectorized(
 
         if stoppers is not None:
             name0, metric0 = eval_sets[0].name, metrics[0].name
-            keep_weights(
-                [
-                    j
-                    for j in training
-                    if stoppers[j].update(results[j].evals_result[name0][metric0][-1], epoch)
-                ]
-            )
+            scores = {
+                j: shared_score if shared_epoch else results[j].evals_result[name0][metric0][-1]
+                for j in training
+            }
+            keep_weights([j for j in training if stoppers[j].update(scores[j], epoch)])
             training = [j for j in training if not stoppers[j].should_stop]
         elif keeps_weights:
             keep_weights([j for j in training if epoch == stop_epochs[j] - 1])
         training = [j for j in training if epoch + 1 < stop_epochs[j]]
-        if checkpoint is not None and (not training or checkpoint.due()):
+        halted = on_epoch is not None and on_epoch(
+            epoch,
+            epoch_values,
+            [result.evals_result for result in results],
+            member_state,
+        )
+        if checkpoint is not None and (not training or halted or checkpoint.due()):
             checkpoint.save(
                 {
                     "epochs": epoch + 1,
@@ -618,7 +642,7 @@ def fit_vectorized(
                     "rng": rng_state(device, gen),
                 }
             )
-        if not training:
+        if not training or halted:
             break
 
     if stoppers is not None and executed_epochs:
@@ -646,9 +670,7 @@ def fit_vectorized(
     # already holds the last schedule values and the others recompute theirs.
     with torch.no_grad():
         for j, model in enumerate(models):
-            state = {name: p[j] for name, p in final_params.items()}
-            state.update({name: buffers[name][j] for name in buffers if name in persistent_names})
-            model.load_state_dict(state)
+            model.load_state_dict(member_state(j))
             if j > 0 and model_has_schedule and global_step:
                 model.set_schedule_t((global_step - 1) / total_steps)
             model.eval()

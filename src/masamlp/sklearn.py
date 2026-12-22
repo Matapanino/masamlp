@@ -51,7 +51,7 @@ from __future__ import annotations
 import copy
 import os
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,7 @@ from sklearn.base import BaseEstimator, clone
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted
 
+from masamlp.core.callbacks import EpochInfo, epoch_hook
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 from masamlp.core.device import (
     module_device,
@@ -121,6 +122,7 @@ class BaseMasaModel(BaseEstimator):
     member_params: list[dict[str, Any]] | None = None
     optimizer_fused: bool = False
     restore_best: bool = False
+    epoch_selection: str = "member"
     numeric_missing: str = "impute"
     estimate_cols: list[str] | None = None
     reliability_cols: list[str] | None = None
@@ -134,6 +136,7 @@ class BaseMasaModel(BaseEstimator):
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
+        epoch_selection: str = "member",
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -182,6 +185,7 @@ class BaseMasaModel(BaseEstimator):
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
         self.restore_best = restore_best
+        self.epoch_selection = epoch_selection
         self.n_epochs = n_epochs
         self.stop_epoch = stop_epoch
         self.batch_size = batch_size
@@ -365,6 +369,7 @@ class BaseMasaModel(BaseEstimator):
         *,
         ple_bins: dict[str, Any] | None = None,
         checkpoint_dir: str | os.PathLike[str] | None = None,
+        callbacks: Sequence[Callable[[EpochInfo], Any]] | None = None,
     ) -> BaseMasaModel:
         """Fit on arrays/DataFrames.
 
@@ -399,6 +404,13 @@ class BaseMasaModel(BaseEstimator):
                 same folder continues after the last saved epoch and ends at
                 the model an uninterrupted fit gives. A folder that belongs to
                 other data or settings is an error.
+            callbacks: Functions called after every epoch with an
+                :class:`~masamlp.core.callbacks.EpochInfo`: the epoch, member
+                numbers, training loss, metric history and a getter for the
+                weights. Returning True ends that training loop (one member, or
+                all vectorized members); with ``checkpoint_dir``, the same call
+                without that callback continues it. With several GPUs, members
+                call from their own threads.
 
         With ``n_ens > 1``, members train with seeds ``random_state + i`` and
         each early-stops independently. ``best_iterations_``, ``best_scores_``
@@ -489,7 +501,16 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
         if self.ens_mode not in ("loop", "vectorized"):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
+        if self.epoch_selection not in ("member", "ensemble"):
+            raise ValueError(
+                f"epoch_selection must be 'member' or 'ensemble', got {self.epoch_selection!r}"
+            )
+        shared_epoch = self.epoch_selection == "ensemble" and self.n_ens > 1
+        if shared_epoch and self.ens_mode != "vectorized":
+            raise ValueError("epoch_selection='ensemble' needs ens_mode='vectorized'")
         overrides = self._member_overrides(objective)
+        if shared_epoch and len({o.get("stop_epoch", self.stop_epoch) for o in overrides}) > 1:
+            raise ValueError("epoch_selection='ensemble' needs the same stop_epoch for all members")
         routing = self._routing_params(pre)
         # A single member with member_params trains like a member of a larger pack.
         vectorized = self.ens_mode == "vectorized" and (
@@ -690,6 +711,11 @@ class BaseMasaModel(BaseEstimator):
             from masamlp.core.ensemble import fit_vectorized
 
             groups = self._vectorized_groups(member_model_params)
+            if shared_epoch and len(groups) > 1:
+                raise ValueError(
+                    "epoch_selection='ensemble' needs members with the same network graph and "
+                    "no smaller ens_chunk_size, so that all of them train together"
+                )
             for group in groups:
                 fitted = fit_vectorized(
                     [members[i] for i in group],
@@ -702,6 +728,8 @@ class BaseMasaModel(BaseEstimator):
                     inverse,
                     tolerate_divergence=tolerate,
                     checkpoint=checkpoints[group[0]],
+                    on_epoch=epoch_hook(callbacks, group),
+                    shared_epoch=shared_epoch,
                 )
                 for i, result in zip(group, fitted, strict=True):
                     results[i] = result
@@ -725,6 +753,7 @@ class BaseMasaModel(BaseEstimator):
                 inverse,
                 tolerate_divergence=tolerate,
                 checkpoints=checkpoints,
+                hooks=[epoch_hook(callbacks, [i]) for i in range(self.n_ens)],
             )
         else:
             for i, (model, seed) in enumerate(zip(members, seeds, strict=True)):
@@ -738,6 +767,7 @@ class BaseMasaModel(BaseEstimator):
                     inverse,
                     tolerate_divergence=tolerate,
                     checkpoint=checkpoints[i],
+                    on_epoch=epoch_hook(callbacks, [i]),
                 )
         if all(result.diverged for result in results):
             raise NonFiniteError(
