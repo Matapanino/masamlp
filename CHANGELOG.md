@@ -87,6 +87,8 @@ Changed behaviour:
 - With data-driven initialization (`init_mode="std+he5"`), a constant input no
   longer gives its units enormous weights.
 - `scipy>=1.8` is a required dependency.
+- `torch>=2.5` is required. 0.15.0 declared `torch>=2.1`, but every fit failed on
+  2.1, which has no `torch.amp.GradScaler`.
 
 Fixes:
 

@@ -35,6 +35,18 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: python -m pytest tests/ -q
 
+  # The oldest versions that pyproject.toml allows.
+  oldest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - run: pip install torch==2.5.* --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -e ".[dev]" numpy==1.23.* pandas==1.5.* scikit-learn==1.2.* scipy==1.8.*
+      - run: python -m pytest tests/ -q
+
   # The XLA code path without TPU hardware: torch_xla's PJRT CPU backend
   # compiles and runs the same graphs a TPU would. The torch/torch_xla pair
   # is pinned here, not in pyproject — they are strictly version-coupled and

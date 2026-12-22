@@ -10,6 +10,9 @@ import pandas as pd
 import pytest
 from sklearn.base import clone
 
+# The file was written with NumPy 2, which NumPy before 1.26 cannot unpickle.
+pytest.importorskip("numpy._core")
+
 # Made by 0.15.0 from a DataFrame with a categorical column.
 FILE = Path(__file__).parent / "fixtures" / "estimators-0.15.0.pkl"
 
