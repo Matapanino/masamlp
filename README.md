@@ -155,6 +155,24 @@ objective or metric is noticed too, except inside modules that it calls by name
 `refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
 at most about 5% of the training time, so very short epochs are not all saved.
 
+### Act on every epoch
+
+```python
+import time
+
+deadline = time.monotonic() + 3600
+
+def log(info):
+    print(info.epoch, info.train_loss, info.evals_result)
+    return time.monotonic() > deadline      # True stops the training
+
+model.fit(X, y, eval_set=[(X_valid, y_valid)], callbacks=[log])
+```
+
+`info.train_loss` and `info.evals_result` are keyed by ensemble member, and
+`info.state_dict(member)` copies a member's current weights. A fit that a callback
+stopped continues with the same call if it had a `checkpoint_dir`.
+
 ### RealMLP insights are composable options
 
 The tricks from the RealMLP paper are estimator-level options usable with
@@ -182,6 +200,13 @@ The tricks from the RealMLP paper are estimator-level options usable with
   value scale; works with every model including the retrieval ones.
   `ens_mode="vectorized"` trains all members in one vmapped forward/backward
   (`torch.func`) for BatchNorm-free models — pytabkit's speed trick
+- `epoch_selection="ensemble"` — with `ens_mode="vectorized"`, stop all members
+  at the epoch where their *averaged* prediction scores best, instead of each
+  member at its own best epoch
+- `estimate_cols=[...]` — for several estimates of one quantity, such as target
+  encodings at different resolutions: adds per-row weighted averages of them
+- `optimizer="muon"` or `"schedulefree_adamw"` — see
+  [docs/optimizers.md](docs/optimizers.md)
 - inner ensembling — `tabm` (always), `realm` (always, new in 0.9.2) and
   `ft_transformer` (`k>1`, new in 0.8.0) run `k` weight-shared members inside
   one model, composing with the outer `n_ens`; the `n_ens·k` members are
