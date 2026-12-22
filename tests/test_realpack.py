@@ -179,3 +179,39 @@ def test_invalid_settings(data, kwargs, match):
     x, y, xv, yv = data
     with pytest.raises(ValueError, match=match):
         _pack(**kwargs).fit(x, y, eval_set=(xv, yv))
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_a_diverged_member_leaves_the_smoothing_of_the_others_alone(data, mode):
+    x, y, xv, yv = data
+    est = _estimator(ens_mode=mode, label_smoothing=0.1, label_smoothing_schedule="coslog4")
+
+    def scores(first_lr):
+        members = [{"learning_rate": lr} for lr in (first_lr, 0.02, 0.03)]
+        pack = RealPackClassifier(est, n_members=3, top_k=1, member_params=members)
+        pack.fit(x, y, eval_set=(xv, yv))
+        return [(r["score"], r["diverged"]) for r in pack.selection_records_]
+
+    good, bad = scores(0.02), scores(1e20)
+    assert bad[0][1] and not good[0][1]
+    assert bad[1:] == good[1:]
+
+
+def test_refit_of_a_single_member_repeats_the_search(data):
+    x, y, xv, yv = data
+    pack = RealPackClassifier(_estimator(batch_size=16), n_members=4, top_k=1,
+                              member_params=_MEMBERS).fit(x, y, eval_set=(xv, yv))
+    np.testing.assert_allclose(
+        pack.refit(x, y).predict_proba(xv), pack.predict_proba(xv), atol=1e-5
+    )
+
+
+def test_random_state_none_and_settings_checked_before_training(data):
+    x, y, xv, yv = data
+    pack = RealPackClassifier(_estimator(), n_members=2, top_k=1, random_state=None,
+                              member_params=[{}, {"random_state": 3}])
+    pack.fit(x, y, eval_set=(xv, yv))
+    assert [r["random_state"] for r in pack.selection_records_] == [None, 3]
+    with pytest.raises(ValueError, match="n_epochs"):
+        RealPackClassifier(_estimator(n_epochs=0), n_members=2, top_k=1,
+                           member_params=[{}, {}]).fit(x, y, eval_set=(xv, yv))

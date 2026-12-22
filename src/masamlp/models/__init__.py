@@ -107,7 +107,11 @@ register_model("tabm")(TabM)
 def graph_key(name: str, params: dict) -> str:
     """Equal keys mean the members can train in one vectorized pass."""
     shared = getattr(_MODEL_REGISTRY.get(name), "shared_graph_params", None)
-    return json.dumps(params if shared is None else shared(params), sort_keys=True, default=repr)
+    params = params if shared is None else shared(params)
+    # Arrays and tensors by value: their repr shortens and rounds.
+    return json.dumps(
+        params, sort_keys=True, default=lambda v: v.tolist() if hasattr(v, "tolist") else repr(v)
+    )
 
 
 def _check_model_params(name: str, builder: Callable[..., nn.Module], params: dict) -> None:

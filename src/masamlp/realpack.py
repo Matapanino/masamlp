@@ -121,6 +121,8 @@ class _RealPack(BaseEstimator):
             raise ValueError("eval_set needs at least one (X_valid, y_valid) pair")
 
         candidates = self._template()
+        if candidates.n_epochs < 1:
+            raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
         members = self._sample(candidates)
         candidates.set_params(
             n_ens=self.n_members, member_params=members, random_state=self.random_state
@@ -151,7 +153,9 @@ class _RealPack(BaseEstimator):
             {
                 "member": j,
                 "params": copy.deepcopy(members[j]),
-                "random_state": members[j].get("random_state", self.random_state + j),
+                "random_state": members[j].get(
+                    "random_state", None if self.random_state is None else self.random_state + j
+                ),
                 "epochs": None if r.best_iteration is None else r.best_iteration + 1,
                 "metric": metric.name,
                 "score": r.best_score,
@@ -239,11 +243,10 @@ def _keep_members(est: BaseMasaModel, chosen: list[int]) -> BaseMasaModel:
         if any(j in chosen for j in group)
     ]
     result.n_ens = len(chosen)
+    # A member's default seed depends on its position, so write it down.
+    seed = est.random_state
     result.member_params = [
-        {
-            **est.member_params[j],
-            "random_state": est.member_params[j].get("random_state", est.random_state + j),
-        }
+        {**({} if seed is None else {"random_state": seed + j}), **est.member_params[j]}
         for j in chosen
     ]
     return result

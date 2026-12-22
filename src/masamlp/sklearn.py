@@ -407,7 +407,10 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
         overrides = self._member_overrides(objective)
         routing = self._routing_params(pre)
-        vectorized = self.ens_mode == "vectorized" and self.n_ens > 1
+        # A single member with member_params trains like a member of a larger pack.
+        vectorized = self.ens_mode == "vectorized" and (
+            self.n_ens > 1 or self.member_params is not None
+        )
         quantile_bins: dict[Any, Any] = {}
 
         def resolve_params(member_model_params: dict[str, Any]) -> dict[str, Any]:

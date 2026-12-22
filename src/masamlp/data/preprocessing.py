@@ -95,6 +95,9 @@ def _normal_ppf(u: np.ndarray) -> np.ndarray:
 class TabularPreprocessor:
     """Fit on train data; transform any split to ``(x_num, x_cat)`` arrays."""
 
+    # Pickles from before 0.16 lack this attribute: their column order is unchecked.
+    fitted_dataframe_ = False
+
     def __init__(
         self,
         numeric_scaler: str = "quantile",

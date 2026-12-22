@@ -24,8 +24,10 @@ is optimistic: compare models on rows that `fit` never saw.
 ## The template and the search space
 
 `estimator` carries everything the members share: preprocessing, batch size,
-optimizer, schedules, metric, device. By default it is the RealMLP-TD recipe with
-32 epochs. Pass your own to change it:
+optimizer, schedules, metric, device. RealPack's own `n_members`, `member_params` and
+`random_state` replace the template's `n_ens`, `member_params` and `random_state`. By
+default the template is the RealMLP-TD recipe with 32 epochs. Pass your own to
+change it:
 
 ```python
 from scipy.stats import loguniform
@@ -64,7 +66,8 @@ fastest. `ens_chunk_size` on the template limits the members per group when memo
 runs out.
 
 Without `early_stopping_rounds` on the template, every member runs the whole
-schedule and keeps its best epoch. A member that diverges is recorded
+schedule and keeps its best epoch. A member that diverges, or whose metric is
+never finite, is recorded
 (`"diverged": True`) and never selected; `fit` fails only when fewer than `top_k`
 members survive.
 

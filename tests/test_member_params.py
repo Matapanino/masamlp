@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp.models import graph_key
 
 _BASE = dict(
     model="realmlp",
@@ -243,3 +244,41 @@ def test_amp_auto_stays_float32_and_explicit_amp_runs(data):
     assert np.isfinite(mixed).all()
     np.testing.assert_allclose(mixed, plain, atol=0.05)
     assert not np.array_equal(mixed, plain)
+
+
+def test_numpy_scalars_in_member_params_can_be_saved(tmp_path, data):
+    x, y, xv, _ = data
+    members = [
+        {"learning_rate": np.float32(0.01), "model_params": {"use_parametric_act": np.bool_(True)}},
+        {"weight_decay": np.float64(0.01), "model_params": {"dropout": np.float32(0.25)}},
+    ]
+    est = MasaClassifier(**_BASE, n_ens=2, member_params=members).fit(x, y)
+    est.save_model(str(tmp_path / "m"))
+    loaded = MasaClassifier.load_model(str(tmp_path / "m"))
+    assert loaded.member_params == [
+        {"learning_rate": float(np.float32(0.01)), "model_params": {"use_parametric_act": True}},
+        {"weight_decay": 0.01, "model_params": {"dropout": 0.25}},
+    ]
+    np.testing.assert_array_equal(loaded.predict_proba(xv), est.predict_proba(xv))
+
+
+def test_frozen_parameters_stay_frozen_in_vectorized_mode(data):
+    x, y, _, _ = data
+    kw = {**_BASE, "model": "gandalf", "model_params": {"learnable_sparsity": False},
+          "weight_decay": 0.1, "learning_rate": 0.05}
+    start = MasaClassifier(**{**kw, "n_epochs": 0}).fit(x, y).model_
+    frozen = {n: p for n, p in start.named_parameters() if not p.requires_grad}
+    assert frozen
+    for members in (None, [{"learning_rate": 0.05}, {"learning_rate": 0.01}]):
+        est = MasaClassifier(**kw, n_ens=2, ens_mode="vectorized", member_params=members)
+        state = dict(est.fit(x, y).model_.named_parameters())
+        for name, p in frozen.items():
+            assert torch.equal(state[name], p), name
+
+
+def test_graph_key_reads_whole_arrays():
+    a, b = np.zeros(2000), np.zeros(2000)
+    b[1000] = 1e-6
+    for wrap in (np.asarray, torch.from_numpy, list):
+        assert graph_key("custom", {"v": wrap(a)}) != graph_key("custom", {"v": wrap(b)})
+        assert graph_key("custom", {"v": wrap(a)}) == graph_key("custom", {"v": wrap(a.copy())})

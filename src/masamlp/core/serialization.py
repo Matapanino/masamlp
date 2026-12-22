@@ -27,14 +27,14 @@ _PRE_NPZ = "preprocessor.npz"
 _STATE = "model_state.pt"
 
 
-def _json_default(value: Any) -> int:
-    """Preserve NumPy integral scalar values, including nested settings.
+def _json_default(value: Any) -> Any:
+    """Store NumPy scalars, including nested settings, as plain numbers.
 
     Do not make arbitrary objects serializable: custom objective/metric
     parameters must retain the existing drop-and-warn behavior.
     """
-    if isinstance(value, np.integer):
-        return int(value)
+    if isinstance(value, np.generic):
+        return value.item()
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 

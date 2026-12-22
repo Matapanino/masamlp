@@ -9,7 +9,9 @@ evaluation weights; evaluation, checkpoints and the fitted model use the latter.
 It already averages the weights, so `ema_decay` is rejected.
 
 **`optimizer="muon"`** uses `torch.optim.Muon` and raises an error on PyTorch
-versions without it. Only hidden linear weights go through Muon. Embeddings, output
+versions without it. Only hidden weight matrices go through Muon, including the
+matrices that `tabm` and `realm` share between inner members; a model without any is
+an error. Embeddings, output
 layers, biases and all other parameters use AdamW, which is what `optimizer_betas`
 configures. Muon keeps PyTorch's momentum defaults.
 

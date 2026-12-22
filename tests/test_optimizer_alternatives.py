@@ -39,8 +39,10 @@ def test_muon_excludes_all_model_heads_embeddings_and_biases(name, num_embedding
                        for part in path.split('.')) or isinstance(module, torch.nn.Embedding)
         if excluded:
             assert selected.isdisjoint(id(p) for p in module.parameters()), path
-        elif isinstance(module, (torch.nn.Linear, NTPLinear)) and module.weight.ndim == 2:
-            expected.add(id(module.weight))
+        elif isinstance(module, (torch.nn.Linear, NTPLinear)) or (
+                type(module).__name__ == 'BatchEnsembleLinear'):
+            if module.weight.ndim == 2:
+                expected.add(id(module.weight))
     assert selected == expected
     assert selected.isdisjoint(id(p) for n, p in model.named_parameters()
                                if n.endswith('bias') or p.ndim != 2)
@@ -162,3 +164,29 @@ def test_missing_optional_optimizers_fail_explicitly(monkeypatch):
     monkeypatch.delattr(torch.optim, 'Muon', raising=False)
     with pytest.raises(ImportError, match='torch.optim.Muon'):
         _make_optimizer('muon', [{'params': [p]}], .01, 0, None)
+
+
+@pytest.mark.skipif(not hasattr(torch.optim, "Muon"), reason="needs torch.optim.Muon")
+@pytest.mark.parametrize("model,params", [
+    ("realm", {"k": 2, "hidden_sizes": [8, 8]}),
+    ("tabm", {"k": 2, "d": 8, "n_blocks": 2, "variant": "full"}),
+])
+def test_muon_trains_the_shared_matrices_of_batch_ensembles(model, params):
+    from masamlp.core.optimizers import muon_param_groups
+    from masamlp.core.trainer import _build_param_groups
+    from masamlp.models import build_model
+
+    net = build_model(model, params, 3, [], 1)
+    names = {id(p): name for name, p in net.named_parameters()}
+    groups = muon_param_groups(net, _build_param_groups(net, [], 0.01))
+    muon = {names[id(p)] for g in groups if g["use_muon"] for p in g["params"]}
+    assert len(muon) == 2 and all(name.endswith("weight") for name in muon)
+
+
+@pytest.mark.skipif(not hasattr(torch.optim, "Muon"), reason="needs torch.optim.Muon")
+def test_muon_without_hidden_matrices_is_an_error():
+    x = np.random.default_rng(0).normal(size=(20, 3)).astype("float32")
+    est = MasaClassifier(model="realmlp", model_params={"hidden_sizes": []}, optimizer="muon",
+                         n_epochs=1, device="cpu")
+    with pytest.raises(ValueError, match="no hidden weight matrix"):
+        est.fit(x, np.arange(20) % 2)

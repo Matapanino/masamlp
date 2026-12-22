@@ -283,6 +283,8 @@ class FeatureEmbedding(nn.Module):
     numeric column, exactly as before.
     """
 
+    unknown_category_zero = False  # pickles from before 0.16 lack the attribute
+
     def __init__(
         self,
         n_num: int,
@@ -502,6 +504,8 @@ class TokenEmbedding(nn.Module):
     ``(n, n_tokens, d_token)`` and ``(n, d_num_flat)``.
     """
 
+    unknown_category_zero = False  # pickles from before 0.16 lack the attribute
+
     def __init__(
         self,
         n_num: int,
@@ -635,8 +639,9 @@ class TokenEmbedding(nn.Module):
             cat = torch.stack(
                 [emb(x_cat[:, j]) for j, emb in enumerate(self.cat_embeddings)], dim=1
             )
-            if self.cat_bias is not None:
-                cat = cat + self.cat_bias
+            cat_bias = getattr(self, "cat_bias", None)  # absent from pre-0.16 pickles
+            if cat_bias is not None:
+                cat = cat + cat_bias
             if self.unknown_category_zero:
                 cat = cat.masked_fill((x_cat == 0).unsqueeze(-1), 0.0)
             tokens.append(cat)
