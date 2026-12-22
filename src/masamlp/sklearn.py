@@ -540,7 +540,7 @@ class BaseMasaModel(BaseEstimator):
             ):
                 params["_num_input_chunks"] = pre.numeric_chunk_sizes()
             for option in ("tower_groups", "first_layer_groups"):
-                if params.get(option) is not None:
+                if params.get(option) is not None and not isinstance(pre, FieldTokenizer):
                     params[option] = self._name_groups(params[option], pre, params)
             if isinstance(pre, FieldTokenizer):
                 params["_field_slots"] = pre.field_slots_
@@ -817,6 +817,8 @@ class BaseMasaModel(BaseEstimator):
             )
         if getattr(self, "_uses_soft_targets_", False):
             raise ValueError(f"model={self.model!r} does not support soft targets")
+        if self.num_embedding is not None:
+            raise ValueError(f"num_embedding does not apply to model={self.model!r}")
         smoothing = [getattr(objective, "label_smoothing", 0.0)]
         smoothing += [m.get("label_smoothing", 0.0) for m in self.member_params or []]
         if any(smoothing):

@@ -11,6 +11,7 @@ import torch
 from sklearn.metrics import roc_auc_score
 
 from masamlp import MasaClassifier, MasaRegressor, gpt_params
+from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.generative import field_log_likelihood, sample
 from masamlp.models.gpt import TabularGPT
 
@@ -188,3 +189,143 @@ def test_preset_and_unsupported_settings():
         MasaClassifier(**_KW).fit(X, np.linspace(0, 1, 200))
     with pytest.raises(ValueError, match="gpt"):
         sample(MasaClassifier(model="grn", n_epochs=1, device="cpu").fit(X, y), 3)
+
+
+# --------------------------------------------------------------------------- #
+# Findings of the pre-release review
+# --------------------------------------------------------------------------- #
+_TINY = dict(
+    model="gpt", model_params={"d_model": 16, "n_layers": 1, "n_heads": 2, "dropout": 0.0},
+    n_epochs=2, batch_size=64, learning_rate=0.01, device="cpu", n_threads=1,
+)
+
+
+def _numbers(n=400, seed=0):
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"a": rng.normal(size=n), "b": rng.integers(0, 5, n)})
+    return X, (X["a"] > 0).astype(int).to_numpy()
+
+
+def _codes(values, query=None):
+    tok = FieldTokenizer().fit(pd.DataFrame({"v": values}))
+    codes = tok.transform(pd.DataFrame({"v": values if query is None else query}))[1]
+    return tok, tok.decode(codes, np.random.default_rng(0))["v"].to_numpy()
+
+
+def test_two_logits_give_the_same_probabilities():
+    X, y = _numbers()
+    one, two = (
+        MasaClassifier(**_TINY, binary_two_logits=flag).fit(X, y).predict_proba(X)
+        for flag in (False, True)
+    )
+    np.testing.assert_allclose(two, one, atol=1e-5)
+
+
+@pytest.mark.parametrize("scale", [1e-9, 1e-3, 1.0, 1e5, 1e9, 1e11])
+def test_the_unit_of_a_continuous_column_does_not_matter(scale):
+    tok, _ = _codes(np.random.default_rng(0).uniform(1, 2, 3000) * scale)
+    assert tok.columns_[0]["kind"] == "cells"
+
+
+@pytest.mark.parametrize("top,decimals", [(1e5, 2), (1e11, 2), (1e11, 0), (600, 1)])
+def test_short_decimals_stay_exact_at_every_size(top, decimals):
+    values = np.round(np.random.default_rng(0).uniform(-top, top, 3000), decimals)
+    tok, back = _codes(values)
+    assert tok.columns_[0]["kind"] == "digits"
+    np.testing.assert_array_equal(back, values)
+
+
+def test_unseen_numbers_take_a_close_value():
+    values = np.r_[np.arange(0, 40_000, 7), np.arange(70_000, 100_000, 7)].astype(float)
+    query = np.array([-1.0, -5.0, 100_001.0, 123_456.0, 1e15, 41_234.0, 69_000.0])
+    _, back = _codes(values, query)
+    close = np.array([0, 0, 1e5, 1e5, 1e5, 4e4, 7e4])
+    assert np.abs(back - close).max() <= 100
+    percent = np.round(np.random.default_rng(0).uniform(0, 99.9, 3000), 1)
+    assert _codes(percent, np.array([-0.1, 250.0]))[1] == pytest.approx([0, 99.9], abs=0.2)
+
+
+def test_float32_integers_keep_every_digit():
+    values = np.random.default_rng(0).integers(10_000_000, 2**24, 3000).astype(np.float32)
+    np.testing.assert_array_equal(_codes(values)[1], values)
+    nullable = pd.array(np.float32(np.arange(3000) / 10), dtype="Float32")
+    assert FieldTokenizer().fit(pd.DataFrame({"v": nullable})).columns_[0]["kind"] == "digits"
+
+
+def test_numpy_column_numbers_can_be_saved(tmp_path):
+    X, y = _numbers()
+    est = MasaClassifier(**_TINY, categorical_features=list(np.flatnonzero([False, True])))
+    est.fit(X, y).save_model(str(tmp_path / "m"))
+    loaded = MasaClassifier.load_model(str(tmp_path / "m"))
+    np.testing.assert_array_equal(loaded.predict_proba(X), est.predict_proba(X))
+
+
+def test_repeated_values_of_a_continuous_column_are_generated():
+    rng = np.random.default_rng(0)
+    values = np.where(rng.random(4000) < 0.6, 0.0, rng.lognormal(3, 1, 4000))
+    values = np.minimum(values, np.quantile(values, 0.95))  # a cap, repeated at the top
+    tok, back = _codes(values)
+    assert tok.columns_[0]["kind"] == "cells"
+    for spike in (0.0, values.max()):
+        np.testing.assert_array_equal(back == spike, values == spike)
+
+
+def test_impossible_category_codes_do_not_become_missing():
+    keys = np.array([f"k{i:03d}" for i in range(300)])
+    tok = FieldTokenizer().fit(pd.DataFrame({"c": np.tile(keys, 3)}))
+    codes = np.stack(np.meshgrid([1, 2], np.arange(1, 257)), -1).reshape(-1, 2)
+    back = tok.decode(codes, np.random.default_rng(0))["c"]
+    assert set(back) == set(keys)
+    assert back[codes[:, 0] == 2].value_counts().max() < 30  # not piled onto the last one
+
+
+def test_every_member_generates_its_share(monkeypatch):
+    from masamlp.models.gpt import TabularGPT
+
+    X, y = _numbers(100)
+    est = MasaClassifier(**{**_TINY, "n_epochs": 1}, n_ens=3).fit(X, y)
+    drawn, original = {}, TabularGPT.sample
+
+    def count(self, labels, *args):
+        drawn[id(self)] = drawn.get(id(self), 0) + len(labels)
+        return original(self, labels, *args)
+
+    monkeypatch.setattr(TabularGPT, "sample", count)
+    assert len(sample(est, 100, batch_size=16)) == 100
+    assert sorted(drawn.values()) == [33, 33, 34]
+
+
+def test_generated_columns_keep_integer_and_boolean_types(tmp_path):
+    X, y = _numbers()
+    X["flag"] = X["a"] > 1
+    est = MasaClassifier(**_TINY).fit(X, y)
+    est.save_model(str(tmp_path / "m"))
+    for model in (est, MasaClassifier.load_model(str(tmp_path / "m"))):
+        rows = sample(model, 20, random_state=0)
+        assert rows.dtypes.tolist() == X.dtypes.tolist()
+    doubled = X.set_axis(["a", "a", "flag"], axis=1)
+    rows = sample(MasaClassifier(**_TINY).fit(doubled, y), 50, random_state=0)
+    assert set(rows.iloc[:, 1]) <= set(range(5)) and rows.iloc[:, 0].nunique() > 10
+
+
+def test_no_rows_and_wrong_requests():
+    X, y = _numbers()
+    est = MasaClassifier(**_TINY).fit(X, y)
+    assert field_log_likelihood(est, X.iloc[:0]).shape == (0, 2, 2)
+    for temperature in (0, -1.0):
+        with pytest.raises(ValueError, match="temperature"):
+            sample(est, 5, temperature=temperature)
+    with pytest.raises(ValueError, match="num_embedding"):
+        MasaClassifier(**_TINY, num_embedding="ple").fit(X, y)
+    with pytest.raises(ValueError, match="tower_groups"):
+        params = {**_TINY["model_params"], "tower_groups": [["a"], ["b"]]}
+        MasaClassifier(**{**_TINY, "model_params": params}).fit(X, y)
+    with pytest.raises(IndexError, match="categorical_features"):
+        MasaClassifier(**_TINY, categorical_features=[99]).fit(X, y)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+def test_sampling_works_on_an_apple_gpu():
+    X, y = _numbers(64)
+    est = MasaClassifier(**{**_TINY, "device": "mps", "n_epochs": 1}).fit(X, y)
+    assert len(sample(est, 5, random_state=0)) == 5

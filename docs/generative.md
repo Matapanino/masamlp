@@ -27,12 +27,13 @@ Columns become tokens directly from the raw values, so `numeric_scaler`,
 - Numbers with a short decimal form are split into digit groups: 37.4 may become
   `37 | 4`. Rows that share leading digits share what was learned about them.
 - Other numbers become a quantile bin and a sub-bin inside it.
-- Missing is a value like any other. A category never seen in `fit` is skipped.
+- Missing is a value like any other. A category never seen in `fit` is skipped, and a
+  number never seen in `fit` is read as a close one that was.
 
 In training, each row reads its columns in a new random order. A prediction averages
 the log-likelihood over `n_orders` fixed orders, each paired with its reverse, and
 runs the network once per order and class. During `fit`, `eval_set` scores use
-`n_fit_orders` orders to save time, so they are slightly worse than the final model's.
+`n_fit_orders` orders to save time, so they differ slightly from the final model's.
 
 `log p(y)` comes from the weighted class frequencies of the training rows. If the
 classes are distributed differently at prediction time, adjust the probabilities.
@@ -48,9 +49,11 @@ scores = field_log_likelihood(model, X_test)      # (rows, columns, classes)
 evidence = scores[:, :, 1] - scores[:, :, 0]      # per column, for class 1
 ```
 
-`evidence` summed over columns, plus the log prior odds, is the model's logit. The
-separate columns can be useful features for a second-stage model. Generated rows are
-not anonymous: a model that has overfitted repeats its training rows.
+For a single model (`n_ens=1`), `evidence` summed over columns plus the log prior odds
+is the model's logit. The separate columns can be useful features for a second-stage
+model. Generated categories come back as text, and integer columns with missing values
+as floats. Generated rows are not anonymous: a model that has overfitted repeats its
+training rows.
 
 ## Settings
 

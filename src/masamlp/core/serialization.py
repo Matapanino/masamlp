@@ -122,7 +122,7 @@ def save_model_dir(est: Any, path: str) -> None:
     (out / _MANIFEST).write_text(json.dumps(manifest, indent=2, default=_json_default))
 
     pre_meta, pre_arrays = est.preprocessor_.get_state()
-    (out / _PRE_JSON).write_text(json.dumps(pre_meta, indent=2))
+    (out / _PRE_JSON).write_text(json.dumps(pre_meta, indent=2, default=_json_default))
     np.savez(out / _PRE_NPZ, **pre_arrays)
 
     # Normalize to CPU tensors: XLA tensors must not be pickled raw, and
