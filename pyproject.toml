@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "masamlp"
 version = "0.15.0"
-description = "Extensible tabular deep learning: TabularResNet, DANet, and TabularLNN with first-class sample_weight, custom objectives, and custom metrics."
+description = "Extensible tabular deep learning: RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more, with first-class sample_weight, custom objectives, and custom metrics."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Masaya Kawamata", email = "mkawamata038@gmail.com" }]
-keywords = ["tabular", "deep-learning", "pytorch", "machine-learning", "resnet", "danet"]
+keywords = ["tabular", "deep-learning", "pytorch", "machine-learning", "realmlp", "tabm", "ft-transformer"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",

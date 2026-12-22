@@ -4,8 +4,9 @@
 ![PyPI](https://img.shields.io/pypi/v/masamlp.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-**Extensible tabular deep learning** — TabularResNet, DANet, and TabularLNN
-behind sklearn-compatible estimators with first-class **sample_weight**,
+**Extensible tabular deep learning** — RealMLP, TabM, FT-Transformer, TabR,
+ModernNCA, a generative GPT-style classifier and more, behind
+sklearn-compatible estimators with first-class **sample_weight**,
 **custom objectives**, **custom metrics**, and **early stopping on any
 metric**. The sibling library of
 [repleafgbm](https://github.com/Matapanino/repleafgbm) (same author, same API

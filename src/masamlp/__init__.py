@@ -1,8 +1,9 @@
 """masaMLP: extensible tabular deep learning.
 
-TabularResNet, DANet, and TabularLNN behind sklearn-compatible estimators
-with first-class sample_weight, custom objectives, custom metrics, and early
-stopping on any metric — the sibling library of repleafgbm.
+RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more behind
+sklearn-compatible estimators with first-class sample_weight, custom
+objectives, custom metrics, and early stopping on any metric — the sibling
+library of repleafgbm.
 """
 
 from masamlp.classifier import MasaClassifier
