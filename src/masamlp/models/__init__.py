@@ -22,6 +22,7 @@ scale. ``tabm`` and ``realm`` are the built-in examples.
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
 
 from torch import nn
@@ -65,6 +66,7 @@ _EMBEDDING_KEYS = (
     "n_frequencies",
     "sigma",
     "cat_emb_dim",
+    "unknown_category_zero",
     "num_scaling",
     "num_embedding_idx",
     "n_bins",
@@ -100,6 +102,12 @@ register_model("modernnca")(ModernNCA)
 register_model("gandalf")(GandalfNet)
 register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
+
+
+def graph_key(name: str, params: dict) -> str:
+    """Equal keys mean the members can train in one vectorized pass."""
+    shared = getattr(_MODEL_REGISTRY.get(name), "shared_graph_params", None)
+    return json.dumps(params if shared is None else shared(params), sort_keys=True, default=repr)
 
 
 def _check_model_params(name: str, builder: Callable[..., nn.Module], params: dict) -> None:

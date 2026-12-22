@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 
 from masamlp.models.base import FeatureEmbedding
 
@@ -36,11 +37,25 @@ class CfCCell(nn.Module):
         self.time_a = nn.Linear(d_backbone, d_hidden)
         self.time_b = nn.Linear(d_backbone, d_hidden)
 
-    def forward(self, u: Tensor, h: Tensor, t: float) -> Tensor:
+    def packed_heads(self) -> tuple[Tensor, Tensor]:
+        # Pack once per unroll while keeping the four original parameters in
+        # the state dict and optimizer. Gradients flow through both cats.
+        heads = (self.ff1, self.ff2, self.time_a, self.time_b)
+        return torch.cat([head.weight for head in heads]), torch.cat([head.bias for head in heads])
+
+    def forward(
+        self, u: Tensor, h: Tensor, t: float, heads: tuple[Tensor, Tensor] | None = None
+    ) -> Tensor:
         z = self.dropout(_lecun_tanh(self.backbone(torch.cat([u, h], dim=1))))
-        candidate1 = torch.tanh(self.ff1(z))
-        candidate2 = torch.tanh(self.ff2(z))
-        t_interp = torch.sigmoid(self.time_a(z) * t + self.time_b(z))
+        if heads is None:
+            candidate1 = torch.tanh(self.ff1(z))
+            candidate2 = torch.tanh(self.ff2(z))
+            t_interp = torch.sigmoid(self.time_a(z) * t + self.time_b(z))
+        else:
+            ff1, ff2, time_a, time_b = F.linear(z, *heads).chunk(4, dim=-1)
+            candidate1 = torch.tanh(ff1)
+            candidate2 = torch.tanh(ff2)
+            t_interp = torch.sigmoid(time_a * t + time_b)
         return candidate1 * (1.0 - t_interp) + t_interp * candidate2
 
 
@@ -53,12 +68,14 @@ class TabularLNN(nn.Module):
         n_steps: int = 6,
         d_backbone: int = 128,
         dropout: float = 0.1,
+        fuse_projections: bool = False,
     ) -> None:
         super().__init__()
         if n_steps < 1:
             raise ValueError("n_steps must be >= 1")
         self.embedding = embedding
         self.n_steps = n_steps
+        self.fuse_projections = fuse_projections
         self.input_proj = nn.Linear(embedding.d_out, d_hidden)
         self.cell = CfCCell(d_hidden, d_hidden, d_backbone, dropout)
         self.h0 = nn.Parameter(torch.zeros(d_hidden))
@@ -68,6 +85,11 @@ class TabularLNN(nn.Module):
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         u = self.input_proj(self.embedding(x_num, x_cat))
         h = self.h0.expand(u.shape[0], -1)
-        for _ in range(self.n_steps):
-            h = self.cell(u, h, t=1.0)
+        if getattr(self, "fuse_projections", False):
+            heads = self.cell.packed_heads()
+            for _ in range(self.n_steps):
+                h = self.cell(u, h, t=1.0, heads=heads)
+        else:
+            for _ in range(self.n_steps):
+                h = self.cell(u, h, t=1.0)
         return self.output_layer(self.head_norm(h))

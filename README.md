@@ -98,7 +98,7 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `model` | `"resnet"` | Architecture (see Models above). |
 | `model_params` | `None` | Architecture knobs, e.g. `{"n_blocks": 5, "d": 384}` — per-model tables in [docs/parameters.md](docs/parameters.md). |
 | `objective` | `None` | Training loss: task default, a built-in name (`"huber"`, `"quantile"`, ...), or a custom per-sample torch loss. |
-| `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name, `make_metric(...)`, or a NumPy callable; the first one drives early stopping. |
+| `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name or `make_metric(fn, minimize=True/False)`; the first one drives early stopping. |
 | `early_stopping_rounds` | `None` | Patience in epochs; restores the best epoch's weights. |
 | `n_epochs` | `256` | Planned training length used by the schedules. |
 | `stop_epoch` | `None` | Stop after this many epochs while keeping the original schedule. |
@@ -108,6 +108,21 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `class_weight` | `None` | (classifier) `"balanced"` or a `{label: weight}` dict. |
 | `device` | `"auto"` | cuda > mps > cpu. |
 | `random_state` | `42` | Seed; same seed ⇒ same model. |
+
+### RealPack: search and ensemble in one fit
+
+```python
+from masamlp import RealPackClassifier
+
+pack = RealPackClassifier(n_members=16, top_k=4)
+pack.fit(X_train, y_train, eval_set=(X_valid, y_valid))
+final = pack.refit(X_all, y_all)   # an ordinary MasaClassifier with 4 members
+```
+
+RealPack trains many configurations together, keeps the ones that validate best
+and refits them on all rows. See [the guide](docs/realpack.md). To set each
+member's learning rate, decay or architecture yourself, pass `member_params` to
+any estimator.
 
 ### Refit at the epoch selected on validation data
 

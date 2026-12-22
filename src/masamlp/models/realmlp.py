@@ -125,7 +125,9 @@ class NTPLinear(nn.Module):
         """
         w = torch.randn_like(self.weight)
         pre = (x @ w) / math.sqrt(self.in_features)
-        std = pre.std(dim=0, correction=0, keepdim=True).clamp_min(1e-30)
+        std = pre.std(dim=0, correction=0, keepdim=True)
+        # A constant unit has no variance to normalize; keep its random weight scale.
+        std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
         self.weight.copy_(w / std)
         pre = pre / std
         self.bias.copy_(_data_init_bias(pre, bias_init_mode))
@@ -190,7 +192,9 @@ class GroupedNTPLinear(NTPLinear):
     def data_init_(self, x: Tensor, bias_init_mode: str = "he+5") -> Tensor:
         w = torch.randn_like(self.weight)
         pre = (x @ (w * self.group_mask)) * self.group_scale
-        std = pre.std(dim=0, correction=0, keepdim=True).clamp_min(1e-30)
+        std = pre.std(dim=0, correction=0, keepdim=True)
+        # A constant unit has no variance to normalize; keep its random weight scale.
+        std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
         self.weight.copy_(w / std)
         pre = pre / std
         self.bias.copy_(_data_init_bias(pre, bias_init_mode))
@@ -292,6 +296,9 @@ class RealMLPNet(nn.Module):
         linear_skip_lr_factor: float = 1.0,
         first_layer_groups: list[list[int]] | None = None,
         tower_groups: list[list[int]] | None = None,
+        *,
+        preserve_output_bias_init: bool = False,
+        pytabkit_decay: bool = False,
     ) -> None:
         super().__init__()
         if activation not in _ACTIVATIONS:
@@ -323,8 +330,12 @@ class RealMLPNet(nn.Module):
         self.zero_init_output = zero_init_output
         # The estimator normally applies an output-prior bias after this
         # hook. Preserve the tuned bias only for the explicitly new mode;
-        # the existing std+he5 recipe keeps its historical prior handling.
-        self.preserve_output_bias_init = init_mode == "std+negud2" and not zero_init_output
+        # the existing std+he5 recipe keeps its historical prior handling
+        # unless the caller asks for the model's own bias.
+        self.preserve_output_bias_init = preserve_output_bias_init or (
+            init_mode == "std+negud2" and not zero_init_output
+        )
+        self.pytabkit_decay = pytabkit_decay
         self.scale_position = scale_position
         self.scale_lr_factor = scale_lr_factor
         self.first_layer_lr_factor = first_layer_lr_factor
@@ -399,6 +410,21 @@ class RealMLPNet(nn.Module):
             )
             self.skip_weight = nn.Parameter(torch.zeros(len(self.linear_skip_idx), out_dim))
             self.skip_bias = nn.Parameter(torch.zeros(out_dim))
+
+    @staticmethod
+    def shared_graph_params(params: dict) -> dict:
+        """``params`` without the settings that members trained in one
+        vectorized pass may choose freely: initialization, optimizer factors
+        and the rate of a scheduled dropout never change the forward graph."""
+        free = {
+            "act_lr_factor", "plr_lr_factor", "scale_lr_factor", "first_layer_lr_factor",
+            "bias_lr_factor", "linear_skip_lr_factor", "pytabkit_decay", "init_mode",
+            "zero_init_output", "preserve_output_bias_init", "sigma",
+        }  # fmt: skip
+        shared = {key: value for key, value in params.items() if key not in free}
+        if shared.get("dropout", 0) > 0 and shared.get("dropout_schedule", "none") != "none":
+            shared["dropout"] = "scheduled"
+        return shared
 
     def set_schedule_t(self, t: float) -> None:
         """Trainer hook: update scheduled dropout with training progress."""

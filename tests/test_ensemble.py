@@ -115,7 +115,9 @@ def test_vectorized_per_member_early_stopping(reg_data):
     m.fit(X, y, eval_set=[(X_val, y_val)])
     assert m.best_iteration_ is not None
     history = m.evals_result_["valid_0"]["rmse"]
+    # Other members can train on after member 0 stops; its history ends there.
     assert m.best_iteration_ == int(np.argmin(history))
+    assert len(history) <= m.best_iteration_ + m.early_stopping_rounds + 1
     # first member's restored weights reproduce its best validation score
     member_pred = _member_predictions(m, X_val)[0]
     rmse_now = float(np.sqrt(np.mean((member_pred - y_val) ** 2)))
@@ -138,8 +140,6 @@ def test_vectorized_rejects_ineligible_models(reg_data):
     with pytest.raises(ValueError, match="retrieval"):
         MasaRegressor(model="tabr", model_params={"d_main": 16, "context_size": 8},
                       n_ens=2, ens_mode="vectorized", n_epochs=2, device="cpu").fit(X, y)
-    with pytest.raises(ValueError, match="grad_clip"):
-        MasaRegressor(n_ens=2, ens_mode="vectorized", grad_clip=1.0, **_KW).fit(X, y)
 
 
 def test_vectorized_bn_error_names_model_and_is_early(reg_data):

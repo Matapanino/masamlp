@@ -87,7 +87,7 @@ def test_sharded_exception_propagates(monkeypatch):
                 raise RuntimeError("boom-43")
             return TrainResult()
 
-    monkeypatch.setattr(parallel_mod, "Trainer", _BoomTrainer)
+    monkeypatch.setattr(trainer_mod, "Trainer", _BoomTrainer)
     members = [nn.Linear(2, 1) for _ in range(3)]
     train = TabularData(torch.randn(8, 2), torch.zeros(8, 0, dtype=torch.int64))
     configs = [
@@ -106,7 +106,7 @@ def test_sharded_failure_leaves_estimator_unfitted(monkeypatch, reg_data):
     def boom(self, model, objective, train, eval_sets, metrics, config, inverse_target=None):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(parallel_mod.Trainer, "fit", boom)
+    monkeypatch.setattr(trainer_mod.Trainer, "fit", boom)
     m = MasaRegressor(**_kwargs())
     with pytest.raises(RuntimeError, match="boom"):
         m.fit(X, y)

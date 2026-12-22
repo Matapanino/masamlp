@@ -296,10 +296,13 @@ class FeatureEmbedding(nn.Module):
         num_embedding_idx: list[int] | None = None,
         ple_bins: list[list[float]] | list[Tensor] | None = None,
         num_input_chunks: list[int] | None = None,
+        *,
+        unknown_category_zero: bool = False,
     ) -> None:
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
             raise ValueError("model needs at least one numeric or categorical feature")
+        self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
         self.has_num_embedding = num_embedding is not None
         self.num_input_chunks = list(num_input_chunks or [1] * n_num)
@@ -410,6 +413,31 @@ class FeatureEmbedding(nn.Module):
         if sum(self.feature_chunk_sizes) != self.d_out:
             raise RuntimeError("feature chunk sizes do not cover the embedding output")
 
+    def adapter_feature_groups(self) -> list[list[int]]:
+        """Output coordinates per original feature, including split embedding routes.
+
+        Keep legacy ``feature_chunk_sizes`` unchanged for existing model initializers.
+        The opt-in mini adapter uses these groups to share one draw across all
+        embedded one-hot coordinates (and any bypass coordinates) of a feature.
+        """
+        source = [j for j, size in enumerate(self.num_input_chunks) for _ in range(size)]
+        if self.num_embedding is None:
+            output = source
+        else:
+            selected = (list(range(self.n_num)) if self.num_embedding_idx is None
+                        else self.num_embedding_idx)
+            selected_set = set(selected)
+            width = (self.d_out - sum(e.embedding_dim for e in self.cat_embeddings)
+                     - self.n_bypass) // len(selected)
+            output = [source[i] for i in selected for _ in range(width)]
+            output += [group for i, group in enumerate(source) if i not in selected_set]
+        for j, emb in enumerate(self.cat_embeddings, start=len(self.num_input_chunks)):
+            output.extend([j] * emb.embedding_dim)
+        groups: dict[int, list[int]] = {}
+        for coordinate, group in enumerate(output):
+            groups.setdefault(group, []).append(coordinate)
+        return list(groups.values())
+
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         parts: list[Tensor] = []
         if self.n_num > 0:
@@ -428,7 +456,10 @@ class FeatureEmbedding(nn.Module):
             else:
                 parts.append(x_num)
         for j, emb in enumerate(self.cat_embeddings):
-            parts.append(emb(x_cat[:, j]))
+            cat = emb(x_cat[:, j])
+            if self.unknown_category_zero:
+                cat = cat.masked_fill((x_cat[:, j] == 0).unsqueeze(-1), 0.0)
+            parts.append(cat)
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
 
 
@@ -484,10 +515,14 @@ class TokenEmbedding(nn.Module):
         num_scaling: bool = False,
         tokenize_numeric: bool = True,
         num_embedding_idx: list[int] | None = None,
+        *,
+        unknown_category_zero: bool = False,
+        categorical_bias: bool = False,
     ) -> None:
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
             raise ValueError("model needs at least one numeric or categorical feature")
+        self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
         self.tokenize_numeric = tokenize_numeric
         self.scaling = ScalingLayer(n_num) if num_scaling and n_num > 0 else None
@@ -571,6 +606,10 @@ class TokenEmbedding(nn.Module):
         bound = 1.0 / math.sqrt(d_token)
         for emb in self.cat_embeddings:
             nn.init.uniform_(emb.weight, -bound, bound)
+        self.cat_bias = (nn.Parameter(torch.empty(len(cat_cardinalities), d_token))
+                         if categorical_bias and cat_cardinalities else None)
+        if self.cat_bias is not None:
+            nn.init.uniform_(self.cat_bias, -bound, bound)
         self.d_token = d_token
         self.n_tokens = (n_num if tokenize_numeric else 0) + len(cat_cardinalities)
 
@@ -593,9 +632,14 @@ class TokenEmbedding(nn.Module):
                 num_flat = self.num_flat_embedding(x_num, x_num.new_zeros(
                     x_num.shape[0], 0, dtype=torch.int64))
         if self.cat_embeddings:
-            tokens.append(
-                torch.stack([emb(x_cat[:, j]) for j, emb in enumerate(self.cat_embeddings)], dim=1)
+            cat = torch.stack(
+                [emb(x_cat[:, j]) for j, emb in enumerate(self.cat_embeddings)], dim=1
             )
+            if self.cat_bias is not None:
+                cat = cat + self.cat_bias
+            if self.unknown_category_zero:
+                cat = cat.masked_fill((x_cat == 0).unsqueeze(-1), 0.0)
+            tokens.append(cat)
         if tokens:
             out = tokens[0] if len(tokens) == 1 else torch.cat(tokens, dim=1)
         else:

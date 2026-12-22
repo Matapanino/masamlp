@@ -1,0 +1,181 @@
+"""RealPack: selection on validation data only, and faithful refits."""
+
+from __future__ import annotations
+
+import inspect
+
+import numpy as np
+import pytest
+from sklearn.base import clone
+from sklearn.metrics import log_loss, roc_auc_score
+
+from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, RealPackRegressor
+
+_MEMBERS = [
+    dict(learning_rate=0.02, weight_decay=0.0, label_smoothing=0.0),
+    dict(learning_rate=0.05, weight_decay=0.03, label_smoothing=0.1),
+    dict(learning_rate=0.01, model_params={"hidden_sizes": [8]}),
+    dict(learning_rate=0.03, random_state=99),
+]
+
+
+@pytest.fixture
+def data():
+    rng = np.random.default_rng(23)
+    x = rng.normal(size=(120, 5)).astype("float32")
+    y = (x[:, 0] + 0.4 * x[:, 1] + 0.5 * rng.normal(size=120) > 0).astype(int)
+    return x[:80], y[:80], x[80:], y[80:]
+
+
+def _estimator(cls=MasaClassifier, **kwargs):
+    params = dict(
+        model="realmlp",
+        model_params={"hidden_sizes": [12, 12]},
+        numeric_scaler="standard",
+        ens_mode="vectorized",
+        lr_scheduler="coslog4",
+        n_epochs=8,
+        batch_size=None,
+        device="cpu",
+        amp=False,
+        n_threads=1,
+    )
+    return cls(**{**params, **kwargs})
+
+
+def _pack(estimator=None, cls=RealPackClassifier, **kwargs):
+    params = dict(n_members=4, top_k=2, member_params=_MEMBERS, random_state=7)
+    return cls(estimator or _estimator(), **{**params, **kwargs})
+
+
+def test_selects_by_validation_score_at_each_members_best_epoch(data):
+    x, y, xv, yv = data
+    pack = _pack().fit(x, y, eval_set=(xv, yv))
+    every = pack.candidates_.predict_proba_members(xv)
+    scores = [log_loss(yv, every[:, j].astype("float64")) for j in range(4)]
+    for j, record in enumerate(pack.selection_records_):
+        history = pack.candidates_.member_evals_results_[j]["valid_0"]["logloss"]
+        assert len(history) == 8  # no patience: the whole schedule runs
+        assert record["epochs"] == int(np.argmin(history)) + 1
+        assert record["score"] == pytest.approx(min(history))
+        assert record["score"] == pytest.approx(scores[j], abs=1e-6)
+    assert pack.selected_indices_ == sorted(range(4), key=lambda j: scores[j])[:2]
+    assert [pack.selection_records_[j]["rank"] for j in pack.selected_indices_] == [1, 2]
+    np.testing.assert_allclose(
+        pack.predict_proba(xv), every[:, pack.selected_indices_].mean(axis=1), atol=1e-7
+    )
+    assert "eval_set" not in inspect.signature(pack.refit).parameters
+
+
+def test_metric_direction_and_greedy_selection(data):
+    x, y, xv, yv = data
+    pack = _pack(_estimator(eval_metric="auc"), selection="greedy", top_k=3)
+    pack.fit(x, y, eval_set=[(xv, yv)])
+    p = pack.candidates_.predict_proba_members(xv)[:, :, 1]
+    chosen = []
+    for _ in range(3):
+        rest = [j for j in range(4) if j not in chosen]
+        chosen.append(max(rest, key=lambda j: roc_auc_score(yv, p[:, chosen + [j]].mean(axis=1))))
+    assert pack.selected_indices_ == chosen
+
+
+@pytest.mark.parametrize("mode", ["vectorized", "loop"])
+def test_refit_trains_the_selected_configurations_for_their_epochs(data, mode):
+    x, y, xv, yv = data
+    pack = _pack(_estimator(ens_mode=mode)).fit(x, y, eval_set=(xv, yv))
+    before = pack.predict_proba(xv)
+    full_x, full_y = np.concatenate([x, xv]), np.concatenate([y, yv])
+    refit = pack.refit(full_x, full_y)
+    assert type(refit) is MasaClassifier and len(refit.models_) == 2
+    got = refit.predict_proba_members(xv)
+    for i, j in enumerate(pack.selected_indices_):
+        member = dict(_MEMBERS[j])
+        member.setdefault("random_state", 7 + j)
+        member["model_params"] = {"hidden_sizes": [12, 12], **member.get("model_params", {})}
+        # The schedule keeps its 8-epoch horizon and is cut at the best epoch.
+        member["stop_epoch"] = pack.selection_records_[j]["epochs"]
+        alone = _estimator(**member).fit(full_x, full_y)
+        np.testing.assert_allclose(got[:, i], alone.predict_proba(xv), atol=2e-5)
+    np.testing.assert_array_equal(pack.predict_proba(xv), before)
+
+
+def test_preprocessing_never_sees_validation_rows(data):
+    x, y, xv, yv = data
+    pack = _pack().fit(x, y, eval_set=(xv + 1000, yv))
+    np.testing.assert_allclose(pack.candidates_.preprocessor_.center_, x.mean(axis=0), atol=1e-6)
+
+
+def test_diverging_members_are_dropped_not_fatal(data):
+    x, y, xv, yv = data
+    blow_up = dict(learning_rate=1e30)
+    alone = dict(blow_up, model_params={"hidden_sizes": [6]})  # its own group
+    for mode, last in (("vectorized", blow_up), ("vectorized", alone), ("loop", blow_up)):
+        members = [*_MEMBERS[:3], last]
+        est = _estimator(optimizer="sgd", ens_mode=mode, lr_scheduler="none")
+        pack = _pack(est, member_params=members)
+        pack.fit(x, y, eval_set=(xv, yv))
+        assert 3 not in pack.selected_indices_
+        assert [r["diverged"] for r in pack.selection_records_] == [False] * 3 + [True]
+        assert np.isfinite(pack.candidates_.predict_proba_members(xv)).all()
+        with pytest.raises(ValueError, match="top_k"):
+            clone(pack).set_params(top_k=4).fit(x, y, eval_set=(xv, yv))
+
+
+def test_sampling_is_seeded_and_covers_training_and_model_settings(data):
+    x, y, xv, yv = data
+    space = dict(learning_rate=[0.01, 0.03], dropout=[0.1, 0.2], label_smoothing=[0.0, 0.1])
+    est = _estimator(model_params={"hidden_sizes": [12], "dropout_schedule": "flat_cos"})
+    pack = _pack(est, member_params=None, search_space=space)
+    other = clone(pack)
+    pack.fit(x, y, eval_set=(xv, yv))
+    other.fit(x, y, eval_set=(xv, yv))
+    drawn = [r["params"] for r in pack.selection_records_]
+    assert drawn == [r["params"] for r in other.selection_records_]
+    assert all(set(d) == {"learning_rate", "label_smoothing", "model_params"} for d in drawn)
+    assert pack.candidates_.ens_groups_ == [[0, 1, 2, 3]]
+    np.testing.assert_array_equal(pack.predict_proba(xv), other.predict_proba(xv))
+
+
+def test_default_recipe_and_regression(data):
+    x, _, xv, _ = data
+    pack = RealPackRegressor(n_members=3, top_k=2)
+    template = pack._template()
+    assert template.model == "realmlp" and template.ens_mode == "vectorized"
+    assert len(pack._sample(template)) == 3
+    small = _estimator(MasaRegressor, clip_predictions=True)
+    pack = RealPackRegressor(
+        small, n_members=2, top_k=2, selection="greedy",
+        member_params=[dict(learning_rate=0.02), dict(learning_rate=0.05)],
+    ).fit(x, x[:, 0] * 3 + 10, eval_set=(xv, xv[:, 0] * 3 + 10))
+    assert abs(pack.predict(xv).mean() - 10) < 3
+    assert pack.refit(x, x[:, 0]).predict(xv).shape == (40,)
+
+
+def test_other_architectures_and_saving(tmp_path, data):
+    x, y, xv, yv = data
+    est = _estimator(model="resnet", model_params={"d": 8, "n_blocks": 1}, ens_mode="loop")
+    with pytest.raises(ValueError, match="search space"):
+        _pack(est, member_params=None).fit(x, y, eval_set=(xv, yv))
+    pack = _pack(est, member_params=None, search_space=dict(d=[8, 12], learning_rate=[1e-3, 1e-2]))
+    pack.fit(x, y, eval_set=(xv, yv))
+    pack.estimator_.save_model(str(tmp_path / "m"))
+    loaded = MasaClassifier.load_model(str(tmp_path / "m"))
+    np.testing.assert_allclose(loaded.predict_proba(xv), pack.predict_proba(xv), atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"top_k": 5}, "top_k"),
+        ({"n_members": 0}, "n_members"),
+        ({"selection": "best"}, "selection"),
+        ({"search_space": {"dropout": [0.1]}}, "not both"),
+        ({"member_params": [{}]}, "member_params"),
+        ({"member_params": None, "search_space": {"dropout": [0.1]}}, "combinations"),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:The total space of parameters")
+def test_invalid_settings(data, kwargs, match):
+    x, y, xv, yv = data
+    with pytest.raises(ValueError, match=match):
+        _pack(**kwargs).fit(x, y, eval_set=(xv, yv))

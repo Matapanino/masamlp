@@ -73,7 +73,7 @@ _INIT_MODES = ("ntp", "std+he5")
 
 #: ``member_init`` values for the **first** adapter — the one that turns the
 #: shared embedding into k different member representations.  ``"auto"``
-#: follows TabM's reference rule (random signs without a numeric embedding,
+#: follows masaMLP's adapter convention (random signs without a numeric embedding,
 #: normal with one); ``"ones"`` is the degenerate parity mode: every member
 #: starts *and stays* identical, which is only meaningful at ``k=1`` (where
 #: it makes RealM bit-identical to ``realmlp``) or as a control.
@@ -131,7 +131,9 @@ class BatchEnsembleLinear(nn.Module):
         flat = (x * self.r).reshape(n * k, d_in)
         w = torch.randn_like(self.weight)
         pre = (flat @ w) / math.sqrt(d_in)
-        std = pre.std(dim=0, correction=0, keepdim=True).clamp_min(1e-30)
+        std = pre.std(dim=0, correction=0, keepdim=True)
+        # A constant unit has no variance to normalize; keep its random weight scale.
+        std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
         self.weight.copy_(w / std)
         pre = pre / std
         self.bias.copy_(_heplus_bias(pre))          # (d_out,) -> (k, d_out)
@@ -171,7 +173,9 @@ class EnsembleNTPHead(nn.Module):
         flat = x.reshape(n * k, d)
         w = torch.randn(d, self.weight.shape[-1], device=x.device, dtype=x.dtype)
         pre = (flat @ w) / math.sqrt(d)
-        std = pre.std(dim=0, correction=0, keepdim=True).clamp_min(1e-30)
+        std = pre.std(dim=0, correction=0, keepdim=True)
+        # A constant unit has no variance to normalize; keep its random weight scale.
+        std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
         self.weight.copy_((w / std).expand(k, -1, -1))
         pre = pre / std
         self.bias.copy_(_heplus_bias(pre))
@@ -215,6 +219,9 @@ class RealMNet(nn.Module):
         member_init: str = "auto",
         adapter_std: float = 0.5,
         adapter_lr_factor: float = 1.0,
+        *,
+        preserve_output_bias_init: bool = False,
+        pytabkit_decay: bool = False,
     ) -> None:
         super().__init__()
         if not isinstance(k, int) or isinstance(k, bool) or k < 1:
@@ -241,12 +248,14 @@ class RealMNet(nn.Module):
         self.init_mode = init_mode
         self.needs_data_init = init_mode != "ntp"
         self.zero_init_output = zero_init_output
+        self.preserve_output_bias_init = preserve_output_bias_init
+        self.pytabkit_decay = pytabkit_decay
         self.scale_position = scale_position
         self.scale_lr_factor = scale_lr_factor
         self.first_layer_lr_factor = first_layer_lr_factor
         self.bias_lr_factor = bias_lr_factor
         self.adapter_lr_factor = adapter_lr_factor
-        # TabM's reference rule: random signs when the numeric features enter
+        # masaMLP's adapter convention: random signs when the numeric features enter
         # raw, normal when they go through a numeric embedding first (which
         # PBLD does), because an embedded feature block is already a learned,
         # sign-sensitive representation.

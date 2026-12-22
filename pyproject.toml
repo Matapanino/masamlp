@@ -23,9 +23,11 @@ dependencies = [
     "numpy>=1.23",
     "pandas>=1.5",
     "scikit-learn>=1.2",
+    "scipy>=1.8",
 ]
 
 [project.optional-dependencies]
+optimizers = ["schedulefree>=1.4.1,<2"]
 # Benchmark tooling only; the library (src/) never imports these.
 bench = ["lightgbm>=4.0", "pytabkit>=1.5", "optuna>=3"]
 # API reference generation (scripts/build_docs.sh).
@@ -36,6 +38,7 @@ dev = [
     "ruff>=0.4",
     "tabm==0.0.3",
     "rtdl-num-embeddings==0.0.12",
+    "schedulefree>=1.4.1,<2",
 ]
 
 [project.urls]

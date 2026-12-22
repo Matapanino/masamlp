@@ -118,6 +118,7 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> TabularPreprocessor:
         df = self._as_frame(X)
+        self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
 
@@ -178,6 +179,9 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
+        if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
+                and [str(c) for c in df.columns] != self.feature_names_in_):
+            raise ValueError("DataFrame columns must match the fitted names and order")
         if df.shape[1] != self.n_features_in_:
             raise ValueError(
                 f"X has {df.shape[1]} features, expected {self.n_features_in_}"
@@ -333,6 +337,7 @@ class TabularPreprocessor:
             "cat_encoding": self.cat_encoding,
             "onehot_max_categories": self.onehot_max_categories,
             "feature_names_in": self.feature_names_in_,
+            "fitted_dataframe": self.fitted_dataframe_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
             "categorical_idx": self.categorical_idx_,
@@ -361,6 +366,10 @@ class TabularPreprocessor:
             onehot_max_categories=meta.get("onehot_max_categories", 9),
         )
         pre.feature_names_in_ = list(meta["feature_names_in"])
+        pre.fitted_dataframe_ = meta.get(
+            "fitted_dataframe",
+            pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
+        )
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]
         pre.categorical_idx_ = [int(i) for i in meta["categorical_idx"]]

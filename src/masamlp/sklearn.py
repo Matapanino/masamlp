@@ -48,6 +48,7 @@ stay linear, and two of them also feed the skip::
 
 from __future__ import annotations
 
+import copy
 import warnings
 from collections.abc import Callable
 from typing import Any
@@ -63,22 +64,23 @@ from masamlp.core.device import (
     resolve_device_plan,
     resolve_predict_amp,
 )
-from masamlp.core.metrics import BaseMetric, get_metric, make_metric
+from masamlp.core.metrics import BaseMetric, NonFiniteError, get_metric, make_metric
 from masamlp.core.objectives import (
     BaseObjective,
     apply_transform,
     make_objective,
     transform_members,
 )
+from masamlp.core.schedules import resolve_epoch_count
 from masamlp.core.trainer import (
     EvalSet,
-    Trainer,
     TrainerConfig,
+    fit_member,
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
 from masamlp.data.preprocessing import TabularPreprocessor
-from masamlp.models import build_model
+from masamlp.models import build_model, graph_key
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
@@ -87,12 +89,25 @@ from masamlp.utils.validation import as_sample_weight, as_target, check_consiste
 #: them, so a cap keeps the pass cheap on large training sets.
 DATA_INIT_ROWS = 65536
 
+#: Settings one ensemble member may override through ``member_params``.
+MEMBER_PARAM_KEYS = (
+    "learning_rate",
+    "weight_decay",
+    "label_smoothing",
+    "stop_epoch",
+    "random_state",
+    "model_params",
+)
+
 
 class BaseMasaModel(BaseEstimator):
     """Do not instantiate directly; use MasaRegressor or MasaClassifier."""
 
     # Pre-0.15 pickles restore the instance without calling __init__.
     stop_epoch: int | None = None
+    ens_chunk_size: int | None = None
+    member_params: list[dict[str, Any]] | None = None
+    optimizer_fused: bool = False
 
     def __init__(
         self,
@@ -109,6 +124,7 @@ class BaseMasaModel(BaseEstimator):
         learning_rate: float = 1e-3,
         weight_decay: float = 0.0,
         optimizer: str = "adamw",
+        optimizer_fused: bool = False,
         lr_scheduler: str = "none",
         grad_clip: float | None = None,
         num_embedding: str | None = None,
@@ -122,6 +138,8 @@ class BaseMasaModel(BaseEstimator):
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
+        ens_chunk_size: int | None = None,
+        member_params: list[dict[str, Any]] | None = None,
         weight_decay_schedule: str = "none",
         weight_decay_mode: str = "auto",
         label_smoothing_schedule: str = "none",
@@ -150,6 +168,7 @@ class BaseMasaModel(BaseEstimator):
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
         self.optimizer = optimizer
+        self.optimizer_fused = optimizer_fused
         self.lr_scheduler = lr_scheduler
         self.grad_clip = grad_clip
         self.num_embedding = num_embedding
@@ -163,6 +182,8 @@ class BaseMasaModel(BaseEstimator):
         self.optimizer_betas = optimizer_betas
         self.n_ens = n_ens
         self.ens_mode = ens_mode
+        self.ens_chunk_size = ens_chunk_size
+        self.member_params = member_params
         self.weight_decay_schedule = weight_decay_schedule
         self.weight_decay_mode = weight_decay_mode
         self.label_smoothing_schedule = label_smoothing_schedule
@@ -315,15 +336,16 @@ class BaseMasaModel(BaseEstimator):
                 refitting requires supplying this fit-time argument again.
 
         With ``n_ens > 1``, members train with seeds ``random_state + i`` and
-        each early-stops independently; ``evals_result_``/``best_iteration_``
-        report the first member, and ``model_`` is ``models_[0]``.
+        each early-stops independently. ``best_iterations_``, ``best_scores_``
+        and ``member_evals_results_`` hold one entry per member;
+        ``evals_result_``/``best_iteration_`` report the first member, and
+        ``model_`` is ``models_[0]``. ``member_params`` gives each member its
+        own training settings or architecture.
         ``ens_mode="vectorized"`` trains all members in one vmapped pass for a
         ~k× speedup, but only for BatchNorm-free models (grn/realmlp/
         ft_transformer/gandalf/lnn); resnet/danet/modernnca keep the default
         ``ens_mode="loop"`` (a clear error is raised before training otherwise).
         """
-        from masamlp.core.schedules import resolve_epoch_count
-
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
@@ -383,51 +405,75 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
         if self.ens_mode not in ("loop", "vectorized"):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
-        if self.ema_decay is not None and self.ens_mode == "vectorized" and self.n_ens > 1:
-            raise ValueError(
-                "ema_decay is not supported with ens_mode='vectorized'; use ens_mode='loop'"
-            )
-        resolved_params = {
-            **self._model_param_defaults(),
-            **(self.model_params or {}),
-            **self._routing_params(pre),
-        }
-        if self.num_embedding == "ple":
-            from masamlp.models.base import compute_quantile_bins
+        overrides = self._member_overrides(objective)
+        routing = self._routing_params(pre)
+        vectorized = self.ens_mode == "vectorized" and self.n_ens > 1
+        quantile_bins: dict[Any, Any] = {}
 
-            n_bins = resolved_params.get("n_bins", 48)
-            if not isinstance(n_bins, int) or isinstance(n_bins, bool):
-                raise ValueError(f"model_params['n_bins'] must be an int, got {n_bins!r}")
-            # One-hot categorical blocks are already feature representations;
-            # PLE applies only to the original numeric columns.
-            if "num_embedding_idx" not in resolved_params and pre.onehot_pos_:
-                resolved_params["num_embedding_idx"] = list(range(len(pre.numeric_idx_)))
-            embedded_idx = resolved_params.get("num_embedding_idx")
-            x_for_bins = x_num if embedded_idx is None else x_num[:, embedded_idx]
-            # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
-            if ple_bins is None:
-                bins = compute_quantile_bins(torch.from_numpy(x_for_bins), n_bins=n_bins)
-                resolved_params["_ple_bins"] = [edges.tolist() for edges in bins]
-            else:
-                from masamlp.data.ple import explicit_ple_bins
+        def resolve_params(member_model_params: dict[str, Any]) -> dict[str, Any]:
+            params = {
+                **self._model_param_defaults(),
+                **(self.model_params or {}),
+                **member_model_params,
+                **routing,
+            }
+            if self.num_embedding == "ple":
+                from masamlp.models.base import compute_quantile_bins
 
-                indices = list(range(x_num.shape[1])) if embedded_idx is None else embedded_idx
-                resolved_params["_ple_bins"] = explicit_ple_bins(ple_bins, pre, X, indices)
-        if self.model == "tabm" and (resolved_params.get("variant", "mini") == "full"):
-            resolved_params["_num_input_chunks"] = pre.numeric_chunk_sizes()
-        bias = np.asarray(objective.init_bias(y_enc, weight), dtype=np.float32)
+                n_bins = params.get("n_bins", 48)
+                if not isinstance(n_bins, int) or isinstance(n_bins, bool):
+                    raise ValueError(f"model_params['n_bins'] must be an int, got {n_bins!r}")
+                # One-hot categorical blocks are already feature representations;
+                # PLE applies only to the original numeric columns.
+                if "num_embedding_idx" not in params and pre.onehot_pos_:
+                    params["num_embedding_idx"] = list(range(len(pre.numeric_idx_)))
+                embedded_idx = params.get("num_embedding_idx")
+                # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
+                key = (n_bins, None if embedded_idx is None else tuple(embedded_idx))
+                if key not in quantile_bins and ple_bins is None:
+                    block = x_num if embedded_idx is None else x_num[:, embedded_idx]
+                    bins = compute_quantile_bins(torch.from_numpy(block), n_bins=n_bins)
+                    quantile_bins[key] = [edges.tolist() for edges in bins]
+                elif key not in quantile_bins:
+                    from masamlp.data.ple import explicit_ple_bins
+
+                    indices = list(range(x_num.shape[1])) if embedded_idx is None else embedded_idx
+                    quantile_bins[key] = explicit_ple_bins(ple_bins, pre, X, indices)
+                params["_ple_bins"] = quantile_bins[key]
+            if self.model == "tabm" and (
+                params.get("variant", "mini") == "full"
+                or params.get("official_adapter_init", False)
+            ):
+                params["_num_input_chunks"] = pre.numeric_chunk_sizes()
+            return params
+
+        resolved_params = resolve_params({})
+        member_model_params = [
+            resolve_params(o["model_params"]) if o.get("model_params") else resolved_params
+            for o in overrides
+        ]
+        objectives = []
+        for override in overrides:
+            member_objective = objective
+            if "label_smoothing" in override:
+                member_objective = copy.copy(objective)
+                member_objective.label_smoothing = override["label_smoothing"]
+            objectives.append(member_objective)
 
         # Ensemble members differ by their seed (init + shuffling; in
         # vectorized mode batches are shared), as in pytabkit's RealMLP
         # ensembling; predictions are averaged on the transformed scale
         # (probabilities for classification).
         members: list[torch.nn.Module] = []
-        for member in range(self.n_ens):
-            seed = None if self.random_state is None else self.random_state + member
+        seeds = [
+            o.get("random_state", None if self.random_state is None else self.random_state + i)
+            for i, o in enumerate(overrides)
+        ]
+        for member, seed in enumerate(seeds):
             seed_everything(seed)
             model = build_model(
                 self.model,
-                resolved_params,
+                member_model_params[member],
                 n_num=x_num.shape[1],
                 cat_cardinalities=pre.cat_cardinalities_,
                 out_dim=out_dim,
@@ -446,13 +492,14 @@ class BaseMasaModel(BaseEstimator):
             if (
                 hasattr(model, "output_layer")
                 and not getattr(model, "preserve_output_bias_init", False)
-                and bias.shape == (out_dim,)
             ):
-                with torch.no_grad():
-                    model.output_layer.bias.copy_(torch.from_numpy(bias))
+                bias = np.asarray(objectives[member].init_bias(y_enc, weight), dtype=np.float32)
+                if bias.shape == (out_dim,):
+                    with torch.no_grad():
+                        model.output_layer.bias.copy_(torch.from_numpy(bias))
             members.append(model)
 
-        if self.ens_mode == "vectorized" and self.n_ens > 1:
+        if vectorized:
             # Fail fast, before any training or candidate setup, with a
             # model-aware message (BatchNorm / retrieval models are ineligible).
             from masamlp.core.ensemble import check_vectorizable
@@ -479,18 +526,21 @@ class BaseMasaModel(BaseEstimator):
                 model.set_candidates(train.x_num, train.x_cat, cand_y)
 
         def member_config(
+            member: int,
             seed: int | None,
             device: str | torch.device | None = None,
             seed_scope: str = "global",
         ) -> TrainerConfig:
+            override = overrides[member]
             return TrainerConfig(
                 n_epochs=self.n_epochs,
-                stop_epoch=self.stop_epoch,
+                stop_epoch=override.get("stop_epoch", self.stop_epoch),
                 batch_size=self.batch_size,
                 eval_batch_size=self.eval_batch_size,
-                learning_rate=self.learning_rate,
-                weight_decay=self.weight_decay,
+                learning_rate=override.get("learning_rate", self.learning_rate),
+                weight_decay=override.get("weight_decay", self.weight_decay),
                 optimizer=self.optimizer,
+                optimizer_fused=self.optimizer_fused,
                 betas=self.optimizer_betas,
                 lr_scheduler=self.lr_scheduler,
                 weight_decay_schedule=self.weight_decay_schedule,
@@ -513,53 +563,71 @@ class BaseMasaModel(BaseEstimator):
             )
 
         inverse = self._inverse_target()
-        if self.ens_mode == "vectorized" and self.n_ens > 1:
+        tolerate = getattr(self, "_tolerate_divergence", False)
+        results: list[Any] = [None] * self.n_ens
+        groups = [[member] for member in range(self.n_ens)]
+        plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
+        if plan is not None and objective.torch_modules():
+            warnings.warn(
+                "objectives with torch modules share state across members and "
+                "cannot train sharded; training sequentially on one device",
+                stacklevel=2,
+            )
+            plan = None
+        if vectorized:
             from masamlp.core.ensemble import fit_vectorized
 
-            results = fit_vectorized(
+            groups = self._vectorized_groups(member_model_params)
+            for group in groups:
+                fitted = fit_vectorized(
+                    [members[i] for i in group],
+                    [objectives[i] for i in group],
+                    train,
+                    eval_sets,
+                    metrics,
+                    # Shared batches: every group shuffles with the same seed.
+                    [member_config(i, self.random_state) for i in group],
+                    inverse,
+                    tolerate_divergence=tolerate,
+                )
+                for i, result in zip(group, fitted, strict=True):
+                    results[i] = result
+        elif plan is not None:
+            # Multiple GPUs detected: shard members across them, one
+            # worker thread per device (see core/parallel.py).
+            from masamlp.core.parallel import fit_members_sharded
+
+            configs = [
+                member_config(i, seed, device=plan[i], seed_scope="device")
+                for i, seed in enumerate(seeds)
+            ]
+            results = fit_members_sharded(
                 members,
-                objective,
+                objectives,
                 train,
                 eval_sets,
                 metrics,
-                member_config(self.random_state),
+                configs,
+                plan,
                 inverse,
+                tolerate_divergence=tolerate,
             )
-            result = results[0]
         else:
-            plan = resolve_device_plan(self.device, self.n_ens)
-            if plan is not None and objective.torch_modules():
-                warnings.warn(
-                    "objectives with torch modules share state across members and "
-                    "cannot train sharded; training sequentially on one device",
-                    stacklevel=2,
+            for i, (model, seed) in enumerate(zip(members, seeds, strict=True)):
+                results[i] = fit_member(
+                    model,
+                    objectives[i],
+                    train,
+                    eval_sets,
+                    metrics,
+                    member_config(i, seed),
+                    inverse,
+                    tolerate_divergence=tolerate,
                 )
-                plan = None
-            if plan is not None:
-                # Multiple GPUs detected: shard members across them, one
-                # worker thread per device (see core/parallel.py).
-                from masamlp.core.parallel import fit_members_sharded
-
-                configs = [
-                    member_config(
-                        None if self.random_state is None else self.random_state + member,
-                        device=plan[member],
-                        seed_scope="device",
-                    )
-                    for member in range(self.n_ens)
-                ]
-                result = fit_members_sharded(
-                    members, objective, train, eval_sets, metrics, configs, plan, inverse
-                )[0]
-            else:
-                result = None
-                for member, model in enumerate(members):
-                    seed = None if self.random_state is None else self.random_state + member
-                    member_result = Trainer().fit(
-                        model, objective, train, eval_sets, metrics, member_config(seed), inverse
-                    )
-                    if result is None:
-                        result = member_result
+        if all(result.diverged for result in results):
+            raise NonFiniteError(
+                "Training loss became non-finite for every member; try a lower learning_rate"
+            )
 
         self.preprocessor_ = pre
         self.models_ = members
@@ -570,10 +638,60 @@ class BaseMasaModel(BaseEstimator):
         self.out_dim_ = out_dim
         self.n_features_in_ = pre.n_features_in_
         self.feature_names_in_ = np.asarray(pre.feature_names_in_, dtype=object)
-        self.evals_result_ = result.evals_result
-        self.best_iteration_ = result.best_iteration
-        self.best_score_ = result.best_score
+        self.resolved_member_model_params_ = member_model_params
+        self.ens_groups_ = groups
+        self._member_results = results
+        self.member_evals_results_ = [result.evals_result for result in results]
+        self.best_iterations_ = [result.best_iteration for result in results]
+        self.best_scores_ = [result.best_score for result in results]
+        # The unsuffixed attributes describe the first member.
+        self.evals_result_ = self.member_evals_results_[0]
+        self.best_iteration_ = self.best_iterations_[0]
+        self.best_score_ = self.best_scores_[0]
         return self
+
+    def _member_overrides(self, objective: BaseObjective) -> list[dict[str, Any]]:
+        """Validated ``member_params``, one (possibly empty) dict per member."""
+        if self.member_params is None:
+            return [{} for _ in range(self.n_ens)]
+        if len(self.member_params) != self.n_ens:
+            raise ValueError(
+                f"member_params has {len(self.member_params)} entries for n_ens={self.n_ens}; "
+                "it needs one dict per member"
+            )
+        overrides = []
+        for member in self.member_params:
+            if not isinstance(member, dict):
+                raise ValueError(f"member_params entries must be dicts, got {member!r}")
+            unknown = sorted(set(member) - set(MEMBER_PARAM_KEYS))
+            if unknown:
+                raise ValueError(
+                    f"member_params cannot set {unknown}; it accepts {list(MEMBER_PARAM_KEYS)} "
+                    "(architecture settings go inside model_params)"
+                )
+            if "label_smoothing" in member:
+                if not hasattr(objective, "label_smoothing"):
+                    raise ValueError("label_smoothing needs a built-in classification objective")
+                if not 0.0 <= member["label_smoothing"] < 1.0:
+                    raise ValueError("label_smoothing must be in [0, 1)")
+            resolve_epoch_count(self.n_epochs, member.get("stop_epoch", self.stop_epoch))
+            overrides.append(dict(member))
+        return overrides
+
+    def _vectorized_groups(self, member_model_params: list[dict[str, Any]]) -> list[list[int]]:
+        """Members that can train in one vmapped pass, split into chunks."""
+        chunk = self.ens_chunk_size
+        if chunk is not None and (isinstance(chunk, bool) or not isinstance(chunk, int)
+                                  or chunk < 1):
+            raise ValueError(f"ens_chunk_size must be None or a positive int, got {chunk!r}")
+        by_graph: dict[str, list[int]] = {}
+        for i, params in enumerate(member_model_params):
+            by_graph.setdefault(graph_key(self.model, params), []).append(i)
+        return [
+            group[start:start + (chunk or len(group))]
+            for group in by_graph.values()
+            for start in range(0, len(group), chunk or len(group))
+        ]
 
     def _resolve_metrics(self) -> list[BaseMetric]:
         spec = self.eval_metric

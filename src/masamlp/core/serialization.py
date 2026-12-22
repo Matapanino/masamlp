@@ -82,6 +82,15 @@ def save_model_dir(est: Any, path: str) -> None:
         "best_score": est.best_score_,
         "evals_result": est.evals_result_,
     }
+    for key in ("best_iterations", "best_scores", "member_evals_results"):
+        fitted[key] = getattr(est, f"{key}_", None)
+    # Members of one architecture share the entry above; only a mixed
+    # ensemble needs its own list to be rebuilt.
+    member_params = getattr(est, "resolved_member_model_params_", None)
+    if member_params is not None and any(p != member_params[0] for p in member_params[1:]):
+        fitted["resolved_member_model_params"] = member_params
+    elif member_params is not None:
+        fitted["resolved_model_params"] = member_params[0]
     if hasattr(est, "classes_"):
         fitted["classes"] = np.asarray(est.classes_).tolist()
     if getattr(est, "target_mean_", None) is not None:
@@ -147,13 +156,16 @@ def load_model_dir(path: str, cls: type) -> Any:
 
     resolved_params = fitted.get("resolved_model_params", est.model_params)
     est.resolved_model_params_ = resolved_params
+    n_members = fitted.get("n_members", 1)
+    member_params = fitted.get("resolved_member_model_params", [resolved_params] * n_members)
+    est.resolved_member_model_params_ = member_params
     state = torch.load(src / _STATE, weights_only=True, map_location="cpu")
-    states = state["members"] if fitted.get("n_members", 1) > 1 else [state]
+    states = state["members"] if n_members > 1 else [state]
     est.models_ = []
-    for member_state in states:
+    for member_state, params in zip(states, member_params, strict=True):
         model = build_model(
             est.model,
-            resolved_params,
+            params,
             n_num=fitted["n_num"],
             cat_cardinalities=list(fitted["cat_cardinalities"]),
             out_dim=fitted["out_dim"],
@@ -181,6 +193,9 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.best_iteration_ = fitted["best_iteration"]
     est.best_score_ = fitted["best_score"]
     est.evals_result_ = fitted["evals_result"]
+    est.best_iterations_ = fitted.get("best_iterations")
+    est.best_scores_ = fitted.get("best_scores")
+    est.member_evals_results_ = fitted.get("member_evals_results")
     if "classes" in fitted:
         est.classes_ = np.asarray(fitted["classes"])
     if hasattr(est, "target_standardize"):

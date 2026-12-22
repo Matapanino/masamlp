@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 
 from masamlp.models.base import TokenEmbedding
@@ -28,6 +29,35 @@ class _ReGLU(nn.Module):
         return a * torch.relu(b)
 
 
+class _ReferenceAttention(nn.Module):
+    """rtdl's independent Linear projections and optional multihead output map."""
+
+    def __init__(self, d: int, n_heads: int, dropout: float) -> None:
+        super().__init__()
+        if n_heads < 1 or d % n_heads:
+            raise ValueError("attention_n_heads must be positive and divide d_block")
+        self.W_q = nn.Linear(d, d)
+        self.W_k = nn.Linear(d, d)
+        self.W_v = nn.Linear(d, d)
+        self.W_out = nn.Linear(d, d) if n_heads > 1 else None
+        for layer in (self.W_q, self.W_k, self.W_v, self.W_out):
+            if layer is not None:
+                nn.init.zeros_(layer.bias)
+        self.n_heads = n_heads
+        self.dropout = dropout
+
+    def forward(self, query: Tensor, key: Tensor, value: Tensor,
+                need_weights: bool = False) -> tuple[Tensor, None]:
+        def split(x: Tensor) -> Tensor:
+            return x.reshape(x.shape[0], x.shape[1], self.n_heads, -1).transpose(1, 2)
+
+        result = F.scaled_dot_product_attention(
+            split(self.W_q(query)), split(self.W_k(key)), split(self.W_v(value)),
+            dropout_p=self.dropout if self.training else 0.0,
+        ).transpose(1, 2).reshape(query.shape)
+        return (self.W_out(result) if self.W_out is not None else result), None
+
+
 class _FTBlock(nn.Module):
     def __init__(
         self,
@@ -38,10 +68,12 @@ class _FTBlock(nn.Module):
         ffn_dropout: float,
         residual_dropout: float,
         prenorm_attention: bool,
+        official_attention: bool = False,
     ) -> None:
         super().__init__()
         self.attention_norm = nn.LayerNorm(d_block) if prenorm_attention else None
-        self.attention = nn.MultiheadAttention(
+        self.attention = _ReferenceAttention(d_block, n_heads, attention_dropout) \
+            if official_attention else nn.MultiheadAttention(
             d_block, n_heads, dropout=attention_dropout, batch_first=True
         )
         self.attention_residual_dropout = nn.Dropout(residual_dropout)
@@ -91,13 +123,18 @@ class FTTransformer(nn.Module):
         residual_dropout: float = 0.0,
         k: int = 1,
         adapter_std: float = 0.5,
+        official_weight_decay: bool = False,
+        categorical_bias: bool = False,
+        official_attention: bool = False,
     ) -> None:
         super().__init__()
         if k < 1:
             raise ValueError(f"k must be >= 1, got {k}")
+        self.official_weight_decay = official_weight_decay
         self.k = k
         self.embedding = TokenEmbedding(
-            d_token=d_block, tokenize_numeric=True, **embedding_config
+            d_token=d_block, tokenize_numeric=True, categorical_bias=categorical_bias,
+            **embedding_config
         )
         self.cls_token = nn.Parameter(torch.empty(d_block))
         nn.init.uniform_(self.cls_token, -1.0 / math.sqrt(d_block), 1.0 / math.sqrt(d_block))
@@ -122,6 +159,7 @@ class FTTransformer(nn.Module):
                 ffn_dropout,
                 residual_dropout,
                 prenorm_attention=i > 0,  # the first normalization is skipped
+                official_attention=official_attention,
             )
             for i in range(n_blocks)
         )
@@ -129,6 +167,20 @@ class FTTransformer(nn.Module):
         self.output_layer = (
             EnsembleHead(d_block, out_dim, k) if k > 1 else nn.Linear(d_block, out_dim)
         )
+
+    def param_groups(self) -> list[dict]:
+        if not self.official_weight_decay:
+            return [{"params": [p for p in self.parameters() if p.requires_grad]}]
+        exempt = {id(self.cls_token), *(id(p) for p in self.embedding.parameters())}
+        for block in self.blocks:
+            for norm in (block.attention_norm, block.ffn_norm):
+                if norm is not None:
+                    exempt.update(id(p) for p in norm.parameters())
+        # The official rule leaves the final head normalization weight decayed.
+        exempt.update(id(p) for name, p in self.named_parameters() if name.endswith("bias"))
+        return [{"params": [p for p in self.parameters() if p.requires_grad and
+                            (id(p) in exempt) == no_decay],
+                 "wd_factor": 0.0 if no_decay else 1.0} for no_decay in (False, True)]
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         tokens, _ = self.embedding(x_num, x_cat)           # (n, s, d)

@@ -30,9 +30,9 @@ from masamlp.core.metrics import BaseMetric
 from masamlp.core.objectives import BaseObjective
 from masamlp.core.trainer import (
     EvalSet,
-    Trainer,
     TrainerConfig,
     TrainResult,
+    fit_member,
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
@@ -96,17 +96,19 @@ class _MemberError(Exception):
 
 def fit_members_sharded(
     members: list[nn.Module],
-    objective: BaseObjective,
+    objective: BaseObjective | list[BaseObjective],
     train: TabularData,
     eval_sets: list[EvalSet],
     metrics: list[BaseMetric],
     configs: list[TrainerConfig],
     devices: list[torch.device],
     inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
+    tolerate_divergence: bool = False,
 ) -> list[TrainResult]:
     """Train ensemble members concurrently, one worker thread per device.
 
-    ``configs[i]``/``devices[i]`` belong to ``members[i]``; ``train`` and
+    ``configs[i]``/``devices[i]`` (and ``objective[i]``, when it is a list)
+    belong to ``members[i]``; ``train`` and
     ``eval_sets`` may live on any device (each worker copies them once).
     On any member failure the remaining queues stop and the lowest-index
     exception is re-raised.
@@ -117,6 +119,7 @@ def fit_members_sharded(
         warnings.warn("torch.compile is ignored for sharded ensembles", stacklevel=2)
         configs = [replace(config, compile=False) for config in configs]
 
+    objectives = objective if isinstance(objective, list) else [objective] * len(members)
     results: list[TrainResult | None] = [None] * len(members)
 
     def worker(device: torch.device, member_ids: list[int], stop: threading.Event) -> None:
@@ -140,8 +143,15 @@ def fit_members_sharded(
             try:
                 if candidates is not None:
                     members[i].set_candidates(*candidates)
-                results[i] = Trainer().fit(
-                    members[i], objective, train_d, eval_d, metrics, configs[i], inverse_target
+                results[i] = fit_member(
+                    members[i],
+                    objectives[i],
+                    train_d,
+                    eval_d,
+                    metrics,
+                    configs[i],
+                    inverse_target,
+                    tolerate_divergence=tolerate_divergence,
                 )
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc

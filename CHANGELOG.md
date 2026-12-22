@@ -2,16 +2,55 @@
 
 ## Unreleased
 
+Ensembles whose members differ:
+
+- `member_params` gives each ensemble member its own learning rate, weight decay,
+  label smoothing, stop epoch, seed or `model_params`, in both ensemble modes.
+  Vectorized fits group members by network graph (`ens_groups_`), and
+  `ens_chunk_size` bounds how many train at once.
+- `best_iterations_`, `best_scores_` and `member_evals_results_` report every
+  member and are saved with the model. A finished vectorized member's history now
+  ends when it stops instead of running on with the longest member.
+- `ens_mode="vectorized"` supports `ema_decay`, per-member `grad_clip` and
+  explicit `amp=True`.
+- `RealPackClassifier` and `RealPackRegressor` search over configurations inside
+  one ensemble fit, keep the best members (`top-k` or greedy) and `refit` them on
+  all rows as an ordinary estimator. See `docs/realpack.md`.
+
+Optimizers:
+
+- Add `optimizer="muon"` (native `torch.optim.Muon`) and
+  `optimizer="schedulefree_adamw"` (`pip install 'masamlp[optimizers]'`).
+- Add `optimizer_fused` for fused Adam/AdamW kernels.
+
+Opt-in switches that follow a model's reference implementation (off by default):
+`binary_two_logits`, and in `model_params` `official_attention`,
+`categorical_bias`, `official_weight_decay`, `official_adapter_init`,
+`pytabkit_decay`, `preserve_output_bias_init` and `unknown_category_zero`. Add the
+`modernnca_params()` preset.
+
+Changed behaviour:
+
+- ModernNCA with `n_blocks > 0` now encodes each training row once and reuses the
+  query embeddings as candidates, as the reference implementation does. Its
+  predictions differ from 0.15.0.
+- A DataFrame passed to `predict` must have the fitted column names in the fitted
+  order. Reordered columns were silently misread before.
+- A plain callable metric without a declared direction still minimizes, but now
+  warns. Use `make_metric(fn, minimize=...)`.
+- Non-finite evaluation predictions raise an error instead of being scored, and a
+  non-finite score never becomes the best epoch.
+
+Speed, with unchanged results except for floating-point rounding:
+
 - Preprocessing keys each distinct category once instead of once per cell, and
-  computes both quartiles of the robust scalers in one pass. Outputs are
-  unchanged; columns mixing equal-but-distinct objects (`1`, `True`, `1.0`)
-  keep the per-cell path.
+  computes both quartiles of the robust scalers in one pass. Columns mixing
+  equal-but-distinct objects (`1`, `True`, `1.0`) keep the per-cell path.
 - Vectorized ensembles score every member in one call for built-in objectives
-  and keep best-epoch weights on the training device. Predictions can differ
-  from 0.15.0 by floating-point rounding.
-- EMA updates use foreach kernels. Fits whose sample weights are all positive
-  no longer read a scalar back from the device on every step.
-- AUC sorts each class separately; values are unchanged.
+  and keep best-epoch weights on the training device.
+- EMA updates use foreach kernels. Fits whose sample weights are all positive, and
+  retrieval models, no longer read a value back from the device on every step.
+- AUC sorts each class separately.
 
 ## 0.15.0 (2026-12-19)
 
@@ -271,10 +310,11 @@
 
 ## 0.9.0 (2026-09-02)
 
-- **RealMLP-TD fidelity** — the last structural gaps between masaMLP's
+- **RealMLP-TD fidelity** — several structural differences between masaMLP's
   `realmlp` and pytabkit's `RealMLP_TD_*` are now options, every one of them
   defaulting to the 0.8.0 behaviour, so existing results reproduce
-  bit-for-bit (`tests/test_realmlp_fidelity.py`):
+  bit-for-bit (`tests/test_realmlp_fidelity.py`); this is legacy compatibility,
+  not proof of complete pytabkit fidelity:
   - `init_mode="std+he5"` — pytabkit's **data-driven layerwise init**: each
     `NTPLinear`'s weight is redrawn and rescaled so its pre-activations have
     unit sample std on a batch of training rows, and its bias is set to minus
@@ -303,8 +343,9 @@
 - **Correction.** The preset docs claimed pytabkit couples weight decay into
   Adam. It does not: pytabkit's decay is decoupled and lr-scaled
   (`p *= 1 - wd*lr`), which is what `optimizer="adamw"` already did. The
-  `weight_decay_mode` lever ships anyway, but the fidelity gap was the init,
-  the output layer and the scale position — not the decay.
+  `weight_decay_mode` lever does not reproduce its squared per-parameter
+  factors; the init, output layer, scale position and decay all have
+  additional fidelity differences.
 
 ## 0.8.0 (2026-07-20)
 
