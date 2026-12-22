@@ -334,7 +334,14 @@ class BaseMasaModel(BaseEstimator):
     def _name_groups(
         self, groups: list[list[Any]], pre: TabularPreprocessor, params: dict[str, Any]
     ) -> list[list[Any]]:
-        """Column names in ``tower_groups``/``first_layer_groups`` as embedding chunks."""
+        """Column names in ``tower_groups``/``first_layer_groups`` as embedding chunks.
+
+        Groups without names (positions, or TabM's one number per chunk) pass
+        through for the model to check.
+        """
+        listed = [g for g in groups if isinstance(g, list | tuple)]
+        if not any(isinstance(item, str) for g in listed for item in g):
+            return groups
         embedded = params.get("num_embedding_idx") or []
         sources = pre.numeric_sources()
         chunks = [sources[i] for i in embedded]
