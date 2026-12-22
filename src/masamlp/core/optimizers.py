@@ -16,7 +16,7 @@ def muon_param_groups(model: nn.Module, groups: list[dict]) -> list[dict]:
     linear = (nn.Linear, NTPLinear, realm.BatchEnsembleLinear, tabm.BatchEnsembleLinear)
     excluded = set()
     for owner in model.modules():
-        for attr in ('embedding', 'output_layer', 'ordinal_head'):
+        for attr in ('embedding', 'output_layer', 'remainder_layer', 'ordinal_head'):
             module = getattr(owner, attr, None)
             if isinstance(module, nn.Module):
                 excluded.update(id(p) for p in module.parameters())

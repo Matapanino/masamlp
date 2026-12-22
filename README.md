@@ -137,6 +137,7 @@ final = search.refit(X_all, y_all)
 member by member for an ensemble. The learning-rate schedule keeps its original
 length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 100-epoch schedule. With more rows, each epoch has more optimizer steps.
+`batch_size="auto"` keeps the size it chose for the original fit.
 
 ### Continue an interrupted fit
 
@@ -148,6 +149,9 @@ If the machine goes away, run the same line again. The fit continues after the
 last saved epoch and ends at the same model as a fit that was never interrupted;
 members that had finished are loaded. This needs the same data, settings and
 masamlp version, and the same kind of device for identical dropout masks.
+Otherwise you get an error instead of the old model. An edit to a custom
+objective or metric is noticed too, except inside modules that it calls by name
+(`my_losses.focal`).
 `refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
 at most about 5% of the training time, so very short epochs are not all saved.
 

@@ -449,6 +449,8 @@ class FeatureEmbedding(nn.Module):
         ]
         self.mixer: EstimateMixer | None = None
         if estimate_idx is not None:
+            if n_mixtures < 1 or mixture_hidden < 1:
+                raise ValueError("n_mixtures and mixture_hidden must be at least 1")
             self.mixer = EstimateMixer(
                 estimate_idx, reliability_idx or [], n_mixtures, mixture_hidden
             )

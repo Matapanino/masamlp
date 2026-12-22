@@ -94,7 +94,7 @@ from masamlp.utils.validation import as_sample_weight, as_target, check_consiste
 NEUTRAL_PARAMS = frozenset(
     ("device", "eval_batch_size", "n_threads", "verbose", "compile", "xla_fuse_steps")
 )
-#: Input width above which a one-hot expansion is worth a warning.
+#: One-hot inputs above which the expansion is worth a warning.
 WIDE_INPUT = 2048
 #: Rows fed to a model's data-driven initialization (`needs_data_init`).
 #: Only per-unit statistics and a handful of row draws are computed from
@@ -342,7 +342,7 @@ class BaseMasaModel(BaseEstimator):
         listed = [g for g in groups if isinstance(g, list | tuple)]
         if not any(isinstance(item, str) for g in listed for item in g):
             return groups
-        embedded = params.get("num_embedding_idx") or []
+        embedded = params.get("num_embedding_idx") or []  # in ascending order, like the chunks
         sources = pre.numeric_sources()
         chunks = [sources[i] for i in embedded]
         chunks += [name for i, name in enumerate(sources) if i not in set(embedded)]
@@ -433,16 +433,25 @@ class BaseMasaModel(BaseEstimator):
                 cat_encoding=self.cat_encoding,
                 onehot_max_categories=self.onehot_max_categories,
                 numeric_missing=self.numeric_missing,
-                common_scale_cols=self.estimate_cols,
+                common_scale_cols=(
+                    None if self.estimate_cols is None else [str(c) for c in self.estimate_cols]
+                ),
             )
-        x_num, x_cat = pre.fit(X).transform(X)
-        if x_num.shape[1] > WIDE_INPUT and pre.onehot_pos_:
+        pre.fit(X)
+        onehot = [] if reads_tokens(self.model) else pre.onehot_pos_
+        sizes = [len(pre.categories_[pos]) for pos in onehot]
+        onehot_width = sum(1 if size == 2 else size for size in sizes)
+        if onehot_width > WIDE_INPUT:
+            advice = "a lower onehot_max_categories" if self.cat_encoding == "hybrid" else (
+                "cat_encoding='hybrid'"
+            )
             warnings.warn(
-                f"cat_encoding={self.cat_encoding!r} turned {len(pre.onehot_pos_)} categorical "
-                f"columns into a table of {x_num.shape[1]} inputs, all held in memory; "
-                "cat_encoding='hybrid' embeds the columns with many categories instead",
+                f"cat_encoding={self.cat_encoding!r} turns {len(sizes)} categorical columns "
+                f"into {onehot_width} inputs, all held in memory; {advice} embeds the "
+                "columns with many categories instead",
                 stacklevel=2,
             )
+        x_num, x_cat = pre.transform(X)
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
@@ -511,6 +520,9 @@ class BaseMasaModel(BaseEstimator):
                 **member_model_params,
                 **routing,
             }
+            if isinstance(params.get("num_embedding_idx"), list | tuple):
+                # The embedding keeps table order; bins and groups must agree with it.
+                params["num_embedding_idx"] = sorted(params["num_embedding_idx"])
             if self.num_embedding == "ple":
                 from masamlp.models.base import compute_quantile_bins
 
@@ -615,6 +627,11 @@ class BaseMasaModel(BaseEstimator):
             # valid — to fix modernnca OOM / tabr superlinearity at scale.
             cand_idx = self._candidate_corpus_index(y_enc, n_rows)
             if cand_idx is not None:
+                if checkpoint_dir is not None and self.random_state is None:
+                    raise ValueError(
+                        "checkpoint_dir with candidate_budget needs a random_state: without "
+                        "one, every call draws other candidates and none can continue"
+                    )
                 train = train.slice(torch.from_numpy(cand_idx))
                 y_enc = y_enc[cand_idx]
             # Classification labels go in as class indices for the label
@@ -676,7 +693,9 @@ class BaseMasaModel(BaseEstimator):
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
             mark = fingerprint(
                 {"masamlp": __version__, "class": type(self), "tolerate": tolerate,
-                 "ple_bins": ple_bins, "params": settings},
+                 "ple_bins": ple_bins, "params": settings,
+                 # Options that name columns, as the positions they stand for.
+                 "resolved": member_model_params},
                 arrays,
             )
             checkpoints = [
@@ -761,6 +780,11 @@ class BaseMasaModel(BaseEstimator):
         self.n_features_in_ = pre.n_features_in_
         self.feature_names_in_ = np.asarray(pre.feature_names_in_, dtype=object)
         self.resolved_member_model_params_ = member_model_params
+        self.dropped_params_: list[str] = []
+        self.batch_size_ = self.batch_size
+        if self.batch_size == "auto":
+            full = n_rows <= TrainerConfig.full_batch_threshold
+            self.batch_size_ = None if full else TrainerConfig.default_batch_size
         self.ens_groups_ = groups
         self._member_results = results
         self.member_evals_results_ = [result.evals_result for result in results]
@@ -785,28 +809,54 @@ class BaseMasaModel(BaseEstimator):
 
         For the usual last step: choose the epoch on validation rows, then train
         on all of them. The copy keeps every setting, seed and schedule and needs
-        no ``eval_set``. More rows still mean more optimizer steps per epoch.
+        no ``eval_set``. ``batch_size="auto"`` keeps the size it chose in the original
+        fit. More rows still mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "models_")
-        best = self.best_iterations_
-        if best is None or any(epoch is None for epoch in best):
+        best = getattr(self, "best_iterations_", None)
+        if best is None:  # fitted before 0.16
+            if self.n_ens > 1:
+                raise ValueError(
+                    "this ensemble was fitted by masamlp < 0.16, which kept the best epoch "
+                    "of its first member only; fit it again before refit"
+                )
+            best = [self.best_iteration_]
+        if any(epoch is None for epoch in best):
             raise ValueError(
                 "refit needs a best epoch: fit with eval_set and restore_best=True "
                 "or early_stopping_rounds"
             )
-        members = self.member_params or [{}] * self.n_ens
+        missing = [name for name in self._missing_params() if name != "eval_metric"]
+        if missing:
+            raise ValueError(
+                f"{missing} could not be saved with this model; set them again with "
+                "set_params before refit"
+            )
         copied = clone(self).set_params(
             early_stopping_rounds=None,
             restore_best=False,
-            stop_epoch=None,
-            member_params=[
-                {**copy.deepcopy(member), "stop_epoch": epoch + 1}
-                for member, epoch in zip(members, best, strict=True)
-            ],
+            batch_size=getattr(self, "batch_size_", self.batch_size),
         )
+        if self.n_ens == 1 and self.member_params is None:
+            copied.set_params(stop_epoch=best[0] + 1)
+        else:
+            members = self.member_params or [{}] * self.n_ens
+            copied.set_params(
+                stop_epoch=None,
+                member_params=[
+                    {**copy.deepcopy(member), "stop_epoch": epoch + 1}
+                    for member, epoch in zip(members, best, strict=True)
+                ],
+            )
         return copied.fit(
             X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir
         )
+
+    def _missing_params(self) -> list[str]:
+        """Parameters that ``save_model`` dropped and nobody has set again."""
+        dropped = getattr(self, "dropped_params_", [])
+        defaults = type(self)().get_params(deep=False) if dropped else {}
+        return [name for name in dropped if getattr(self, name) is defaults[name]]
 
     def _check_generative(self, objective: BaseObjective) -> None:
         """Generative models fit p(x | y), so nothing may reshape the loss on y."""

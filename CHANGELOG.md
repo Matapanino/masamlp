@@ -22,6 +22,9 @@ Fitting:
   or `early_stopping_rounds`, a fit still ends with its last epoch.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
 - A one-hot expansion beyond 2,048 inputs warns and names the alternative.
+- `numeric_scaler="standard"` no longer divides some constant columns by a rounding
+  error, which blew up any other value at prediction time.
+- PLE bins follow their columns when `num_embedding_idx` is not in ascending order.
 
 Column structure:
 

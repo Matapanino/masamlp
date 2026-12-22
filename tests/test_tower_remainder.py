@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier
+from masamlp.core.optimizers import muon_param_groups
 from masamlp.models.base import FeatureEmbedding
 from masamlp.models.realmlp import RealMLPNet
 
@@ -62,7 +63,8 @@ def test_settings_that_need_towers():
 @pytest.mark.parametrize("option", ["tower_groups", "first_layer_groups"])
 @pytest.mark.parametrize("routing", [
     {}, {"num_embedding": "pbld"}, {"num_embedding": "pbld", "num_embedding_cols": ["d", "b"]},
-    {"num_embedding": "ple"}, {"estimate_cols": ["b", "d"]},
+    {"num_embedding": "ple"}, {"estimate_cols": ["d", "b"]},
+    {"num_embedding": "pbld", "num_embedding_idx": [3, 1]},
 ])
 def test_groups_can_name_columns(option, routing):
     rng = np.random.default_rng(0)
@@ -72,8 +74,13 @@ def test_groups_can_name_columns(option, routing):
     df["many"] = rng.choice([f"v{i}" for i in range(12)], 120)
     y = (df["a"] > 0).astype(int)
     groups = [["a", "few"], ["b", "d"], ["many", "c"]]
+    if "num_embedding_idx" in routing:
+        groups = [["a", "few", "d"], ["b"], ["many", "c"]]
+    params = {"hidden_sizes": [9], option: groups}
+    params |= {k: v for k, v in routing.items() if k == "num_embedding_idx"}
+    routing = {k: v for k, v in routing.items() if k not in params}
     est = MasaClassifier(
-        model="realmlp", model_params={"hidden_sizes": [9], option: groups}, n_epochs=1,
+        model="realmlp", model_params=params, n_epochs=1,
         cat_encoding="hybrid", numeric_missing="indicator", device="cpu", n_threads=1, **routing,
     ).fit(df, y)
     # Which inputs change the hidden units of each group?
@@ -114,3 +121,13 @@ def test_vectorized_and_saved(tmp_path):
     est.save_model(str(tmp_path / "m"))
     loaded = MasaClassifier.load_model(str(tmp_path / "m"))
     np.testing.assert_array_equal(loaded.predict_proba(df), est.predict_proba(df))
+
+
+@pytest.mark.skipif(not hasattr(torch.optim, "Muon"), reason="needs torch.optim.Muon")
+def test_muon_leaves_both_output_layers_to_adamw():
+    net = _net()
+    groups = muon_param_groups(net, net.param_groups())
+    muon = {id(p) for g in groups if g["use_muon"] for p in g["params"]}
+    names = {n for n, p in net.named_parameters() if id(p) in muon}
+    assert "trunk.0.weight" in names
+    assert not {"output_layer.weight", "remainder_layer.weight"} & names
