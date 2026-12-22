@@ -41,6 +41,50 @@ def _cat_key(value: Any) -> str:
     return str(value)
 
 
+# Object columns whose equal values always share one ``str()``. Anything else
+# (``1``/``True``/``1.0`` in one column, ``Decimal("1.0")``/``Decimal("1.00")``)
+# hashes equal but must keep separate keys.
+_HASH_SAFE_OBJECTS = frozenset({"string", "integer", "boolean", "bytes", "date", "empty"})
+
+
+def _hash_matches_key(col: pd.Series) -> bool:
+    """True when equal cells are guaranteed to have equal ``_cat_key``s."""
+    types = pd.api.types
+    if isinstance(col.dtype, pd.CategoricalDtype):
+        return True  # deduplicated by category code, never by value
+    if types.is_object_dtype(col.dtype):
+        return types.infer_dtype(col, skipna=True) in _HASH_SAFE_OBJECTS
+    if types.is_float_dtype(col.dtype):
+        # 0.0 == -0.0, but their keys are "0.0" and "-0.0".
+        values = col.to_numpy(dtype=np.float64, na_value=np.nan)
+        return not np.signbit(values[values == 0.0]).any()
+    return True
+
+
+def _factorize_keys(col: pd.Series) -> tuple[np.ndarray, list[str]]:
+    """``(codes, keys)`` with ``keys[codes[i]] == _cat_key(col.iloc[i])`` and
+    code -1 for missing. ``_cat_key`` runs once per unique value: calling it
+    per cell dominated preprocessing on wide categorical tables."""
+    if _hash_matches_key(col):
+        codes, uniques = pd.factorize(col)
+        # Iterate through a Series so values are boxed as in the column.
+        return codes, [_cat_key(v) for v in pd.Series(uniques)]
+    keys = [_cat_key(v) for v in col]
+    codes, uniques = pd.factorize(np.array(keys, dtype=object))
+    missing = np.flatnonzero(uniques == _MISSING)
+    if missing.size:
+        codes = np.where(codes == missing[0], -1, codes)
+    return codes, list(uniques)
+
+
+def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.ndarray:
+    """``mapping[_cat_key(v)]`` per cell; ``default`` for unknown/missing."""
+    codes, keys = _factorize_keys(col)
+    # The extra last slot is what code -1 (missing) indexes.
+    table = np.array([mapping.get(key, default) for key in keys] + [default], dtype=np.int64)
+    return table[codes]
+
+
 def _normal_ppf(u: np.ndarray) -> np.ndarray:
     # Inverse normal CDF via torch.erfinv — torch is a hard dependency, scipy
     # is not.
@@ -84,8 +128,8 @@ class TabularPreprocessor:
         self.categories_: list[list[str]] = []
         for i in self.categorical_idx_:
             col = df.iloc[:, i]
-            keys = sorted({_cat_key(v) for v in col} - {_MISSING})
-            self.categories_.append(keys)
+            _, keys = _factorize_keys(col)
+            self.categories_.append(sorted(set(keys) - {_MISSING}))
         self._resolve_cat_split()
 
         num = self._matrix(df)
@@ -113,13 +157,15 @@ class TabularPreprocessor:
             self.scale_ = np.where(scale > 0, scale, 1.0)
         elif self.numeric_scaler == "robust":
             self.center_ = np.median(num, axis=0)
-            scale = np.quantile(num, 0.75, axis=0) - np.quantile(num, 0.25, axis=0)
+            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
+            scale = q75 - q25
             self.scale_ = np.where(scale > 0, scale, 1.0)
         elif self.numeric_scaler == "rssc":
             # RealMLP: interquartile range, min-max fallback where it is zero,
             # and factor 0 for train-constant features (stay constant later).
             self.center_ = np.median(num, axis=0)
-            quant_diff = np.quantile(num, 0.75, axis=0) - np.quantile(num, 0.25, axis=0)
+            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
+            quant_diff = q75 - q25
             zero_iqr = quant_diff == 0.0
             quant_diff[zero_iqr] = 0.5 * (num.max(axis=0) - num.min(axis=0))[zero_iqr]
             factors = 1.0 / (quant_diff + 1e-30)
@@ -158,7 +204,7 @@ class TabularPreprocessor:
         for out_col, pos in enumerate(self.embed_pos_):
             mapping = {key: k + 1 for k, key in enumerate(self.categories_[pos])}
             col = df.iloc[:, self.categorical_idx_[pos]]
-            x_cat[:, out_col] = [mapping.get(_cat_key(v), 0) for v in col]
+            x_cat[:, out_col] = _lookup_codes(col, mapping, default=0)
         return num.astype(np.float32), x_cat
 
     def fit_transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -261,7 +307,7 @@ class TabularPreprocessor:
             i = self.categorical_idx_[pos]
             cats = self.categories_[pos]
             mapping = {key: k for k, key in enumerate(cats)}
-            idx = np.array([mapping.get(_cat_key(v), -1) for v in df.iloc[:, i]])
+            idx = _lookup_codes(df.iloc[:, i], mapping, default=-1)
             onehot = np.zeros((n, len(cats)), dtype=np.float64)
             known = idx >= 0  # unknown/missing stay all-zeros
             onehot[np.nonzero(known)[0], idx[known]] = 1.0
