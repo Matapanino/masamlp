@@ -62,6 +62,15 @@ stopping on any metric), not the model designs.
   Intelligence 2022. Reference implementation: `ncps` (Apache-2.0),
   reimplemented in-house. The static-tabular adaptation is ours and
   experimental — see lnn.md.
+- **Autoregressive generative classifier (`gpt`)** — implemented in-house from
+  published ideas: averaging over random column orders from Uria, Murray,
+  Larochelle, *A Deep and Tractable Density Estimator*, ICML 2014
+  (arXiv:1310.1757); Transformers over table columns with permuted orders and
+  digit tokens from Borisov et al., *Language Models are Realistic Tabular Data
+  Generators* (arXiv:2210.06280), and Solatorio, Dupriez, *REaLTabFormer*
+  (arXiv:2302.02041); per-column discretization from Tiwald et al., *TabularARGN*
+  (arXiv:2501.12012). Using the density for Bayes-rule classification, the
+  coarse-to-fine tokenizer and the paired reverse orders are masaMLP's composition.
 - **Ghost Batch Normalization** — Hoffer, Hubara, Soudry, *Train longer,
   generalize better*, NeurIPS 2017 (arXiv:1705.08741).
 - **sparsemax** — Martins, Astudillo (ICML 2016); **1.5-entmax** — Peters,

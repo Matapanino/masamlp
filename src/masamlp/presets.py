@@ -172,3 +172,20 @@ def realm_td_params(
         "member_init": "auto",
     }
     return params
+
+
+def gpt_params() -> dict[str, Any]:
+    """Starting recipe for ``model="gpt"``, the generative classifier: a short
+    one-cycle schedule with gradient clipping. Meant for large tables on a GPU;
+    for small ones, reduce ``d_model``/``n_layers`` and train longer."""
+    return {
+        "model": "gpt",
+        "model_params": {"d_model": 256, "n_layers": 6, "n_heads": 8, "dropout": 0.1},
+        "n_epochs": 10,
+        "batch_size": 1024,
+        "optimizer": "adamw",
+        "learning_rate": 2e-3,
+        "weight_decay": 0.01,
+        "lr_scheduler": "onecycle",
+        "grad_clip": 1.0,
+    }

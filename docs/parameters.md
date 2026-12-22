@@ -128,8 +128,9 @@ executed **zero-based** epoch; the default no-stop behavior is unchanged.
 | `"flat_anneal"` | Constant 1 through 60% of the horizon, then cosine decay to `1e-5`. |
 | `"invsqrtp1e-3"` | `sqrt(0.001) / sqrt(t+0.001)`. |
 | `"sqrt_cos"` | `0.05/(sqrt(t)+0.05) * (0.5-0.5*cos(10*pi*t))`. |
+| `"onecycle"` | Cosine warm-up from 1/25 to 1 over the first 5%, then cosine decay to 0. |
 
-The added formulas follow pytabkit 1.7.3. Matching these options alone does
+`cos_log_15`, `flat_anneal`, `invsqrtp1e-3` and `sqrt_cos` follow pytabkit 1.7.3. Matching these options alone does
 not establish identical preprocessing, optimizer updates or ensemble behavior.
 Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 
@@ -549,12 +550,28 @@ blocks, so it tolerates extra depth; `d` and `n_blocks` are the knobs.
 space; see [lnn.md](lnn.md) for what is and isn't established. Because the
 cell is shared across steps, `n_steps` adds depth without adding parameters.
 
+### `gpt` — generative classifier
+
+Learns `p(x | y)` one column at a time and predicts with Bayes' rule; see
+[the guide](generative.md). `MasaClassifier` only, hard labels, `ens_mode="loop"`.
+The shared embedding keys do not apply.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `d_model` | `256` | Token width; must be divisible by `n_heads`. |
+| `n_layers` | `6` | Transformer blocks. |
+| `n_heads` | `8` | Attention heads. |
+| `ff_factor` | `4.0` | Feed-forward width relative to `d_model`. |
+| `dropout` | `0.1` | Dropout on attention weights and both residual branches. |
+| `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. |
+| `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
+
 ## Presets
 
 `masamlp.realmlp_params(task)`, `masamlp.realmlp_td_params(task)` and
 `masamlp.realm_td_params(task, k=...)` return plain kwargs dicts for the
-RealMLP-TD-S / RealMLP-TD / RealM-TD recipes — spread and override them
-freely:
+RealMLP-TD-S / RealMLP-TD / RealM-TD recipes, and `masamlp.gpt_params()` one for
+`model="gpt"` — spread and override them freely:
 
 ```python
 from masamlp import MasaClassifier, realmlp_params

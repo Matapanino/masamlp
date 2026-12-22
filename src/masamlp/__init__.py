@@ -18,7 +18,13 @@ from masamlp.core.objectives import (
     make_objective,
 )
 from masamlp.models import register_model
-from masamlp.presets import modernnca_params, realm_td_params, realmlp_params, realmlp_td_params
+from masamlp.presets import (
+    gpt_params,
+    modernnca_params,
+    realm_td_params,
+    realmlp_params,
+    realmlp_td_params,
+)
 from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
 
@@ -45,6 +51,7 @@ __all__ = [
     "realmlp_td_params",
     "realm_td_params",
     "modernnca_params",
+    "gpt_params",
     "realpack_search_space",
     "__version__",
 ]

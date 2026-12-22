@@ -1,0 +1,59 @@
+# Generative classifier (`model="gpt"`)
+
+Every other model here learns `p(y | x)`. This one learns `p(x | y)`, how a row of
+each class looks, and classifies with Bayes' rule. It reads a row one column at a
+time, GPT-style, so it can also generate rows and say which columns support a class.
+It makes different mistakes from discriminative models, so try it as a member of a
+blend rather than as a replacement.
+
+```python
+from masamlp import MasaClassifier, gpt_params
+
+model = MasaClassifier(**gpt_params(), eval_metric="auc", device="cuda")
+model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+model.predict_proba(X_test)
+```
+
+Everything around the model works as usual: `sample_weight`, `class_weight`,
+multiclass targets, early stopping, `n_ens`, saving. It needs hard labels and the
+built-in objective, and trains with `ens_mode="loop"`. Regression is not supported.
+
+## How it reads a row
+
+Columns become tokens directly from the raw values, so `numeric_scaler`,
+`cat_encoding` and `num_embedding` have no effect or are rejected.
+
+- Categories, and numbers with few distinct values, are one token each.
+- Numbers with a short decimal form are split into digit groups: 37.4 may become
+  `37 | 4`. Rows that share leading digits share what was learned about them.
+- Other numbers become a quantile bin and a sub-bin inside it.
+- Missing is a value like any other. A category never seen in `fit` is skipped.
+
+In training, each row reads its columns in a new random order. A prediction averages
+the log-likelihood over `n_orders` fixed orders, each paired with its reverse, and
+runs the network once per order and class. During `fit`, `eval_set` scores use
+`n_fit_orders` orders to save time, so they are slightly worse than the final model's.
+
+`log p(y)` comes from the weighted class frequencies of the training rows. If the
+classes are distributed differently at prediction time, adjust the probabilities.
+
+## Rows and evidence
+
+```python
+from masamlp.generative import field_log_likelihood, sample
+
+sample(model, 1000)                    # DataFrame with the training columns
+sample(model, 1000, label="yes")       # one class only
+scores = field_log_likelihood(model, X_test)      # (rows, columns, classes)
+evidence = scores[:, :, 1] - scores[:, :, 0]      # per column, for class 1
+```
+
+`evidence` summed over columns, plus the log prior odds, is the model's logit. The
+separate columns can be useful features for a second-stage model. Generated rows are
+not anonymous: a model that has overfitted repeats its training rows.
+
+## Settings
+
+See [the parameter table](parameters.md#gpt--generative-classifier). The preset is a
+starting point for large tables on a GPU. For a few thousand rows, use something
+like `d_model=64`, `n_layers=3` and several times the epochs.

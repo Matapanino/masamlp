@@ -19,6 +19,7 @@ import numpy as np
 import torch
 
 from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
 
 _MANIFEST = "manifest.json"
@@ -152,7 +153,8 @@ def load_model_dir(path: str, cls: type) -> Any:
     pre_meta = json.loads((src / _PRE_JSON).read_text())
     with np.load(src / _PRE_NPZ) as npz:
         pre_arrays = {k: npz[k] for k in npz.files}
-    est.preprocessor_ = TabularPreprocessor.from_state(pre_meta, pre_arrays)
+    kind = FieldTokenizer if pre_meta.get("tokenizer") else TabularPreprocessor
+    est.preprocessor_ = kind.from_state(pre_meta, pre_arrays)
 
     resolved_params = fitted.get("resolved_model_params", est.model_params)
     est.resolved_model_params_ = resolved_params

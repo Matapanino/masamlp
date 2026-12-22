@@ -46,6 +46,14 @@ def sqrt_cos(t: float) -> float:
                  (0.5 - 0.5 * np.cos(5 * 2 * np.pi * t)))
 
 
+def onecycle(t: float) -> float:
+    """Cosine warm-up from 1/25 over the first 5%, then cosine decay to zero
+    (the shape of ``torch.optim.lr_scheduler.OneCycleLR``)."""
+    if t < 0.05:
+        return 1.0 - 0.96 * 0.5 * (1.0 + math.cos(math.pi * t / 0.05))
+    return 0.5 * (1.0 + math.cos(math.pi * (t - 0.05) / 0.95))
+
+
 _SCHEDULES: dict[str, Callable[[float], float]] = {
     "coslog4": coslog4,
     "cos_log_15": coslog4,
@@ -53,6 +61,7 @@ _SCHEDULES: dict[str, Callable[[float], float]] = {
     "flat_anneal": flat_anneal,
     "invsqrtp1e-3": invsqrtp1e3,
     "sqrt_cos": sqrt_cos,
+    "onecycle": onecycle,
 }
 SCHEDULE_NAMES = tuple(_SCHEDULES)
 

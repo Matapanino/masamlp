@@ -80,7 +80,8 @@ from masamlp.core.trainer import (
 )
 from masamlp.data.dataset import TabularData
 from masamlp.data.preprocessing import TabularPreprocessor
-from masamlp.models import build_model, graph_key
+from masamlp.data.tokenizer import FieldTokenizer
+from masamlp.models import build_model, graph_key, reads_tokens
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
@@ -352,12 +353,15 @@ class BaseMasaModel(BaseEstimator):
         seed_everything(self.random_state)
         y_arr = as_target(y)
 
-        pre = TabularPreprocessor(
-            self.numeric_scaler,
-            self.categorical_features,
-            cat_encoding=self.cat_encoding,
-            onehot_max_categories=self.onehot_max_categories,
-        )
+        if reads_tokens(self.model):
+            pre: TabularPreprocessor = FieldTokenizer(self.categorical_features)
+        else:
+            pre = TabularPreprocessor(
+                self.numeric_scaler,
+                self.categorical_features,
+                cat_encoding=self.cat_encoding,
+                onehot_max_categories=self.onehot_max_categories,
+            )
         x_num, x_cat = pre.fit(X).transform(X)
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
@@ -368,6 +372,8 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(
                 "soft binary targets are not supported for retrieval models (tabr, modernnca)"
             )
+        if reads_tokens(self.model):
+            self._check_generative(objective)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
         metrics = self._resolve_metrics()
@@ -445,6 +451,8 @@ class BaseMasaModel(BaseEstimator):
                 or params.get("official_adapter_init", False)
             ):
                 params["_num_input_chunks"] = pre.numeric_chunk_sizes()
+            if isinstance(pre, FieldTokenizer):
+                params["_field_slots"] = pre.field_slots_
             return params
 
         resolved_params = resolve_params({})
@@ -497,6 +505,8 @@ class BaseMasaModel(BaseEstimator):
                 if bias.shape == (out_dim,):
                     with torch.no_grad():
                         model.output_layer.bias.copy_(torch.from_numpy(bias))
+            if hasattr(model, "fit_init"):
+                model.fit_init(train)
             members.append(model)
 
         if vectorized:
@@ -649,6 +659,20 @@ class BaseMasaModel(BaseEstimator):
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
         return self
+
+    def _check_generative(self, objective: BaseObjective) -> None:
+        """Generative models fit p(x | y), so nothing may reshape the loss on y."""
+        if not hasattr(self, "classes_") or self.objective is not None:
+            raise ValueError(
+                f"model={self.model!r} is a generative classifier: it needs MasaClassifier "
+                "with objective=None"
+            )
+        if getattr(self, "_uses_soft_targets_", False):
+            raise ValueError(f"model={self.model!r} does not support soft targets")
+        smoothing = [getattr(objective, "label_smoothing", 0.0)]
+        smoothing += [m.get("label_smoothing", 0.0) for m in self.member_params or []]
+        if any(smoothing):
+            raise ValueError(f"label_smoothing does not apply to model={self.model!r}")
 
     def _member_overrides(self, objective: BaseObjective) -> list[dict[str, Any]]:
         """Validated ``member_params``, one (possibly empty) dict per member."""

@@ -256,14 +256,19 @@ def weighted_loss(
         denominator = torch.where(totals > 0, totals, torch.ones_like(totals))
         loss = ((loss_i.reshape(n, k) * w).sum(dim=0) / denominator).mean()
     else:
-        total = weight.sum()
-        denominator = torch.where(total > 0, total, torch.ones_like(total))
-        loss = (loss_i * weight).sum() / denominator
+        loss = _weighted_mean(loss_i, weight)
     if terms is not None:
         for term in terms.regularizers:
             if term.coefficient != 0:
                 loss = loss + term.coefficient * term.value.float() / term.normalizer
     return loss
+
+
+def _weighted_mean(loss_i: Tensor, weight: Tensor | None) -> Tensor:
+    if weight is None:
+        return loss_i.mean()
+    total = weight.sum()
+    return (loss_i * weight).sum() / torch.where(total > 0, total, torch.ones_like(total))
 
 
 def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor, Tensor]:
@@ -631,24 +636,31 @@ class Trainer:
             ema_params = {name: p.detach().clone() for name, p in model.named_parameters()}
 
         training_terms = getattr(model, "training_terms", None)
+        # Generative models are fitted by their own per-row loss; the objective
+        # then only turns their logits into predictions.
+        computes_loss = getattr(model, "computes_loss", False)
         step_succeeded = True
 
         def train_step(step_model: nn.Module, batch: TabularData) -> Tensor:
             nonlocal step_succeeded
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled):
-                raw = step_model(batch.x_num, batch.x_cat)
-                terms = training_terms(batch, raw) if training_terms is not None else None
-                if terms is not None and not isinstance(terms, TrainingTerms):
-                    raise TypeError("model.training_terms must return TrainingTerms or None")
-                loss = weighted_loss(
-                    objective,
-                    batch.y,
-                    raw.float(),
-                    batch.weight,
-                    member_batches=not config.share_training_batches,
-                    terms=terms,
-                    mixture_alpha=mixture_alpha,
-                )
+                if computes_loss:
+                    rows = step_model(batch.x_num, batch.x_cat, batch.y).float()
+                    loss = _weighted_mean(rows, batch.weight)
+                else:
+                    raw = step_model(batch.x_num, batch.x_cat)
+                    terms = training_terms(batch, raw) if training_terms is not None else None
+                    if terms is not None and not isinstance(terms, TrainingTerms):
+                        raise TypeError("model.training_terms must return TrainingTerms or None")
+                    loss = weighted_loss(
+                        objective,
+                        batch.y,
+                        raw.float(),
+                        batch.weight,
+                        member_batches=not config.share_training_batches,
+                        terms=terms,
+                        mixture_alpha=mixture_alpha,
+                    )
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             if config.grad_clip is not None:
@@ -674,6 +686,8 @@ class Trainer:
         full_idx = torch.arange(n, device=device) if wants_batch_indices else None
         if wants_batch_indices:
             model.trusted_batch_indices = True  # batches are slices of a permutation
+        if computes_loss:
+            model.fitting = True
 
         first_step = True
         for epoch in range(executed_epochs):
@@ -805,6 +819,8 @@ class Trainer:
         if wants_batch_indices:
             model.current_batch_indices = None
             model.trusted_batch_indices = False
+        if computes_loss:
+            model.fitting = False
         if ls_schedule is not None:
             # The schedule mutates the objective in place; hand it back
             # unchanged so a reused objective (n_ens members, refits) is not

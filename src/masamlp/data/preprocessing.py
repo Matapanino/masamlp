@@ -179,13 +179,7 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
-        if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
-                and [str(c) for c in df.columns] != self.feature_names_in_):
-            raise ValueError("DataFrame columns must match the fitted names and order")
-        if df.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X has {df.shape[1]} features, expected {self.n_features_in_}"
-            )
+        self._check_columns(X, df)
         num = self._impute(self._matrix(df))
         if self.numeric_scaler == "quantile":
             out = np.empty_like(num)
@@ -266,6 +260,15 @@ class TabularPreprocessor:
         if arr.ndim != 2:
             raise ValueError(f"X must be 2-D, got shape {arr.shape}")
         return pd.DataFrame(arr)
+
+    def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
+        if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
+                and [str(c) for c in df.columns] != self.feature_names_in_):
+            raise ValueError("DataFrame columns must match the fitted names and order")
+        if df.shape[1] != self.n_features_in_:
+            raise ValueError(
+                f"X has {df.shape[1]} features, expected {self.n_features_in_}"
+            )
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:
         spec = self.categorical_features

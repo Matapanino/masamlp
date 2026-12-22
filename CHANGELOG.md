@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Generative classifier:
+
+- `model="gpt"` learns `p(x | y)` with an autoregressive Transformer over the
+  columns, in random column orders, and predicts with Bayes' rule. Raw columns
+  become tokens (categories, digit groups, quantile bins), with missing as a value.
+  `masamlp.generative.sample` draws new rows and `field_log_likelihood` returns each
+  column's evidence per class. Preset: `gpt_params()`. See `docs/generative.md`.
+- A model can compute its own per-row training loss (`computes_loss = True`).
+- Add the `onecycle` schedule.
+
 Ensembles whose members differ:
 
 - `member_params` gives each ensemble member its own learning rate, weight decay,
