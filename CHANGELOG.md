@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Preprocessing keys each distinct category once instead of once per cell, and
+  computes both quartiles of the robust scalers in one pass. Outputs are
+  unchanged; columns mixing equal-but-distinct objects (`1`, `True`, `1.0`)
+  keep the per-cell path.
+- Vectorized ensembles score every member in one call for built-in objectives
+  and keep best-epoch weights on the training device. Predictions can differ
+  from 0.15.0 by floating-point rounding.
+- EMA updates use foreach kernels. Fits whose sample weights are all positive
+  no longer read a scalar back from the device on every step.
+- AUC sorts each class separately; values are unchanged.
+
 ## 0.15.0 (2026-12-19)
 
 - Add optional `stop_epoch` to limit executed epochs while retaining the original
