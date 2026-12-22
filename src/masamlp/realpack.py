@@ -123,11 +123,11 @@ class _RealPack(BaseEstimator):
         candidates = self._template()
         members = self._sample(candidates)
         candidates.set_params(
-            n_ens=self.n_members, member_params=members, random_state=self.random_state
+            n_ens=self.n_members,
+            member_params=members,
+            random_state=self.random_state,
+            restore_best=True,  # without patience, members run the whole schedule
         )
-        if candidates.early_stopping_rounds is None:
-            # Run the whole schedule, but still keep each member's best epoch.
-            candidates.set_params(early_stopping_rounds=candidates.n_epochs)
         candidates._tolerate_divergence = True
         candidates.fit(X, y, sample_weight, eval_set=pairs)
 
@@ -193,22 +193,7 @@ class _RealPack(BaseEstimator):
         rows still mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "estimator_")
-        result = self._template()
-        records = [self.selection_records_[j] for j in self.selected_indices_]
-        result.set_params(
-            n_ens=len(records),
-            random_state=self.random_state,
-            early_stopping_rounds=None,
-            member_params=[
-                {
-                    **copy.deepcopy(r["params"]),
-                    "random_state": r["random_state"],
-                    "stop_epoch": r["epochs"],
-                }
-                for r in records
-            ],
-        )
-        return result.fit(X, y, sample_weight)
+        return self.estimator_.refit(X, y, sample_weight)
 
     def predict(self, X: Any) -> np.ndarray:
         """Prediction of the selected members' average."""

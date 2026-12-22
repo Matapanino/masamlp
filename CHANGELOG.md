@@ -12,6 +12,15 @@ Generative classifier:
 - A model can compute its own per-row training loss (`computes_loss = True`).
 - Add the `onecycle` schedule.
 
+Fitting:
+
+- `est.refit(X, y)` trains a copy on new rows and stops each member at the epoch
+  selected by the original fit, keeping the learning-rate schedule.
+- `restore_best=True` runs the whole schedule and keeps the best epoch. Without it
+  or `early_stopping_rounds`, a fit still ends with its last epoch.
+- `numeric_missing="indicator"` adds an input that marks imputed numbers.
+- A one-hot expansion beyond 2,048 inputs warns and names the alternative.
+
 Ensembles whose members differ:
 
 - `member_params` gives each ensemble member its own learning rate, weight decay,

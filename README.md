@@ -125,25 +125,18 @@ and refits them on all rows. See [the guide](docs/realpack.md). To set each
 member's learning rate, decay or architecture yourself, pass `member_params` to
 any estimator.
 
-### Refit at the epoch selected on validation data
-
-Suppose validation peaked at epoch 40 of a 100-epoch learning-rate schedule.
-Setting `n_epochs=40` would compress the whole schedule into 40 epochs.
-Since 0.15.0, you can keep the 100-epoch schedule and run its first 40 epochs.
-For a single estimator, add one to the zero-based `best_iteration_` to get the count.
+### Refit on all rows
 
 ```python
-from sklearn.base import clone
-
-# search is a fitted single estimator trained with early stopping.
-refit = clone(search).set_params(
-    early_stopping_rounds=None, stop_epoch=search.best_iteration_ + 1
-)
-refit.fit(X_all, y_all)
+search = MasaClassifier(**params, restore_best=True)
+search.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+final = search.refit(X_all, y_all)
 ```
 
-The schedule uses the same epoch budget. Adding rows can still change
-the number of optimizer steps in each epoch.
+`refit` trains a copy on all rows and stops it at the epoch that validated best,
+member by member for an ensemble. The learning-rate schedule keeps its original
+length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
+100-epoch schedule. With more rows, each epoch has more optimizer steps.
 
 ### RealMLP insights are composable options
 

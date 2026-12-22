@@ -55,8 +55,9 @@ from typing import Any
 
 import numpy as np
 import torch
-from sklearn.base import BaseEstimator
+from sklearn.base import BaseEstimator, clone
 from sklearn.exceptions import NotFittedError
+from sklearn.utils.validation import check_is_fitted
 
 from masamlp.core.device import (
     module_device,
@@ -85,6 +86,8 @@ from masamlp.models import build_model, graph_key, reads_tokens
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
+#: Input width above which a one-hot expansion is worth a warning.
+WIDE_INPUT = 2048
 #: Rows fed to a model's data-driven initialization (`needs_data_init`).
 #: Only per-unit statistics and a handful of row draws are computed from
 #: them, so a cap keeps the pass cheap on large training sets.
@@ -109,6 +112,8 @@ class BaseMasaModel(BaseEstimator):
     ens_chunk_size: int | None = None
     member_params: list[dict[str, Any]] | None = None
     optimizer_fused: bool = False
+    restore_best: bool = False
+    numeric_missing: str = "impute"
 
     def __init__(
         self,
@@ -118,6 +123,7 @@ class BaseMasaModel(BaseEstimator):
         objective: Any = None,
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
+        restore_best: bool = False,
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -133,6 +139,7 @@ class BaseMasaModel(BaseEstimator):
         linear_skip_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
         numeric_scaler: str = "quantile",
+        numeric_missing: str = "impute",
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
@@ -162,6 +169,7 @@ class BaseMasaModel(BaseEstimator):
         self.objective = objective
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
+        self.restore_best = restore_best
         self.n_epochs = n_epochs
         self.stop_epoch = stop_epoch
         self.batch_size = batch_size
@@ -177,6 +185,7 @@ class BaseMasaModel(BaseEstimator):
         self.linear_skip_cols = linear_skip_cols
         self.linear_skip_lr_factor = linear_skip_lr_factor
         self.numeric_scaler = numeric_scaler
+        self.numeric_missing = numeric_missing
         self.categorical_features = categorical_features
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
@@ -361,8 +370,16 @@ class BaseMasaModel(BaseEstimator):
                 self.categorical_features,
                 cat_encoding=self.cat_encoding,
                 onehot_max_categories=self.onehot_max_categories,
+                numeric_missing=self.numeric_missing,
             )
         x_num, x_cat = pre.fit(X).transform(X)
+        if x_num.shape[1] > WIDE_INPUT and pre.onehot_pos_:
+            warnings.warn(
+                f"cat_encoding={self.cat_encoding!r} turned {len(pre.onehot_pos_)} categorical "
+                f"columns into a table of {x_num.shape[1]} inputs, all held in memory; "
+                "cat_encoding='hybrid' embeds the columns with many categories instead",
+                stacklevel=2,
+            )
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
@@ -382,6 +399,11 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(
                 "early_stopping_rounds requires eval_set; pass eval_set=[(X_val, y_val)]"
             )
+        if self.restore_best and not eval_set:
+            raise ValueError("restore_best requires eval_set; pass eval_set=[(X_val, y_val)]")
+        patience = self.early_stopping_rounds
+        if patience is None and self.restore_best:
+            patience = max(1, self.n_epochs)  # tracks the best epoch, never stops
 
         train = TabularData(
             x_num=torch.from_numpy(x_num),
@@ -431,7 +453,7 @@ class BaseMasaModel(BaseEstimator):
                     raise ValueError(f"model_params['n_bins'] must be an int, got {n_bins!r}")
                 # One-hot categorical blocks are already feature representations;
                 # PLE applies only to the original numeric columns.
-                if "num_embedding_idx" not in params and pre.onehot_pos_:
+                if "num_embedding_idx" not in params and x_num.shape[1] > len(pre.numeric_idx_):
                     params["num_embedding_idx"] = list(range(len(pre.numeric_idx_)))
                 embedded_idx = params.get("num_embedding_idx")
                 # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
@@ -565,7 +587,7 @@ class BaseMasaModel(BaseEstimator):
                 amp_predict=self.amp_predict,
                 xla_fuse_steps=self.xla_fuse_steps,
                 compile=self.compile,
-                early_stopping_rounds=self.early_stopping_rounds,
+                early_stopping_rounds=patience,
                 random_state=seed,
                 seed_scope=seed_scope,
                 verbose=self.verbose,
@@ -659,6 +681,39 @@ class BaseMasaModel(BaseEstimator):
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
         return self
+
+    def refit(
+        self,
+        X: Any,
+        y: Any,
+        sample_weight: Any = None,
+        *,
+        ple_bins: dict[str, Any] | None = None,
+    ) -> BaseMasaModel:
+        """Train a copy on ``X``, stopping every member at its best epoch.
+
+        For the usual last step: choose the epoch on validation rows, then train
+        on all of them. The copy keeps every setting, seed and schedule and needs
+        no ``eval_set``. More rows still mean more optimizer steps per epoch.
+        """
+        check_is_fitted(self, "models_")
+        best = self.best_iterations_
+        if best is None or any(epoch is None for epoch in best):
+            raise ValueError(
+                "refit needs a best epoch: fit with eval_set and restore_best=True "
+                "or early_stopping_rounds"
+            )
+        members = self.member_params or [{}] * self.n_ens
+        copied = clone(self).set_params(
+            early_stopping_rounds=None,
+            restore_best=False,
+            stop_epoch=None,
+            member_params=[
+                {**copy.deepcopy(member), "stop_epoch": epoch + 1}
+                for member, epoch in zip(members, best, strict=True)
+            ],
+        )
+        return copied.fit(X, y, sample_weight, ple_bins=ple_bins)
 
     def _check_generative(self, objective: BaseObjective) -> None:
         """Generative models fit p(x | y), so nothing may reshape the loss on y."""

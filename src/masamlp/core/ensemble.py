@@ -8,10 +8,13 @@ initialization (seeded per member) and dropout masks (``randomness=
 tracking and restoration are preserved. Total loss is the sum of member
 losses, so each member's gradients match independent training.
 
+Members may differ in learning rate, decay, smoothing, stop epoch and scheduled
+dropout rate; gradient clipping and EMA apply to each member separately. Members
+whose networks compute different graphs belong in different calls.
+
 Not supported here (use the loop): models with BatchNorm running statistics,
-retrieval models (candidate buffers / batch-index protocol), custom
-``nn.Module`` objectives, ``grad_clip`` (a global clip would couple
-members), AMP, and ``torch.compile``.
+retrieval models (candidate buffers / batch-index protocol), models that compute
+their own loss, custom ``nn.Module`` objectives and ``torch.compile``.
 """
 
 from __future__ import annotations

@@ -102,7 +102,12 @@ class TabularPreprocessor:
         max_quantiles: int = 1000,
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
+        numeric_missing: str = "impute",
     ) -> None:
+        if numeric_missing not in ("impute", "indicator"):
+            raise ValueError(
+                f"numeric_missing must be 'impute' or 'indicator', got {numeric_missing!r}"
+            )
         if numeric_scaler not in _SCALERS:
             raise ValueError(f"numeric_scaler must be one of {_SCALERS}")
         if cat_encoding not in _CAT_ENCODINGS:
@@ -112,6 +117,7 @@ class TabularPreprocessor:
         self.max_quantiles = max_quantiles
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
+        self.numeric_missing = numeric_missing
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -132,6 +138,10 @@ class TabularPreprocessor:
             _, keys = _factorize_keys(col)
             self.categories_.append(sorted(set(keys) - {_MISSING}))
         self._resolve_cat_split()
+        self.missing_pos_: list[int] = []
+        if self.numeric_missing == "indicator" and self.numeric_idx_:
+            raw = df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64)
+            self.missing_pos_ = np.flatnonzero(~np.isfinite(raw).all(axis=0)).tolist()
 
         num = self._matrix(df)
         self.medians_ = np.zeros(num.shape[1], dtype=np.float64)
@@ -214,7 +224,7 @@ class TabularPreprocessor:
             1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos])
             for pos in self.onehot_pos_
         )
-        return n_num, len(self.embed_pos_)
+        return n_num + len(self.missing_pos_), len(self.embed_pos_)
 
     def numeric_chunk_sizes(self) -> list[int]:
         """Coordinate widths for each feature represented in ``x_num``.
@@ -224,10 +234,11 @@ class TabularPreprocessor:
         +/-1 representation), which lets TabM initialize one shared adapter
         scalar for the whole feature representation.
         """
-        return [1] * len(self.numeric_idx_) + [
+        onehot = [
             1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos])
             for pos in self.onehot_pos_
         ]
+        return [1] * len(self.numeric_idx_) + onehot + [1] * len(self.missing_pos_)
 
     def _resolve_cat_split(self) -> None:
         """Which categorical columns are one-hot vs embedding-encoded."""
@@ -297,12 +308,15 @@ class TabularPreprocessor:
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
         """Raw numeric columns, plus the one-hot-encoded categorical columns
-        — appended before scaling so the scaler sees them, like RealMLP."""
+        — appended before scaling so the scaler sees them, like RealMLP — and
+        a +/-1 column per numeric feature that was missing in fit, if asked."""
         parts: list[np.ndarray] = []
         if self.numeric_idx_:
             parts.append(df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64, copy=True))
         if self.onehot_pos_:
             parts.append(self._onehot_block(df))
+        if self.missing_pos_:
+            parts.append(np.where(np.isfinite(parts[0][:, self.missing_pos_]), -1.0, 1.0))
         if not parts:
             return np.zeros((df.shape[0], 0), dtype=np.float64)
         return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
@@ -339,6 +353,8 @@ class TabularPreprocessor:
             "max_quantiles": self.max_quantiles,
             "cat_encoding": self.cat_encoding,
             "onehot_max_categories": self.onehot_max_categories,
+            "numeric_missing": self.numeric_missing,
+            "missing_pos": self.missing_pos_,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "n_features_in": self.n_features_in_,
@@ -367,7 +383,9 @@ class TabularPreprocessor:
             max_quantiles=meta["max_quantiles"],
             cat_encoding=meta.get("cat_encoding", "embedding"),
             onehot_max_categories=meta.get("onehot_max_categories", 9),
+            numeric_missing=meta.get("numeric_missing", "impute"),
         )
+        pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
         pre.feature_names_in_ = list(meta["feature_names_in"])
         pre.fitted_dataframe_ = meta.get(
             "fitted_dataframe",
