@@ -64,6 +64,7 @@ Optimizers:
   and other augmentation).
 - `eval_metric="logloss"` also scores multiclass fits, instead of raising an error.
 - Add `ema_debias`, which leaves the initial weights out of the `ema_decay` average.
+- Add the `tabm_params()` preset, the default recipe of the TabM authors.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
   and no longer fails on a table without numeric columns or with a constant one.
 - Add `optimizer_fused` for fused Adam/AdamW kernels.

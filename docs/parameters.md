@@ -369,7 +369,8 @@ activation. Thus `model="tabm"`, `model_params={"variant": "full"}` plus
 `num_embedding="ple"` is TabM†; `plr-lite` is a Fourier/periodic embedding
 and is not TabM†.
 
-For a faithful paper-scale run, set the training protocol explicitly:
+`masamlp.tabm_params()` returns the authors' default recipe, for `fit` with an
+`eval_set`. For a faithful paper-scale run, set the training protocol explicitly:
 
 | Aspect | Paper/official value | masaMLP setting |
 |---|---:|---|

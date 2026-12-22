@@ -53,7 +53,7 @@ builds on.
 | name | source | notes |
 |---|---|---|
 | `resnet` | Gorishniy et al. 2021 (arXiv:2106.11959) | default; strong baseline |
-| `tabm` | Gorishniy et al. 2024 (arXiv:2410.24210) | parameter-efficient deep ensemble: byte-compatible `variant="mini"`, or headline full BatchEnsemble on every backbone linear with `variant="full"`; supports quantile PLE-vB (`num_embedding="ple"`) and independent member batches |
+| `tabm` | Gorishniy et al. 2024 (arXiv:2410.24210) | parameter-efficient deep ensemble: byte-compatible `variant="mini"`, or headline full BatchEnsemble on every backbone linear with `variant="full"`; supports quantile PLE-vB (`num_embedding="ple"`) and independent member batches. Preset `masamlp.tabm_params()` |
 | `realmlp` | Holzmüller et al. 2024 (arXiv:2407.04491) | RealMLP-TD-S architecture (scaling layer, NTP linear layers, SELU/Mish); pair with `masamlp.realmlp_params(task)` for the full training recipe |
 | `realm` | Holzmüller et al. 2024 + Gorishniy et al. 2024 | **RealMLP backbone under TabM-style full BatchEnsemble** (new in 0.9.2): `k` members share one weight matrix per layer and differ through rank-1 `r`/`s` adapters, per-member biases and per-member heads — diversity is *learned jointly* instead of bought with k independent fits. `k`, `member_init`, `adapter_lr_factor`; preset `masamlp.realm_td_params(task, k=...)`. See [docs/realm.md](docs/realm.md) |
 | `ft_transformer` | Gorishniy et al. 2021 (arXiv:2106.11959) | feature tokens + [CLS] + PreNorm/ReGLU transformer, per the rtdl reference |
