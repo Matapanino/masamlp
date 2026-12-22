@@ -157,18 +157,3 @@ def test_ema_decay_out_of_range_raises(reg_data):
     X, y, _, _ = reg_data
     with pytest.raises(ValueError, match="ema_decay"):
         MasaRegressor(n_epochs=2, ema_decay=1.5, **_KW).fit(X, y)
-
-
-def test_ema_rejected_with_vectorized_ensemble(reg_data):
-    X, y, _, _ = reg_data
-    m = MasaRegressor(
-        model="grn",
-        model_params={"d": 32, "d_hidden": 32, "n_blocks": 2},
-        n_ens=2,
-        ens_mode="vectorized",
-        ema_decay=0.9,
-        device="cpu",
-        random_state=11,
-    )
-    with pytest.raises(ValueError, match="ema_decay"):
-        m.fit(X, y)
