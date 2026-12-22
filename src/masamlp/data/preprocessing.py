@@ -94,6 +94,21 @@ def _normal_ppf(u: np.ndarray) -> np.ndarray:
     return (math.sqrt(2.0) * torch.erfinv(t)).numpy()
 
 
+def _column_quantiles(x: np.ndarray, m: int) -> np.ndarray:
+    """``np.quantile(x, np.linspace(0, 1, m), axis=0)`` with one sort per column.
+
+    NumPy selects the ``m`` positions one by one, which is slow for columns with
+    many equal values: 0.5 s for 150 one-hot columns of 3000 rows.
+    """
+    x = np.sort(x, axis=0)
+    position = np.linspace(0.0, 1.0, m) * (len(x) - 1)
+    below = np.floor(position).astype(np.int64)
+    low, high = x[below], x[np.minimum(below + 1, len(x) - 1)]
+    share = (position - below)[:, None]
+    # The same two formulas as NumPy, for identical rounding.
+    return np.where(share < 0.5, low + (high - low) * share, high - (high - low) * (1 - share))
+
+
 class TabularPreprocessor:
     """Fit on train data; transform any split to ``(x_num, x_cat)`` arrays."""
 
@@ -166,10 +181,7 @@ class TabularPreprocessor:
 
         if self.numeric_scaler == "quantile":
             m = int(min(self.max_quantiles, max(num.shape[0], 2)))
-            probs = np.linspace(0.0, 1.0, m)
-            self.quantiles_ = (
-                np.quantile(num, probs, axis=0).T if num.shape[1] else np.zeros((0, m))
-            )
+            self.quantiles_ = _column_quantiles(num, m).T
             self.constant_ = (
                 self.quantiles_[:, 0] == self.quantiles_[:, -1]
                 if num.shape[1]

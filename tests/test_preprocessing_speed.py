@@ -13,7 +13,12 @@ import pandas as pd
 import pytest
 
 from masamlp.data import preprocessing
-from masamlp.data.preprocessing import _MISSING, TabularPreprocessor, _cat_key
+from masamlp.data.preprocessing import (
+    _MISSING,
+    TabularPreprocessor,
+    _cat_key,
+    _column_quantiles,
+)
 
 
 def _reference_categories(col: pd.Series) -> list[str]:
@@ -104,3 +109,14 @@ def test_work_scales_with_unique_values_not_rows(monkeypatch, encoding):
     )
     TabularPreprocessor("none", ["s", "i", "f"], cat_encoding=encoding).fit(frame).transform(frame)
     assert calls < 100
+
+
+@pytest.mark.parametrize("n,m", [(1, 2), (2, 2), (7, 7), (999, 999), (5000, 1000)])
+def test_column_quantiles_equal_numpy(n, m):
+    rng = np.random.default_rng(n)
+    x = np.column_stack([
+        rng.normal(size=n), rng.integers(0, 3, n), np.zeros(n), rng.random(n) < 0.01,
+        rng.lognormal(sigma=20, size=n), np.full(n, 0.3),
+    ])
+    want = np.quantile(x, np.linspace(0.0, 1.0, m), axis=0)
+    np.testing.assert_array_equal(_column_quantiles(x, m), want)

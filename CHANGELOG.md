@@ -101,6 +101,8 @@ Speed, with unchanged results except for floating-point rounding:
 - Preprocessing keys each distinct category once instead of once per cell, and
   computes both quartiles of the robust scalers in one pass. Columns mixing
   equal-but-distinct objects (`1`, `True`, `1.0`) keep the per-cell path.
+- The quantile scaler sorts each column once. Fitting many columns with repeated
+  values, such as one-hot columns, was slow, above all with older NumPy versions.
 - Vectorized ensembles score every member in one call for built-in objectives
   and keep best-epoch weights on the training device.
 - Scheduled dropout and vectorized ensembles no longer walk the whole model on every
