@@ -113,6 +113,7 @@ Built-in metrics (string values):
 | `batch_transform` | `None` | Function that changes every training batch, for augmentation such as noise or mixup. See [batch transforms](#batch-transforms). |
 | `grad_clip` | `None` | Global gradient-norm clip; `None` disables. |
 | `ema_decay` | `None` | Exponential moving average (Polyak averaging) of the weights, e.g. `0.999`; evaluation, early stopping, and the final model use the averaged parameters. |
+| `ema_debias` | `False` | Leave the initial weights out of that average. Without it they keep a share of `ema_decay ** steps`: 37% after 1000 steps with `0.999`, so the first epochs of a short fit score too low. |
 
 ### Batch transforms
 

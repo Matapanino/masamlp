@@ -83,6 +83,8 @@ class TrainerConfig:
     # When set (typically ~0.99-0.999), eval / early stopping / the final
     # weights use the EMA copy instead of the last optimizer step.
     ema_decay: float | None = None
+    # Leave the initial weights out of that average.
+    ema_debias: bool = False
     device: str | torch.device = "auto"
     amp: str | bool = "auto"
     # bf16 autocast for evaluation and prediction (training AMP never covers
@@ -453,6 +455,17 @@ def _make_optimizer(
     raise ValueError(
         f"Unknown optimizer {name!r}. Expected adamw, adam, sgd, schedulefree_adamw, or muon"
     )
+
+
+def ema_decay_at(config: TrainerConfig, step: int) -> float:
+    """Decay of the EMA update after optimizer step ``step`` (1, 2, ...).
+
+    With ``ema_debias`` the average after ``t`` steps is the exponentially weighted
+    mean of the ``t`` trained weights: the first update discards the initial ones."""
+    decay = config.ema_decay
+    if config.ema_debias:
+        decay *= (1.0 - decay ** (step - 1)) / (1.0 - decay**step)
+    return decay
 
 
 def _update_ema(model: nn.Module, ema_params: dict[str, Tensor], decay: float) -> None:
@@ -845,7 +858,7 @@ class Trainer:
                     loss = train_step(run_model, batch)
                 first_step = False
                 if ema_params is not None and step_succeeded:
-                    _update_ema(model, ema_params, ema_decay)
+                    _update_ema(model, ema_params, ema_decay_at(config, global_step))
                 epoch_loss += loss * (n_batch / n)
                 unflushed_steps += 1
                 if step_barrier is not None and unflushed_steps >= fuse_steps:

@@ -170,6 +170,7 @@ class BaseMasaModel(BaseEstimator):
         share_training_batches: bool = True,
         batch_transform: Callable[[TabularData], TabularData] | None = None,
         ema_decay: float | None = None,
+        ema_debias: bool = False,
         candidate_budget: int | None = None,
         device: str = "auto",
         amp: str | bool = "auto",
@@ -220,6 +221,7 @@ class BaseMasaModel(BaseEstimator):
         self.share_training_batches = share_training_batches
         self.batch_transform = batch_transform
         self.ema_decay = ema_decay
+        self.ema_debias = ema_debias
         self.candidate_budget = candidate_budget
         self.device = device
         self.amp = amp
@@ -527,6 +529,8 @@ class BaseMasaModel(BaseEstimator):
             raise TypeError(
                 f"batch_transform must be a function or None, got {self.batch_transform!r}"
             )
+        if self.ema_debias and self.ema_decay is None:
+            raise ValueError("ema_debias needs ema_decay")
         shared_epoch = self.epoch_selection == "ensemble" and self.n_ens > 1
         if shared_epoch and self.ens_mode != "vectorized":
             raise ValueError("epoch_selection='ensemble' needs ens_mode='vectorized'")
@@ -696,6 +700,7 @@ class BaseMasaModel(BaseEstimator):
                 batch_transform=self.batch_transform,
                 grad_clip=self.grad_clip,
                 ema_decay=self.ema_decay,
+                ema_debias=self.ema_debias,
                 device=self.device if device is None else device,
                 amp=self.amp,
                 amp_predict=self.amp_predict,

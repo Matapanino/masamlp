@@ -57,6 +57,7 @@ from masamlp.core.trainer import (
     _may_have_zero_weight_batch,
     _prediction_inputs,
     _resolve_batch_size,
+    ema_decay_at,
     forward_in_chunks,
     transform_batch,
     weighted_loss,
@@ -574,7 +575,7 @@ def fit_vectorized(
             scaler.step(optimizer)
             scaler.update()
             if ema_params is not None and scaler.get_scale() >= scale_before:
-                _ema_step(params, ema_params, ema_decay)
+                _ema_step(params, ema_params, ema_decay_at(config, global_step))
             epoch_losses += losses.detach() * (n_batch / n)
 
         # One host sync per epoch keeps the GPU pipeline full.
