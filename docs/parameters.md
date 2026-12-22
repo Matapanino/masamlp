@@ -110,8 +110,50 @@ Built-in metrics (string values):
 | `label_smoothing_schedule` | `"none"` | `"none"` or any [shared per-step schedule](#shared-per-step-schedules), multiplying the objective's initial `label_smoothing`. Requires an objective with that attribute. |
 | `drop_last` | `False` | Drop each epoch's final short batch, so every optimizer step sees exactly `batch_size` rows (pytabkit's dataloader default). Also shortens the per-step schedule denominator to `floor(n/batch_size)` steps per epoch. |
 | `share_training_batches` | `True` | Inner ensembles (`tabm`, `realm`): `True` broadcasts the same shuffled row batch to every member (the historical code default); `False` gives every member an independently shuffled row stream, as in the TabM paper's headline experiments. Labels and `sample_weight` follow the member-indexed rows. |
+| `batch_transform` | `None` | Function that changes every training batch, for augmentation such as noise or mixup. See [batch transforms](#batch-transforms). |
 | `grad_clip` | `None` | Global gradient-norm clip; `None` disables. |
 | `ema_decay` | `None` | Exponential moving average (Polyak averaging) of the weights, e.g. `0.999`; evaluation, early stopping, and the final model use the averaged parameters. |
+
+### Batch transforms
+
+`batch_transform` receives each training batch, already on the device, and
+returns it or a changed copy. Evaluation and prediction never see it. The batch
+has four tensors:
+
+- `x_num` — the numeric inputs after imputation and scaling, in the column order
+  of `X`, followed by one-hot and missing-value indicator columns if those are on
+- `x_cat` — category codes; `0` means unknown or missing
+- `y` — class indices, or the standardized regression target
+- `weight` — row weights, or `None`
+
+```python
+from dataclasses import replace
+import torch
+from masamlp import MasaClassifier
+
+def mixup(batch):
+    other = torch.randperm(len(batch), device=batch.x_num.device)
+    share = float(torch.rand(()))
+    x_num = share * batch.x_num + (1 - share) * batch.x_num[other]
+    weight = torch.ones_like(x_num[..., 0]) if batch.weight is None else batch.weight
+    # Each mixed row appears twice: once per label, weighted by its share.
+    return replace(
+        batch,
+        x_num=torch.cat([x_num, x_num]),
+        x_cat=torch.cat([batch.x_cat, batch.x_cat]),
+        y=torch.cat([batch.y, batch.y[other]]),
+        weight=torch.cat([share * weight, (1 - share) * weight[other]]),
+    )
+
+MasaClassifier(batch_transform=mixup)
+```
+
+Random numbers drawn with `torch` follow `random_state`, and a resumed fit draws
+the same ones. The number of rows may change, except for `tabr` and `modernnca`.
+With `ens_mode="vectorized"` all members share the changed batch. With
+`share_training_batches=False` the tensors have an extra member dimension after
+the rows. The function is not stored by `save_model`; a loaded model predicts
+without it, and `refit` asks for it again.
 
 ### Shared per-step schedules
 

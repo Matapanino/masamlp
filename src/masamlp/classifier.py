@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,7 @@ from masamlp.core.objectives import (
     MulticlassSoftmax,
     get_objective,
 )
+from masamlp.data.dataset import TabularData
 from masamlp.sklearn import BaseMasaModel, resolve_custom_objective
 
 
@@ -74,6 +76,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         label_smoothing_schedule: str = "none",
         drop_last: bool = False,
         share_training_batches: bool = True,
+        batch_transform: Callable[[TabularData], TabularData] | None = None,
         ema_decay: float | None = None,
         candidate_budget: int | None = None,
         class_weight: str | dict[Any, float] | None = None,
@@ -127,6 +130,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             label_smoothing_schedule=label_smoothing_schedule,
             drop_last=drop_last,
             share_training_batches=share_training_batches,
+            batch_transform=batch_transform,
             ema_decay=ema_decay,
             candidate_budget=candidate_budget,
             device=device,

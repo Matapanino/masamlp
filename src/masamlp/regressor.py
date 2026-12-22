@@ -9,6 +9,7 @@ import numpy as np
 from sklearn.base import RegressorMixin
 
 from masamlp.core.objectives import BaseObjective, get_objective
+from masamlp.data.dataset import TabularData
 from masamlp.sklearn import BaseMasaModel, resolve_custom_objective
 
 
@@ -63,6 +64,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         label_smoothing_schedule: str = "none",
         drop_last: bool = False,
         share_training_batches: bool = True,
+        batch_transform: Callable[[TabularData], TabularData] | None = None,
         ema_decay: float | None = None,
         candidate_budget: int | None = None,
         target_standardize: bool = True,
@@ -115,6 +117,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             label_smoothing_schedule=label_smoothing_schedule,
             drop_last=drop_last,
             share_training_batches=share_training_batches,
+            batch_transform=batch_transform,
             ema_decay=ema_decay,
             candidate_budget=candidate_budget,
             device=device,

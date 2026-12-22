@@ -76,6 +76,8 @@ class TrainerConfig:
     # True broadcasts one row batch to all members. False follows the TabM
     # paper's headline protocol with an independent row permutation per member.
     share_training_batches: bool = True
+    # Changes every training batch before the forward pass (augmentation).
+    batch_transform: Callable[[TabularData], TabularData] | None = None
     grad_clip: float | None = None
     # Exponential moving average of the model parameters (Polyak averaging).
     # When set (typically ~0.99-0.999), eval / early stopping / the final
@@ -501,6 +503,23 @@ def _resolve_batch_size(config: TrainerConfig, n_rows: int) -> int:
     raise ValueError(f"Invalid batch_size {bs!r}. Expected 'auto', None, or a positive int")
 
 
+def transform_batch(
+    transform: Callable[[TabularData], TabularData], batch: TabularData, *, whole: bool
+) -> TabularData:
+    """Apply the user's ``batch_transform``. ``whole`` marks a full-batch step, whose
+    tensors are the training set itself and must survive in-place edits."""
+    if whole:
+        batch = batch.slice(torch.arange(len(batch), device=batch.x_num.device))
+    with torch.no_grad():
+        batch = transform(batch)
+    if not isinstance(batch, TabularData):
+        raise TypeError(
+            "batch_transform must return the batch it was given or a changed copy "
+            f"(dataclasses.replace), got {type(batch).__name__}"
+        )
+    return batch
+
+
 def _make_epoch_batches(
     *,
     n_rows: int,
@@ -783,6 +802,14 @@ class Trainer:
                 # divide by zero, so skip that optimizer step altogether.
                 if check_zero_weight and not torch.any(batch.weight > 0):
                     continue
+                n_batch = len(batch)
+                if config.batch_transform is not None:
+                    batch = transform_batch(config.batch_transform, batch, whole=idx is None)
+                    if wants_batch_indices and len(batch) != n_batch:
+                        raise ValueError(
+                            "batch_transform cannot change the number of rows for a model that "
+                            "retrieves training rows"
+                        )
                 t = global_step / total_steps
                 if per_step_schedule is not None:
                     factor = per_step_schedule(t)
@@ -819,7 +846,7 @@ class Trainer:
                 first_step = False
                 if ema_params is not None and step_succeeded:
                     _update_ema(model, ema_params, ema_decay)
-                epoch_loss += loss * (len(batch) / n)
+                epoch_loss += loss * (n_batch / n)
                 unflushed_steps += 1
                 if step_barrier is not None and unflushed_steps >= fuse_steps:
                     step_barrier()

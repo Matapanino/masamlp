@@ -60,6 +60,8 @@ Optimizers:
 
 - Add `optimizer="muon"` (native `torch.optim.Muon`) and
   `optimizer="schedulefree_adamw"` (`pip install 'masamlp[optimizers]'`).
+- Add `batch_transform`, a function that changes every training batch (noise, mixup
+  and other augmentation).
 - Add `optimizer_fused` for fused Adam/AdamW kernels.
 
 Opt-in switches that follow a model's reference implementation (off by default):

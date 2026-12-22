@@ -58,6 +58,7 @@ from masamlp.core.trainer import (
     _prediction_inputs,
     _resolve_batch_size,
     forward_in_chunks,
+    transform_batch,
     weighted_loss,
 )
 from masamlp.data.dataset import TabularData
@@ -521,6 +522,9 @@ def fit_vectorized(
             # objective, so skip its optimizer step instead of dividing by 0.
             if check_zero_weight and not torch.any(batch.weight > 0):
                 continue
+            n_batch = len(batch)
+            if config.batch_transform is not None:
+                batch = transform_batch(config.batch_transform, batch, whole=idx is None)
             t = global_step / total_steps
             if per_step_schedule is not None:
                 factor = per_step_schedule(t)
@@ -571,7 +575,7 @@ def fit_vectorized(
             scaler.update()
             if ema_params is not None and scaler.get_scale() >= scale_before:
                 _ema_step(params, ema_params, ema_decay)
-            epoch_losses += losses.detach() * (len(batch) / n)
+            epoch_losses += losses.detach() * (n_batch / n)
 
         # One host sync per epoch keeps the GPU pipeline full.
         epoch_values = epoch_losses.cpu().numpy()

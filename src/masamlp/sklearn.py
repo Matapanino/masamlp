@@ -168,6 +168,7 @@ class BaseMasaModel(BaseEstimator):
         label_smoothing_schedule: str = "none",
         drop_last: bool = False,
         share_training_batches: bool = True,
+        batch_transform: Callable[[TabularData], TabularData] | None = None,
         ema_decay: float | None = None,
         candidate_budget: int | None = None,
         device: str = "auto",
@@ -217,6 +218,7 @@ class BaseMasaModel(BaseEstimator):
         self.label_smoothing_schedule = label_smoothing_schedule
         self.drop_last = drop_last
         self.share_training_batches = share_training_batches
+        self.batch_transform = batch_transform
         self.ema_decay = ema_decay
         self.candidate_budget = candidate_budget
         self.device = device
@@ -521,6 +523,10 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(
                 f"epoch_selection must be 'member' or 'ensemble', got {self.epoch_selection!r}"
             )
+        if self.batch_transform is not None and not callable(self.batch_transform):
+            raise TypeError(
+                f"batch_transform must be a function or None, got {self.batch_transform!r}"
+            )
         shared_epoch = self.epoch_selection == "ensemble" and self.n_ens > 1
         if shared_epoch and self.ens_mode != "vectorized":
             raise ValueError("epoch_selection='ensemble' needs ens_mode='vectorized'")
@@ -687,6 +693,7 @@ class BaseMasaModel(BaseEstimator):
                 label_smoothing_schedule=self.label_smoothing_schedule,
                 drop_last=self.drop_last,
                 share_training_batches=self.share_training_batches,
+                batch_transform=self.batch_transform,
                 grad_clip=self.grad_clip,
                 ema_decay=self.ema_decay,
                 device=self.device if device is None else device,
