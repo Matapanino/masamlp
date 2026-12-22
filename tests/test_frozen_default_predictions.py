@@ -45,9 +45,19 @@ def prediction(case, overrides=None):
     return m.predict_proba(x[32:])
 
 
+def random_numbers():
+    """What this torch build draws from one seed; some builds use other streams."""
+    torch.manual_seed(0)
+    draws = [torch.randn(40), torch.rand(40), torch.randperm(40)]
+    draws += [torch.bernoulli(torch.full((40,), 0.5)), torch.empty(40).uniform_(-1, 1)]
+    return torch.cat([draw.double() for draw in draws]).tolist()
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_defaults_reproduce_the_frozen_predictions(case):
     fixture = json.loads((Path(__file__).parent / "fixtures/default_predictions.json").read_text())
+    if not np.allclose(random_numbers(), fixture["random_numbers"], rtol=0, atol=1e-5):
+        pytest.skip("this torch build draws other random numbers than the frozen fits did")
     # BLAS and torch versions move the last bits; a changed default moves far more.
     np.testing.assert_allclose(
         prediction(case), np.array(fixture["predictions"][case]), rtol=0, atol=1e-5
@@ -56,6 +66,7 @@ def test_defaults_reproduce_the_frozen_predictions(case):
 
 if __name__ == "__main__":
     data = dict(commit="<baseline commit>", torch=torch.__version__,
+                random_numbers=random_numbers(),
                 predictions={case: prediction(case).tolist() for case in CASES})
     (Path(__file__).parent / "fixtures/default_predictions.json").write_text(
         json.dumps(data, indent=2) + "\n"
