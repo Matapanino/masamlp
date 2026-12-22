@@ -45,19 +45,33 @@ def prediction(case, overrides=None):
     return m.predict_proba(x[32:])
 
 
+DRAWS = {
+    "normal": lambda: torch.randn(40),
+    "uniform": lambda: torch.rand(40),
+    "permutation": lambda: torch.randperm(40),
+    "integers": lambda: torch.randint(0, 50, (40,)),
+    "exponential": lambda: torch.empty(40).exponential_(),
+    "dirichlet": lambda: torch.distributions.Dirichlet(torch.ones(4)).sample((10,)),
+    "dropout": lambda: torch.nn.functional.dropout(torch.ones(40), 0.5),
+}
+
+
 def random_numbers():
-    """What this torch build draws from one seed; some builds use other streams."""
-    torch.manual_seed(0)
-    draws = [torch.randn(40), torch.rand(40), torch.randperm(40)]
-    draws += [torch.bernoulli(torch.full((40,), 0.5)), torch.empty(40).uniform_(-1, 1)]
-    return torch.cat([draw.double() for draw in draws]).tolist()
+    """What this torch build draws from one seed, for every kind the models use."""
+    numbers = {}
+    for name, draw in DRAWS.items():
+        torch.manual_seed(0)
+        numbers[name] = draw().double().flatten().tolist()
+    return numbers
 
 
 @pytest.mark.parametrize("case", CASES)
 def test_defaults_reproduce_the_frozen_predictions(case):
     fixture = json.loads((Path(__file__).parent / "fixtures/default_predictions.json").read_text())
-    if not np.allclose(random_numbers(), fixture["random_numbers"], rtol=0, atol=1e-5):
-        pytest.skip("this torch build draws other random numbers than the frozen fits did")
+    others = [name for name, numbers in random_numbers().items()
+              if not np.allclose(numbers, fixture["random_numbers"][name], rtol=0, atol=1e-5)]
+    if others:
+        pytest.skip(f"this torch build draws other random numbers: {', '.join(others)}")
     # BLAS and torch versions move the last bits; a changed default moves far more.
     np.testing.assert_allclose(
         prediction(case), np.array(fixture["predictions"][case]), rtol=0, atol=1e-5
