@@ -23,6 +23,15 @@ Fitting:
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
 - A one-hot expansion beyond 2,048 inputs warns and names the alternative.
 
+Column structure:
+
+- `estimate_cols` and `reliability_cols` give the model per-row weighted averages of
+  columns that estimate the same quantity, such as target encodings at several
+  resolutions.
+- `tower_remainder=True` adds RealMLP's dense network to its `tower_groups`, and
+  `tower_hidden_sizes` sizes the towers separately.
+- `tower_groups` and `first_layer_groups` accept column names.
+
 Ensembles whose members differ:
 
 - `member_params` gives each ensemble member its own learning rate, weight decay,

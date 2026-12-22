@@ -71,9 +71,13 @@ _EMBEDDING_KEYS = (
     "num_scaling",
     "num_embedding_idx",
     "n_bins",
+    "n_mixtures",
+    "mixture_hidden",
 )
 
-_INTERNAL_EMBEDDING_KEYS = ("_ple_bins", "_num_input_chunks", "_field_slots")
+_INTERNAL_EMBEDDING_KEYS = (
+    "_ple_bins", "_num_input_chunks", "_field_slots", "_estimate_idx", "_reliability_idx",
+)
 
 # Constructor parameters filled in by build_model, not user-facing knobs.
 _NON_PARAM_KEYS = frozenset(
@@ -138,9 +142,15 @@ def _check_model_params(name: str, builder: Callable[..., nn.Module], params: di
         )
 
 
+def embedding_kind(name: str) -> str:
+    """How the model reads its inputs: ``"flat"`` (one vector per row),
+    ``"tokens"`` (one per column) or ``"fields"`` (FieldTokenizer slots)."""
+    return getattr(_MODEL_REGISTRY.get(name), "embedding_kind", "flat")
+
+
 def reads_tokens(name: str) -> bool:
     """Whether the model takes FieldTokenizer slots instead of scaled inputs."""
-    return getattr(_MODEL_REGISTRY.get(name), "embedding_kind", "flat") == "fields"
+    return embedding_kind(name) == "fields"
 
 
 def model_accepts(name: str, param: str) -> bool:
@@ -178,6 +188,11 @@ def build_model(
         embed_kwargs["ple_bins"] = private_embed_kwargs["_ple_bins"]
     if "_num_input_chunks" in private_embed_kwargs:
         embed_kwargs["num_input_chunks"] = private_embed_kwargs["_num_input_chunks"]
+    if "_estimate_idx" in private_embed_kwargs:
+        embed_kwargs["estimate_idx"] = private_embed_kwargs["_estimate_idx"]
+        embed_kwargs["reliability_idx"] = private_embed_kwargs["_reliability_idx"]
+    elif embed_kwargs.keys() & {"n_mixtures", "mixture_hidden"}:
+        raise ValueError("n_mixtures and mixture_hidden need the estimator option estimate_cols")
     _check_model_params(name, builder, params)
     if getattr(builder, "embedding_kind", "flat") == "tokens":
         # num_embedding_idx (num_embedding_cols): whether a token-based model

@@ -267,6 +267,34 @@ class PLREmbedding(nn.Module):
         return out.flatten(1) if self.flatten else out
 
 
+class EstimateMixer(nn.Module):
+    """``n_mixtures`` weighted averages of columns that estimate one quantity.
+
+    A small network turns the estimates and their reliabilities into softmax
+    weights for every row, so an average never leaves the range of the row's
+    estimates. It starts close to equal weights. The estimates must share one
+    scale (the estimators' ``estimate_cols`` sees to that).
+    """
+
+    def __init__(
+        self, estimate_idx: list[int], reliability_idx: list[int], n_mixtures: int, hidden: int
+    ) -> None:
+        super().__init__()
+        inputs = [*estimate_idx, *reliability_idx]
+        self.shape = (n_mixtures, len(estimate_idx))
+        self.register_buffer("_inputs", torch.tensor(inputs), persistent=False)
+        self.conditioner = nn.Sequential(
+            nn.Linear(len(inputs), hidden), nn.Tanh(), nn.Linear(hidden, math.prod(self.shape))
+        )
+        nn.init.normal_(self.conditioner[-1].weight, std=0.01)
+        nn.init.zeros_(self.conditioner[-1].bias)
+
+    def forward(self, x_num: Tensor) -> Tensor:
+        inputs = x_num.index_select(1, self._inputs)
+        weights = self.conditioner(inputs).unflatten(1, self.shape).softmax(dim=-1)
+        return (weights * inputs[:, None, : self.shape[1]]).sum(dim=-1)
+
+
 class FeatureEmbedding(nn.Module):
     """Numeric (raw / PLE / periodic / PLR) + categorical embeddings,
     concatenated. ``num_scaling=True`` prepends a learnable per-feature scale
@@ -281,6 +309,9 @@ class FeatureEmbedding(nn.Module):
     then ``[embedded columns | bypassing columns | categorical embeddings]``,
     each block in ascending column order. ``None`` (the default) embeds every
     numeric column, exactly as before.
+
+    ``estimate_idx`` appends ``n_mixtures`` outputs from an
+    :class:`EstimateMixer` over those numeric columns, as one last chunk.
     """
 
     def __init__(
@@ -298,6 +329,10 @@ class FeatureEmbedding(nn.Module):
         num_input_chunks: list[int] | None = None,
         *,
         unknown_category_zero: bool = False,
+        estimate_idx: list[int] | None = None,
+        reliability_idx: list[int] | None = None,
+        n_mixtures: int = 2,
+        mixture_hidden: int = 32,
     ) -> None:
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
@@ -410,6 +445,13 @@ class FeatureEmbedding(nn.Module):
         self.feature_chunk_sizes = numeric_chunks + [
             emb.embedding_dim for emb in self.cat_embeddings
         ]
+        self.mixer: EstimateMixer | None = None
+        if estimate_idx is not None:
+            self.mixer = EstimateMixer(
+                estimate_idx, reliability_idx or [], n_mixtures, mixture_hidden
+            )
+            self.d_out += n_mixtures
+            self.feature_chunk_sizes.append(n_mixtures)
         if sum(self.feature_chunk_sizes) != self.d_out:
             raise RuntimeError("feature chunk sizes do not cover the embedding output")
 
@@ -421,6 +463,7 @@ class FeatureEmbedding(nn.Module):
         embedded one-hot coordinates (and any bypass coordinates) of a feature.
         """
         source = [j for j, size in enumerate(self.num_input_chunks) for _ in range(size)]
+        n_mixtures = self.mixer.shape[0] if self.mixer is not None else 0
         if self.num_embedding is None:
             output = source
         else:
@@ -428,11 +471,12 @@ class FeatureEmbedding(nn.Module):
                         else self.num_embedding_idx)
             selected_set = set(selected)
             width = (self.d_out - sum(e.embedding_dim for e in self.cat_embeddings)
-                     - self.n_bypass) // len(selected)
+                     - self.n_bypass - n_mixtures) // len(selected)
             output = [source[i] for i in selected for _ in range(width)]
             output += [group for i, group in enumerate(source) if i not in selected_set]
         for j, emb in enumerate(self.cat_embeddings, start=len(self.num_input_chunks)):
             output.extend([j] * emb.embedding_dim)
+        output.extend([-1] * n_mixtures)
         groups: dict[int, list[int]] = {}
         for coordinate, group in enumerate(output):
             groups.setdefault(group, []).append(coordinate)
@@ -440,6 +484,8 @@ class FeatureEmbedding(nn.Module):
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         parts: list[Tensor] = []
+        # Before the learnable scaling, which would break the common scale.
+        mixtures = self.mixer(x_num) if self.mixer is not None else None
         if self.n_num > 0:
             if self.scaling is not None:
                 x_num = self.scaling(x_num)
@@ -460,6 +506,8 @@ class FeatureEmbedding(nn.Module):
             if self.unknown_category_zero:
                 cat = cat.masked_fill((x_cat[:, j] == 0).unsqueeze(-1), 0.0)
             parts.append(cat)
+        if mixtures is not None:
+            parts.append(mixtures)
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
 
 

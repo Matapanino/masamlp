@@ -148,6 +148,8 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 | `num_embedding_cols` | `None` | Input routing: apply `num_embedding` to **these numeric columns only** (a list of column names). Every other numeric column bypasses the embedding and enters the first layer linearly, still under `num_scaling`. `None` embeds all of them. Requires `num_embedding`. On `ft_transformer` (0.9.4) the unlisted columns become plain linear tokens instead — every numeric column still gets exactly one token — since there is no flat first layer to bypass into; still rejected on `tab_transformer`, whose numerics never become tokens at all. |
 | `linear_skip_cols` | `None` | Input routing: add a linear map from these (scaled) numeric columns straight onto the output — `raw = trunk(x) + x_skip @ W_skip + b_skip`. `W_skip`/`b_skip` are zero-initialized, so the fit starts exactly where it would without the skip, and they train in their own param group with **zero weight decay**. `model="realmlp"` only. |
 | `linear_skip_lr_factor` | `1.0` | Learning-rate factor for the `linear_skip_cols` parameters. `0.0` freezes them at zero (an exact no-op control). |
+| `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
+| `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
 **Input routing.** Both options take column **names**, resolved at `fit`
 against the numeric block the model sees: the non-categorical columns in
@@ -239,6 +241,8 @@ Accepted in `model_params` for **every** model; they configure the
 | `cat_emb_dim` | `None` | Per-column categorical embedding dim; `None` = auto (`min(32, max(2, round(1.6 · cardinality^0.56)))`). Token models ignore it (tokens are `d_token`/`d_block` wide). |
 | `num_scaling` | `False` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). Defaults to `True` when `model="realmlp"`. |
 | `num_embedding_idx` | `None` | Positional form of the estimator's `num_embedding_cols`: a list of positions in the numeric block the embedding applies to; the rest bypass it. Output layout becomes `[embedded | bypassing | categorical]`, each block in ascending column order. Rejected for `tab_transformer` (numerics never become tokens there); accepted on `ft_transformer` (0.9.4), where the rest become linear tokens instead of bypassing — see [Input routing](#preprocessing-and-numeric-embeddings). |
+| `n_mixtures` | `2` | Number of weighted averages built from `estimate_cols`. |
+| `mixture_hidden` | `32` | Width of the network that chooses their weights. |
 
 ## Per-architecture parameters
 
@@ -355,6 +359,8 @@ The inner axis composes with outer `n_ens` in loop or vectorized mode.
 | `first_layer_lr_factor` | `1.0` | Extra learning-rate factor on the first hidden layer's weight **and** bias (pytabkit applies it to both, and to neither the scaling layer nor the numeric embedding). |
 | `first_layer_groups` | `None` | Opt-in disjoint source groups for the first hidden layer. A list of lists partitioning indices of `embedding.feature_chunk_sizes` exactly once; each group gets a contiguous, nearly equal share of first-layer units and its own active-fan-in normalization. Whole embedded feature chunks stay together. Later layers remain dense. `None` or one full group preserves the dense model and RNG draws. Requires a hidden layer with at least one unit per group. Groups address the embedding output order (embedded numerics, bypass numerics, then categorical embeddings), including any preprocessing expansion; callers own semantic source mapping. Fixed masks constrain both training and data-driven initialization and persist through save/load. |
 | `tower_groups` | `None` | Opt-in parallel towers separated through every hidden layer. A list of lists partitioning indices of `embedding.feature_chunk_sizes` exactly once, using the same whole-chunk contract and embedding output order as `first_layer_groups`; callers own semantic source mapping. Requires at least one hidden layer and positive widths; mutually exclusive with `first_layer_groups`. Every tower's first linear receives `first_layer_lr_factor`. Data-driven initialization and scheduled dropout reach every tower, and coordinate index buffers persist through save/load. |
+| `tower_remainder` | `False` | Add the ordinary dense network over all features to the sum of the towers. Towers capture what each group explains on its own, the dense part captures interactions between groups. |
+| `tower_hidden_sizes` | `None` | Layer widths of each tower; `None` uses `hidden_sizes`. With `tower_remainder=True`, `hidden_sizes` describes the dense network, so small towers can sit beside a large one. |
 | `bias_lr_factor` | `0.1` | Learning-rate factor for every NTP bias (biases also never receive weight decay). |
 | `linear_skip_idx` | `None` | Positional form of the estimator's `linear_skip_cols`: positions in the numeric block that also feed a zero-initialized linear map onto the output (`raw = trunk(x) + x_skip @ W_skip + b_skip`), read *before* the scaling layer and any numeric embedding. Its parameters form their own optimizer group at `linear_skip_lr_factor` with zero weight decay. |
 
@@ -368,7 +374,11 @@ tuning in isolation.
 With two or more `tower_groups`, `hidden_sizes` gives the widths of **each
 tower**. Their readouts add with per-tower NTP normalization and one shared
 output bias (`logit = sum_g readout_g(tower_g(x_g)) + b`), with no hidden-layer
-mixing or gate; any linear skip is added as usual. `tower_groups=None` or a
+mixing or gate; any linear skip is added as usual. Groups in `tower_groups` and
+`first_layer_groups` may list column names instead of positions, for example
+`[["age", "income"], ["city", "country"]]`. A name covers everything made from that
+column: its embedding, one-hot block, missing indicator and, for the first of
+`estimate_cols`, the averages. `tower_groups=None` or a
 single full group (in any order) uses the original dense path, preserving
 state, RNG draws, optimizer-group ordering, and predictions exactly.
 

@@ -85,7 +85,7 @@ from masamlp.core.trainer import (
 from masamlp.data.dataset import TabularData
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
-from masamlp.models import build_model, graph_key, reads_tokens
+from masamlp.models import build_model, embedding_kind, graph_key, reads_tokens
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
@@ -122,6 +122,8 @@ class BaseMasaModel(BaseEstimator):
     optimizer_fused: bool = False
     restore_best: bool = False
     numeric_missing: str = "impute"
+    estimate_cols: list[str] | None = None
+    reliability_cols: list[str] | None = None
 
     def __init__(
         self,
@@ -145,6 +147,8 @@ class BaseMasaModel(BaseEstimator):
         num_embedding: str | None = None,
         num_embedding_cols: list[str] | None = None,
         linear_skip_cols: list[str] | None = None,
+        estimate_cols: list[str] | None = None,
+        reliability_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
         numeric_scaler: str = "quantile",
         numeric_missing: str = "impute",
@@ -191,6 +195,8 @@ class BaseMasaModel(BaseEstimator):
         self.num_embedding = num_embedding
         self.num_embedding_cols = num_embedding_cols
         self.linear_skip_cols = linear_skip_cols
+        self.estimate_cols = estimate_cols
+        self.reliability_cols = reliability_cols
         self.linear_skip_lr_factor = linear_skip_lr_factor
         self.numeric_scaler = numeric_scaler
         self.numeric_missing = numeric_missing
@@ -310,7 +316,42 @@ class BaseMasaModel(BaseEstimator):
                 )
             params["linear_skip_idx"] = skip_idx
             params["linear_skip_lr_factor"] = self.linear_skip_lr_factor
+        est_idx = self._resolve_numeric_cols(self.estimate_cols, pre, "estimate_cols")
+        rel_idx = self._resolve_numeric_cols(self.reliability_cols, pre, "reliability_cols")
+        if est_idx is None and rel_idx is not None:
+            raise ValueError("reliability_cols describes estimate_cols, which is not set")
+        if est_idx is not None:
+            if embedding_kind(self.model) != "flat":
+                raise ValueError(f"estimate_cols is not supported by model={self.model!r}")
+            if len(est_idx) < 2:
+                raise ValueError("estimate_cols needs at least two columns to average")
+            if set(est_idx) & set(rel_idx or ()):
+                raise ValueError("a column cannot be in both estimate_cols and reliability_cols")
+            params["_estimate_idx"] = est_idx
+            params["_reliability_idx"] = rel_idx or []
         return params
+
+    def _name_groups(
+        self, groups: list[list[Any]], pre: TabularPreprocessor, params: dict[str, Any]
+    ) -> list[list[Any]]:
+        """Column names in ``tower_groups``/``first_layer_groups`` as embedding chunks."""
+        embedded = params.get("num_embedding_idx") or []
+        sources = pre.numeric_sources()
+        chunks = [sources[i] for i in embedded]
+        chunks += [name for i, name in enumerate(sources) if i not in set(embedded)]
+        chunks += [pre.feature_names_in_[pre.categorical_idx_[pos]] for pos in pre.embed_pos_]
+        if "_estimate_idx" in params:  # the averages join their first estimate
+            chunks.append(sources[params["_estimate_idx"][0]])
+        unknown = {n for g in groups for n in g if isinstance(n, str)} - set(chunks)
+        if unknown:
+            raise ValueError(f"column groups name unknown columns {sorted(unknown)}")
+        return [
+            [i for item in group for i in (
+                [j for j, name in enumerate(chunks) if name == item]
+                if isinstance(item, str) else [item]
+            )]
+            for group in groups
+        ]
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -385,6 +426,7 @@ class BaseMasaModel(BaseEstimator):
                 cat_encoding=self.cat_encoding,
                 onehot_max_categories=self.onehot_max_categories,
                 numeric_missing=self.numeric_missing,
+                common_scale_cols=self.estimate_cols,
             )
         x_num, x_cat = pre.fit(X).transform(X)
         if x_num.shape[1] > WIDE_INPUT and pre.onehot_pos_:
@@ -487,6 +529,9 @@ class BaseMasaModel(BaseEstimator):
                 or params.get("official_adapter_init", False)
             ):
                 params["_num_input_chunks"] = pre.numeric_chunk_sizes()
+            for option in ("tower_groups", "first_layer_groups"):
+                if params.get(option) is not None:
+                    params[option] = self._name_groups(params[option], pre, params)
             if isinstance(pre, FieldTokenizer):
                 params["_field_slots"] = pre.field_slots_
             return params

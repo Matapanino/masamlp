@@ -103,6 +103,7 @@ class TabularPreprocessor:
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
         numeric_missing: str = "impute",
+        common_scale_cols: list[str] | None = None,
     ) -> None:
         if numeric_missing not in ("impute", "indicator"):
             raise ValueError(
@@ -118,6 +119,9 @@ class TabularPreprocessor:
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
         self.numeric_missing = numeric_missing
+        # These columns estimate the same quantity: one center and scale for
+        # all of them keeps their differences meaningful.
+        self.common_scale_cols = common_scale_cols
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -182,6 +186,14 @@ class TabularPreprocessor:
             factors = 1.0 / (quant_diff + 1e-30)
             factors[quant_diff == 0.0] = 0.0
             self.factors_ = factors
+        self.common_idx_ = [
+            j for j, i in enumerate(self.numeric_idx_)
+            if self.feature_names_in_[i] in (self.common_scale_cols or ())
+        ]
+        if self.common_idx_:
+            block = num[:, self.common_idx_]
+            self.common_center_ = float(block.mean())
+            self.common_scale_ = float(block.std()) or 1.0
         return self
 
     # ------------------------------------------------------------------ #
@@ -191,6 +203,7 @@ class TabularPreprocessor:
         df = self._as_frame(X)
         self._check_columns(X, df)
         num = self._impute(self._matrix(df))
+        common = num[:, self.common_idx_] if self.common_idx_ else None
         if self.numeric_scaler == "quantile":
             out = np.empty_like(num)
             m = self.quantiles_.shape[1] if num.shape[1] else 0
@@ -207,6 +220,8 @@ class TabularPreprocessor:
         elif self.numeric_scaler == "rssc":
             num = self.factors_ * (num - self.center_)
             num = num / np.sqrt(1.0 + (num / 3.0) ** 2)
+        if common is not None:
+            num[:, self.common_idx_] = (common - self.common_center_) / self.common_scale_
 
         x_cat = np.zeros((df.shape[0], len(self.embed_pos_)), dtype=np.int64)
         for out_col, pos in enumerate(self.embed_pos_):
@@ -239,6 +254,16 @@ class TabularPreprocessor:
             for pos in self.onehot_pos_
         ]
         return [1] * len(self.numeric_idx_) + onehot + [1] * len(self.missing_pos_)
+
+    def numeric_sources(self) -> list[str]:
+        """The input column behind every coordinate of ``x_num``."""
+        names = [self.feature_names_in_[i] for i in self.numeric_idx_]
+        onehot = [
+            self.feature_names_in_[self.categorical_idx_[pos]]
+            for pos in self.onehot_pos_
+            for _ in range(1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos]))
+        ]
+        return names + onehot + [names[j] for j in self.missing_pos_]
 
     def _resolve_cat_split(self) -> None:
         """Which categorical columns are one-hot vs embedding-encoded."""
@@ -355,6 +380,9 @@ class TabularPreprocessor:
             "onehot_max_categories": self.onehot_max_categories,
             "numeric_missing": self.numeric_missing,
             "missing_pos": self.missing_pos_,
+            "common_idx": self.common_idx_,
+            "common_center": self.common_center_ if self.common_idx_ else 0.0,
+            "common_scale": self.common_scale_ if self.common_idx_ else 1.0,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "n_features_in": self.n_features_in_,
@@ -386,6 +414,9 @@ class TabularPreprocessor:
             numeric_missing=meta.get("numeric_missing", "impute"),
         )
         pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
+        pre.common_idx_ = [int(i) for i in meta.get("common_idx", [])]
+        pre.common_center_ = float(meta.get("common_center", 0.0))
+        pre.common_scale_ = float(meta.get("common_scale", 1.0))
         pre.feature_names_in_ = list(meta["feature_names_in"])
         pre.fitted_dataframe_ = meta.get(
             "fitted_dataframe",

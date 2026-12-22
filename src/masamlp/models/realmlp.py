@@ -297,6 +297,8 @@ class RealMLPNet(nn.Module):
         first_layer_groups: list[list[int]] | None = None,
         tower_groups: list[list[int]] | None = None,
         *,
+        tower_remainder: bool = False,
+        tower_hidden_sizes: tuple[int, ...] | list[int] | None = None,
         preserve_output_bias_init: bool = False,
         pytabkit_decay: bool = False,
     ) -> None:
@@ -311,10 +313,13 @@ class RealMLPNet(nn.Module):
                 f"Unknown scale_position {scale_position!r}. Expected 'input' or 'first_layer'"
             )
         tower_coordinates = None
+        if tower_groups is None and (tower_remainder or tower_hidden_sizes is not None):
+            raise ValueError("tower_remainder and tower_hidden_sizes need tower_groups")
+        tower_widths = hidden_sizes if tower_hidden_sizes is None else tower_hidden_sizes
         if tower_groups is not None:
             if first_layer_groups is not None:
                 raise ValueError("tower_groups and first_layer_groups are mutually exclusive")
-            if not hidden_sizes or any(width < 1 for width in hidden_sizes):
+            if any(not sizes or min(sizes) < 1 for sizes in (hidden_sizes, tower_widths)):
                 raise ValueError("tower_groups requires hidden_sizes with positive widths")
             tower_coordinates = _first_layer_coordinates(
                 tower_groups, embedding.feature_chunk_sizes, "tower_groups"
@@ -363,14 +368,14 @@ class RealMLPNet(nn.Module):
             if len(groups) > hidden_sizes[0]:
                 raise ValueError("first_layer_groups needs at least one hidden unit per group")
         self.towers: nn.ModuleList | None = None
-        if tower_coordinates is not None and len(tower_coordinates) > 1:
+        self.trunk: nn.Sequential | None = None
+        if tower_coordinates is not None and (len(tower_coordinates) > 1 or tower_remainder):
             self.towers = nn.ModuleList([
-                _RealMLPTower(coordinates, hidden_sizes, activation, use_parametric_act,
+                _RealMLPTower(coordinates, tower_widths, activation, use_parametric_act,
                               dropout, dropout_schedule)
                 for coordinates in tower_coordinates
             ])
-            d_in = len(self.towers) * hidden_sizes[-1]
-        else:
+        if self.towers is None or tower_remainder:
             # None and one full group retain the original dense construction,
             # including parameter registration order and every RNG draw.
             for i, width in enumerate(hidden_sizes):
@@ -387,6 +392,11 @@ class RealMLPNet(nn.Module):
                     )
                 d_in = width
             self.trunk = nn.Sequential(*layers)
+        self.remainder_layer: NTPLinear | None = None
+        if self.towers is not None:
+            if self.trunk is not None:
+                self.remainder_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
+            d_in = len(self.towers) * tower_widths[-1]
         self.output_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
         if scale_position == "first_layer":
             self.front_scale = ScalingLayer(embedding.d_out)
@@ -444,8 +454,11 @@ class RealMLPNet(nn.Module):
         else:
             # The packed head's 1/sqrt(G * width) becomes 1/sqrt(width)
             # for each additive readout, with one shared output bias.
-            h = math.sqrt(len(self.towers)) * torch.cat([tower(h) for tower in self.towers], dim=1)
-            out = self.output_layer(h)
+            out = self.output_layer(
+                math.sqrt(len(self.towers)) * torch.cat([tower(h) for tower in self.towers], dim=1)
+            )
+            if self.remainder_layer is not None:
+                out = out + self.remainder_layer(self.trunk(h))
         if self.skip_weight is not None:
             # The skip reads the numeric input as the preprocessor produced
             # it — before the learnable scaling layer and before any numeric
@@ -475,10 +488,17 @@ class RealMLPNet(nn.Module):
         h = self.embedding(x_num, x_cat)
         if self.front_scale is not None:
             h = self.front_scale(h)
+        dense = h
+        for module in self.trunk or ():
+            dense = (
+                module.data_init_(dense, bias_mode)
+                if isinstance(module, NTPLinear) else module(dense)
+            )
         if self.towers is None:
-            for module in self.trunk:
-                h = module.data_init_(h, bias_mode) if isinstance(module, NTPLinear) else module(h)
+            h = dense
         else:
+            if self.remainder_layer is not None and not self.zero_init_output:
+                self.remainder_layer.data_init_(dense, bias_mode)
             outputs = []
             for tower in self.towers:
                 branch = h.index_select(1, tower.indices)
@@ -512,11 +532,9 @@ class RealMLPNet(nn.Module):
         data, not shrunk by the trunk's regularizer.
         """
         ntp = [m for m in self.modules() if isinstance(m, NTPLinear)]
-        if self.towers is None:
-            first_layer = next((m for m in self.trunk if isinstance(m, NTPLinear)), None)
-            first = [first_layer] if first_layer is not None else []
-        else:
-            first = [tower.trunk[0] for tower in self.towers]
+        first_layer = next((m for m in self.trunk or () if isinstance(m, NTPLinear)), None)
+        first = [first_layer] if first_layer is not None else []
+        first += [tower.trunk[0] for tower in self.towers or ()]
         rest = [m for m in ntp if m not in first]
         weights = [m.weight for m in rest]
         biases = [m.bias for m in rest]
