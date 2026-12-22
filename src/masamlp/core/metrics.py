@@ -45,12 +45,15 @@ class MAE(BaseMetric):
 
 
 class LogLoss(BaseMetric):
+    """Log loss. ``y_pred`` holds the probability of class 1 per row, or one
+    column per class (then the same value as ``multi_logloss``)."""
+
     name = "logloss"
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         if y_pred.ndim == 2:
-            if y_pred.shape[1] != 2:
-                raise ValueError("Binary logloss expects one score or two probabilities per row")
+            if y_pred.shape[1] < 2:
+                raise ValueError("logloss expects one score or one probability per class")
             # Preserve both softmax columns: float32 p1 can round to 1.0
             # while p0 still holds a small, nonzero true-class probability.
             return MultiLogLoss()(y_true, y_pred)

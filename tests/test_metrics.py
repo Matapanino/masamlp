@@ -17,6 +17,13 @@ def test_logloss():
     assert get_metric("logloss")(y, p) == pytest.approx(-np.log(0.9))
 
 
+def test_logloss_scores_any_number_of_classes():
+    y, p = np.array([0, 2]), np.array([[0.7, 0.2, 0.1], [0.1, 0.1, 0.8]])
+    assert get_metric("logloss")(y, p) == get_metric("multi_logloss")(y, p)
+    with pytest.raises(ValueError, match="one probability per class"):
+        get_metric("logloss")(np.array([0, 1]), np.array([[0.2], [0.9]]))
+
+
 def test_logloss_float32_saturation():
     # float32 predictions equal to exactly 1.0 must not produce log(0).
     y = np.array([1, 0])

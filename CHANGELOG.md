@@ -62,6 +62,7 @@ Optimizers:
   `optimizer="schedulefree_adamw"` (`pip install 'masamlp[optimizers]'`).
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
   and other augmentation).
+- `eval_metric="logloss"` also scores multiclass fits, instead of raising an error.
 - Add `optimizer_fused` for fused Adam/AdamW kernels.
 
 Opt-in switches that follow a model's reference implementation (off by default):
