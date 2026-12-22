@@ -31,6 +31,7 @@ from torch import Tensor, nn
 from torch.func import functional_call, stack_module_state
 from torch.nn.modules.batchnorm import _BatchNorm
 
+from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
 from masamlp.core.objectives import _OBJECTIVE_REGISTRY, BaseObjective
@@ -241,6 +242,7 @@ def fit_vectorized(
     config: TrainerConfig | list[TrainerConfig],
     inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
     tolerate_divergence: bool = False,
+    checkpoint: FitCheckpoint | None = None,
 ) -> list[TrainResult]:
     """Train ``k`` models of one architecture together.
 
@@ -448,7 +450,34 @@ def fit_vectorized(
             results[j].diverged = True
             training.remove(j)
 
-    for epoch in range(executed_epochs):
+    first_epoch = 0
+    saved = checkpoint.load() if checkpoint is not None else None
+    if saved is not None:
+        first_epoch, global_step = saved["epochs"], saved["global_step"]
+        with torch.no_grad():
+            for live, stored in [
+                (params, saved["params"]),
+                (ema_params or {}, saved["ema"]),
+                (kept_params, saved["kept_params"]),
+            ]:
+                for name, p in live.items():
+                    p.copy_(stored[name])
+        kept, lost, training = set(saved["kept"]), set(saved["lost"]), saved["training"]
+        optimizer.load_state_dict(saved["optimizer"])
+        if scheduler is not None:
+            scheduler.load_state_dict(saved["scheduler"])
+        if saved["scaler"]:
+            scaler.load_state_dict(saved["scaler"])
+        for stopper, state in zip(stoppers or [], saved["stoppers"], strict=True):
+            stopper.load_state(state)
+        for j, evals_result in enumerate(saved["evals_results"]):
+            results[j].evals_result = evals_result
+            results[j].diverged = j in lost
+        restore_rng(saved["rng"], device, gen)
+        if config.verbose > 0:
+            print(f"resumed after {first_epoch} epochs from {checkpoint.path}")
+
+    for epoch in range(first_epoch, executed_epochs if training else first_epoch):
         base.train()
         optimizer_train(optimizer)
         epoch_losses = torch.zeros(k, device=device)
@@ -561,6 +590,25 @@ def fit_vectorized(
         elif keeps_weights:
             keep_weights([j for j in training if epoch == stop_epochs[j] - 1])
         training = [j for j in training if epoch + 1 < stop_epochs[j]]
+        if checkpoint is not None and (not training or checkpoint.due()):
+            checkpoint.save(
+                {
+                    "epochs": epoch + 1,
+                    "global_step": global_step,
+                    "params": params,
+                    "ema": ema_params or {},
+                    "kept_params": kept_params,
+                    "kept": sorted(kept),
+                    "lost": sorted(lost),
+                    "training": training,
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict() if scheduler is not None else None,
+                    "scaler": scaler.state_dict(),
+                    "stoppers": [stopper.state() for stopper in stoppers or []],
+                    "evals_results": [result.evals_result for result in results],
+                    "rng": rng_state(device, gen),
+                }
+            )
         if not training:
             break
 

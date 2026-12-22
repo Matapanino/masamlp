@@ -82,7 +82,7 @@ def test_sharded_cpu_matches_sequential(monkeypatch, reg_data):
 
 def test_sharded_exception_propagates(monkeypatch):
     class _BoomTrainer:
-        def fit(self, model, objective, train, eval_sets, metrics, config, inverse_target=None):
+        def fit(self, model, objective, train, eval_sets, metrics, config, *args, **kwargs):
             if config.random_state == 43:
                 raise RuntimeError("boom-43")
             return TrainResult()
@@ -103,7 +103,7 @@ def test_sharded_failure_leaves_estimator_unfitted(monkeypatch, reg_data):
     X, y, _, _ = reg_data
     monkeypatch.setattr(sklearn_mod, "resolve_device_plan", lambda device, n: list(_CPU2))
 
-    def boom(self, model, objective, train, eval_sets, metrics, config, inverse_target=None):
+    def boom(self, model, objective, train, eval_sets, metrics, config, *args, **kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(trainer_mod.Trainer, "fit", boom)

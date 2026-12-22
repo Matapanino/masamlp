@@ -9,6 +9,7 @@ selected ones on all rows, each for its own selected number of epochs.
 from __future__ import annotations
 
 import copy
+import os
 from typing import Any
 
 import numpy as np
@@ -101,7 +102,15 @@ class _RealPack(BaseEstimator):
             for draw in draws
         ]
 
-    def fit(self, X: Any, y: Any, sample_weight: Any = None, *, eval_set: Any) -> _RealPack:
+    def fit(
+        self,
+        X: Any,
+        y: Any,
+        sample_weight: Any = None,
+        *,
+        eval_set: Any,
+        checkpoint_dir: str | os.PathLike[str] | None = None,
+    ) -> _RealPack:
         """Train every configuration and select on ``eval_set``.
 
         ``eval_set`` is ``(X_valid, y_valid)`` or a list of such pairs, of
@@ -129,7 +138,9 @@ class _RealPack(BaseEstimator):
             restore_best=True,  # without patience, members run the whole schedule
         )
         candidates._tolerate_divergence = True
-        candidates.fit(X, y, sample_weight, eval_set=pairs)
+        candidates.fit(
+            X, y, sample_weight, eval_set=pairs, checkpoint_dir=checkpoint_dir
+        )
 
         results = candidates._member_results
         metric = candidates._resolve_metrics()[0]
@@ -185,7 +196,14 @@ class _RealPack(BaseEstimator):
             )
         return chosen
 
-    def refit(self, X: Any, y: Any, sample_weight: Any = None) -> BaseMasaModel:
+    def refit(
+        self,
+        X: Any,
+        y: Any,
+        sample_weight: Any = None,
+        *,
+        checkpoint_dir: str | os.PathLike[str] | None = None,
+    ) -> BaseMasaModel:
         """Train the selected members on ``X``, without validation data.
 
         Returns a new, ordinary estimator. Every member keeps its seed and its
@@ -193,7 +211,7 @@ class _RealPack(BaseEstimator):
         rows still mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "estimator_")
-        return self.estimator_.refit(X, y, sample_weight)
+        return self.estimator_.refit(X, y, sample_weight, checkpoint_dir=checkpoint_dir)
 
     def predict(self, X: Any) -> np.ndarray:
         """Prediction of the selected members' average."""

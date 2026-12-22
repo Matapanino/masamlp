@@ -16,6 +16,8 @@ Fitting:
 
 - `est.refit(X, y)` trains a copy on new rows and stops each member at the epoch
   selected by the original fit, keeping the learning-rate schedule.
+- `fit(..., checkpoint_dir=...)` saves progress. The same call continues an
+  interrupted fit and gives the same model as an uninterrupted one.
 - `restore_best=True` runs the whole schedule and keeps the best epoch. Without it
   or `early_stopping_rounds`, a fit still ends with its last epoch.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.

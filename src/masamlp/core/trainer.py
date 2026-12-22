@@ -26,6 +26,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import (
     maybe_compile,
     resolve_amp,
@@ -156,6 +157,12 @@ class EarlyStopper:
     @property
     def should_stop(self) -> bool:
         return self._bad_epochs >= self.patience
+
+    def state(self) -> list:
+        return [float(self.best_value), self.best_epoch, self._bad_epochs]
+
+    def load_state(self, state: list) -> None:
+        self.best_value, self.best_epoch, self._bad_epochs = state
 
 
 def _validate_mixture_risk(
@@ -505,6 +512,7 @@ class Trainer:
         metrics: list[BaseMetric],
         config: TrainerConfig,
         inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
+        checkpoint: FitCheckpoint | None = None,
     ) -> TrainResult:
         from masamlp.core.optimizers import (
             muon_param_groups,
@@ -689,8 +697,35 @@ class Trainer:
         if computes_loss:
             model.fitting = True
 
+        first_epoch = 0
+        should_stop = False
+        static_keys = getattr(model, "static_state_keys", ())
+        saved = checkpoint.load() if checkpoint is not None else None
+        if saved is not None:
+            first_epoch, should_stop = saved["epochs"], saved["should_stop"]
+            global_step = saved["global_step"]
+            model.load_state_dict(saved["model"], strict=not static_keys)
+            for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
+                module.load_state_dict(state)
+            if ema_params is not None:
+                for name, p in ema_params.items():
+                    p.copy_(saved["ema"][name])
+            optimizer.load_state_dict(saved["optimizer"])
+            if scheduler is not None:
+                scheduler.load_state_dict(saved["scheduler"])
+            if saved["scaler"]:
+                scaler.load_state_dict(saved["scaler"])
+            if stopper is not None:
+                stopper.load_state(saved["stopper"])
+            best_state = saved["best_state"]
+            result.evals_result = saved["evals_result"]
+            restore_rng(saved["rng"], device, gen, config.seed_scope == "global")
+            if config.verbose > 0:
+                print(f"resumed after {first_epoch} epochs from {checkpoint.path}")
+            epoch = first_epoch - 1
+
         first_step = True
-        for epoch in range(executed_epochs):
+        for epoch in range(first_epoch, first_epoch if should_stop else executed_epochs):
             run_model.train()
             optimizer_train(optimizer)
             epoch_loss = torch.zeros((), device=device)
@@ -796,14 +831,12 @@ class Trainer:
                         )
                 print("  ".join(parts))
 
-            should_stop = False
             if stopper is not None:
                 monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
                 if stopper.update(monitor, epoch):
                     # Static buffers (retrieval corpora, possibly hundreds of
                     # MB) never change during fit — keep them out of the
                     # per-improvement CPU snapshot.
-                    static_keys = getattr(model, "static_state_keys", ())
                     best_state = {
                         k: v.detach().to("cpu", copy=True)
                         for k, v in model.state_dict().items()
@@ -813,6 +846,28 @@ class Trainer:
 
             if saved_params is not None:
                 _swap_in_params(model, saved_params)
+            if checkpoint is not None and (
+                should_stop or epoch == executed_epochs - 1 or checkpoint.due()
+            ):
+                checkpoint.save(
+                    {
+                        "epochs": epoch + 1,
+                        "should_stop": should_stop,
+                        "global_step": global_step,
+                        "model": {
+                            k: v for k, v in model.state_dict().items() if k not in static_keys
+                        },
+                        "extra_modules": [module.state_dict() for module in extra_modules],
+                        "ema": ema_params,
+                        "optimizer": optimizer.state_dict(),
+                        "scheduler": scheduler.state_dict() if scheduler is not None else None,
+                        "scaler": scaler.state_dict(),
+                        "stopper": stopper.state() if stopper is not None else None,
+                        "best_state": best_state,
+                        "evals_result": result.evals_result,
+                        "rng": rng_state(device, gen),
+                    }
+                )
             if should_stop:
                 break
 
@@ -829,7 +884,6 @@ class Trainer:
         if stopper is not None and best_state is not None:
             # strict=False tolerates exactly the static buffers the snapshot
             # deliberately omits — anything else missing is a real bug.
-            static_keys = getattr(model, "static_state_keys", ())
             incompatible = model.load_state_dict(best_state, strict=False)
             stray = [k for k in incompatible.missing_keys if k not in static_keys]
             if stray or incompatible.unexpected_keys:
@@ -851,15 +905,18 @@ class Trainer:
 
 
 def fit_member(
-    model: nn.Module, *args: object, tolerate_divergence: bool = False
+    model: nn.Module,
+    *args: object,
+    tolerate_divergence: bool = False,
+    checkpoint: FitCheckpoint | None = None,
 ) -> TrainResult:
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
     puts the initial weights back instead of raising."""
     if not tolerate_divergence:
-        return Trainer().fit(model, *args)
+        return Trainer().fit(model, *args, checkpoint=checkpoint)
     initial = copy.deepcopy(model.state_dict())
     try:
-        return Trainer().fit(model, *args)
+        return Trainer().fit(model, *args, checkpoint=checkpoint)
     except NonFiniteError:
         model.load_state_dict(initial)
         return TrainResult(diverged=True)

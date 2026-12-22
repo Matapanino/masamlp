@@ -91,14 +91,13 @@ class StackedAdamW(torch.optim.Optimizer):
         decoupled: bool = True,
     ) -> None:
         super().__init__(
-            [{"params": params, "lr_factor": 1.0, "wd_factor": 1.0}],
+            [{"params": params, "lr_factor": 1.0, "wd_factor": 1.0, "steps": 0}],
             dict(lr=1.0, weight_decay=1.0, betas=betas or (0.9, 0.999), eps=eps),
         )
         self._lrs = lrs
         self._decays = weight_decays
         self._has_decay = any(bool(torch.any(wd != 0)) for wd in weight_decays)
         self._decoupled = decoupled
-        self._steps = 0
         for p in params:
             self.state[p] = {"exp_avg": torch.zeros_like(p), "exp_avg_sq": torch.zeros_like(p)}
 
@@ -113,7 +112,7 @@ class StackedAdamW(torch.optim.Optimizer):
         if not live:
             return loss
         beta1, beta2 = group["betas"]
-        self._steps += 1
+        group["steps"] += 1
         params = [group["params"][i] for i in live]
         grads = [p.grad for p in params]
         lrs = [self._lrs[i] for i in live]
@@ -130,10 +129,10 @@ class StackedAdamW(torch.optim.Optimizer):
         torch._foreach_mul_(avg_sq, beta2)
         torch._foreach_addcmul_(avg_sq, grads, grads, value=1 - beta2)
         denom = torch._foreach_sqrt(avg_sq)
-        torch._foreach_div_(denom, math.sqrt(1 - beta2**self._steps))
+        torch._foreach_div_(denom, math.sqrt(1 - beta2 ** group["steps"]))
         torch._foreach_add_(denom, group["eps"])
         update = torch._foreach_div(avg, denom)
-        scale = -group["lr"] / (1 - beta1**self._steps)
+        scale = -group["lr"] / (1 - beta1 ** group["steps"])
         for p, delta, lr in zip(params, update, lrs, strict=True):
             p.addcmul_(delta, lr, value=scale)
         return loss

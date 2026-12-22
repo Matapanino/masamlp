@@ -49,8 +49,10 @@ stay linear, and two of them also feed the skip::
 from __future__ import annotations
 
 import copy
+import os
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -59,6 +61,7 @@ from sklearn.base import BaseEstimator, clone
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted
 
+from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 from masamlp.core.device import (
     module_device,
     resolve_device,
@@ -86,6 +89,11 @@ from masamlp.models import build_model, graph_key, reads_tokens
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
+#: Settings that change how a fit runs but not what it learns: a checkpoint
+#: may be resumed with other values.
+NEUTRAL_PARAMS = frozenset(
+    ("device", "eval_batch_size", "n_threads", "verbose", "compile", "xla_fuse_steps")
+)
 #: Input width above which a one-hot expansion is worth a warning.
 WIDE_INPUT = 2048
 #: Rows fed to a model's data-driven initialization (`needs_data_init`).
@@ -315,6 +323,7 @@ class BaseMasaModel(BaseEstimator):
         eval_set: list[tuple[Any, Any]] | None = None,
         *,
         ple_bins: dict[str, Any] | None = None,
+        checkpoint_dir: str | os.PathLike[str] | None = None,
     ) -> BaseMasaModel:
         """Fit on arrays/DataFrames.
 
@@ -344,6 +353,11 @@ class BaseMasaModel(BaseEstimator):
                 must fit supervised knots inside the training boundary. None
                 retains quantile fitting. Converted edges persist on save/load;
                 refitting requires supplying this fit-time argument again.
+            checkpoint_dir: Optional folder for progress files, one per member
+                or vectorized group. Calling the same ``fit`` again with the
+                same folder continues after the last saved epoch and ends at
+                the model an uninterrupted fit gives. A folder that belongs to
+                other data or settings is an error.
 
         With ``n_ens > 1``, members train with seeds ``random_state + i`` and
         each early-stops independently. ``best_iterations_``, ``best_scores_``
@@ -596,6 +610,24 @@ class BaseMasaModel(BaseEstimator):
 
         inverse = self._inverse_target()
         tolerate = getattr(self, "_tolerate_divergence", False)
+        checkpoints: list[Any] = [None] * self.n_ens
+        if checkpoint_dir is not None:
+            from masamlp import __version__
+
+            settings = {k: v for k, v in self.get_params(deep=False).items()
+                        if k not in NEUTRAL_PARAMS}
+            arrays = [train.x_num, train.x_cat, train.y, train.weight]
+            for es in eval_sets:
+                arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
+            mark = fingerprint(
+                {"masamlp": __version__, "class": type(self), "tolerate": tolerate,
+                 "ple_bins": ple_bins, "params": settings},
+                arrays,
+            )
+            checkpoints = [
+                FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark)
+                for i in range(self.n_ens)
+            ]
         results: list[Any] = [None] * self.n_ens
         groups = [[member] for member in range(self.n_ens)]
         plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
@@ -621,6 +653,7 @@ class BaseMasaModel(BaseEstimator):
                     [member_config(i, self.random_state) for i in group],
                     inverse,
                     tolerate_divergence=tolerate,
+                    checkpoint=checkpoints[group[0]],
                 )
                 for i, result in zip(group, fitted, strict=True):
                     results[i] = result
@@ -643,6 +676,7 @@ class BaseMasaModel(BaseEstimator):
                 plan,
                 inverse,
                 tolerate_divergence=tolerate,
+                checkpoints=checkpoints,
             )
         else:
             for i, (model, seed) in enumerate(zip(members, seeds, strict=True)):
@@ -655,6 +689,7 @@ class BaseMasaModel(BaseEstimator):
                     member_config(i, seed),
                     inverse,
                     tolerate_divergence=tolerate,
+                    checkpoint=checkpoints[i],
                 )
         if all(result.diverged for result in results):
             raise NonFiniteError(
@@ -689,6 +724,7 @@ class BaseMasaModel(BaseEstimator):
         sample_weight: Any = None,
         *,
         ple_bins: dict[str, Any] | None = None,
+        checkpoint_dir: str | os.PathLike[str] | None = None,
     ) -> BaseMasaModel:
         """Train a copy on ``X``, stopping every member at its best epoch.
 
@@ -713,7 +749,9 @@ class BaseMasaModel(BaseEstimator):
                 for member, epoch in zip(members, best, strict=True)
             ],
         )
-        return copied.fit(X, y, sample_weight, ple_bins=ple_bins)
+        return copied.fit(
+            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir
+        )
 
     def _check_generative(self, objective: BaseObjective) -> None:
         """Generative models fit p(x | y), so nothing may reshape the loss on y."""

@@ -138,6 +138,19 @@ member by member for an ensemble. The learning-rate schedule keeps its original
 length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 100-epoch schedule. With more rows, each epoch has more optimizer steps.
 
+### Continue an interrupted fit
+
+```python
+model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1")
+```
+
+If the machine goes away, run the same line again. The fit continues after the
+last saved epoch and ends at the same model as a fit that was never interrupted;
+members that had finished are loaded. This needs the same data, settings and
+masamlp version, and the same kind of device for identical dropout masks.
+`refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
+at most about 5% of the training time, so very short epochs are not all saved.
+
 ### RealMLP insights are composable options
 
 The tricks from the RealMLP paper are estimator-level options usable with

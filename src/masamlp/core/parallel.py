@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
+from masamlp.core.checkpoint import FitCheckpoint
 from masamlp.core.metrics import BaseMetric
 from masamlp.core.objectives import BaseObjective
 from masamlp.core.trainer import (
@@ -104,6 +105,7 @@ def fit_members_sharded(
     devices: list[torch.device],
     inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
     tolerate_divergence: bool = False,
+    checkpoints: list[FitCheckpoint] | None = None,
 ) -> list[TrainResult]:
     """Train ensemble members concurrently, one worker thread per device.
 
@@ -152,6 +154,7 @@ def fit_members_sharded(
                     configs[i],
                     inverse_target,
                     tolerate_divergence=tolerate_divergence,
+                    checkpoint=checkpoints[i] if checkpoints is not None else None,
                 )
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc
