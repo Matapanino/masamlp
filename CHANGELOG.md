@@ -64,12 +64,26 @@ Changed behaviour:
 - ModernNCA with `n_blocks > 0` now encodes each training row once and reuses the
   query embeddings as candidates, as the reference implementation does. Its
   predictions differ from 0.15.0.
-- A DataFrame passed to `predict` must have the fitted column names in the fitted
-  order. Reordered columns were silently misread before.
+- A DataFrame passed to `predict` or as an `eval_set` must have the fitted column
+  names in the fitted order. Reordered columns were silently misread before.
 - A plain callable metric without a declared direction still minimizes, but now
   warns. Use `make_metric(fn, minimize=...)`.
-- Non-finite evaluation predictions raise an error instead of being scored, and a
-  non-finite score never becomes the best epoch.
+- Non-finite evaluation predictions raise an error instead of being scored. A
+  non-finite score counts as an epoch without improvement, and early stopping
+  raises an error if the score was never finite.
+- `optimizer="sgd"` with `weight_decay_mode="decoupled"` is an error. PyTorch's SGD
+  only has coupled decay, which is what the setting silently used.
+- TabR and ModernNCA need `current_batch_indices` when called in training mode from
+  your own loop. Without it, every row retrieved itself.
+- With data-driven initialization (`init_mode="std+he5"`), a constant input no
+  longer gives its units enormous weights.
+- `scipy>=1.8` is a required dependency.
+
+Fixes:
+
+- Vectorized ensembles no longer train parameters that a model freezes (GANDALF
+  with `learnable_sparsity=False`).
+- NumPy booleans and float32 values in `model_params` can be saved.
 
 Speed, with unchanged results except for floating-point rounding:
 

@@ -44,6 +44,7 @@ from masamlp.core.optimizers import (
 )
 from masamlp.core.schedules import resolve_epoch_count, resolve_schedule
 from masamlp.core.trainer import (
+    NEVER_FINITE,
     EarlyStopper,
     EvalSet,
     TrainerConfig,
@@ -293,7 +294,10 @@ def fit_vectorized(
     if scaler.is_enabled() and tolerate_divergence:
         # The members share one loss scale, so one member's NaN gradients
         # would stop every update.
-        raise ValueError("tolerate_divergence needs float32 or bf16 training")
+        raise ValueError(
+            "members trained together in fp16 share one loss scale, so a diverging one "
+            "would stop them all; use amp=False (or a GPU with bf16) for RealPack"
+        )
     if config.amp_predict not in (False, "off"):
         warnings.warn(
             "amp_predict is ignored for vectorized ensembles; predicting in float32",
@@ -311,7 +315,9 @@ def fit_vectorized(
     eval_sets = [es.to(device) for es in eval_sets]
 
     stacked_params, stacked_buffers = stack_module_state(models)
-    params = {n: p.detach().clone().requires_grad_(True) for n, p in stacked_params.items()}
+    # Frozen parameters get no gradient, so every optimizer skips them.
+    trainable = {n: p.requires_grad for n, p in models[0].named_parameters()}
+    params = {n: p.detach().clone().requires_grad_(trainable[n]) for n, p in stacked_params.items()}
     buffers = {n: b.detach().clone() for n, b in stacked_buffers.items()}
     base = copy.deepcopy(models[0]).to("meta")
 
@@ -362,6 +368,9 @@ def fit_vectorized(
             "`label_smoothing` attribute (binary_logistic / multiclass_softmax)"
         )
     same_objective = all(value == ls_bases[0] for value in ls_bases)
+    if ls_schedule is not None:
+        objectives = [copy.copy(o) for o in objectives]  # callers keep the originals
+        objective = objectives[0]
 
     n = len(train)
     batch_size = _resolve_batch_size(config, n)
@@ -612,12 +621,13 @@ def fit_vectorized(
         if not training:
             break
 
-    if ls_schedule is not None:
-        # The schedule mutates the objectives in place; hand them back unchanged
-        # so a reused objective (refits) is not left at whatever epsilon the
-        # last step happened to set.
-        for obj, ls_base in zip(objectives, ls_bases, strict=True):
-            obj.label_smoothing = ls_base
+    if stoppers is not None and executed_epochs:
+        never = [j for j in range(k) if stoppers[j].best_epoch < 0 and j not in lost]
+        if never and not tolerate_divergence:
+            raise NonFiniteError(NEVER_FINITE.format(metrics[0].name))
+        for j in never:
+            results[j].diverged = True
+        lost.update(never)
     for j, result in enumerate(results):
         if stoppers is not None and stoppers[j].best_epoch >= 0:
             result.best_iteration = stoppers[j].best_epoch

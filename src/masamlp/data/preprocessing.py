@@ -95,6 +95,13 @@ def _normal_ppf(u: np.ndarray) -> np.ndarray:
 class TabularPreprocessor:
     """Fit on train data; transform any split to ``(x_num, x_cat)`` arrays."""
 
+    # Pickles from before 0.16 lack these attributes: their column order is
+    # unchecked, and they have no missing indicators or common scale.
+    fitted_dataframe_ = False
+    numeric_missing = "impute"
+    missing_pos_: list[int] = []
+    common_idx_: list[int] = []
+
     def __init__(
         self,
         numeric_scaler: str = "quantile",
@@ -142,7 +149,7 @@ class TabularPreprocessor:
             _, keys = _factorize_keys(col)
             self.categories_.append(sorted(set(keys) - {_MISSING}))
         self._resolve_cat_split()
-        self.missing_pos_: list[int] = []
+        self.missing_pos_ = []
         if self.numeric_missing == "indicator" and self.numeric_idx_:
             raw = df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64)
             self.missing_pos_ = np.flatnonzero(~np.isfinite(raw).all(axis=0)).tolist()

@@ -314,6 +314,8 @@ class FeatureEmbedding(nn.Module):
     :class:`EstimateMixer` over those numeric columns, as one last chunk.
     """
 
+    unknown_category_zero = False  # pickles from before 0.16 lack the attribute
+
     def __init__(
         self,
         n_num: int,
@@ -485,7 +487,8 @@ class FeatureEmbedding(nn.Module):
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         parts: list[Tensor] = []
         # Before the learnable scaling, which would break the common scale.
-        mixtures = self.mixer(x_num) if self.mixer is not None else None
+        mixer = getattr(self, "mixer", None)  # absent from pre-0.16 pickles
+        mixtures = mixer(x_num) if mixer is not None else None
         if self.n_num > 0:
             if self.scaling is not None:
                 x_num = self.scaling(x_num)
@@ -549,6 +552,8 @@ class TokenEmbedding(nn.Module):
     ``forward`` returns ``(tokens, num_flat)`` with shapes
     ``(n, n_tokens, d_token)`` and ``(n, d_num_flat)``.
     """
+
+    unknown_category_zero = False  # pickles from before 0.16 lack the attribute
 
     def __init__(
         self,
@@ -683,8 +688,9 @@ class TokenEmbedding(nn.Module):
             cat = torch.stack(
                 [emb(x_cat[:, j]) for j, emb in enumerate(self.cat_embeddings)], dim=1
             )
-            if self.cat_bias is not None:
-                cat = cat + self.cat_bias
+            cat_bias = getattr(self, "cat_bias", None)  # absent from pre-0.16 pickles
+            if cat_bias is not None:
+                cat = cat + cat_bias
             if self.unknown_category_zero:
                 cat = cat.masked_fill((x_cat == 0).unsqueeze(-1), 0.0)
             tokens.append(cat)

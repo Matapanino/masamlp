@@ -9,8 +9,11 @@ from torch import Tensor, nn
 
 def muon_param_groups(model: nn.Module, groups: list[dict]) -> list[dict]:
     """Route only hidden Linear/NTP matrix weights to Muon, never embeddings/head."""
+    from masamlp.models import realm, tabm
     from masamlp.models.realmlp import NTPLinear
 
+    # BatchEnsembleLinear holds one matrix shared by its inner members.
+    linear = (nn.Linear, NTPLinear, realm.BatchEnsembleLinear, tabm.BatchEnsembleLinear)
     excluded = set()
     for owner in model.modules():
         for attr in ('embedding', 'output_layer', 'ordinal_head'):
@@ -19,9 +22,13 @@ def muon_param_groups(model: nn.Module, groups: list[dict]) -> list[dict]:
                 excluded.update(id(p) for p in module.parameters())
     eligible = {
         id(m.weight) for m in model.modules()
-        if isinstance(m, (nn.Linear, NTPLinear)) and m.weight.ndim == 2
+        if isinstance(m, linear) and m.weight.ndim == 2
         and id(m.weight) not in excluded
     }
+    if not eligible:
+        raise ValueError(
+            f"optimizer='muon' found no hidden weight matrix in {type(model).__name__}"
+        )
     result = []
     for group in groups:
         for use_muon in (True, False):

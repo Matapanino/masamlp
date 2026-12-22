@@ -457,8 +457,9 @@ class RealMLPNet(nn.Module):
             out = self.output_layer(
                 math.sqrt(len(self.towers)) * torch.cat([tower(h) for tower in self.towers], dim=1)
             )
-            if self.remainder_layer is not None:
-                out = out + self.remainder_layer(self.trunk(h))
+            remainder = getattr(self, "remainder_layer", None)  # absent from pre-0.16 pickles
+            if remainder is not None:
+                out = out + remainder(self.trunk(h))
         if self.skip_weight is not None:
             # The skip reads the numeric input as the preprocessor produced
             # it — before the learnable scaling layer and before any numeric

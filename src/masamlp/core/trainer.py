@@ -132,6 +132,9 @@ class TrainResult:
     diverged: bool = False
 
 
+NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
+
+
 class EarlyStopper:
     def __init__(self, patience: int, minimize: bool) -> None:
         self.patience = patience
@@ -141,11 +144,13 @@ class EarlyStopper:
         self._bad_epochs = 0
 
     def update(self, value: float, epoch: int) -> bool:
-        if not np.isfinite(value):
-            raise ValueError("Early stopping metric must be finite")
         if self.best_epoch >= 0 and self.should_stop:
             return False
-        improved = value < self.best_value if self.minimize else value > self.best_value
+        # An undefined score (a correlation with constant predictions, say) is
+        # an epoch without improvement.
+        improved = np.isfinite(value) and (
+            value < self.best_value if self.minimize else value > self.best_value
+        )
         if improved:
             self.best_value = value
             self.best_epoch = epoch
@@ -589,6 +594,8 @@ class Trainer:
                 "label_smoothing_schedule needs an objective with a "
                 "`label_smoothing` attribute (binary_logistic / multiclass_softmax)"
             )
+        if ls_schedule is not None:
+            objective = copy.copy(objective)  # other members may share the original
 
         amp_enabled, amp_dtype = resolve_amp(config.amp, device, model)
         predict_dtype = resolve_predict_amp(config.amp_predict, device)
@@ -876,11 +883,8 @@ class Trainer:
             model.trusted_batch_indices = False
         if computes_loss:
             model.fitting = False
-        if ls_schedule is not None:
-            # The schedule mutates the objective in place; hand it back
-            # unchanged so a reused objective (n_ens members, refits) is not
-            # left at whatever epsilon the last step happened to set.
-            objective.label_smoothing = ls_base
+        if stopper is not None and stopper.best_epoch < 0 and executed_epochs:
+            raise NonFiniteError(NEVER_FINITE.format(metrics[0].name))
         if stopper is not None and best_state is not None:
             # strict=False tolerates exactly the static buffers the snapshot
             # deliberately omits — anything else missing is a real bug.
