@@ -24,6 +24,8 @@ Fitting:
   averaged prediction is best, instead of each member at its own best epoch.
 - `fit(..., callbacks=[fn])` calls `fn` after every epoch with the losses, the metric
   history and the weights. Returning `True` stops training.
+- Evaluation and prediction that run out of GPU memory continue with half the rows at
+  a time instead of failing.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
 - A one-hot expansion beyond 2,048 inputs warns and names the alternative.
 

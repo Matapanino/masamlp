@@ -57,6 +57,7 @@ from masamlp.core.trainer import (
     _may_have_zero_weight_batch,
     _prediction_inputs,
     _resolve_batch_size,
+    forward_in_chunks,
     weighted_loss,
 )
 from masamlp.data.dataset import TabularData
@@ -438,13 +439,12 @@ def fit_vectorized(
 
     def predict_members(data: TabularData, members: list[int]) -> dict[int, np.ndarray]:
         base.eval()
-        chunks: list[Tensor] = []
+
+        def forward(start: int, stop: int) -> Tensor:
+            return vmodel(final_params, buffers, *_prediction_inputs(data, start, stop))
+
         with torch.inference_mode():
-            for start in range(0, len(data), config.eval_batch_size):
-                x_num, x_cat = _prediction_inputs(
-                    data, start, min(start + config.eval_batch_size, len(data))
-                )
-                chunks.append(vmodel(final_params, buffers, x_num, x_cat))
+            chunks = list(forward_in_chunks(forward, len(data), config.eval_batch_size))
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:

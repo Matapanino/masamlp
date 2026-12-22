@@ -18,7 +18,7 @@ from __future__ import annotations
 import copy
 import math
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -296,6 +296,33 @@ def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor
     )
 
 
+def forward_in_chunks(
+    forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int
+) -> Iterator[Tensor]:
+    """``forward(start, stop)`` over all rows, with half the rows per call
+    whenever the GPU runs out of memory."""
+    start = 0
+    while start < n_rows:
+        stop = min(start + batch_size, n_rows)
+        out = None
+        try:
+            out = forward(start, stop)
+        except torch.cuda.OutOfMemoryError:
+            if stop - start == 1:
+                raise
+        if out is None:  # outside ``except``: the traceback keeps tensors alive
+            batch_size = (stop - start + 1) // 2
+            torch.cuda.empty_cache()
+            warnings.warn(
+                f"evaluation ran out of GPU memory; continuing with {batch_size} rows at a "
+                "time. A smaller eval_batch_size avoids the retries",
+                stacklevel=2,
+            )
+            continue
+        yield out
+        start = stop
+
+
 def predict_transformed(
     model: nn.Module,
     data: TabularData,
@@ -323,15 +350,15 @@ def predict_transformed(
     # version_counter for inference tensor"); no_grad is the XLA-safe
     # equivalent and passes the retrieval models' eval-cache gate too.
     no_autograd = torch.no_grad() if device.type == "xla" else torch.inference_mode()
+
+    def forward(start: int, stop: int) -> Tensor:
+        x_num, x_cat = _prediction_inputs(data, start, stop)
+        with torch.autocast(device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
+            return transform(model(x_num, x_cat)).float()
+
     with no_autograd:
-        for chunk, start in enumerate(range(0, len(data), batch_size), start=1):
-            stop = min(start + batch_size, len(data))
-            x_num, x_cat = _prediction_inputs(data, start, stop)
-            with torch.autocast(
-                device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
-            ):
-                out = transform(model(x_num, x_cat))
-            outs.append(out.float())
+        for chunk, out in enumerate(forward_in_chunks(forward, len(data), batch_size), start=1):
+            outs.append(out)
             if barrier is not None and chunk % sync_chunks == 0:
                 barrier()
     pred = torch.cat(outs).cpu().numpy()
