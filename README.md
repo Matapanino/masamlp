@@ -183,8 +183,8 @@ The tricks from the RealMLP paper are estimator-level options usable with
 - `cat_encoding="onehot"` — RealMLP-style one-hot (binary → ±1, missing → 0)
 - `num_embedding="ple" | "pbld" | "plr" | "plr-lite" | "pl" | "periodic"` —
   PLE-vB (`"ple"`, the TabM† embedding) plus the Fourier/periodic embedding
-  zoo (arXiv:2203.05556 + PBLD); token models (`ft_transformer`,
-  `tab_transformer`) use the PLR family as feature tokenizers, but not PLE
+  zoo (arXiv:2203.05556 + PBLD); `ft_transformer` can use PLE or the PLR family
+  as its feature tokenizer
 - `num_embedding_cols=[...]` / `linear_skip_cols=[...]` (new in 0.9.1) —
   **input routing**: embed only *these* numeric columns and let the rest enter
   the first layer linearly, and/or send *these* numeric columns straight to

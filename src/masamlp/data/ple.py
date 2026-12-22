@@ -3,8 +3,22 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+import torch
 
 from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.models.base import compute_quantile_bins
+
+
+def quantile_ple_bins(x: np.ndarray, n_bins: int) -> list[list[float]]:
+    """Quantile edges per column of the fitted numeric block. A constant column has
+    no quantile bins, so it gets a single one that starts at its value."""
+    bins = [[float(v), float(v) + max(1.0, abs(float(v)))] for v in x[0]]
+    varies = np.flatnonzero((x != x[0]).any(axis=0))
+    if len(varies):
+        edges = compute_quantile_bins(torch.from_numpy(x[:, varies]), n_bins=n_bins)
+        for column, values in zip(varies, edges, strict=True):
+            bins[column] = values.tolist()
+    return bins
 
 
 def explicit_ple_bins(

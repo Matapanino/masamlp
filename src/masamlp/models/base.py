@@ -156,6 +156,19 @@ class PiecewiseLinearEmbedding(nn.Module):
         return self.linear(x) + piecewise
 
 
+def _fitted_ple(
+    bins: list[list[float]] | list[Tensor] | None, n_features: int, d_embedding: int
+) -> PiecewiseLinearEmbedding:
+    if bins is None:
+        raise ValueError(
+            "num_embedding='ple' needs fitted quantile bins; use an estimator's "
+            "fit method or construct PiecewiseLinearEmbedding directly"
+        )
+    if len(bins) != n_features:
+        raise ValueError(f"ple_bins has {len(bins)} features, expected {n_features}")
+    return PiecewiseLinearEmbedding(bins, d_embedding)
+
+
 def _auto_emb_dim(cardinality: int) -> int:
     return int(min(32, max(2, round(1.6 * cardinality**0.56))))
 
@@ -339,6 +352,8 @@ class FeatureEmbedding(nn.Module):
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
             raise ValueError("model needs at least one numeric or categorical feature")
+        if num_embedding == "ple" and ple_bins is not None and len(ple_bins) == 0:
+            num_embedding = None  # fitted on a table without numeric columns
         self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
         self.has_num_embedding = num_embedding is not None
@@ -384,18 +399,7 @@ class FeatureEmbedding(nn.Module):
         embedded_chunk_sizes: list[int] = []
         if n_num > 0 and num_embedding is not None:
             if num_embedding == "ple":
-                if ple_bins is None:
-                    raise ValueError(
-                        "num_embedding='ple' needs fitted quantile bins; use an estimator's "
-                        "fit method or construct PiecewiseLinearEmbedding directly"
-                    )
-                if len(ple_bins) != n_embedded:
-                    raise ValueError(
-                        f"ple_bins has {len(ple_bins)} features, expected {n_embedded}"
-                    )
-                self.num_embedding = PiecewiseLinearEmbedding(
-                    ple_bins, d_num_embedding
-                )
+                self.num_embedding = _fitted_ple(ple_bins, n_embedded, d_num_embedding)
                 d_num = n_embedded * d_num_embedding + self.n_bypass
                 embedded_chunk_sizes = [d_num_embedding] * n_embedded
             elif num_embedding == "periodic":
@@ -573,10 +577,13 @@ class TokenEmbedding(nn.Module):
         *,
         unknown_category_zero: bool = False,
         categorical_bias: bool = False,
+        ple_bins: list[list[float]] | list[Tensor] | None = None,
     ) -> None:
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
             raise ValueError("model needs at least one numeric or categorical feature")
+        if num_embedding == "ple" and ple_bins is not None and len(ple_bins) == 0:
+            num_embedding = None  # fitted on a table without numeric columns
         self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
         self.tokenize_numeric = tokenize_numeric
@@ -636,13 +643,15 @@ class TokenEmbedding(nn.Module):
                         lite=lite,
                         flatten=False,
                     )
-                    if n_bypass:
-                        self.num_bypass_tokens = LinearTokens(n_bypass, d_token)
+                elif num_embedding == "ple":
+                    self.num_tokens = _fitted_ple(ple_bins, n_embedded, d_token)
                 else:
                     raise ValueError(
                         f"num_embedding {num_embedding!r} is not supported for "
-                        "token-based models; use 'plr', 'plr-lite', 'pl', 'pbld', or None"
+                        "token-based models; use 'ple', 'plr', 'plr-lite', 'pl', 'pbld', or None"
                     )
+                if n_bypass:
+                    self.num_bypass_tokens = LinearTokens(n_bypass, d_token)
             else:
                 # Flat numeric path (TabTransformer): reuse the flat embedding
                 # without its categorical part or double scaling.
@@ -653,6 +662,7 @@ class TokenEmbedding(nn.Module):
                     d_num_embedding=d_num_embedding,
                     n_frequencies=n_frequencies,
                     sigma=sigma,
+                    ple_bins=ple_bins,
                 )
                 self.d_num_flat = self.num_flat_embedding.d_out
         self.cat_embeddings = nn.ModuleList(

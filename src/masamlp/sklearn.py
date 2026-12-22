@@ -555,25 +555,23 @@ class BaseMasaModel(BaseEstimator):
                 # The embedding keeps table order; bins and groups must agree with it.
                 params["num_embedding_idx"] = sorted(params["num_embedding_idx"])
             if self.num_embedding == "ple":
-                from masamlp.models.base import compute_quantile_bins
+                from masamlp.data.ple import explicit_ple_bins, quantile_ple_bins
 
                 n_bins = params.get("n_bins", 48)
                 if not isinstance(n_bins, int) or isinstance(n_bins, bool):
                     raise ValueError(f"model_params['n_bins'] must be an int, got {n_bins!r}")
                 # One-hot categorical blocks are already feature representations;
                 # PLE applies only to the original numeric columns.
-                if "num_embedding_idx" not in params and x_num.shape[1] > len(pre.numeric_idx_):
-                    params["num_embedding_idx"] = list(range(len(pre.numeric_idx_)))
+                n_numeric = len(pre.numeric_idx_)
+                if "num_embedding_idx" not in params and x_num.shape[1] > n_numeric > 0:
+                    params["num_embedding_idx"] = list(range(n_numeric))
                 embedded_idx = params.get("num_embedding_idx")
                 # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
                 key = (n_bins, None if embedded_idx is None else tuple(embedded_idx))
                 if key not in quantile_bins and ple_bins is None:
-                    block = x_num if embedded_idx is None else x_num[:, embedded_idx]
-                    bins = compute_quantile_bins(torch.from_numpy(block), n_bins=n_bins)
-                    quantile_bins[key] = [edges.tolist() for edges in bins]
+                    block = x_num[:, :n_numeric] if embedded_idx is None else x_num[:, embedded_idx]
+                    quantile_bins[key] = quantile_ple_bins(block, n_bins)
                 elif key not in quantile_bins:
-                    from masamlp.data.ple import explicit_ple_bins
-
                     indices = list(range(x_num.shape[1])) if embedded_idx is None else embedded_idx
                     quantile_bins[key] = explicit_ple_bins(ple_bins, pre, X, indices)
                 params["_ple_bins"] = quantile_bins[key]
