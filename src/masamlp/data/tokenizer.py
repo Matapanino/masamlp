@@ -1,6 +1,6 @@
 """Raw columns -> discrete token slots, for models that generate rows.
 
-Every column becomes one or more slots of at most ``max_tokens`` values, most
+Every column becomes one or more slots of about ``max_tokens`` values, most
 significant first, so a model can predict a value coarse-to-fine:
 
 * categories and numeric columns with few distinct values: one slot;
@@ -48,7 +48,11 @@ class FieldTokenizer(TabularPreprocessor):
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
+        self.dtypes_ = [str(dtype) for dtype in df.dtypes]
         self.categorical_idx_ = sorted(self._resolve_categorical(df))
+        beyond = [i for i in self.categorical_idx_ if not 0 <= i < df.shape[1]]
+        if beyond:
+            raise IndexError(f"categorical_features {beyond} do not exist in {df.shape[1]} columns")
         self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in self.categorical_idx_]
         categorical = set(self.categorical_idx_)
         self.columns_ = [
@@ -99,7 +103,10 @@ class FieldTokenizer(TabularPreprocessor):
                     "parts": [np.unique(p).tolist() for p in _split(digits, bases)]}
         coarse = min(_COARSE_BINS, limit)
         fine = int(np.clip(len(seen) // (_FINE_BINS * coarse), 1, _FINE_BINS))
-        edges = np.unique(np.quantile(seen, np.linspace(0, 1, coarse * fine + 1)))
+        edges = np.quantile(seen, np.linspace(0, 1, coarse * fine + 1))
+        # A value that fills whole bins (many zeros, a cap) gets a cell of its own.
+        repeated = edges[1:][edges[1:] == edges[:-1]]
+        edges = np.unique(np.concatenate([edges, np.nextafter(repeated, np.inf)]))
         cells = np.arange(len(edges) - 1)
         bases = [fine] if fine > 1 else []
         return {**spec, "kind": "cells", "edges": edges.tolist(), "bases": bases,
@@ -122,9 +129,16 @@ class FieldTokenizer(TabularPreprocessor):
                 values = self._numeric(df, i)
                 present = known = np.isfinite(values)
                 level = _level(spec, np.where(present, values, 0.0))
-            for part, observed in zip(_split(level, spec["bases"]), spec["parts"], strict=True):
-                # A number outside the fitted values takes the closest one.
-                code = _nearest(observed, part) + 1 if observed else np.zeros_like(part)
+            for base, observed in zip([*spec["bases"], 1], spec["parts"], strict=True):
+                part, level = level // base, level % base
+                code = np.zeros_like(part)
+                if observed:
+                    # A number outside the fitted values takes a close one: below
+                    # or above its unseen leading digits, the rest is the largest
+                    # or smallest possible.
+                    code = _nearest(observed, part) + 1
+                    taken = np.asarray(observed)[code - 1]
+                    level = np.where(taken < part, base - 1, np.where(taken > part, 0, level))
                 missing = len(observed) + 1 if spec["missing"] else 0
                 slots.append(np.where(present, np.where(known, code, 0), missing))
         n = df.shape[0]
@@ -133,11 +147,9 @@ class FieldTokenizer(TabularPreprocessor):
 
     def decode(self, codes: np.ndarray, rng: np.random.Generator) -> pd.DataFrame:
         """Rows with the given codes; ``rng`` places values inside quantile bins."""
-        out: dict[str, Any] = {}
+        out = []
         start = 0
-        for name, spec, width in zip(
-            self.feature_names_in_, self.columns_, self.field_slots_, strict=True
-        ):
+        for spec, width, dtype in zip(self.columns_, self.field_slots_, self.dtypes_, strict=True):
             block = codes[:, start : start + width]
             start += width
             missing = block[:, 0] == 0
@@ -149,20 +161,29 @@ class FieldTokenizer(TabularPreprocessor):
             ):
                 if observed:
                     level += np.asarray(observed)[np.clip(part - 1, 0, len(observed) - 1)] * scale
-            out[name] = _value(spec, level, missing, rng)
-        return pd.DataFrame(out, columns=self.feature_names_in_)
+            values = _value(spec, level, missing, rng)
+            if not missing.any() and dtype == "bool":
+                values = values == "True"
+            elif not missing.any() and spec["kind"] != "category" and "int" in dtype:
+                values = np.rint(values).astype(dtype.lower())
+            out.append(pd.Series(values))
+        return pd.concat(out, axis=1).set_axis(self.feature_names_in_, axis=1)
 
     @staticmethod
     def _numeric(df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
         values = col.to_numpy(dtype=np.float64, na_value=np.nan)
-        if col.dtype in (np.float32, np.float16):
+        dtype = getattr(col.dtype, "numpy_dtype", col.dtype)  # also pandas' Float32
+        if dtype in (np.float32, np.float16):
             # 37.4 stored as float32 is 37.4000015...; its digits are what matter.
-            digits = 6 if col.dtype == np.float32 else 3
+            digits = 6 if dtype == np.float32 else 3
             with np.errstate(divide="ignore", invalid="ignore"):
                 scale = 10.0 ** (digits - np.floor(np.log10(np.abs(values))))
                 rounded = np.round(values * scale) / scale
-            values = np.where(np.isfinite(rounded), rounded, values)
+            exact = (values == np.rint(values)) & (
+                np.abs(values) <= 2.0 ** (np.finfo(dtype).nmant + 1)
+            )
+            values = np.where(np.isfinite(rounded) & ~exact, rounded, values)
         return values
 
     def transform_width(self) -> tuple[int, int]:
@@ -180,6 +201,7 @@ class FieldTokenizer(TabularPreprocessor):
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "columns": self.columns_,
+            "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,
         }, {}
 
@@ -190,6 +212,7 @@ class FieldTokenizer(TabularPreprocessor):
         self.fitted_dataframe_ = meta["fitted_dataframe"]
         self.n_features_in_ = len(self.feature_names_in_)
         self.columns_ = meta["columns"]
+        self.dtypes_ = list(meta["dtypes"])
         self.categorical_idx_ = list(meta["categorical_idx"])
         self.numeric_idx_ = [
             i for i in range(self.n_features_in_) if i not in self.categorical_idx_
@@ -217,11 +240,16 @@ def _nearest(sorted_values: list[Any], values: np.ndarray) -> np.ndarray:
 
 def _decimals(distinct: np.ndarray) -> int | None:
     """Fewest decimals that write every value exactly, if there are few."""
-    if np.abs(distinct).max() >= 1e12:
+    size = np.abs(distinct)
+    if size.max() >= 1e12:
         return None
+    precision = 4 * np.finfo(np.float64).eps * size
     for decimals in range(_MAX_DECIMALS + 1):
-        rounded = np.round(distinct, decimals)
-        if (np.abs(distinct - rounded) <= 1e-9 * np.abs(distinct)).all():
+        step = 10.0**-decimals
+        if precision.max() > 0.1 * step:
+            return None  # at this size, any float64 looks like a short decimal
+        tolerance = np.minimum(1e-9 * size, 1e-3 * step + precision)
+        if (np.abs(distinct - np.round(distinct, decimals)) <= tolerance).all():
             return decimals
     return None
 
@@ -253,8 +281,11 @@ def _value(
     spec: dict[str, Any], level: np.ndarray, missing: np.ndarray, rng: np.random.Generator
 ) -> np.ndarray:
     if spec["kind"] == "category":
-        keys = np.array([*spec["keys"], None], dtype=object)
-        return keys[np.where(missing, len(spec["keys"]), np.clip(level, 0, len(keys) - 1))]
+        n = len(spec["keys"])
+        # The last first-slot value may cover fewer keys than the second slot has.
+        start = (n - 1) // spec["bases"][0] * spec["bases"][0] if spec["bases"] else 0
+        level = np.where(level >= n, rng.integers(start, max(n, 1), len(level)), level)
+        return np.array([*spec["keys"], None], dtype=object)[np.where(missing, n, level)]
     if spec["kind"] == "values":
         out = np.asarray(spec["values"] or [np.nan])[np.clip(level, 0, None)]
     elif spec["kind"] == "digits":
@@ -262,5 +293,8 @@ def _value(
     else:
         edges = np.asarray(spec["edges"])
         level = np.clip(level, 0, len(edges) - 2)
-        out = edges[level] + rng.random(len(level)) * (edges[level + 1] - edges[level])
+        low, high = edges[level], edges[level + 1]
+        out = np.where(
+            high == np.nextafter(low, np.inf), low, low + rng.random(len(level)) * (high - low)
+        )
     return np.where(missing, np.nan, out)

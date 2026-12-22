@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import functools
+import logging
+import os
+import random
+import subprocess
+import sys
+import types
+
 import numpy as np
+import pandas as pd
 import pytest
 import torch
+import torch.nn.functional as F
 
 from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, make_metric
 
@@ -27,11 +37,13 @@ class _Interrupt(BaseException):
 
 
 def _metric(stop_at=None):
-    calls = {"n": 0}
+    # The counts live in a module, which a checkpoint identifies by name only.
+    calls = types.ModuleType("calls")
+    calls.n, calls.stop_at = 0, stop_at
 
     def brier(y_true, p):
-        calls["n"] += 1
-        if stop_at is not None and calls["n"] > stop_at:
+        calls.n += 1
+        if calls.stop_at is not None and calls.n > calls.stop_at:
             raise _Interrupt
         return float(np.mean((y_true - p) ** 2))
 
@@ -76,7 +88,7 @@ def test_resumed_fit_equals_an_uninterrupted_one(tmp_path, data, name, progress)
         metric, calls = _metric(stop_at)
         est = MasaClassifier(**kw, eval_metric=metric)
         est.fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=folder)
-        return est, calls["n"]
+        return est, calls.n
 
     whole, n_calls = fit()
     folder = tmp_path / "run"
@@ -157,3 +169,180 @@ def test_saving_is_rationed(tmp_path, monkeypatch):
     file = checkpoint.FitCheckpoint(tmp_path / "a.pt", "x")
     file.save({"epochs": 1})  # takes 2 s, so the next one waits for 40 s
     assert not file.due() and file.due()
+
+
+def _weighted(y, raw, positive=1.0):
+    loss = F.binary_cross_entropy_with_logits(raw[:, 0], y[:, 0], reduction="none")
+    return torch.where(y[:, 0] > 0.5, positive, 1.0) * loss
+
+
+def _factory(positive):
+    return lambda y, raw: _weighted(y, raw, positive)
+
+
+class _Loss:
+    def __init__(self, weights):
+        self.weights = weights
+
+    def __call__(self, y, raw):
+        return _weighted(y, raw, self.weights[1])
+
+
+def _cell(body, **names):
+    """The function ``f`` that a notebook cell with this text defines."""
+    scope = {"np": np, "_weighted": _weighted, "__name__": "__main__", **names}
+    exec(body, scope)
+    return scope["f"]
+
+
+_LOSS = "def f(y, raw):\n    return "
+CHANGED_LOSSES = {
+    "body": lambda v: _cell(f"{_LOSS}_weighted(y, raw, {v})"),
+    "global": lambda v: _cell(f"{_LOSS}_weighted(y, raw, POSITIVE)", POSITIVE=v),
+    "helper": lambda v: _cell(f"{_LOSS}helper(y, raw)",
+                              helper=_cell(f"{_LOSS}_weighted(y, raw, {v})")),
+    "nested": lambda v: _cell(f"{_LOSS}(lambda: _weighted(y, raw, {v}))()"),
+    "partial": lambda v: functools.partial(_weighted, positive=v),
+    "closure": _factory,
+    "attribute": lambda v: _Loss([1.0, v]),
+    "array": lambda v: _Loss(np.r_[1.0, v, np.zeros(5000)]),
+    "method": lambda v: _Loss([1.0, v]).__call__,
+}
+
+
+@pytest.mark.parametrize("name", CHANGED_LOSSES)
+def test_an_edited_loss_is_another_fit(tmp_path, data, name):
+    x, y, xv, _ = data
+    kw = {**_KW, "n_epochs": 2}
+    make = CHANGED_LOSSES[name]
+    est = MasaClassifier(**kw, objective=make(1.0)).fit(x, y, checkpoint_dir=tmp_path)
+    # Defined again without a change, it is the same loss.
+    same = MasaClassifier(**kw, objective=make(1.0)).fit(x, y, checkpoint_dir=tmp_path)
+    np.testing.assert_array_equal(same.predict_proba(xv), est.predict_proba(xv))
+    with pytest.raises(ValueError, match="another fit"):
+        MasaClassifier(**kw, objective=make(9.0)).fit(x, y, checkpoint_dir=tmp_path)
+
+
+def test_an_edited_metric_or_class_is_another_fit(tmp_path, data):
+    x, y, xv, yv = data
+    kw = {**_KW, "n_epochs": 2, "restore_best": True}
+
+    def fit(folder, **options):
+        est = MasaClassifier(**{**kw, **options})
+        return est.fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=tmp_path / folder)
+
+    def metric(sign):
+        body = f"def f(y, p):\n    return {sign}np.mean((y - p) ** 2)"
+        return make_metric(_cell(body), minimize=True)
+
+    fit("metric", eval_metric=metric(""))
+    with pytest.raises(ValueError, match="another fit"):
+        fit("metric", eval_metric=metric("-"))
+
+    def loss(factor):
+        def call(self, y, raw):
+            return factor * _weighted(y, raw)
+
+        return type("Loss", (), {"__call__": call, "__module__": "__main__"})()
+
+    fit("class", objective=loss(1.0))
+    fit("class", objective=loss(1.0))
+    with pytest.raises(ValueError, match="another fit"):
+        fit("class", objective=loss(2.0))
+
+
+def test_the_same_code_has_the_same_fingerprint_in_every_process():
+    code = """
+import logging, numpy as np, torch
+from masamlp import make_metric, make_objective
+from masamlp.core.checkpoint import fingerprint
+log, NAMES, SCALE = logging.getLogger("x"), {"a", "b", "c", "d"}, np.float32(2)
+def helper(p): return p * SCALE
+class Loss(torch.nn.Module):
+    kinds = frozenset(["u", "v", "w"])
+    def forward(self, y, raw): return helper(raw[:, 0]) + len(NAMES)
+def score(y, p):
+    log.debug("score"); return float(np.mean(helper(p)))
+settings = {"loss": make_objective(Loss()), "metric": make_metric(score, minimize=True)}
+print(fingerprint(settings, []))
+"""
+    runs = [
+        subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                       env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout
+        for seed in (1, 2)
+    ]
+    assert runs[0] == runs[1] and len(runs[0]) > 20
+
+
+def test_library_objects_are_told_apart_by_name_not_by_contents():
+    from masamlp.core.checkpoint import fingerprint
+
+    def mark(value):
+        return fingerprint({"f": lambda y, p: value}, [])
+
+    functions = [np.log, np.exp, np.mean, np.median, torch.relu, torch.sigmoid, F.gelu, len, max]
+    settings = [torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(w)) for w in (1.0, 2.0)]
+    settings += [np.dtype("f4"), np.dtype("f8"), torch.float32, {1, 2}, {1, 3}, range(3), 1j,
+                 pd.DataFrame({"a": [1, 2]}), pd.DataFrame({"a": [1, 3]}),
+                 pd.DataFrame({"b": [1, 2]}), types.SimpleNamespace(a=[1]),
+                 types.SimpleNamespace(a=[2])]
+    marks = [mark(value) for value in [*functions, *settings]]
+    assert len(set(marks)) == len(marks)
+    logger = logging.getLogger("masamlp-test")
+    before = mark(logger)
+    logger.addHandler(logging.NullHandler())
+    assert mark(logger) == before
+    loop: list = []
+    loop.append(lambda: loop)  # refers to itself
+    mark(loop[0])
+
+
+def test_renamed_columns_are_another_fit_only_when_names_matter(tmp_path, data):
+    x, y, *_ = data
+    before = pd.DataFrame(x, columns=["a", "b", "c", "d"])
+    after = before.set_axis(["b", "a", "c", "d"], axis=1)
+    kw = {**_KW, "n_epochs": 2}
+    MasaClassifier(**kw).fit(before, y, checkpoint_dir=tmp_path / "plain")
+    MasaClassifier(**kw).fit(after, y, checkpoint_dir=tmp_path / "plain")
+    towers = {"hidden_sizes": [8], "tower_groups": [["a"], ["b", "c", "d"]]}
+    for name, options in {
+        "embedding": {**kw, "num_embedding": "pbld", "num_embedding_cols": ["a"]},
+        "skip": {**kw, "linear_skip_cols": ["a"]},
+        "towers": {**kw, "model_params": towers},
+    }.items():
+        MasaClassifier(**options).fit(before, y, checkpoint_dir=tmp_path / name)
+        with pytest.raises(ValueError, match="another fit"):
+            MasaClassifier(**options).fit(after, y, checkpoint_dir=tmp_path / name)
+
+
+def test_numpy_and_python_random_numbers_continue(tmp_path, data):
+    x, y, xv, yv = data
+
+    def noisy(y, raw):
+        return _weighted(y, raw) * (np.random.rand() + random.random())
+
+    def fit(stop_at=None, folder=None):
+        est = MasaClassifier(**_KW, objective=noisy, eval_metric=_metric(stop_at)[0])
+        return est.fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=folder)
+
+    whole = fit().predict_proba(xv)
+    with pytest.raises(_Interrupt):
+        fit(4, tmp_path)
+    np.testing.assert_array_equal(fit(None, tmp_path).predict_proba(xv), whole)
+
+
+def test_an_unreadable_file_is_named(tmp_path, data):
+    x, y, *_ = data
+    for content in (b"", b"not a checkpoint"):
+        (tmp_path / "member000.pt").write_bytes(content)
+        with pytest.raises(ValueError, match="member000.pt.*delete"):
+            MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+
+
+def test_unseeded_candidates_cannot_resume(tmp_path, data):
+    x, y, *_ = data
+    kw = {**_KW, "model": "tabr", "model_params": {"d_main": 8, "context_size": 4},
+          "n_epochs": 1, "candidate_budget": 40, "random_state": None}
+    with pytest.raises(ValueError, match="random_state"):
+        MasaClassifier(**kw).fit(x, y, checkpoint_dir=tmp_path)
+    MasaClassifier(**kw).fit(x, y)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -69,9 +71,29 @@ def test_unknown_mode_is_rejected():
         MasaClassifier(numeric_missing="drop", device="cpu").fit(_frame(), np.arange(400) % 2)
 
 
-def test_wide_onehot_inputs_warn():
+def test_wide_onehot_inputs_warn(monkeypatch):
     n = 3000
     df = pd.DataFrame({"id": [f"u{i}" for i in range(n)], "x": np.arange(n, dtype=float)})
     kw = dict(model="grn", model_params={"d": 4, "n_blocks": 1}, n_epochs=0, device="cpu")
-    with pytest.warns(UserWarning, match="3001 inputs"):
-        MasaClassifier(**kw, cat_encoding="onehot").fit(df, np.arange(n) % 2)
+    y = np.arange(n) % 2
+
+    def never(self, X):
+        raise MemoryError
+
+    # The advice has to come before the table that may not fit in memory.
+    monkeypatch.setattr(TabularPreprocessor, "transform", never)
+    for options, advice in [({"cat_encoding": "onehot"}, "cat_encoding='hybrid'"),
+                            ({"cat_encoding": "hybrid", "onehot_max_categories": 4000},
+                             "lower onehot_max_categories")]:
+        with (pytest.warns(UserWarning, match=f"into 3000 inputs.*{advice}"),
+              pytest.raises(MemoryError)):
+            MasaClassifier(**kw, **options).fit(df, y)
+
+
+def test_many_numbers_are_no_reason_to_warn():
+    df = pd.DataFrame(np.zeros((40, 2100), dtype=np.float32)).add_prefix("x")
+    df["flag"] = ["yes", "no"] * 20
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaClassifier(model="grn", model_params={"d": 4, "n_blocks": 1}, n_epochs=0,
+                       device="cpu", cat_encoding="hybrid").fit(df, np.arange(40) % 2)

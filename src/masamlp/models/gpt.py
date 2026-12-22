@@ -34,7 +34,9 @@ class _Block(nn.Module):
 
     def forward(self, h: Tensor) -> Tensor:
         n, s, d = h.shape
-        q, k, v = self.qkv(self.norm1(h)).view(n, s, 3, self.n_heads, -1).permute(2, 0, 3, 1, 4)
+        q, k, v = self.qkv(self.norm1(h)).view(n, s, 3, self.n_heads, d // self.n_heads).permute(
+            2, 0, 3, 1, 4
+        )
         drop = self.dropout if self.training else 0.0
         a = F.scaled_dot_product_attention(q, k, v, dropout_p=drop, is_causal=True)
         h = h + F.dropout(self.proj(a.transpose(1, 2).reshape(n, s, d)), drop)
@@ -81,7 +83,9 @@ class TabularGPT(nn.Module):
                 raise ValueError(f"{name} must be 1 or an even number, got {value}")
         if not slot_sizes:
             raise ValueError("model='gpt' needs at least one column")
+        self.out_dim = out_dim
         self.n_classes = 2 if out_dim == 1 else out_dim
+        self.n_fields = len(field_slots)
         self.n_fit_orders = n_fit_orders
         self.fitting = False
         n_slots, widest = len(slot_sizes), max(slot_sizes)
@@ -133,12 +137,13 @@ class TabularGPT(nn.Module):
 
     def fit_init(self, train: TabularData) -> None:
         """Class prior and each slot's marginal distribution, from weighted counts."""
-        w = torch.ones(len(train)) if train.weight is None else train.weight.float()
+        w = torch.ones(len(train)) if train.weight is None else train.weight
+        w = w.double()  # float32 stops counting at 16.7 million rows
         with torch.no_grad():
-            prior = torch.zeros(self.n_classes).index_add_(0, train.y.long(), w)
+            prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
             self.log_prior.copy_(torch.log(prior / prior.sum()))
             for slot in range(len(self.offsets)):
-                counts = torch.zeros(self.head_bias.shape[1])
+                counts = w.new_zeros(self.head_bias.shape[1])
                 counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
@@ -184,18 +189,17 @@ class TabularGPT(nn.Module):
 
     def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:
         if y is not None:
-            keys = torch.rand(len(x_cat), int(self.slot_field[-1]) + 1, device=x_cat.device)
+            keys = torch.rand(len(x_cat), self.n_fields, device=x_cat.device)
             return -self.log_likelihood(x_cat, y.long(), self._slot_order(keys)).sum(1)
         joint = self.class_log_likelihood(x_cat).sum(1) + self.log_prior
-        return joint[:, 1:] - joint[:, :1] if self.n_classes == 2 else joint
+        return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
     @torch.no_grad()
     def sample(self, y: Tensor, generator: torch.Generator, temperature: float = 1.0) -> Tensor:
         """Codes of one generated row per label. The rows of one call share a
         column order."""
         device = self.head.device
-        n_fields = int(self.slot_field[-1]) + 1
-        order = self._slot_order(torch.rand(1, n_fields, generator=generator).to(device))
+        order = self._slot_order(torch.rand(1, self.n_fields, generator=generator).to(device))
         x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
         for i, slot in enumerate(order[0].tolist()):
             h = self._hidden(x, y, order[:, : i + 1].expand(len(y), -1))[:, -1]

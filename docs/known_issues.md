@@ -44,7 +44,8 @@
   of the B x N matrix that OOM'd ModernNCA at 345k rows.
 - **KI-006 — custom objective/metric objects are not serialized.**
   `save_model` warns and stores everything needed for prediction; refitting
-  a loaded estimator requires re-setting the custom objects.
+  a loaded estimator requires re-setting the custom objects, and `refit` raises an
+  error until a dropped objective is set again.
 - **KI-011 — DANet non-finite trajectory / entmax crash (RESOLVED 0.2.0).**
   At real-data scale `danet` could diverge and crash inside `entmax15`
   (`index -1 is out of bounds` on CPU / CUDA device-side assert). The genesis

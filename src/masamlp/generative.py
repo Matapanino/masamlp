@@ -39,10 +39,12 @@ def sample(
     each draw an equal share. Generated rows can repeat training rows.
     """
     members = _members(est)
+    if not temperature > 0:
+        raise ValueError(f"temperature must be positive, got {temperature!r}")
     rng = np.random.default_rng(random_state)
     generator = torch.Generator().manual_seed(int(rng.integers(2**63)))
     if label is None:
-        prior = members[0].log_prior.double().exp().cpu().numpy()
+        prior = members[0].log_prior.cpu().double().exp().numpy()
         y = rng.choice(len(prior), size=n, p=prior / prior.sum())
     else:
         index = np.flatnonzero(est.classes_ == label)
@@ -50,10 +52,11 @@ def sample(
             raise ValueError(f"unknown label {label!r}; the classes are {est.classes_.tolist()}")
         y = np.full(n, index[0])
     codes = []
-    for i, start in enumerate(range(0, n, batch_size)):
-        model = members[i % len(members)].eval()
-        batch = torch.from_numpy(y[start : start + batch_size]).to(module_device(model))
-        codes.append(model.sample(batch, generator, temperature).cpu().numpy())
+    for model, share in zip(members, np.array_split(y, len(members)), strict=True):
+        model.eval()
+        for start in range(0, len(share), batch_size):
+            batch = torch.from_numpy(share[start : start + batch_size]).to(module_device(model))
+            codes.append(model.sample(batch, generator, temperature).cpu().numpy())
     empty = np.zeros((0, len(members[0].offsets)), dtype=np.int64)
     rows = est.preprocessor_.decode(np.concatenate(codes) if codes else empty, rng)
     return (rows, est.classes_[y]) if return_labels else rows
@@ -81,7 +84,7 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
                 model.class_log_likelihood(torch.from_numpy(codes[i : i + batch_size]).to(device))
                 .cpu()
                 .numpy()
-                for i in range(0, len(codes), batch_size)
+                for i in range(0, max(1, len(codes)), batch_size)
             ]
         total = total + np.add.reduceat(np.concatenate(parts).astype(np.float64), starts, axis=1)
     return total / len(members)

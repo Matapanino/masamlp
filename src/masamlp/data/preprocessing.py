@@ -28,6 +28,8 @@ _SCALERS = ("quantile", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
+#: Bound on common-scale values, in standard deviations.
+_COMMON_LIMIT = 1e4
 # Category values are keyed by str() at fit and transform time: consistent,
 # JSON-serializable, and independent of the input container's dtype.
 _MISSING = "__nan__"
@@ -175,8 +177,9 @@ class TabularPreprocessor:
             )
         elif self.numeric_scaler == "standard":
             self.center_ = num.mean(axis=0)
-            scale = num.std(axis=0)
-            self.scale_ = np.where(scale > 0, scale, 1.0)
+            # A constant column's std can be a rounding error instead of zero.
+            varies = num.max(axis=0) > num.min(axis=0)
+            self.scale_ = np.where(varies, num.std(axis=0), 1.0)
         elif self.numeric_scaler == "robust":
             self.center_ = np.median(num, axis=0)
             q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
@@ -200,7 +203,7 @@ class TabularPreprocessor:
         if self.common_idx_:
             block = num[:, self.common_idx_]
             self.common_center_ = float(block.mean())
-            self.common_scale_ = float(block.std()) or 1.0
+            self.common_scale_ = float(block.std()) if block.max() > block.min() else 1.0
         return self
 
     # ------------------------------------------------------------------ #
@@ -228,7 +231,10 @@ class TabularPreprocessor:
             num = self.factors_ * (num - self.center_)
             num = num / np.sqrt(1.0 + (num / 3.0) ** 2)
         if common is not None:
-            num[:, self.common_idx_] = (common - self.common_center_) / self.common_scale_
+            common = (common - self.common_center_) / self.common_scale_
+            # Unlike the default scaler, this one is unbounded: a corrupt value must
+            # not overflow float32 in the network.
+            num[:, self.common_idx_] = np.clip(common, -_COMMON_LIMIT, _COMMON_LIMIT)
 
         x_cat = np.zeros((df.shape[0], len(self.embed_pos_)), dtype=np.int64)
         for out_col, pos in enumerate(self.embed_pos_):

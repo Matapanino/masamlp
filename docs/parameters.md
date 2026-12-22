@@ -378,8 +378,8 @@ output bias (`logit = sum_g readout_g(tower_g(x_g)) + b`), with no hidden-layer
 mixing or gate; any linear skip is added as usual. Groups in `tower_groups` and
 `first_layer_groups` may list column names instead of positions, for example
 `[["age", "income"], ["city", "country"]]`. A name covers everything made from that
-column: its embedding, one-hot block, missing indicator and, for the first of
-`estimate_cols`, the averages. `tower_groups=None` or a
+column: its embedding, one-hot block, missing indicator and, for the leftmost of
+`estimate_cols` in the table, the averages. `tower_groups=None` or a
 single full group (in any order) uses the original dense path, preserving
 state, RNG draws, optimizer-group ordering, and predictions exactly.
 

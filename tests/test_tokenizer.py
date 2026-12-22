@@ -36,7 +36,7 @@ def test_decimal_columns_round_trip_exactly():
     for name in ("few", "tenths", "money"):
         np.testing.assert_allclose(back[name], df[name], rtol=1e-12)
     assert (back["cat"] == df["cat"]).all()
-    assert (back["flag"] == df["flag"].astype(str)).all()
+    assert back["flag"].dtype == bool and (back["flag"] == df["flag"]).all()
 
 
 def test_digit_slots_keep_decimal_meaning():

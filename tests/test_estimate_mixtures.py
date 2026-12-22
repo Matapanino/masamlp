@@ -120,3 +120,40 @@ def test_wrong_settings_are_explained(kw, match):
     df, y = _frame(100)
     with pytest.raises(ValueError, match=match):
         MasaClassifier(**{**_KW, "model": "realmlp", **kw}).fit(df, y)
+
+
+def test_positions_and_names_mean_the_same_columns():
+    df, y = _frame(200)
+    x = df.drop(columns="kind").to_numpy()
+    kw = {**_KW, "model": "realmlp"}
+    named = MasaClassifier(**kw, estimate_cols=["1", "3"], reliability_cols=["2"]).fit(x, y)
+    for cols in ([1, 3], np.array([1, 3])):
+        est = MasaClassifier(**kw, estimate_cols=cols, reliability_cols=[2]).fit(x, y)
+        np.testing.assert_array_equal(est.predict_proba(x), named.predict_proba(x))
+
+
+@pytest.mark.parametrize("scaler", ["quantile", "rssc"])
+def test_a_corrupt_estimate_does_not_break_the_prediction(scaler):
+    df, y = _frame(200)
+    est = MasaClassifier(**_KW, model="realmlp", numeric_scaler=scaler, estimate_cols=EST)
+    est.fit(df, y)
+    for value in (1e39, -1e300):
+        assert np.isfinite(est.predict_proba(df.assign(fine=value))).all()
+
+
+@pytest.mark.parametrize("value", [0.1, 0.3, 1.0])
+def test_constant_columns_have_scale_one(value):
+    df = pd.DataFrame({"a": np.full(97, value), "b": np.full(97, value)})
+    moved = df + 0.01
+    for options in ({"common_scale_cols": ["a", "b"]}, {"numeric_scaler": "standard"}):
+        pre = TabularPreprocessor(**options).fit(df)
+        np.testing.assert_allclose(pre.transform(df)[0], 0, atol=1e-6)
+        np.testing.assert_allclose(pre.transform(moved)[0], 0.01, atol=1e-6)
+
+
+@pytest.mark.parametrize("params", [{"n_mixtures": 0}, {"n_mixtures": -1}, {"mixture_hidden": 0}])
+def test_mixture_sizes_must_be_positive(params):
+    df, y = _frame(100)
+    with pytest.raises(ValueError, match="n_mixtures and mixture_hidden"):
+        MasaClassifier(**{**_KW, "model_params": {"hidden_sizes": [8], **params}},
+                       model="realmlp", estimate_cols=EST).fit(df, y)

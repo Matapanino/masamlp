@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import torch
+from sklearn.base import clone
 
-from masamlp import MasaClassifier, MasaRegressor
+from masamlp import MasaClassifier, MasaRegressor, make_metric
 
 
 @pytest.fixture
@@ -74,4 +76,78 @@ def test_refit_after_loading(tmp_path, data):
     loaded = MasaRegressor.load_model(str(tmp_path / "m"))
     np.testing.assert_array_equal(
         loaded.refit(x, x[:, 1]).predict(xv), est.refit(x, x[:, 1]).predict(xv)
+    )
+
+
+@pytest.mark.parametrize("model,params", [("resnet", {"d": 8, "n_blocks": 1}),
+                                          ("tabr", {"d_main": 8, "context_size": 4})])
+def test_refit_of_one_vectorized_member_trains_as_the_fit_did(data, model, params):
+    x, y, xv, yv = data
+    kw = {**_KW, "model": model, "model_params": params, "n_epochs": 6}
+    est = MasaClassifier(**kw, ens_mode="vectorized", restore_best=True)
+    est.fit(x, y, eval_set=[(xv, yv)])
+    np.testing.assert_array_equal(est.refit(x, y).predict_proba(xv), est.predict_proba(xv))
+
+
+def _custom(y, raw):
+    return 3 * torch.nn.functional.binary_cross_entropy_with_logits(
+        raw[:, 0], y[:, 0], reduction="none"
+    )
+
+
+def test_a_loaded_model_does_not_forget_its_custom_loss(tmp_path, data):
+    x, y, xv, yv = data
+    est = MasaClassifier(**_KW, objective=_custom, restore_best=True)
+    est.fit(x, y, eval_set=[(xv, yv)])
+    with pytest.warns(UserWarning, match="objective"):
+        est.save_model(str(tmp_path / "a"))
+    loaded = MasaClassifier.load_model(str(tmp_path / "a"))
+    with pytest.raises(ValueError, match="objective"):
+        loaded.refit(x, y)
+    with pytest.warns(UserWarning, match="objective"):
+        loaded.save_model(str(tmp_path / "b"))
+    again = MasaClassifier.load_model(str(tmp_path / "b"))
+    with pytest.raises(ValueError, match="objective"):
+        again.refit(x, y)
+    again.set_params(objective=_custom)
+    np.testing.assert_array_equal(
+        again.refit(x, y).predict_proba(xv), est.refit(x, y).predict_proba(xv)
+    )
+
+
+def test_a_custom_metric_is_not_needed_to_refit(tmp_path, data):
+    x, y, xv, yv = data
+    metric = make_metric(lambda t, p: float(np.mean((t - p) ** 2)), name="b", minimize=True)
+    est = MasaClassifier(**_KW, eval_metric=metric, restore_best=True)
+    est.fit(x, y, eval_set=[(xv, yv)])
+    with pytest.warns(UserWarning, match="eval_metric"):
+        est.save_model(str(tmp_path / "m"))
+    MasaClassifier.load_model(str(tmp_path / "m")).refit(x, y)
+
+
+def test_refit_keeps_the_automatic_batch_size(tmp_path, data, monkeypatch):
+    from masamlp.core.trainer import TrainerConfig
+
+    x, y, xv, yv = data
+    monkeypatch.setattr(TrainerConfig, "full_batch_threshold", 100)
+    monkeypatch.setattr(TrainerConfig, "default_batch_size", 16)
+    monkeypatch.setattr(TrainerConfig.__init__, "__defaults__", tuple(
+        {4096: 100, 1024: 16}.get(v, v) if isinstance(v, int) else v
+        for v in TrainerConfig.__init__.__defaults__
+    ))
+    full = np.concatenate([x, xv]), np.concatenate([y, yv])
+    kw = {**_KW, "n_epochs": 6, "restore_best": True}
+    auto = MasaClassifier(**{**kw, "batch_size": "auto"})
+
+    small = clone(auto).fit(x, y, eval_set=[(xv, yv)])  # 80 rows: one batch per epoch
+    small.save_model(str(tmp_path / "m"))
+    want = MasaClassifier(**{**kw, "batch_size": None}).fit(x, y, eval_set=[(xv, yv)])
+    for est in (small, MasaClassifier.load_model(str(tmp_path / "m"))):
+        np.testing.assert_array_equal(
+            est.refit(*full).predict_proba(xv), want.refit(*full).predict_proba(xv)
+        )
+    large = clone(auto).fit(*full, eval_set=[(xv, yv)])  # 160 rows: batches of 16
+    want = MasaClassifier(**{**kw, "batch_size": 16}).fit(*full, eval_set=[(xv, yv)])
+    np.testing.assert_array_equal(
+        large.refit(x, y).predict_proba(xv), want.refit(x, y).predict_proba(xv)
     )

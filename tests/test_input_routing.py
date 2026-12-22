@@ -479,3 +479,18 @@ def test_forward_has_no_host_synchronization():
         src = inspect.getsource(fn)
         for banned in (".item()", ".tolist()", ".nonzero(", "masked_select"):
             assert banned not in src, f"{fn.__qualname__} uses {banned}"
+
+
+@pytest.mark.parametrize("embedding", ["pbld", "ple"])
+def test_the_order_of_num_embedding_idx_does_not_matter(embedding):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(120, 4)) * [1, 10, 100, 1000]
+    y = (x[:, 1] > 0).astype(int)
+    first, second = (
+        MasaClassifier(
+            model="realmlp", model_params={"hidden_sizes": [8], "num_embedding_idx": idx},
+            num_embedding=embedding, numeric_scaler="none", n_epochs=1, device="cpu", n_threads=1,
+        ).fit(x, y).predict_proba(x)
+        for idx in ([1, 3], [3, 1])
+    )
+    np.testing.assert_array_equal(first, second)

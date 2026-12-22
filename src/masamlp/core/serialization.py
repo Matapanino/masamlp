@@ -59,6 +59,8 @@ def save_model_dir(est: Any, path: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     params, dropped = _json_safe_params(est.get_params())
+    # A loaded model that is saved again still lacks what the first save dropped.
+    dropped += [name for name in est._missing_params() if name not in dropped]
     if "model_params" in dropped:
         raise ValueError(
             "model_params must be JSON-serializable (plain scalars) to save the model"
@@ -82,6 +84,7 @@ def save_model_dir(est: Any, path: str) -> None:
         "best_iteration": est.best_iteration_,
         "best_score": est.best_score_,
         "evals_result": est.evals_result_,
+        "batch_size": getattr(est, "batch_size_", est.batch_size),
     }
     for key in ("best_iterations", "best_scores", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
@@ -122,7 +125,7 @@ def save_model_dir(est: Any, path: str) -> None:
     (out / _MANIFEST).write_text(json.dumps(manifest, indent=2, default=_json_default))
 
     pre_meta, pre_arrays = est.preprocessor_.get_state()
-    (out / _PRE_JSON).write_text(json.dumps(pre_meta, indent=2))
+    (out / _PRE_JSON).write_text(json.dumps(pre_meta, indent=2, default=_json_default))
     np.savez(out / _PRE_NPZ, **pre_arrays)
 
     # Normalize to CPU tensors: XLA tensors must not be pickled raw, and
@@ -187,6 +190,8 @@ def load_model_dir(path: str, cls: type) -> Any:
         est.models_.append(model)
     est.model_ = est.models_[0]
 
+    est.dropped_params_ = manifest.get("dropped_params", [])
+    est.batch_size_ = fitted.get("batch_size", est.batch_size)
     est.objective_ = None
     est.transform_name_ = fitted["transform_name"]
     est.out_dim_ = fitted["out_dim"]
