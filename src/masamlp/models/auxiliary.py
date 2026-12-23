@@ -107,6 +107,8 @@ class AuxiliaryOrdinalNet(nn.Module):
         )
         if self.ev.linear_skip_idx is not None:
             raise ValueError("auxiliary_ordinal does not support backbone linear_skip_idx")
+        if self.ev.towers is not None:
+            raise ValueError("auxiliary_ordinal does not support backbone tower_groups")
         self.ev.output_layer = NTPLinear(
             self.ev.output_layer.in_features + latent_dim, 1,
             zero_init=self.ev.zero_init_output,

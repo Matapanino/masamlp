@@ -36,6 +36,12 @@ from masamlp.models.retrieval import RetrievalBase
 _EPS = 1e-7
 
 
+def _aggregate_labels(weights: Tensor, labels: Tensor) -> Tensor:
+    # Casting operands alone does not prevent autocast from rounding tiny weights.
+    with torch.autocast(weights.device.type, enabled=False):
+        return weights.float() @ labels.float()
+
+
 class _MLPBlock(nn.Module):
     """The official (non-residual) block: BN -> Linear -> ReLU -> Dropout ->
     Linear back to width ``dim``."""
@@ -163,7 +169,7 @@ class ModernNCA(RetrievalBase):
             new_max = torch.maximum(running_max, scores.max(dim=1).values)
             weights = torch.exp(scores - new_max[:, None])
             rescale = torch.exp(running_max - new_max)  # 0 on the first chunk
-            num = num * rescale[:, None] + weights @ y_repr[start:stop].to(acc)
+            num = num * rescale[:, None] + _aggregate_labels(weights, y_repr[start:stop])
             den = den * rescale + weights.sum(dim=1)
             running_max = new_max
         return num / den[:, None]
@@ -171,6 +177,7 @@ class ModernNCA(RetrievalBase):
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         if not self.has_candidates:
             raise RuntimeError("ModernNCA candidates are not set; call set_candidates first")
+        self._require_batch_indices()
         z = self._encode(x_num, x_cat)
 
         if not self.training and self._eval_cache_usable():
@@ -179,13 +186,29 @@ class ModernNCA(RetrievalBase):
             # Training (batch + sample_rate subsample) and the rare
             # grad-enabled eval forward keep the exact single-cdist path.
             idx = self._candidate_indices(z.device)
-            cand_z = self._encode(self.cand_x_num[idx], self.cand_x_cat[idx])
+            if self.training and self.post_encoder is not None:
+                # TALENT concatenates the already encoded query with non-batch
+                # candidates, sharing the query's BN statistics and dropout mask.
+                other = idx[z.shape[0]:]
+                if other.numel():
+                    # Training BN cannot encode a singleton. Only in that case,
+                    # include the batch as statistical support, then discard its
+                    # re-encodings so self candidates still reuse z exactly.
+                    # TALENT has no singleton fallback; all support is train-only.
+                    support = idx if other.numel() == 1 else other
+                    other_z = self._encode(self.cand_x_num[support], self.cand_x_cat[support])
+                    cand_z = torch.cat([z, other_z[-other.numel():]])
+                else:
+                    cand_z = z
+            else:
+                # Preserve the exact GEMM shapes of the deterministic legacy path.
+                cand_z = self._encode(self.cand_x_num[idx], self.cand_x_cat[idx])
             distances = torch.cdist(z, cand_z, p=2) / self.temperature
             if self.training and self.current_batch_indices is not None:
                 rows = torch.arange(z.shape[0], device=z.device)
                 distances[rows, rows] = torch.inf  # batch rows lead `idx`
-            weights = F.softmax(-distances, dim=-1)
-            agg = weights @ self._label_repr(self.cand_y[idx], z.dtype)
+            weights = F.softmax(-distances, dim=-1, dtype=torch.float32)
+            agg = _aggregate_labels(weights, self._label_repr(self.cand_y[idx], torch.float32))
 
         if self.n_label_classes is None:
             return agg  # (B, k) regression targets

@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "masamlp"
-version = "0.15.0"
-description = "Extensible tabular deep learning: TabularResNet, DANet, and TabularLNN with first-class sample_weight, custom objectives, and custom metrics."
+version = "0.16.0"
+description = "Extensible tabular deep learning: RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more, with first-class sample_weight, custom objectives, and custom metrics."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Masaya Kawamata", email = "mkawamata038@gmail.com" }]
-keywords = ["tabular", "deep-learning", "pytorch", "machine-learning", "resnet", "danet"]
+keywords = ["tabular", "deep-learning", "pytorch", "machine-learning", "realmlp", "tabm", "ft-transformer"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -19,13 +19,15 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "torch>=2.1",
+    "torch>=2.5",
     "numpy>=1.23",
     "pandas>=1.5",
     "scikit-learn>=1.2",
+    "scipy>=1.8",
 ]
 
 [project.optional-dependencies]
+optimizers = ["schedulefree>=1.4.1,<2"]
 # Benchmark tooling only; the library (src/) never imports these.
 bench = ["lightgbm>=4.0", "pytabkit>=1.5", "optuna>=3"]
 # API reference generation (scripts/build_docs.sh).
@@ -36,6 +38,7 @@ dev = [
     "ruff>=0.4",
     "tabm==0.0.3",
     "rtdl-num-embeddings==0.0.12",
+    "schedulefree>=1.4.1,<2",
 ]
 
 [project.urls]

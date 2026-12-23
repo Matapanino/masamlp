@@ -13,6 +13,25 @@ from __future__ import annotations
 from typing import Any
 
 
+def modernnca_params() -> dict[str, Any]:
+    """Opt-in TALENT ModernNCA model/optimizer recipe (39b54024).
+
+    Matches ``TALENT/configs/default/modernNCA.json``; preprocessing,
+    stopping and batch size remain caller choices. To compare one factor
+    at a time, take only the embedding fields, learning_rate, or weight_decay.
+    """
+    return {
+        "model": "modernnca",
+        "num_embedding": "plr-lite",
+        "model_params": {
+            "dim": 128, "dropout": 0.1, "d_block": 512, "n_blocks": 0,
+            "temperature": 1.0, "sample_rate": 0.5,
+            "n_frequencies": 77, "sigma": 0.04431360576139521, "d_num_embedding": 34,
+        },
+        "optimizer": "adamw", "learning_rate": 0.01, "weight_decay": 2e-4,
+    }
+
+
 def realmlp_params(task: str = "regression") -> dict[str, Any]:
     """The RealMLP-TD-S training recipe (Holzmüller et al. 2024).
 
@@ -68,8 +87,9 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     It also sets ``onehot_max_categories=8`` (pytabkit's
     ``max_one_hot_cat_size=9`` counts its reserved missing slot) and
     ``drop_last=True`` (its dataloader default). The weight decay is
-    unchanged: pytabkit's is decoupled and lr-scaled, which is exactly what
-    ``optimizer="adamw"`` already does.
+    unchanged: AdamW is decoupled and lr-scaled, but pytabkit additionally
+    squares its per-parameter lr/wd factors. This preset alone does not
+    reproduce that decay rule or guarantee full pytabkit equivalence.
 
     The default (``pytabkit_fidelity=False``) is unchanged from 0.8.0, so
     existing results reproduce.
@@ -152,3 +172,20 @@ def realm_td_params(
         "member_init": "auto",
     }
     return params
+
+
+def gpt_params() -> dict[str, Any]:
+    """Starting recipe for ``model="gpt"``, the generative classifier: a short
+    one-cycle schedule with gradient clipping. Meant for large tables on a GPU;
+    for small ones, reduce ``d_model``/``n_layers`` and train longer."""
+    return {
+        "model": "gpt",
+        "model_params": {"d_model": 256, "n_layers": 6, "n_heads": 8, "dropout": 0.1},
+        "n_epochs": 10,
+        "batch_size": 1024,
+        "optimizer": "adamw",
+        "learning_rate": 2e-3,
+        "weight_decay": 0.01,
+        "lr_scheduler": "onecycle",
+        "grad_clip": 1.0,
+    }

@@ -1,5 +1,119 @@
 # Changelog
 
+## 0.16.0 (2026-12-23)
+
+Generative classifier:
+
+- `model="gpt"` learns `p(x | y)` with an autoregressive Transformer over the
+  columns, in random column orders, and predicts with Bayes' rule. Raw columns
+  become tokens (categories, digit groups, quantile bins), with missing as a value.
+  `masamlp.generative.sample` draws new rows and `field_log_likelihood` returns each
+  column's evidence per class. Preset: `gpt_params()`. See `docs/generative.md`.
+- A model can compute its own per-row training loss (`computes_loss = True`).
+- Add the `onecycle` schedule.
+
+Fitting:
+
+- `est.refit(X, y)` trains a copy on new rows and stops each member at the epoch
+  selected by the original fit, keeping the learning-rate schedule.
+- `fit(..., checkpoint_dir=...)` saves progress. The same call continues an
+  interrupted fit and gives the same model as an uninterrupted one. If anything
+  differs, the error names it; `checkpoint_ignore` skips values that do not matter.
+- `restore_best=True` runs the whole schedule and keeps the best epoch. Without it
+  or `early_stopping_rounds`, a fit still ends with its last epoch.
+- `epoch_selection="ensemble"` stops a vectorized ensemble at the epoch where its
+  averaged prediction is best, instead of each member at its own best epoch.
+- `fit(..., callbacks=[fn])` calls `fn` after every epoch with the losses, the metric
+  history and the weights. `info.stop()` ends the training.
+- Evaluation and prediction that run out of GPU memory continue with half the rows at
+  a time instead of failing.
+- `numeric_missing="indicator"` adds an input that marks imputed numbers.
+- A one-hot expansion beyond 2,048 inputs warns and names the alternative.
+- `numeric_scaler="standard"` no longer divides some constant columns by a rounding
+  error, which blew up any other value at prediction time.
+- PLE bins follow their columns when `num_embedding_idx` is not in ascending order.
+
+Column structure:
+
+- `estimate_cols` and `reliability_cols` give the model per-row weighted averages of
+  columns that estimate the same quantity, such as target encodings at several
+  resolutions.
+- `tower_remainder=True` adds RealMLP's dense network to its `tower_groups`, and
+  `tower_hidden_sizes` sizes the towers separately.
+- `tower_groups` and `first_layer_groups` accept column names.
+
+Ensembles whose members differ:
+
+- `member_params` gives each ensemble member its own learning rate, weight decay,
+  label smoothing, stop epoch, seed or `model_params`, in both ensemble modes.
+  Vectorized fits group members by network graph (`ens_groups_`), and
+  `ens_chunk_size` bounds how many train at once.
+- `best_iterations_`, `best_scores_` and `member_evals_results_` report every
+  member and are saved with the model. A finished vectorized member's history now
+  ends when it stops instead of running on with the longest member.
+- `ens_mode="vectorized"` supports `ema_decay`, per-member `grad_clip` and
+  explicit `amp=True`.
+- `RealPackClassifier` and `RealPackRegressor` search over configurations inside
+  one ensemble fit, keep the best members (`top-k` or greedy) and `refit` them on
+  all rows as an ordinary estimator. See `docs/realpack.md`.
+
+Optimizers:
+
+- Add `optimizer="muon"` (native `torch.optim.Muon`) and
+  `optimizer="schedulefree_adamw"` (`pip install 'masamlp[optimizers]'`).
+- Add `optimizer_fused` for fused Adam/AdamW kernels.
+
+Opt-in switches that follow a model's reference implementation (off by default):
+`binary_two_logits`, and in `model_params` `official_attention`,
+`categorical_bias`, `official_weight_decay`, `official_adapter_init`,
+`pytabkit_decay`, `preserve_output_bias_init` and `unknown_category_zero`. Add the
+`modernnca_params()` preset.
+
+Changed behaviour:
+
+- ModernNCA with `n_blocks > 0` now encodes each training row once and reuses the
+  query embeddings as candidates, as the reference implementation does. Its
+  predictions differ from 0.15.0.
+- A DataFrame passed to `predict` or as an `eval_set` must have the fitted column
+  names in the fitted order. Reordered columns were silently misread before.
+- A plain callable metric without a declared direction still minimizes, but now
+  warns. Use `make_metric(fn, minimize=...)`.
+- Non-finite evaluation predictions raise an error instead of being scored. A
+  non-finite score counts as an epoch without improvement, and early stopping
+  raises an error if the score was never finite.
+- `optimizer="sgd"` with `weight_decay_mode="decoupled"` is an error. PyTorch's SGD
+  only has coupled decay, which is what the setting silently used.
+- TabR and ModernNCA need `current_batch_indices` when called in training mode from
+  your own loop. Without it, every row retrieved itself.
+- With data-driven initialization (`init_mode="std+he5"`), a constant input no
+  longer gives its units enormous weights.
+- `scipy>=1.8` is a required dependency.
+- `torch>=2.5` is required. 0.15.0 declared `torch>=2.1`, but every fit failed on
+  2.1, which has no `torch.amp.GradScaler`.
+
+Fixes:
+
+- Vectorized ensembles no longer train parameters that a model freezes (GANDALF
+  with `learnable_sparsity=False`).
+- NumPy booleans and float32 values in `model_params` can be saved.
+- `ens_mode="vectorized"` trains a registered model that shares weights between layers.
+
+Speed, with unchanged results except for floating-point rounding. RealMLP and
+ResNet fits of 200,000 rows on a T4 take 10-19% less time than with 0.15.0:
+
+- Preprocessing keys each distinct category once instead of once per cell, and
+  computes both quartiles of the robust scalers in one pass. Columns mixing
+  equal-but-distinct objects (`1`, `True`, `1.0`) keep the per-cell path.
+- The quantile scaler sorts each column once. Fitting many columns with repeated
+  values, such as one-hot columns, was slow, above all with older NumPy versions.
+- Vectorized ensembles score every member in one call for built-in objectives
+  and keep best-epoch weights on the training device.
+- Scheduled dropout and vectorized ensembles no longer walk the whole model on every
+  training step.
+- EMA updates use foreach kernels. Fits whose sample weights are all positive, and
+  retrieval models, no longer read a value back from the device on every step.
+- AUC sorts each class separately.
+
 ## 0.15.0 (2026-12-19)
 
 - Add optional `stop_epoch` to limit executed epochs while retaining the original
@@ -258,10 +372,11 @@
 
 ## 0.9.0 (2026-09-02)
 
-- **RealMLP-TD fidelity** — the last structural gaps between masaMLP's
+- **RealMLP-TD fidelity** — several structural differences between masaMLP's
   `realmlp` and pytabkit's `RealMLP_TD_*` are now options, every one of them
   defaulting to the 0.8.0 behaviour, so existing results reproduce
-  bit-for-bit (`tests/test_realmlp_fidelity.py`):
+  bit-for-bit (`tests/test_realmlp_fidelity.py`); this is legacy compatibility,
+  not proof of complete pytabkit fidelity:
   - `init_mode="std+he5"` — pytabkit's **data-driven layerwise init**: each
     `NTPLinear`'s weight is redrawn and rescaled so its pre-activations have
     unit sample std on a batch of training rows, and its bias is set to minus
@@ -290,8 +405,9 @@
 - **Correction.** The preset docs claimed pytabkit couples weight decay into
   Adam. It does not: pytabkit's decay is decoupled and lr-scaled
   (`p *= 1 - wd*lr`), which is what `optimizer="adamw"` already did. The
-  `weight_decay_mode` lever ships anyway, but the fidelity gap was the init,
-  the output layer and the scale position — not the decay.
+  `weight_decay_mode` lever does not reproduce its squared per-parameter
+  factors; the init, output layer, scale position and decay all have
+  additional fidelity differences.
 
 ## 0.8.0 (2026-07-20)
 

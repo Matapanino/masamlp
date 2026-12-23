@@ -4,8 +4,9 @@
 ![PyPI](https://img.shields.io/pypi/v/masamlp.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-**Extensible tabular deep learning** — TabularResNet, DANet, and TabularLNN
-behind sklearn-compatible estimators with first-class **sample_weight**,
+**Extensible tabular deep learning** — RealMLP, TabM, FT-Transformer, TabR,
+ModernNCA, a generative GPT-style classifier and more, behind
+sklearn-compatible estimators with first-class **sample_weight**,
 **custom objectives**, **custom metrics**, and **early stopping on any
 metric**. The sibling library of
 [repleafgbm](https://github.com/Matapanino/repleafgbm) (same author, same API
@@ -61,6 +62,7 @@ builds on.
 | `tabr` | Gorishniy et al. 2023 (arXiv:2307.14338) | retrieval-augmented: nearest training rows are aggregated into each prediction |
 | `modernnca` | Ye et al. 2024 (arXiv:2407.03257) | soft-nearest-neighbor aggregation with stochastic candidate sampling; pairs well with `num_embedding="plr-lite"` |
 | `gandalf` | Joseph & Raj 2022 (arXiv:2207.08548) | GFLU stages: learnable sparse feature masks (t-softmax) with GRU-style gating; exposes `feature_importances()` |
+| `gpt` | order-agnostic autoregressive Transformer (see [attribution](docs/attribution.md)) | **generative classifier**: learns how rows of each class look, `p(x \| y)`, and predicts with Bayes' rule; a different kind of member for a blend. Can also `sample` rows. Preset `masamlp.gpt_params()`; see [docs/generative.md](docs/generative.md) |
 | `grn` | GRN blocks from TFT, Lim et al. 2021 (arXiv:1912.09363) | stack of Gated Residual Networks over embedded features (masaMLP's own composition) |
 | `lnn` | CfC cells, Hasani et al. 2022 | **experimental** liquid-network adaptation for static tabular data — see [docs/lnn.md](docs/lnn.md) |
 
@@ -98,7 +100,7 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `model` | `"resnet"` | Architecture (see Models above). |
 | `model_params` | `None` | Architecture knobs, e.g. `{"n_blocks": 5, "d": 384}` — per-model tables in [docs/parameters.md](docs/parameters.md). |
 | `objective` | `None` | Training loss: task default, a built-in name (`"huber"`, `"quantile"`, ...), or a custom per-sample torch loss. |
-| `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name, `make_metric(...)`, or a NumPy callable; the first one drives early stopping. |
+| `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name or `make_metric(fn, minimize=True/False)`; the first one drives early stopping. |
 | `early_stopping_rounds` | `None` | Patience in epochs; restores the best epoch's weights. |
 | `n_epochs` | `256` | Planned training length used by the schedules. |
 | `stop_epoch` | `None` | Stop after this many epochs while keeping the original schedule. |
@@ -109,25 +111,85 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `device` | `"auto"` | cuda > mps > cpu. |
 | `random_state` | `42` | Seed; same seed ⇒ same model. |
 
-### Refit at the epoch selected on validation data
-
-Suppose validation peaked at epoch 40 of a 100-epoch learning-rate schedule.
-Setting `n_epochs=40` would compress the whole schedule into 40 epochs.
-Since 0.15.0, you can keep the 100-epoch schedule and run its first 40 epochs.
-For a single estimator, add one to the zero-based `best_iteration_` to get the count.
+### RealPack: search and ensemble in one fit
 
 ```python
-from sklearn.base import clone
+from masamlp import RealPackClassifier
 
-# search is a fitted single estimator trained with early stopping.
-refit = clone(search).set_params(
-    early_stopping_rounds=None, stop_epoch=search.best_iteration_ + 1
-)
-refit.fit(X_all, y_all)
+pack = RealPackClassifier(n_members=16, top_k=4)
+pack.fit(X_train, y_train, eval_set=(X_valid, y_valid))
+final = pack.refit(X_all, y_all)   # an ordinary MasaClassifier with 4 members
 ```
 
-The schedule uses the same epoch budget. Adding rows can still change
-the number of optimizer steps in each epoch.
+RealPack trains many configurations together, keeps the ones that validate best
+and refits them on all rows. See [the guide](docs/realpack.md). To set each
+member's learning rate, decay or architecture yourself, pass `member_params` to
+any estimator.
+
+### Refit on all rows
+
+```python
+search = MasaClassifier(**params, restore_best=True)
+search.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+final = search.refit(X_all, y_all)
+```
+
+`refit` trains a copy on all rows and stops it at the epoch that validated best,
+member by member for an ensemble. The learning-rate schedule keeps its original
+length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
+100-epoch schedule. With more rows, each epoch has more optimizer steps.
+`batch_size="auto"` keeps the size it chose for the original fit.
+
+### Continue an interrupted fit
+
+```python
+model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1")
+```
+
+If the machine goes away, run the same line again. The fit continues after the
+last saved epoch and ends at the same model as a fit that was never interrupted;
+members that had finished are loaded. This needs the same data, settings and
+masamlp version, and the same kind of device for identical dropout masks.
+Otherwise you get an error that names what differs, instead of the old model.
+
+A custom objective or metric is compared too: its code, the variables it uses and
+the values it holds. Some of those may change without changing the training, such as
+a start time or a list of past scores. Pass their names from the error, and the fit
+continues (`["eval_metric"]` skips the whole metric):
+
+```python
+model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1",
+          checkpoint_ignore=["eval_metric.history"])
+```
+
+Not compared: code inside a module that is called by name (`my_losses.focal`),
+settings inside another library's object, and the current values of weights that the
+objective itself trains (freeze a teacher model inside it with `requires_grad_(False)`,
+and its weights are compared). An objective that changes while it trains must keep that
+state in `nn.Module` buffers or parameters, because only those are saved.
+
+`refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
+at most about 5% of the training time, so very short epochs are not all saved.
+
+### Act on every epoch
+
+```python
+import time
+
+deadline = time.monotonic() + 3600
+
+def log(info):
+    print(info.epoch, info.train_loss, info.evals_result)
+    if time.monotonic() > deadline:
+        info.stop()                         # ends the training after this epoch
+
+model.fit(X, y, eval_set=[(X_valid, y_valid)], callbacks=[log])
+```
+
+`info.train_loss` and `info.evals_result` are keyed by ensemble member, and
+`info.state_dict(member)` copies a member's current weights. Read them during the
+call; what a callback returns is ignored. A fit that a callback stopped continues
+with the same call if it had a `checkpoint_dir`.
 
 ### RealMLP insights are composable options
 
@@ -156,6 +218,13 @@ The tricks from the RealMLP paper are estimator-level options usable with
   value scale; works with every model including the retrieval ones.
   `ens_mode="vectorized"` trains all members in one vmapped forward/backward
   (`torch.func`) for BatchNorm-free models — pytabkit's speed trick
+- `epoch_selection="ensemble"` — with `ens_mode="vectorized"`, stop all members
+  at the epoch where their *averaged* prediction scores best, instead of each
+  member at its own best epoch
+- `estimate_cols=[...]` — for several estimates of one quantity, such as target
+  encodings at different resolutions: adds per-row weighted averages of them
+- `optimizer="muon"` or `"schedulefree_adamw"` — see
+  [docs/optimizers.md](docs/optimizers.md)
 - inner ensembling — `tabm` (always), `realm` (always, new in 0.9.2) and
   `ft_transformer` (`k>1`, new in 0.8.0) run `k` weight-shared members inside
   one model, composing with the outer `n_ens`; the `n_ens·k` members are

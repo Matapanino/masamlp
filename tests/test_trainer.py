@@ -1,6 +1,9 @@
 import numpy as np
 import pytest
+import torch
 
+from masamlp.core.trainer import predict_transformed
+from masamlp.data.dataset import TabularData
 from masamlp.regressor import MasaRegressor
 
 _KW = dict(
@@ -9,6 +12,29 @@ _KW = dict(
     device="cpu",
     random_state=11,
 )
+
+
+def test_prediction_uses_contiguous_batches_and_preserves_inputs(monkeypatch):
+    class InPlaceModel(torch.nn.Module):
+        def forward(self, x_num, x_cat):
+            assert x_num.is_contiguous() and x_cat.is_contiguous()
+            return x_num.add_(1) + x_cat.mul_(2)
+
+    # Use strided inputs and a short last batch to exercise both boundaries.
+    x_num = torch.arange(42, dtype=torch.float32).reshape(7, 6)[:, ::2]
+    x_cat = torch.arange(42).reshape(7, 6)[:, 1::2]
+    data = TabularData(x_num, x_cat, torch.ones(7), torch.ones(7))
+    original_num, original_cat = x_num.clone(), x_cat.clone()
+    expected = (x_num + 1 + 2 * x_cat).numpy()
+
+    def unexpected_index(*args, **kwargs):
+        pytest.fail("Contiguous prediction batches should not allocate row indices")
+
+    monkeypatch.setattr(torch, "arange", unexpected_index)
+    actual = predict_transformed(InPlaceModel(), data, lambda raw: raw, batch_size=3)
+    np.testing.assert_array_equal(actual, expected)
+    assert torch.equal(x_num, original_num)
+    assert torch.equal(x_cat, original_cat)
 
 
 def test_same_seed_same_predictions(reg_data):
@@ -131,18 +157,3 @@ def test_ema_decay_out_of_range_raises(reg_data):
     X, y, _, _ = reg_data
     with pytest.raises(ValueError, match="ema_decay"):
         MasaRegressor(n_epochs=2, ema_decay=1.5, **_KW).fit(X, y)
-
-
-def test_ema_rejected_with_vectorized_ensemble(reg_data):
-    X, y, _, _ = reg_data
-    m = MasaRegressor(
-        model="grn",
-        model_params={"d": 32, "d_hidden": 32, "n_blocks": 2},
-        n_ens=2,
-        ens_mode="vectorized",
-        ema_decay=0.9,
-        device="cpu",
-        random_state=11,
-    )
-    with pytest.raises(ValueError, match="ema_decay"):
-        m.fit(X, y)

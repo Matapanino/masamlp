@@ -223,7 +223,7 @@ class BinaryLogistic(BaseObjective):
 
 
 class MulticlassSoftmax(BaseObjective):
-    """Softmax cross-entropy on integer labels ``0..K-1``."""
+    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode."""
 
     name = "multiclass_softmax"
     transform_name = "softmax"

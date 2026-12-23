@@ -19,6 +19,7 @@ import numpy as np
 import torch
 
 from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
 
 _MANIFEST = "manifest.json"
@@ -27,14 +28,14 @@ _PRE_NPZ = "preprocessor.npz"
 _STATE = "model_state.pt"
 
 
-def _json_default(value: Any) -> int:
-    """Preserve NumPy integral scalar values, including nested settings.
+def _json_default(value: Any) -> Any:
+    """Store NumPy scalars, including nested settings, as plain numbers.
 
     Do not make arbitrary objects serializable: custom objective/metric
     parameters must retain the existing drop-and-warn behavior.
     """
-    if isinstance(value, np.integer):
-        return int(value)
+    if isinstance(value, np.generic):
+        return value.item()
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
@@ -58,6 +59,8 @@ def save_model_dir(est: Any, path: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     params, dropped = _json_safe_params(est.get_params())
+    # A loaded model that is saved again still lacks what the first save dropped.
+    dropped += [name for name in est._missing_params() if name not in dropped]
     if "model_params" in dropped:
         raise ValueError(
             "model_params must be JSON-serializable (plain scalars) to save the model"
@@ -81,7 +84,17 @@ def save_model_dir(est: Any, path: str) -> None:
         "best_iteration": est.best_iteration_,
         "best_score": est.best_score_,
         "evals_result": est.evals_result_,
+        "batch_size": getattr(est, "batch_size_", est.batch_size),
     }
+    for key in ("best_iterations", "best_scores", "member_evals_results"):
+        fitted[key] = getattr(est, f"{key}_", None)
+    # Members of one architecture share the entry above; only a mixed
+    # ensemble needs its own list to be rebuilt.
+    member_params = getattr(est, "resolved_member_model_params_", None)
+    if member_params is not None and any(p != member_params[0] for p in member_params[1:]):
+        fitted["resolved_member_model_params"] = member_params
+    elif member_params is not None:
+        fitted["resolved_model_params"] = member_params[0]
     if hasattr(est, "classes_"):
         fitted["classes"] = np.asarray(est.classes_).tolist()
     if getattr(est, "target_mean_", None) is not None:
@@ -112,7 +125,7 @@ def save_model_dir(est: Any, path: str) -> None:
     (out / _MANIFEST).write_text(json.dumps(manifest, indent=2, default=_json_default))
 
     pre_meta, pre_arrays = est.preprocessor_.get_state()
-    (out / _PRE_JSON).write_text(json.dumps(pre_meta, indent=2))
+    (out / _PRE_JSON).write_text(json.dumps(pre_meta, indent=2, default=_json_default))
     np.savez(out / _PRE_NPZ, **pre_arrays)
 
     # Normalize to CPU tensors: XLA tensors must not be pickled raw, and
@@ -143,17 +156,21 @@ def load_model_dir(path: str, cls: type) -> Any:
     pre_meta = json.loads((src / _PRE_JSON).read_text())
     with np.load(src / _PRE_NPZ) as npz:
         pre_arrays = {k: npz[k] for k in npz.files}
-    est.preprocessor_ = TabularPreprocessor.from_state(pre_meta, pre_arrays)
+    kind = FieldTokenizer if pre_meta.get("tokenizer") else TabularPreprocessor
+    est.preprocessor_ = kind.from_state(pre_meta, pre_arrays)
 
     resolved_params = fitted.get("resolved_model_params", est.model_params)
     est.resolved_model_params_ = resolved_params
+    n_members = fitted.get("n_members", 1)
+    member_params = fitted.get("resolved_member_model_params", [resolved_params] * n_members)
+    est.resolved_member_model_params_ = member_params
     state = torch.load(src / _STATE, weights_only=True, map_location="cpu")
-    states = state["members"] if fitted.get("n_members", 1) > 1 else [state]
+    states = state["members"] if n_members > 1 else [state]
     est.models_ = []
-    for member_state in states:
+    for member_state, params in zip(states, member_params, strict=True):
         model = build_model(
             est.model,
-            resolved_params,
+            params,
             n_num=fitted["n_num"],
             cat_cardinalities=list(fitted["cat_cardinalities"]),
             out_dim=fitted["out_dim"],
@@ -173,6 +190,8 @@ def load_model_dir(path: str, cls: type) -> Any:
         est.models_.append(model)
     est.model_ = est.models_[0]
 
+    est.dropped_params_ = manifest.get("dropped_params", [])
+    est.batch_size_ = fitted.get("batch_size", est.batch_size)
     est.objective_ = None
     est.transform_name_ = fitted["transform_name"]
     est.out_dim_ = fitted["out_dim"]
@@ -181,6 +200,9 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.best_iteration_ = fitted["best_iteration"]
     est.best_score_ = fitted["best_score"]
     est.evals_result_ = fitted["evals_result"]
+    est.best_iterations_ = fitted.get("best_iterations")
+    est.best_scores_ = fitted.get("best_scores")
+    est.member_evals_results_ = fitted.get("member_evals_results")
     if "classes" in fitted:
         est.classes_ = np.asarray(fitted["classes"])
     if hasattr(est, "target_standardize"):

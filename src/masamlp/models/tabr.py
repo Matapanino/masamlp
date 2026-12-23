@@ -181,6 +181,7 @@ class TabR(RetrievalBase):
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         if not self.has_candidates:
             raise RuntimeError("TabR candidates are not set; call set_candidates first")
+        self._require_batch_indices()
         x, k = self._encode(x_num, x_cat)
         n_candidates = self.cand_y.shape[0]
         excluding_self = self.training and self.current_batch_indices is not None

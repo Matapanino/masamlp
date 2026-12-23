@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from functools import cached_property
 
 import torch
 from torch import Tensor, nn
@@ -125,7 +126,9 @@ class NTPLinear(nn.Module):
         """
         w = torch.randn_like(self.weight)
         pre = (x @ w) / math.sqrt(self.in_features)
-        std = pre.std(dim=0, correction=0, keepdim=True).clamp_min(1e-30)
+        std = pre.std(dim=0, correction=0, keepdim=True)
+        # A constant unit has no variance to normalize; keep its random weight scale.
+        std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
         self.weight.copy_(w / std)
         pre = pre / std
         self.bias.copy_(_data_init_bias(pre, bias_init_mode))
@@ -190,7 +193,9 @@ class GroupedNTPLinear(NTPLinear):
     def data_init_(self, x: Tensor, bias_init_mode: str = "he+5") -> Tensor:
         w = torch.randn_like(self.weight)
         pre = (x @ (w * self.group_mask)) * self.group_scale
-        std = pre.std(dim=0, correction=0, keepdim=True).clamp_min(1e-30)
+        std = pre.std(dim=0, correction=0, keepdim=True)
+        # A constant unit has no variance to normalize; keep its random weight scale.
+        std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
         self.weight.copy_(w / std)
         pre = pre / std
         self.bias.copy_(_data_init_bias(pre, bias_init_mode))
@@ -292,6 +297,11 @@ class RealMLPNet(nn.Module):
         linear_skip_lr_factor: float = 1.0,
         first_layer_groups: list[list[int]] | None = None,
         tower_groups: list[list[int]] | None = None,
+        *,
+        tower_remainder: bool = False,
+        tower_hidden_sizes: tuple[int, ...] | list[int] | None = None,
+        preserve_output_bias_init: bool = False,
+        pytabkit_decay: bool = False,
     ) -> None:
         super().__init__()
         if activation not in _ACTIVATIONS:
@@ -304,10 +314,13 @@ class RealMLPNet(nn.Module):
                 f"Unknown scale_position {scale_position!r}. Expected 'input' or 'first_layer'"
             )
         tower_coordinates = None
+        if tower_groups is None and (tower_remainder or tower_hidden_sizes is not None):
+            raise ValueError("tower_remainder and tower_hidden_sizes need tower_groups")
+        tower_widths = hidden_sizes if tower_hidden_sizes is None else tower_hidden_sizes
         if tower_groups is not None:
             if first_layer_groups is not None:
                 raise ValueError("tower_groups and first_layer_groups are mutually exclusive")
-            if not hidden_sizes or any(width < 1 for width in hidden_sizes):
+            if any(not sizes or min(sizes) < 1 for sizes in (hidden_sizes, tower_widths)):
                 raise ValueError("tower_groups requires hidden_sizes with positive widths")
             tower_coordinates = _first_layer_coordinates(
                 tower_groups, embedding.feature_chunk_sizes, "tower_groups"
@@ -323,8 +336,12 @@ class RealMLPNet(nn.Module):
         self.zero_init_output = zero_init_output
         # The estimator normally applies an output-prior bias after this
         # hook. Preserve the tuned bias only for the explicitly new mode;
-        # the existing std+he5 recipe keeps its historical prior handling.
-        self.preserve_output_bias_init = init_mode == "std+negud2" and not zero_init_output
+        # the existing std+he5 recipe keeps its historical prior handling
+        # unless the caller asks for the model's own bias.
+        self.preserve_output_bias_init = preserve_output_bias_init or (
+            init_mode == "std+negud2" and not zero_init_output
+        )
+        self.pytabkit_decay = pytabkit_decay
         self.scale_position = scale_position
         self.scale_lr_factor = scale_lr_factor
         self.first_layer_lr_factor = first_layer_lr_factor
@@ -352,14 +369,14 @@ class RealMLPNet(nn.Module):
             if len(groups) > hidden_sizes[0]:
                 raise ValueError("first_layer_groups needs at least one hidden unit per group")
         self.towers: nn.ModuleList | None = None
-        if tower_coordinates is not None and len(tower_coordinates) > 1:
+        self.trunk: nn.Sequential | None = None
+        if tower_coordinates is not None and (len(tower_coordinates) > 1 or tower_remainder):
             self.towers = nn.ModuleList([
-                _RealMLPTower(coordinates, hidden_sizes, activation, use_parametric_act,
+                _RealMLPTower(coordinates, tower_widths, activation, use_parametric_act,
                               dropout, dropout_schedule)
                 for coordinates in tower_coordinates
             ])
-            d_in = len(self.towers) * hidden_sizes[-1]
-        else:
+        if self.towers is None or tower_remainder:
             # None and one full group retain the original dense construction,
             # including parameter registration order and every RNG draw.
             for i, width in enumerate(hidden_sizes):
@@ -376,6 +393,11 @@ class RealMLPNet(nn.Module):
                     )
                 d_in = width
             self.trunk = nn.Sequential(*layers)
+        self.remainder_layer: NTPLinear | None = None
+        if self.towers is not None:
+            if self.trunk is not None:
+                self.remainder_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
+            d_in = len(self.towers) * tower_widths[-1]
         self.output_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
         if scale_position == "first_layer":
             self.front_scale = ScalingLayer(embedding.d_out)
@@ -400,14 +422,32 @@ class RealMLPNet(nn.Module):
             self.skip_weight = nn.Parameter(torch.zeros(len(self.linear_skip_idx), out_dim))
             self.skip_bias = nn.Parameter(torch.zeros(out_dim))
 
+    @staticmethod
+    def shared_graph_params(params: dict) -> dict:
+        """``params`` without the settings that members trained in one
+        vectorized pass may choose freely: initialization, optimizer factors
+        and the rate of a scheduled dropout never change the forward graph."""
+        free = {
+            "act_lr_factor", "plr_lr_factor", "scale_lr_factor", "first_layer_lr_factor",
+            "bias_lr_factor", "linear_skip_lr_factor", "pytabkit_decay", "init_mode",
+            "zero_init_output", "preserve_output_bias_init", "sigma",
+        }  # fmt: skip
+        shared = {key: value for key, value in params.items() if key not in free}
+        if shared.get("dropout", 0) > 0 and shared.get("dropout_schedule", "none") != "none":
+            shared["dropout"] = "scheduled"
+        return shared
+
+    @cached_property
+    def _scheduled_dropouts(self) -> list[nn.Module]:
+        return [m for m in self.modules() if isinstance(m, ScheduledDropout)]
+
     def set_schedule_t(self, t: float) -> None:
         """Trainer hook: update scheduled dropout with training progress."""
         schedule = resolve_schedule(self.dropout_schedule, parameter="dropout_schedule")
         if schedule is not None:
             factor = schedule(t)
-            for module in self.modules():
-                if isinstance(module, ScheduledDropout):
-                    module.set_factor(factor)
+            for module in self._scheduled_dropouts:
+                module.set_factor(factor)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         h = self.embedding(x_num, x_cat)
@@ -418,8 +458,12 @@ class RealMLPNet(nn.Module):
         else:
             # The packed head's 1/sqrt(G * width) becomes 1/sqrt(width)
             # for each additive readout, with one shared output bias.
-            h = math.sqrt(len(self.towers)) * torch.cat([tower(h) for tower in self.towers], dim=1)
-            out = self.output_layer(h)
+            out = self.output_layer(
+                math.sqrt(len(self.towers)) * torch.cat([tower(h) for tower in self.towers], dim=1)
+            )
+            remainder = getattr(self, "remainder_layer", None)  # absent from pre-0.16 pickles
+            if remainder is not None:
+                out = out + remainder(self.trunk(h))
         if self.skip_weight is not None:
             # The skip reads the numeric input as the preprocessor produced
             # it — before the learnable scaling layer and before any numeric
@@ -449,10 +493,17 @@ class RealMLPNet(nn.Module):
         h = self.embedding(x_num, x_cat)
         if self.front_scale is not None:
             h = self.front_scale(h)
+        dense = h
+        for module in self.trunk or ():
+            dense = (
+                module.data_init_(dense, bias_mode)
+                if isinstance(module, NTPLinear) else module(dense)
+            )
         if self.towers is None:
-            for module in self.trunk:
-                h = module.data_init_(h, bias_mode) if isinstance(module, NTPLinear) else module(h)
+            h = dense
         else:
+            if self.remainder_layer is not None and not self.zero_init_output:
+                self.remainder_layer.data_init_(dense, bias_mode)
             outputs = []
             for tower in self.towers:
                 branch = h.index_select(1, tower.indices)
@@ -486,11 +537,9 @@ class RealMLPNet(nn.Module):
         data, not shrunk by the trunk's regularizer.
         """
         ntp = [m for m in self.modules() if isinstance(m, NTPLinear)]
-        if self.towers is None:
-            first_layer = next((m for m in self.trunk if isinstance(m, NTPLinear)), None)
-            first = [first_layer] if first_layer is not None else []
-        else:
-            first = [tower.trunk[0] for tower in self.towers]
+        first_layer = next((m for m in self.trunk or () if isinstance(m, NTPLinear)), None)
+        first = [first_layer] if first_layer is not None else []
+        first += [tower.trunk[0] for tower in self.towers or ()]
         rest = [m for m in ntp if m not in first]
         weights = [m.weight for m in rest]
         biases = [m.bias for m in rest]

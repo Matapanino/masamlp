@@ -1,0 +1,158 @@
+"""FieldTokenizer: raw columns -> token slots, and back."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from masamlp.data.tokenizer import FieldTokenizer
+
+
+def _frame(n=4000, seed=0):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame(
+        {
+            "few": rng.integers(0, 7, n).astype(float),
+            "tenths": rng.integers(-300, 6000, n) / 10,
+            "money": rng.integers(10_000, 250_000, n),
+            "real": rng.lognormal(size=n),
+            "cat": rng.choice(["a", "b", "c"], n),
+            "flag": rng.random(n) < 0.3,
+        }
+    )
+
+
+def test_decimal_columns_round_trip_exactly():
+    df = _frame()
+    tok = FieldTokenizer().fit(df)
+    _, codes = tok.transform(df)
+    assert codes.shape == (len(df), sum(tok.field_slots_)) and codes.min() >= 1
+    assert all(codes[:, s].max() < size for s, size in enumerate(tok.cat_cardinalities_))
+    back = tok.decode(codes, np.random.default_rng(0))
+    assert list(back.columns) == list(df.columns)
+    for name in ("few", "tenths", "money"):
+        np.testing.assert_allclose(back[name], df[name], rtol=1e-12)
+    assert (back["cat"] == df["cat"]).all()
+    assert back["flag"].dtype == bool and (back["flag"] == df["flag"]).all()
+
+
+def test_digit_slots_keep_decimal_meaning():
+    df = _frame()
+    tok = FieldTokenizer().fit(df)
+    # -30.0 .. 599.9 has 6300 levels: hundreds of tenths do not fit one slot,
+    # so the last slot is a decimal digit group shared by every leading value.
+    slots = dict(zip(df.columns, tok.field_slots_, strict=True))
+    assert slots["few"] == slots["cat"] == slots["flag"] == 1
+    assert slots["tenths"] == 3 and slots["money"] >= 2
+    x = pd.DataFrame({c: df[c].iloc[[0, 0]] for c in df})
+    x["tenths"] = [12.3, 312.3]
+    _, codes = tok.transform(x)
+    start = sum(tok.field_slots_[:1])
+    assert codes[0, start] != codes[1, start]
+    assert (codes[0, start + 1 : start + 3] == codes[1, start + 1 : start + 3]).all()
+
+
+def test_float32_input_gets_the_same_digits():
+    df = _frame()[["tenths"]]
+    tok = FieldTokenizer().fit(df)
+    np.testing.assert_array_equal(
+        tok.transform(df)[1], FieldTokenizer().fit(df.astype("float32")).transform(df)[1]
+    )
+
+
+def test_continuous_columns_become_quantile_cells():
+    df = _frame()[["real"]]
+    tok = FieldTokenizer().fit(df)
+    _, codes = tok.transform(df)
+    order = np.argsort(df["real"].to_numpy(), kind="stable")
+    cell = codes[order]
+    key = cell[:, 0] * 1000 + (cell[:, 1] if cell.shape[1] > 1 else 0)
+    assert (np.diff(key) >= 0).all()
+    counts = np.unique(key, return_counts=True)[1]
+    assert counts.max() <= 3 * counts.mean()
+    back = tok.decode(codes, np.random.default_rng(0))["real"]
+    assert back.corr(df["real"], method="spearman") > 0.999
+
+
+def test_missing_and_unseen_values():
+    df = _frame()
+    df.loc[::5, "tenths"] = np.nan
+    df.loc[::7, "cat"] = None
+    df.loc[3, "real"] = np.inf
+    tok = FieldTokenizer().fit(df)
+    _, codes = tok.transform(df)
+    assert codes.min() >= 1  # missing is an ordinary value when it was fitted
+    back = tok.decode(codes, np.random.default_rng(0))
+    assert (back["tenths"].isna() == df["tenths"].isna()).all()
+    assert (back["cat"].isna() == df["cat"].isna()).all()
+    assert np.isnan(back["real"][3])
+
+    new = df.iloc[:3].copy()
+    new["cat"] = ["zzz", "a", "b"]
+    new["few"] = [np.nan, 100.0, -5.0]  # never missing in fit; outside the range
+    _, codes = tok.transform(new)
+    cat = sum(tok.field_slots_[:4])
+    assert codes[0, cat] == 0 and codes[1, cat] > 0
+    assert codes[0, 0] == 0
+    assert tok.decode(codes[1:, :], np.random.default_rng(0))["few"].tolist() == [6.0, 0.0]
+
+
+def test_many_categories_split_into_two_slots():
+    keys = [f"k{i:04d}" for i in range(900)]
+    df = pd.DataFrame({"c": np.random.default_rng(0).permutation(keys * 3)})
+    tok = FieldTokenizer().fit(df)
+    assert tok.field_slots_ == [2] and max(tok.cat_cardinalities_) <= 257
+    _, codes = tok.transform(df)
+    assert (tok.decode(codes, np.random.default_rng(0))["c"] == df["c"]).all()
+    assert (tok.transform(pd.DataFrame({"c": ["nope"]}))[1] == 0).all()
+
+
+def test_small_tables_get_small_vocabularies():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"x": np.round(rng.normal(size=100), 2)})
+    assert max(FieldTokenizer().fit(df).cat_cardinalities_) <= 20
+
+
+def test_constant_and_empty_columns():
+    df = pd.DataFrame({"one": np.ones(50), "nan": np.full(50, np.nan), "x": np.arange(50.0)})
+    tok = FieldTokenizer().fit(df)
+    _, codes = tok.transform(df)
+    back = tok.decode(codes, np.random.default_rng(0))
+    assert (back["one"] == 1).all() and back["nan"].isna().all()
+
+
+def test_state_round_trip():
+    df = _frame()
+    df.loc[::5, "tenths"] = np.nan
+    tok = FieldTokenizer().fit(df)
+    meta, arrays = tok.get_state()
+    again = FieldTokenizer.from_state(json.loads(json.dumps(meta)), arrays)
+    np.testing.assert_array_equal(tok.transform(df)[1], again.transform(df)[1])
+    assert again.cat_cardinalities_ == tok.cat_cardinalities_
+    assert again.field_slots_ == tok.field_slots_
+    with pytest.raises(ValueError, match="names"):
+        again.transform(df[df.columns[::-1]])
+
+
+@pytest.mark.parametrize("dtype", ["int8", "uint8", "int16"])
+def test_generated_integers_stay_inside_their_dtype(dtype):
+    limits = np.iinfo(dtype)
+    rng = np.random.default_rng(0)
+    values = rng.integers(limits.max // 2, limits.max, 500, endpoint=True).astype(dtype)
+    tokens = FieldTokenizer().fit(pd.DataFrame({"a": values}))
+    # Every combination of digits, including numbers the table never had.
+    sizes = [len(observed) for observed in tokens.columns_[0]["parts"]]
+    codes = np.stack(np.meshgrid(*[np.arange(1, n + 1) for n in sizes]), -1).reshape(-1, len(sizes))
+    out = tokens.decode(codes, rng)["a"]
+    assert out.dtype == dtype and out.min() >= limits.max // 4
+
+
+def test_generated_values_of_integer_types_numpy_does_not_know():
+    values = np.random.default_rng(0).integers(0, 9, 300)
+    frame = pd.DataFrame({"a": pd.arrays.SparseArray(values)})
+    tokens = FieldTokenizer().fit(frame)
+    out = tokens.decode(tokens.transform(frame)[1], np.random.default_rng(0))["a"]
+    np.testing.assert_allclose(out.astype(float), values)

@@ -577,7 +577,7 @@ def test_realm_module_has_no_vmap_path():
         node.module or "" for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
     }
-    assert not any("func" in name or "vmap" in name for name in imported), imported
+    assert not any("torch.func" in name or "vmap" in name for name in imported), imported
     called = {
         node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
     } | {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}

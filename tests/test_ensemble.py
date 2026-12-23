@@ -115,7 +115,9 @@ def test_vectorized_per_member_early_stopping(reg_data):
     m.fit(X, y, eval_set=[(X_val, y_val)])
     assert m.best_iteration_ is not None
     history = m.evals_result_["valid_0"]["rmse"]
+    # Other members can train on after member 0 stops; its history ends there.
     assert m.best_iteration_ == int(np.argmin(history))
+    assert len(history) <= m.best_iteration_ + m.early_stopping_rounds + 1
     # first member's restored weights reproduce its best validation score
     member_pred = _member_predictions(m, X_val)[0]
     rmse_now = float(np.sqrt(np.mean((member_pred - y_val) ** 2)))
@@ -138,8 +140,6 @@ def test_vectorized_rejects_ineligible_models(reg_data):
     with pytest.raises(ValueError, match="retrieval"):
         MasaRegressor(model="tabr", model_params={"d_main": 16, "context_size": 8},
                       n_ens=2, ens_mode="vectorized", n_epochs=2, device="cpu").fit(X, y)
-    with pytest.raises(ValueError, match="grad_clip"):
-        MasaRegressor(n_ens=2, ens_mode="vectorized", grad_clip=1.0, **_KW).fit(X, y)
 
 
 def test_vectorized_bn_error_names_model_and_is_early(reg_data):
@@ -284,3 +284,37 @@ def test_vectorized_drop_last_drops_the_short_batch(clf_data):
     # 125 + 125 + a 50-row tail, 2 epochs, and one loss per member per step.
     assert steps(False) == 3 * 2 * 2
     assert steps(True) == 2 * 2 * 2
+
+
+def test_a_model_with_shared_weights_trains_the_same_in_both_modes(clf_data):
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Shared(torch.nn.Module):
+        def __init__(self, embedding, out_dim, d=8):
+            super().__init__()
+            self.embedding = embedding
+            self.first, self.a, self.b = (
+                torch.nn.Linear(n, d) for n in (embedding.d_out, d, d))
+            self.b.weight = self.a.weight
+            self.out = torch.nn.Linear(d, out_dim)
+
+        def forward(self, x_num, x_cat):
+            h = torch.relu(self.first(self.embedding(x_num, x_cat)))
+            return self.out(torch.relu(self.b(torch.relu(self.a(h)))))
+
+    X, y, X_test, _ = clf_data
+    register_model("shared-weights")(Shared)
+    try:
+        last = {}
+        loop, together = (
+            MasaClassifier(model="shared-weights", n_ens=2, ens_mode=mode, n_epochs=4,
+                           batch_size=None, device="cpu", random_state=0).fit(
+                X, y, callbacks=[lambda info: last.update(info.state_dict(info.members[-1]))])
+            for mode in ("loop", "vectorized")
+        )
+        together.models_[1].load_state_dict(last)  # every name of the shared weight
+        assert all(m.b.weight is m.a.weight for m in together.models_)
+        np.testing.assert_allclose(
+            together.predict_proba(X_test), loop.predict_proba(X_test), atol=1e-5)
+    finally:
+        del _MODEL_REGISTRY["shared-weights"]

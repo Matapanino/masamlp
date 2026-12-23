@@ -1,8 +1,9 @@
 """masaMLP: extensible tabular deep learning.
 
-TabularResNet, DANet, and TabularLNN behind sklearn-compatible estimators
-with first-class sample_weight, custom objectives, custom metrics, and early
-stopping on any metric — the sibling library of repleafgbm.
+RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more behind
+sklearn-compatible estimators with first-class sample_weight, custom
+objectives, custom metrics, and early stopping on any metric — the sibling
+library of repleafgbm.
 """
 
 from masamlp.classifier import MasaClassifier
@@ -18,14 +19,23 @@ from masamlp.core.objectives import (
     make_objective,
 )
 from masamlp.models import register_model
-from masamlp.presets import realm_td_params, realmlp_params, realmlp_td_params
+from masamlp.presets import (
+    gpt_params,
+    modernnca_params,
+    realm_td_params,
+    realmlp_params,
+    realmlp_td_params,
+)
+from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 
 __all__ = [
     "MasaRegressor",
     "MasaClassifier",
+    "RealPackClassifier",
+    "RealPackRegressor",
     "BaseMetric",
     "get_metric",
     "make_metric",
@@ -41,5 +51,8 @@ __all__ = [
     "realmlp_params",
     "realmlp_td_params",
     "realm_td_params",
+    "modernnca_params",
+    "gpt_params",
+    "realpack_search_space",
     "__version__",
 ]

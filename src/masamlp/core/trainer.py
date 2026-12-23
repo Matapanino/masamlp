@@ -15,9 +15,10 @@ so objectives never see a member dim — see core/objectives.py.
 
 from __future__ import annotations
 
+import copy
 import math
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,6 +26,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from masamlp.core.callbacks import EpochHook
+from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import (
     maybe_compile,
     resolve_amp,
@@ -34,7 +37,7 @@ from masamlp.core.device import (
     xla_seed,
     xla_sync_fn,
 )
-from masamlp.core.metrics import BaseMetric
+from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
 from masamlp.core.objectives import BaseObjective, BinaryLogistic
 from masamlp.core.schedules import coslog4, resolve_epoch_count, resolve_schedule
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
@@ -103,6 +106,7 @@ class TrainerConfig:
     # batch_size="auto": full-batch at or below the threshold, else minibatch.
     full_batch_threshold: int = 4096
     default_batch_size: int = 1024
+    optimizer_fused: bool = False
     # Optional executed-epoch count; n_epochs remains the schedule horizon.
     stop_epoch: int | None = None
 
@@ -125,6 +129,11 @@ class TrainResult:
     evals_result: dict[str, dict[str, list[float]]] = field(default_factory=dict)
     best_iteration: int | None = None
     best_score: float | None = None
+    # An ensemble that tolerates divergence can outlive a member that blew up.
+    diverged: bool = False
+
+
+NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
 
 
 class EarlyStopper:
@@ -136,7 +145,13 @@ class EarlyStopper:
         self._bad_epochs = 0
 
     def update(self, value: float, epoch: int) -> bool:
-        improved = value < self.best_value if self.minimize else value > self.best_value
+        if self.best_epoch >= 0 and self.should_stop:
+            return False
+        # An undefined score (a correlation with constant predictions, say) is
+        # an epoch without improvement.
+        improved = np.isfinite(value) and (
+            value < self.best_value if self.minimize else value > self.best_value
+        )
         if improved:
             self.best_value = value
             self.best_epoch = epoch
@@ -148,6 +163,12 @@ class EarlyStopper:
     @property
     def should_stop(self) -> bool:
         return self._bad_epochs >= self.patience
+
+    def state(self) -> list:
+        return [float(self.best_value), self.best_epoch, self._bad_epochs]
+
+    def load_state(self, state: list) -> None:
+        self.best_value, self.best_epoch, self._bad_epochs = state
 
 
 def _validate_mixture_risk(
@@ -248,14 +269,60 @@ def weighted_loss(
         denominator = torch.where(totals > 0, totals, torch.ones_like(totals))
         loss = ((loss_i.reshape(n, k) * w).sum(dim=0) / denominator).mean()
     else:
-        total = weight.sum()
-        denominator = torch.where(total > 0, total, torch.ones_like(total))
-        loss = (loss_i * weight).sum() / denominator
+        loss = _weighted_mean(loss_i, weight)
     if terms is not None:
         for term in terms.regularizers:
             if term.coefficient != 0:
                 loss = loss + term.coefficient * term.value.float() / term.normalizer
     return loss
+
+
+def _weighted_mean(loss_i: Tensor, weight: Tensor | None) -> Tensor:
+    if weight is None:
+        return loss_i.mean()
+    total = weight.sum()
+    return (loss_i * weight).sum() / torch.where(total > 0, total, torch.ones_like(total))
+
+
+def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor, Tensor]:
+    """Isolated contiguous features; evaluation never needs labels or weights."""
+    if data.x_num.device.type == "xla":
+        batch = data.slice(torch.arange(start, stop, device=data.x_num.device))
+        return batch.x_num, batch.x_cat
+    # Preserve custom models' in-place input behavior and handle strided data.
+    return (
+        data.x_num[start:stop].clone(memory_format=torch.contiguous_format),
+        data.x_cat[start:stop].clone(memory_format=torch.contiguous_format),
+    )
+
+
+def forward_in_chunks(
+    forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int
+) -> Iterator[Tensor]:
+    """``forward(start, stop)`` over all rows, with half the rows per call
+    whenever the GPU runs out of memory."""
+    if batch_size < 1:
+        raise ValueError(f"eval_batch_size must be at least 1, got {batch_size!r}")
+    start = 0
+    while start < n_rows:
+        stop = min(start + batch_size, n_rows)
+        out = None
+        try:
+            out = forward(start, stop)
+        except torch.cuda.OutOfMemoryError:
+            if stop - start == 1:
+                raise
+        if out is None:  # outside ``except``: the traceback keeps tensors alive
+            batch_size = (stop - start + 1) // 2
+            torch.cuda.empty_cache()
+            warnings.warn(
+                f"evaluation ran out of GPU memory; continuing with {batch_size} rows at a "
+                "time. A smaller eval_batch_size avoids the retries",
+                stacklevel=2,
+            )
+            continue
+        yield out
+        start = stop
 
 
 def predict_transformed(
@@ -285,15 +352,15 @@ def predict_transformed(
     # version_counter for inference tensor"); no_grad is the XLA-safe
     # equivalent and passes the retrieval models' eval-cache gate too.
     no_autograd = torch.no_grad() if device.type == "xla" else torch.inference_mode()
+
+    def forward(start: int, stop: int) -> Tensor:
+        x_num, x_cat = _prediction_inputs(data, start, stop)
+        with torch.autocast(device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
+            return transform(model(x_num, x_cat)).float()
+
     with no_autograd:
-        for chunk, start in enumerate(range(0, len(data), batch_size), start=1):
-            idx = torch.arange(start, min(start + batch_size, len(data)), device=device)
-            batch = data.slice(idx)
-            with torch.autocast(
-                device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
-            ):
-                out = transform(model(batch.x_num, batch.x_cat))
-            outs.append(out.float())
+        for chunk, out in enumerate(forward_in_chunks(forward, len(data), batch_size), start=1):
+            outs.append(out)
             if barrier is not None and chunk % sync_chunks == 0:
                 barrier()
     pred = torch.cat(outs).cpu().numpy()
@@ -317,6 +384,10 @@ def _build_param_groups(
     for group in groups:
         group.setdefault("lr_factor", 1.0)
         group.setdefault("wd_factor", 1.0)
+        if getattr(model, "pytabkit_decay", False):
+            # AdamW already supplies lr*lf: adding wf^2*lf gives lr*wd*lf^2*wf^2.
+            group["wd_factor"] = group["wd_factor"] ** 2 * group["lr_factor"]
+            group["pytabkit_decay"] = True
         group["lr"] = lr * group["lr_factor"]
         group["weight_decay"] = weight_decay * group["wd_factor"]
     return [g for g in groups if g["params"]]
@@ -329,12 +400,19 @@ def _make_optimizer(
     weight_decay: float,
     betas: tuple[float, float] | None,
     weight_decay_mode: str = "decoupled",
+    *,
+    fused: bool = False,
 ) -> torch.optim.Optimizer:
     if weight_decay_mode not in ("auto", "decoupled", "coupled"):
         raise ValueError(
             f"Unknown weight_decay_mode {weight_decay_mode!r}. "
             "Expected 'auto', 'decoupled' or 'coupled'"
         )
+    if any(g.get("pytabkit_decay", False) for g in groups) and not (
+        name in ("adam", "adamw") and
+        (weight_decay_mode == "decoupled" or (weight_decay_mode == "auto" and name == "adamw"))
+    ):
+        raise ValueError("pytabkit_decay requires decoupled Adam/AdamW")
     # AdamW decouples, Adam couples: the mode picks the torch class that
     # already implements it, so the per-group `weight_decay` the scheduler
     # writes keeps meaning the same thing in both. "auto" keeps each named
@@ -346,19 +424,55 @@ def _make_optimizer(
             else weight_decay_mode
         )
         cls = torch.optim.AdamW if mode == "decoupled" else torch.optim.Adam
-        return cls(groups, lr=lr, weight_decay=weight_decay, betas=betas or (0.9, 0.999))
+        # Keep the original dispatch on CPU/XLA/MPS and when not requested.
+        # GradScaler passes found_inf to fused Adam/AdamW on CUDA, preserving
+        # skipped-step semantics without a Python scalar read per step.
+        kwargs = {}
+        if fused and all(p.device.type == "cuda" for g in groups for p in g["params"]):
+            kwargs["fused"] = True
+        return cls(groups, lr=lr, weight_decay=weight_decay,
+                   betas=betas or (0.9, 0.999), **kwargs)
+    if name in ("schedulefree_adamw", "muon"):
+        if weight_decay_mode == "coupled":
+            raise ValueError(f"{name} does not support coupled weight decay")
+        if name == "schedulefree_adamw":
+            try:
+                from schedulefree import AdamWScheduleFree
+            except ImportError as exc:
+                raise ImportError("Install masamlp[optimizers] for schedulefree_adamw") from exc
+            return AdamWScheduleFree(groups, lr=lr, weight_decay=weight_decay,
+                                     betas=betas or (0.9, 0.999))
+        from masamlp.core.optimizers import MuonAdamW
+        return MuonAdamW(groups, lr, weight_decay, betas or (0.9, 0.999))
     if name == "sgd":
         if betas is not None:
             raise ValueError("betas is only supported for adam/adamw")
+        if weight_decay_mode == "decoupled":
+            raise ValueError("SGD does not support decoupled weight decay; use 'coupled' or 'auto'")
         return torch.optim.SGD(groups, lr=lr, momentum=0.9, weight_decay=weight_decay)
-    raise ValueError(f"Unknown optimizer {name!r}. Expected 'adamw', 'adam', or 'sgd'")
+    raise ValueError(
+        f"Unknown optimizer {name!r}. Expected adamw, adam, sgd, schedulefree_adamw, or muon"
+    )
 
 
 def _update_ema(model: nn.Module, ema_params: dict[str, Tensor], decay: float) -> None:
     """In-place EMA update of the shadow parameters after an optimizer step."""
+    _ema_step(dict(model.named_parameters()), ema_params, decay)
+
+
+def _ema_step(live: dict[str, Tensor], ema_params: dict[str, Tensor], decay: float) -> None:
     with torch.no_grad():
-        for name, param in model.named_parameters():
-            ema_params[name].mul_(decay).add_(param.detach(), alpha=1.0 - decay)
+        shadow = [ema_params[name] for name in live]
+        # Grouped kernels: two launches per step instead of two per parameter.
+        torch._foreach_mul_(shadow, decay)
+        torch._foreach_add_(shadow, list(live.values()), alpha=1.0 - decay)
+
+
+def _may_have_zero_weight_batch(weight: Tensor | None) -> bool:
+    """Whether a minibatch could carry no weight at all. Checked once per fit:
+    asking every batch forces a device sync per optimizer step (and an extra
+    graph break on XLA), which strictly positive weights never need."""
+    return weight is not None and not bool(torch.all(weight > 0))
 
 
 def _swap_in_params(model: nn.Module, new_params: dict[str, Tensor]) -> dict[str, Tensor]:
@@ -433,7 +547,17 @@ class Trainer:
         metrics: list[BaseMetric],
         config: TrainerConfig,
         inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
+        checkpoint: FitCheckpoint | None = None,
+        on_epoch: EpochHook | None = None,
     ) -> TrainResult:
+        from masamlp.core.optimizers import (
+            muon_param_groups,
+            optimizer_eval,
+            optimizer_train,
+            validate_optimizer_recipe,
+        )
+
+        validate_optimizer_recipe(config.optimizer, config.lr_scheduler, config.ema_decay)
         executed_epochs = resolve_epoch_count(config.n_epochs, config.stop_epoch)
         mixture_alpha = getattr(model, "mixture_alpha", 0.0)
         _validate_mixture_risk(mixture_alpha, objective, not config.share_training_batches)
@@ -460,6 +584,7 @@ class Trainer:
         extra_modules = objective.torch_modules()
         for module in extra_modules:
             module.to(device)
+        check_zero_weight = _may_have_zero_weight_batch(train.weight)
         train = train.to(device)
         eval_sets = [es.to(device) for es in eval_sets]
 
@@ -467,6 +592,8 @@ class Trainer:
         groups = _build_param_groups(
             model, extra_modules, config.learning_rate, config.weight_decay
         )
+        if config.optimizer == "muon":
+            groups = muon_param_groups(model, groups)
         params = [p for g in groups for p in g["params"]]
         optimizer = _make_optimizer(
             config.optimizer,
@@ -475,6 +602,7 @@ class Trainer:
             config.weight_decay,
             config.betas,
             config.weight_decay_mode,
+            fused=config.optimizer_fused,
         )
         scheduler = None
         per_step_schedule = None
@@ -497,6 +625,8 @@ class Trainer:
                 "label_smoothing_schedule needs an objective with a "
                 "`label_smoothing` attribute (binary_logistic / multiclass_softmax)"
             )
+        if ls_schedule is not None:
+            objective = copy.copy(objective)  # other members may share the original
 
         amp_enabled, amp_dtype = resolve_amp(config.amp, device, model)
         predict_dtype = resolve_predict_amp(config.amp_predict, device)
@@ -552,29 +682,40 @@ class Trainer:
             ema_params = {name: p.detach().clone() for name, p in model.named_parameters()}
 
         training_terms = getattr(model, "training_terms", None)
+        # Generative models are fitted by their own per-row loss; the objective
+        # then only turns their logits into predictions.
+        computes_loss = getattr(model, "computes_loss", False)
+        step_succeeded = True
 
         def train_step(step_model: nn.Module, batch: TabularData) -> Tensor:
+            nonlocal step_succeeded
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled):
-                raw = step_model(batch.x_num, batch.x_cat)
-                terms = training_terms(batch, raw) if training_terms is not None else None
-                if terms is not None and not isinstance(terms, TrainingTerms):
-                    raise TypeError("model.training_terms must return TrainingTerms or None")
-                loss = weighted_loss(
-                    objective,
-                    batch.y,
-                    raw.float(),
-                    batch.weight,
-                    member_batches=not config.share_training_batches,
-                    terms=terms,
-                    mixture_alpha=mixture_alpha,
-                )
+                if computes_loss:
+                    rows = step_model(batch.x_num, batch.x_cat, batch.y).float()
+                    loss = _weighted_mean(rows, batch.weight)
+                else:
+                    raw = step_model(batch.x_num, batch.x_cat)
+                    terms = training_terms(batch, raw) if training_terms is not None else None
+                    if terms is not None and not isinstance(terms, TrainingTerms):
+                        raise TypeError("model.training_terms must return TrainingTerms or None")
+                    loss = weighted_loss(
+                        objective,
+                        batch.y,
+                        raw.float(),
+                        batch.weight,
+                        member_batches=not config.share_training_batches,
+                        terms=terms,
+                        mixture_alpha=mixture_alpha,
+                    )
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             if config.grad_clip is not None:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(params, config.grad_clip)
+            scale_before = scaler.get_scale() if ema_params is not None else None
             scaler.step(optimizer)
             scaler.update()
+            step_succeeded = scale_before is None or scaler.get_scale() >= scale_before
             return loss.detach()
 
         # drop_last (pytabkit's default) makes every step a full batch; with
@@ -589,10 +730,42 @@ class Trainer:
         # current training batch to exclude themselves from their context.
         wants_batch_indices = getattr(model, "wants_batch_indices", False)
         full_idx = torch.arange(n, device=device) if wants_batch_indices else None
+        if wants_batch_indices:
+            model.trusted_batch_indices = True  # batches are slices of a permutation
+        if computes_loss:
+            model.fitting = True
+
+        first_epoch = 0
+        should_stop = False
+        static_keys = getattr(model, "static_state_keys", ())
+        saved = checkpoint.load() if checkpoint is not None else None
+        if saved is not None:
+            first_epoch, should_stop = saved["epochs"], saved["should_stop"]
+            global_step = saved["global_step"]
+            model.load_state_dict(saved["model"], strict=not static_keys)
+            for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
+                module.load_state_dict(state)
+            if ema_params is not None:
+                for name, p in ema_params.items():
+                    p.copy_(saved["ema"][name])
+            optimizer.load_state_dict(saved["optimizer"])
+            if scheduler is not None:
+                scheduler.load_state_dict(saved["scheduler"])
+            if saved["scaler"]:
+                scaler.load_state_dict(saved["scaler"])
+            if stopper is not None:
+                stopper.load_state(saved["stopper"])
+            best_state = saved["best_state"]
+            result.evals_result = saved["evals_result"]
+            restore_rng(saved["rng"], device, gen, config.seed_scope == "global")
+            if config.verbose > 0:
+                print(f"resumed after {first_epoch} epochs from {checkpoint.path}")
+            epoch = first_epoch - 1
 
         first_step = True
-        for epoch in range(executed_epochs):
+        for epoch in range(first_epoch, first_epoch if should_stop else executed_epochs):
             run_model.train()
+            optimizer_train(optimizer)
             epoch_loss = torch.zeros((), device=device)
             unflushed_steps = 0
             batches = _make_epoch_batches(
@@ -610,7 +783,7 @@ class Trainer:
                 # entire shuffled minibatch has zero weight, there is no
                 # objective to optimize and the normalized reduction would
                 # divide by zero, so skip that optimizer step altogether.
-                if batch.weight is not None and not torch.any(batch.weight > 0):
+                if check_zero_weight and not torch.any(batch.weight > 0):
                     continue
                 t = global_step / total_steps
                 if per_step_schedule is not None:
@@ -646,7 +819,7 @@ class Trainer:
                 else:
                     loss = train_step(run_model, batch)
                 first_step = False
-                if ema_params is not None:
+                if ema_params is not None and step_succeeded:
                     _update_ema(model, ema_params, ema_decay)
                 epoch_loss += loss * (len(batch) / n)
                 unflushed_steps += 1
@@ -658,12 +831,14 @@ class Trainer:
             # One host sync per epoch keeps the GPU pipeline full.
             epoch_loss_val = float(epoch_loss)
             if not np.isfinite(epoch_loss_val):
-                raise ValueError(
+                raise NonFiniteError(
                     f"Training loss became non-finite at epoch {epoch}; "
                     "try a lower learning_rate or grad_clip"
                 )
             if scheduler is not None:
                 scheduler.step()
+
+            optimizer_eval(optimizer)
 
             # Evaluate (and pick the best checkpoint) on the EMA parameters
             # when enabled, then restore the live weights for the next epoch.
@@ -680,7 +855,9 @@ class Trainer:
                 if inverse_target is not None:
                     pred = inverse_target(pred)
                 for metric in metrics:
-                    result.evals_result[es.name][metric.name].append(metric(es.y_metric, pred))
+                    result.evals_result[es.name][metric.name].append(
+                        evaluate_metric(metric, es.y_metric, pred)
+                    )
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
@@ -692,14 +869,12 @@ class Trainer:
                         )
                 print("  ".join(parts))
 
-            should_stop = False
             if stopper is not None:
                 monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
                 if stopper.update(monitor, epoch):
                     # Static buffers (retrieval corpora, possibly hundreds of
                     # MB) never change during fit — keep them out of the
                     # per-improvement CPU snapshot.
-                    static_keys = getattr(model, "static_state_keys", ())
                     best_state = {
                         k: v.detach().to("cpu", copy=True)
                         for k, v in model.state_dict().items()
@@ -707,22 +882,46 @@ class Trainer:
                     }
                 should_stop = stopper.should_stop
 
+            halted = on_epoch is not None and on_epoch(
+                epoch, [epoch_loss_val], [result.evals_result], lambda _: model.state_dict()
+            )
             if saved_params is not None:
                 _swap_in_params(model, saved_params)
-            if should_stop:
+            if checkpoint is not None and (
+                should_stop or halted or epoch == executed_epochs - 1 or checkpoint.due()
+            ):
+                checkpoint.save(
+                    {
+                        "epochs": epoch + 1,
+                        "should_stop": should_stop,
+                        "global_step": global_step,
+                        "model": {
+                            k: v for k, v in model.state_dict().items() if k not in static_keys
+                        },
+                        "extra_modules": [module.state_dict() for module in extra_modules],
+                        "ema": ema_params,
+                        "optimizer": optimizer.state_dict(),
+                        "scheduler": scheduler.state_dict() if scheduler is not None else None,
+                        "scaler": scaler.state_dict(),
+                        "stopper": stopper.state() if stopper is not None else None,
+                        "best_state": best_state,
+                        "evals_result": result.evals_result,
+                        "rng": rng_state(device, gen),
+                    }
+                )
+            if should_stop or halted:
                 break
 
         if wants_batch_indices:
             model.current_batch_indices = None
-        if ls_schedule is not None:
-            # The schedule mutates the objective in place; hand it back
-            # unchanged so a reused objective (n_ens members, refits) is not
-            # left at whatever epsilon the last step happened to set.
-            objective.label_smoothing = ls_base
+            model.trusted_batch_indices = False
+        if computes_loss:
+            model.fitting = False
+        if stopper is not None and stopper.best_epoch < 0 and executed_epochs:
+            raise NonFiniteError(NEVER_FINITE.format(metrics[0].name))
         if stopper is not None and best_state is not None:
             # strict=False tolerates exactly the static buffers the snapshot
             # deliberately omits — anything else missing is a real bug.
-            static_keys = getattr(model, "static_state_keys", ())
             incompatible = model.load_state_dict(best_state, strict=False)
             stray = [k for k in incompatible.missing_keys if k not in static_keys]
             if stray or incompatible.unexpected_keys:
@@ -741,3 +940,22 @@ class Trainer:
             # the pre-existing None convention when no stop count was given.
             result.best_iteration = epoch
         return result
+
+
+def fit_member(
+    model: nn.Module,
+    *args: object,
+    tolerate_divergence: bool = False,
+    checkpoint: FitCheckpoint | None = None,
+    on_epoch: EpochHook | None = None,
+) -> TrainResult:
+    """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
+    puts the initial weights back instead of raising."""
+    if not tolerate_divergence:
+        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch)
+    initial = copy.deepcopy(model.state_dict())
+    try:
+        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch)
+    except NonFiniteError:
+        model.load_state_dict(initial)
+        return TrainResult(diverged=True)

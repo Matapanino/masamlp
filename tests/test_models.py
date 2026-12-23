@@ -21,6 +21,7 @@ def _forward(name, n_num=4, cards=(3, 5), out_dim=2, num_embedding=None, n=32):
     if hasattr(model, "set_candidates"):
         y = torch.randint(0, out_dim, (n,)) if out_dim > 1 else torch.randn(n, 1)
         model.set_candidates(x_num, x_cat, y)
+        model.current_batch_indices = torch.arange(n)
     return model, model(x_num, x_cat)
 
 

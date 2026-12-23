@@ -186,3 +186,15 @@ def test_data_driven_init_and_two_level_ordinal():
     assert m.training
     assert torch.isfinite(m(x, c)).all()
     torch.testing.assert_close(m.auxiliary_log_probs(x, c).exp().sum(1), torch.ones(16))
+
+
+@pytest.mark.parametrize('extra', [{}, {'tower_remainder': True},
+                                   {'tower_remainder': True, 'tower_hidden_sizes': [4]}])
+def test_backbone_towers_are_rejected(extra):
+    with pytest.raises(ValueError, match='tower_groups'):
+        build_model('auxiliary_ordinal', dict(
+            parent_num_idx=[0, 1], parent_cat_idx=[0],
+            excluded_num_idx=[2, 3], excluded_cat_idx=[1, 2],
+            auxiliary_target_cat_idx=2, auxiliary_class_order=[1, 2, 3], latent_dim=3,
+            backbone_params={'hidden_sizes': [8], 'tower_groups': [[0], [1, 2, 3]], **extra}),
+            n_num=4, cat_cardinalities=[3, 4, 4], out_dim=1)

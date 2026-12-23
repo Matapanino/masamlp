@@ -22,6 +22,7 @@ scale. ``tabm`` and ``realm`` are the built-in examples.
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
 
 from torch import nn
@@ -39,6 +40,7 @@ from masamlp.models.base import (
 from masamlp.models.danet import DANet
 from masamlp.models.ft_transformer import FTTransformer
 from masamlp.models.gandalf import GandalfNet, GatedFeatureLearningUnit
+from masamlp.models.gpt import TabularGPT
 from masamlp.models.grn import GatedResidualBlock, GRNNet
 from masamlp.models.hierarchical import HierarchicalRealMLPNet
 from masamlp.models.layers import (
@@ -65,15 +67,30 @@ _EMBEDDING_KEYS = (
     "n_frequencies",
     "sigma",
     "cat_emb_dim",
+    "unknown_category_zero",
     "num_scaling",
     "num_embedding_idx",
     "n_bins",
+    "n_mixtures",
+    "mixture_hidden",
 )
 
-_INTERNAL_EMBEDDING_KEYS = ("_ple_bins", "_num_input_chunks")
+_INTERNAL_EMBEDDING_KEYS = (
+    "_ple_bins", "_num_input_chunks", "_field_slots", "_estimate_idx", "_reliability_idx",
+)
 
 # Constructor parameters filled in by build_model, not user-facing knobs.
-_NON_PARAM_KEYS = frozenset({"self", "embedding", "embedding_config", "out_dim", "n_label_classes"})
+_NON_PARAM_KEYS = frozenset(
+    {
+        "self",
+        "embedding",
+        "embedding_config",
+        "out_dim",
+        "n_label_classes",
+        "slot_sizes",
+        "field_slots",
+    }
+)
 
 
 def register_model(name: str) -> Callable[[Callable[..., nn.Module]], Callable[..., nn.Module]]:
@@ -100,6 +117,17 @@ register_model("modernnca")(ModernNCA)
 register_model("gandalf")(GandalfNet)
 register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
+register_model("gpt")(TabularGPT)
+
+
+def graph_key(name: str, params: dict) -> str:
+    """Equal keys mean the members can train in one vectorized pass."""
+    shared = getattr(_MODEL_REGISTRY.get(name), "shared_graph_params", None)
+    params = params if shared is None else shared(params)
+    # Arrays and tensors by value: their repr shortens and rounds.
+    return json.dumps(
+        params, sort_keys=True, default=lambda v: v.tolist() if hasattr(v, "tolist") else repr(v)
+    )
 
 
 def _check_model_params(name: str, builder: Callable[..., nn.Module], params: dict) -> None:
@@ -116,6 +144,17 @@ def _check_model_params(name: str, builder: Callable[..., nn.Module], params: di
             f"plus the shared embedding keys {sorted(_EMBEDDING_KEYS)}. "
             "See docs/parameters.md."
         )
+
+
+def embedding_kind(name: str) -> str:
+    """How the model reads its inputs: ``"flat"`` (one vector per row),
+    ``"tokens"`` (one per column) or ``"fields"`` (FieldTokenizer slots)."""
+    return getattr(_MODEL_REGISTRY.get(name), "embedding_kind", "flat")
+
+
+def reads_tokens(name: str) -> bool:
+    """Whether the model takes FieldTokenizer slots instead of scaled inputs."""
+    return embedding_kind(name) == "fields"
 
 
 def model_accepts(name: str, param: str) -> bool:
@@ -153,6 +192,11 @@ def build_model(
         embed_kwargs["ple_bins"] = private_embed_kwargs["_ple_bins"]
     if "_num_input_chunks" in private_embed_kwargs:
         embed_kwargs["num_input_chunks"] = private_embed_kwargs["_num_input_chunks"]
+    if "_estimate_idx" in private_embed_kwargs:
+        embed_kwargs["estimate_idx"] = private_embed_kwargs["_estimate_idx"]
+        embed_kwargs["reliability_idx"] = private_embed_kwargs["_reliability_idx"]
+    elif embed_kwargs.keys() & {"n_mixtures", "mixture_hidden"}:
+        raise ValueError("n_mixtures and mixture_hidden need the estimator option estimate_cols")
     _check_model_params(name, builder, params)
     if getattr(builder, "embedding_kind", "flat") == "tokens":
         # num_embedding_idx (num_embedding_cols): whether a token-based model
@@ -166,6 +210,14 @@ def build_model(
             **embed_kwargs,
         }
         return builder(embedding_config=config, out_dim=out_dim, **params)
+    if getattr(builder, "embedding_kind", "flat") == "fields":
+        if num_embedding is not None or embed_kwargs:
+            raise ValueError(
+                f"model={name!r} reads columns as tokens; num_embedding and the shared "
+                "embedding model_params do not apply"
+            )
+        slots = private_embed_kwargs["_field_slots"]
+        return builder(cat_cardinalities, slots, out_dim, **params)
     embedding = FeatureEmbedding(
         n_num, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
@@ -199,6 +251,7 @@ __all__ = [
     "FTTransformer",
     "TabTransformer",
     "TabM",
+    "TabularGPT",
     "EnsembleHead",
     "ModernNCA",
     "GandalfNet",
@@ -209,4 +262,5 @@ __all__ = [
     "register_model",
     "build_model",
     "model_accepts",
+    "reads_tokens",
 ]

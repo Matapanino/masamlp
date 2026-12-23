@@ -157,10 +157,15 @@ class TabM(nn.Module):
         member_feature_mask: list[list[bool]] | None = None,
         brier_coefficient: float = 0.0,
         mixture_alpha: float = 0.0,
+        *,
+        official_weight_decay: bool = False,
+        official_adapter_init: bool = False,
     ) -> None:
         super().__init__()
         if variant not in ("mini", "full"):
             raise ValueError(f"variant must be 'mini' or 'full', got {variant!r}")
+        if official_adapter_init and variant != "mini":
+            raise ValueError("official_adapter_init is a mini-only option; full already uses it")
         if k < 1:
             raise ValueError(f"k must be >= 1, got {k}")
         if not math.isfinite(mixture_alpha) or not 0.0 <= mixture_alpha <= 1.0:
@@ -185,6 +190,7 @@ class TabM(nn.Module):
         if n_blocks < 1:
             raise ValueError(f"n_blocks must be >= 1, got {n_blocks}")
         self.embedding = embedding
+        self.official_weight_decay = official_weight_decay
         self.k = k
         self.variant = variant
         widths = [embedding.d_out] + [d] * n_blocks
@@ -219,6 +225,15 @@ class TabM(nn.Module):
         # Opt-in restrictions are applied after the ordinary initialization:
         # omitted options preserve the exact original RNG and state-dict paths.
         chunks = embedding.feature_chunk_sizes
+        if official_adapter_init:
+            groups = embedding.adapter_feature_groups()
+            initialized = torch.empty_like(self.adapter)
+            _init_chunked_(
+                initialized, [len(group) for group in groups],
+                "normal" if embedding.has_num_embedding else "signs",
+            )
+            with torch.no_grad():
+                self.adapter[:, [i for group in groups for i in group]] = initialized
         if first_layer_groups is not None:
             if (len(first_layer_groups) != len(chunks) or
                     any(type(g) is not int or g < -1 for g in first_layer_groups)):
@@ -243,6 +258,28 @@ class TabM(nn.Module):
             mask = torch.tensor(member_feature_mask, dtype=torch.float32)
             self.register_buffer("_member_feature_mask", mask.repeat_interleave(
                 torch.tensor(chunks), dim=1))
+
+    def param_groups(self) -> list[dict]:
+        if not self.official_weight_decay:
+            return [{"params": [p for p in self.parameters() if p.requires_grad]}]
+        from masamlp.models.base import (
+            LinearFeatureEmbedding,
+            LinearTokens,
+            PeriodicEmbedding,
+            PLREmbedding,
+        )
+        exempt = set()
+        for module in self.modules():
+            for name, p in module.named_parameters(recurse=False):
+                if (name.endswith("bias") or isinstance(module, (
+                    nn.BatchNorm1d, nn.LayerNorm, nn.InstanceNorm1d,
+                    LinearFeatureEmbedding, LinearTokens, PeriodicEmbedding,
+                )) or (isinstance(module, PLREmbedding) and
+                       name in ("frequencies", "cos_bias_param"))):
+                    exempt.add(id(p))
+        return [{"params": [p for p in self.parameters() if p.requires_grad and
+                            (id(p) in exempt) == no_decay],
+                 "wd_factor": 0.0 if no_decay else 1.0} for no_decay in (False, True)]
 
     def _brier_terms(self, batch, raw: Tensor) -> TrainingTerms:
         """Optional binary Brier loss; trainer owns row/member/weight reduction."""

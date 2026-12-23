@@ -48,44 +48,69 @@ stay linear, and two of them also feed the skip::
 
 from __future__ import annotations
 
+import copy
+import os
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
-from sklearn.base import BaseEstimator
+from sklearn.base import BaseEstimator, clone
 from sklearn.exceptions import NotFittedError
+from sklearn.utils.validation import check_is_fitted
 
+from masamlp.core.callbacks import EpochInfo, epoch_hook
+from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 from masamlp.core.device import (
     module_device,
     resolve_device,
     resolve_device_plan,
     resolve_predict_amp,
 )
-from masamlp.core.metrics import BaseMetric, get_metric, make_metric
+from masamlp.core.metrics import BaseMetric, NonFiniteError, get_metric, make_metric
 from masamlp.core.objectives import (
     BaseObjective,
     apply_transform,
     make_objective,
     transform_members,
 )
+from masamlp.core.schedules import resolve_epoch_count
 from masamlp.core.trainer import (
     EvalSet,
-    Trainer,
     TrainerConfig,
+    fit_member,
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
 from masamlp.data.preprocessing import TabularPreprocessor
-from masamlp.models import build_model
+from masamlp.data.tokenizer import FieldTokenizer
+from masamlp.models import build_model, embedding_kind, graph_key, reads_tokens
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
+#: Settings that change how a fit runs but not what it learns: a checkpoint
+#: may be resumed with other values.
+NEUTRAL_PARAMS = frozenset(
+    ("device", "eval_batch_size", "n_threads", "verbose", "compile", "xla_fuse_steps")
+)
+#: One-hot inputs above which the expansion is worth a warning.
+WIDE_INPUT = 2048
 #: Rows fed to a model's data-driven initialization (`needs_data_init`).
 #: Only per-unit statistics and a handful of row draws are computed from
 #: them, so a cap keeps the pass cheap on large training sets.
 DATA_INIT_ROWS = 65536
+
+#: Settings one ensemble member may override through ``member_params``.
+MEMBER_PARAM_KEYS = (
+    "learning_rate",
+    "weight_decay",
+    "label_smoothing",
+    "stop_epoch",
+    "random_state",
+    "model_params",
+)
 
 
 class BaseMasaModel(BaseEstimator):
@@ -93,6 +118,14 @@ class BaseMasaModel(BaseEstimator):
 
     # Pre-0.15 pickles restore the instance without calling __init__.
     stop_epoch: int | None = None
+    ens_chunk_size: int | None = None
+    member_params: list[dict[str, Any]] | None = None
+    optimizer_fused: bool = False
+    restore_best: bool = False
+    epoch_selection: str = "member"
+    numeric_missing: str = "impute"
+    estimate_cols: list[str] | None = None
+    reliability_cols: list[str] | None = None
 
     def __init__(
         self,
@@ -102,6 +135,8 @@ class BaseMasaModel(BaseEstimator):
         objective: Any = None,
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
+        restore_best: bool = False,
+        epoch_selection: str = "member",
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -109,19 +144,25 @@ class BaseMasaModel(BaseEstimator):
         learning_rate: float = 1e-3,
         weight_decay: float = 0.0,
         optimizer: str = "adamw",
+        optimizer_fused: bool = False,
         lr_scheduler: str = "none",
         grad_clip: float | None = None,
         num_embedding: str | None = None,
         num_embedding_cols: list[str] | None = None,
         linear_skip_cols: list[str] | None = None,
+        estimate_cols: list[str] | None = None,
+        reliability_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
         numeric_scaler: str = "quantile",
+        numeric_missing: str = "impute",
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
+        ens_chunk_size: int | None = None,
+        member_params: list[dict[str, Any]] | None = None,
         weight_decay_schedule: str = "none",
         weight_decay_mode: str = "auto",
         label_smoothing_schedule: str = "none",
@@ -143,6 +184,8 @@ class BaseMasaModel(BaseEstimator):
         self.objective = objective
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
+        self.restore_best = restore_best
+        self.epoch_selection = epoch_selection
         self.n_epochs = n_epochs
         self.stop_epoch = stop_epoch
         self.batch_size = batch_size
@@ -150,19 +193,25 @@ class BaseMasaModel(BaseEstimator):
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
         self.optimizer = optimizer
+        self.optimizer_fused = optimizer_fused
         self.lr_scheduler = lr_scheduler
         self.grad_clip = grad_clip
         self.num_embedding = num_embedding
         self.num_embedding_cols = num_embedding_cols
         self.linear_skip_cols = linear_skip_cols
+        self.estimate_cols = estimate_cols
+        self.reliability_cols = reliability_cols
         self.linear_skip_lr_factor = linear_skip_lr_factor
         self.numeric_scaler = numeric_scaler
+        self.numeric_missing = numeric_missing
         self.categorical_features = categorical_features
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
         self.optimizer_betas = optimizer_betas
         self.n_ens = n_ens
         self.ens_mode = ens_mode
+        self.ens_chunk_size = ens_chunk_size
+        self.member_params = member_params
         self.weight_decay_schedule = weight_decay_schedule
         self.weight_decay_mode = weight_decay_mode
         self.label_smoothing_schedule = label_smoothing_schedule
@@ -271,7 +320,49 @@ class BaseMasaModel(BaseEstimator):
                 )
             params["linear_skip_idx"] = skip_idx
             params["linear_skip_lr_factor"] = self.linear_skip_lr_factor
+        est_idx = self._resolve_numeric_cols(self.estimate_cols, pre, "estimate_cols")
+        rel_idx = self._resolve_numeric_cols(self.reliability_cols, pre, "reliability_cols")
+        if est_idx is None and rel_idx is not None:
+            raise ValueError("reliability_cols describes estimate_cols, which is not set")
+        if est_idx is not None:
+            if embedding_kind(self.model) != "flat":
+                raise ValueError(f"estimate_cols is not supported by model={self.model!r}")
+            if len(est_idx) < 2:
+                raise ValueError("estimate_cols needs at least two columns to average")
+            if set(est_idx) & set(rel_idx or ()):
+                raise ValueError("a column cannot be in both estimate_cols and reliability_cols")
+            params["_estimate_idx"] = est_idx
+            params["_reliability_idx"] = rel_idx or []
         return params
+
+    def _name_groups(
+        self, groups: list[list[Any]], pre: TabularPreprocessor, params: dict[str, Any]
+    ) -> list[list[Any]]:
+        """Column names in ``tower_groups``/``first_layer_groups`` as embedding chunks.
+
+        Groups without names (positions, or TabM's one number per chunk) pass
+        through for the model to check.
+        """
+        listed = [g for g in groups if isinstance(g, list | tuple)]
+        if not any(isinstance(item, str) for g in listed for item in g):
+            return groups
+        embedded = params.get("num_embedding_idx") or []  # in ascending order, like the chunks
+        sources = pre.numeric_sources()
+        chunks = [sources[i] for i in embedded]
+        chunks += [name for i, name in enumerate(sources) if i not in set(embedded)]
+        chunks += [pre.feature_names_in_[pre.categorical_idx_[pos]] for pos in pre.embed_pos_]
+        if "_estimate_idx" in params:  # the averages join their first estimate
+            chunks.append(sources[params["_estimate_idx"][0]])
+        unknown = {n for g in groups for n in g if isinstance(n, str)} - set(chunks)
+        if unknown:
+            raise ValueError(f"column groups name unknown columns {sorted(unknown)}")
+        return [
+            [i for item in group for i in (
+                [j for j, name in enumerate(chunks) if name == item]
+                if isinstance(item, str) else [item]
+            )]
+            for group in groups
+        ]
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -284,6 +375,9 @@ class BaseMasaModel(BaseEstimator):
         eval_set: list[tuple[Any, Any]] | None = None,
         *,
         ple_bins: dict[str, Any] | None = None,
+        checkpoint_dir: str | os.PathLike[str] | None = None,
+        checkpoint_ignore: Sequence[str] = (),
+        callbacks: Sequence[Callable[[EpochInfo], Any]] | None = None,
     ) -> BaseMasaModel:
         """Fit on arrays/DataFrames.
 
@@ -313,30 +407,67 @@ class BaseMasaModel(BaseEstimator):
                 must fit supervised knots inside the training boundary. None
                 retains quantile fitting. Converted edges persist on save/load;
                 refitting requires supplying this fit-time argument again.
+            checkpoint_dir: Optional folder for progress files, one per member
+                or vectorized group. Calling the same ``fit`` again with the
+                same folder continues after the last saved epoch and ends at
+                the model an uninterrupted fit gives. A folder that belongs to
+                other data or settings is an error that names the differences.
+            checkpoint_ignore: Names from that error, inside a custom objective or
+                metric, whose values do not affect the training (a start time, a
+                list of past scores): the fit continues although they differ.
+            callbacks: Functions called after every epoch with an
+                :class:`~masamlp.core.callbacks.EpochInfo`: the epoch, member
+                numbers, training loss, metric history and a getter for the
+                weights. ``info.stop()`` ends that training loop (one member, or
+                all vectorized members); with ``checkpoint_dir``, the same call
+                without that callback continues it. With several GPUs, members
+                call from their own threads.
 
         With ``n_ens > 1``, members train with seeds ``random_state + i`` and
-        each early-stops independently; ``evals_result_``/``best_iteration_``
-        report the first member, and ``model_`` is ``models_[0]``.
+        each early-stops independently. ``best_iterations_``, ``best_scores_``
+        and ``member_evals_results_`` hold one entry per member;
+        ``evals_result_``/``best_iteration_`` report the first member, and
+        ``model_`` is ``models_[0]``. ``member_params`` gives each member its
+        own training settings or architecture.
         ``ens_mode="vectorized"`` trains all members in one vmapped pass for a
         ~k× speedup, but only for BatchNorm-free models (grn/realmlp/
         ft_transformer/gandalf/lnn); resnet/danet/modernnca keep the default
         ``ens_mode="loop"`` (a clear error is raised before training otherwise).
         """
-        from masamlp.core.schedules import resolve_epoch_count
-
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
         seed_everything(self.random_state)
         y_arr = as_target(y)
 
-        pre = TabularPreprocessor(
-            self.numeric_scaler,
-            self.categorical_features,
-            cat_encoding=self.cat_encoding,
-            onehot_max_categories=self.onehot_max_categories,
-        )
-        x_num, x_cat = pre.fit(X).transform(X)
+        if reads_tokens(self.model):
+            pre: TabularPreprocessor = FieldTokenizer(self.categorical_features)
+        else:
+            pre = TabularPreprocessor(
+                self.numeric_scaler,
+                self.categorical_features,
+                cat_encoding=self.cat_encoding,
+                onehot_max_categories=self.onehot_max_categories,
+                numeric_missing=self.numeric_missing,
+                common_scale_cols=(
+                    None if self.estimate_cols is None else [str(c) for c in self.estimate_cols]
+                ),
+            )
+        pre.fit(X)
+        onehot = [] if reads_tokens(self.model) else pre.onehot_pos_
+        sizes = [len(pre.categories_[pos]) for pos in onehot]
+        onehot_width = sum(1 if size == 2 else size for size in sizes)
+        if onehot_width > WIDE_INPUT:
+            advice = "a lower onehot_max_categories" if self.cat_encoding == "hybrid" else (
+                "cat_encoding='hybrid'"
+            )
+            warnings.warn(
+                f"cat_encoding={self.cat_encoding!r} turns {len(sizes)} categorical columns "
+                f"into {onehot_width} inputs, all held in memory; {advice} embeds the "
+                "columns with many categories instead",
+                stacklevel=2,
+            )
+        x_num, x_cat = pre.transform(X)
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
@@ -346,6 +477,8 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(
                 "soft binary targets are not supported for retrieval models (tabr, modernnca)"
             )
+        if reads_tokens(self.model):
+            self._check_generative(objective)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
         metrics = self._resolve_metrics()
@@ -354,6 +487,11 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(
                 "early_stopping_rounds requires eval_set; pass eval_set=[(X_val, y_val)]"
             )
+        if self.restore_best and not eval_set:
+            raise ValueError("restore_best requires eval_set; pass eval_set=[(X_val, y_val)]")
+        patience = self.early_stopping_rounds
+        if patience is None and self.restore_best:
+            patience = max(1, self.n_epochs)  # tracks the best epoch, never stops
 
         train = TabularData(
             x_num=torch.from_numpy(x_num),
@@ -383,51 +521,95 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
         if self.ens_mode not in ("loop", "vectorized"):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
-        if self.ema_decay is not None and self.ens_mode == "vectorized" and self.n_ens > 1:
+        if self.epoch_selection not in ("member", "ensemble"):
             raise ValueError(
-                "ema_decay is not supported with ens_mode='vectorized'; use ens_mode='loop'"
+                f"epoch_selection must be 'member' or 'ensemble', got {self.epoch_selection!r}"
             )
-        resolved_params = {
-            **self._model_param_defaults(),
-            **(self.model_params or {}),
-            **self._routing_params(pre),
-        }
-        if self.num_embedding == "ple":
-            from masamlp.models.base import compute_quantile_bins
+        shared_epoch = self.epoch_selection == "ensemble" and self.n_ens > 1
+        if shared_epoch and self.ens_mode != "vectorized":
+            raise ValueError("epoch_selection='ensemble' needs ens_mode='vectorized'")
+        overrides = self._member_overrides(objective)
+        if shared_epoch and len({o.get("stop_epoch", self.stop_epoch) for o in overrides}) > 1:
+            raise ValueError("epoch_selection='ensemble' needs the same stop_epoch for all members")
+        routing = self._routing_params(pre)
+        # A single member with member_params trains like a member of a larger pack.
+        vectorized = self.ens_mode == "vectorized" and (
+            self.n_ens > 1 or self.member_params is not None
+        )
+        quantile_bins: dict[Any, Any] = {}
 
-            n_bins = resolved_params.get("n_bins", 48)
-            if not isinstance(n_bins, int) or isinstance(n_bins, bool):
-                raise ValueError(f"model_params['n_bins'] must be an int, got {n_bins!r}")
-            # One-hot categorical blocks are already feature representations;
-            # PLE applies only to the original numeric columns.
-            if "num_embedding_idx" not in resolved_params and pre.onehot_pos_:
-                resolved_params["num_embedding_idx"] = list(range(len(pre.numeric_idx_)))
-            embedded_idx = resolved_params.get("num_embedding_idx")
-            x_for_bins = x_num if embedded_idx is None else x_num[:, embedded_idx]
-            # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
-            if ple_bins is None:
-                bins = compute_quantile_bins(torch.from_numpy(x_for_bins), n_bins=n_bins)
-                resolved_params["_ple_bins"] = [edges.tolist() for edges in bins]
-            else:
-                from masamlp.data.ple import explicit_ple_bins
+        def resolve_params(member_model_params: dict[str, Any]) -> dict[str, Any]:
+            params = {
+                **self._model_param_defaults(),
+                **(self.model_params or {}),
+                **member_model_params,
+                **routing,
+            }
+            if isinstance(params.get("num_embedding_idx"), list | tuple):
+                # The embedding keeps table order; bins and groups must agree with it.
+                params["num_embedding_idx"] = sorted(params["num_embedding_idx"])
+            if self.num_embedding == "ple":
+                from masamlp.models.base import compute_quantile_bins
 
-                indices = list(range(x_num.shape[1])) if embedded_idx is None else embedded_idx
-                resolved_params["_ple_bins"] = explicit_ple_bins(ple_bins, pre, X, indices)
-        if self.model == "tabm" and (resolved_params.get("variant", "mini") == "full"):
-            resolved_params["_num_input_chunks"] = pre.numeric_chunk_sizes()
-        bias = np.asarray(objective.init_bias(y_enc, weight), dtype=np.float32)
+                n_bins = params.get("n_bins", 48)
+                if not isinstance(n_bins, int) or isinstance(n_bins, bool):
+                    raise ValueError(f"model_params['n_bins'] must be an int, got {n_bins!r}")
+                # One-hot categorical blocks are already feature representations;
+                # PLE applies only to the original numeric columns.
+                if "num_embedding_idx" not in params and x_num.shape[1] > len(pre.numeric_idx_):
+                    params["num_embedding_idx"] = list(range(len(pre.numeric_idx_)))
+                embedded_idx = params.get("num_embedding_idx")
+                # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
+                key = (n_bins, None if embedded_idx is None else tuple(embedded_idx))
+                if key not in quantile_bins and ple_bins is None:
+                    block = x_num if embedded_idx is None else x_num[:, embedded_idx]
+                    bins = compute_quantile_bins(torch.from_numpy(block), n_bins=n_bins)
+                    quantile_bins[key] = [edges.tolist() for edges in bins]
+                elif key not in quantile_bins:
+                    from masamlp.data.ple import explicit_ple_bins
+
+                    indices = list(range(x_num.shape[1])) if embedded_idx is None else embedded_idx
+                    quantile_bins[key] = explicit_ple_bins(ple_bins, pre, X, indices)
+                params["_ple_bins"] = quantile_bins[key]
+            if self.model == "tabm" and (
+                params.get("variant", "mini") == "full"
+                or params.get("official_adapter_init", False)
+            ):
+                params["_num_input_chunks"] = pre.numeric_chunk_sizes()
+            for option in ("tower_groups", "first_layer_groups"):
+                if params.get(option) is not None and not isinstance(pre, FieldTokenizer):
+                    params[option] = self._name_groups(params[option], pre, params)
+            if isinstance(pre, FieldTokenizer):
+                params["_field_slots"] = pre.field_slots_
+            return params
+
+        resolved_params = resolve_params({})
+        member_model_params = [
+            resolve_params(o["model_params"]) if o.get("model_params") else resolved_params
+            for o in overrides
+        ]
+        objectives = []
+        for override in overrides:
+            member_objective = objective
+            if "label_smoothing" in override:
+                member_objective = copy.copy(objective)
+                member_objective.label_smoothing = override["label_smoothing"]
+            objectives.append(member_objective)
 
         # Ensemble members differ by their seed (init + shuffling; in
         # vectorized mode batches are shared), as in pytabkit's RealMLP
         # ensembling; predictions are averaged on the transformed scale
         # (probabilities for classification).
         members: list[torch.nn.Module] = []
-        for member in range(self.n_ens):
-            seed = None if self.random_state is None else self.random_state + member
+        seeds = [
+            o.get("random_state", None if self.random_state is None else self.random_state + i)
+            for i, o in enumerate(overrides)
+        ]
+        for member, seed in enumerate(seeds):
             seed_everything(seed)
             model = build_model(
                 self.model,
-                resolved_params,
+                member_model_params[member],
                 n_num=x_num.shape[1],
                 cat_cardinalities=pre.cat_cardinalities_,
                 out_dim=out_dim,
@@ -446,13 +628,16 @@ class BaseMasaModel(BaseEstimator):
             if (
                 hasattr(model, "output_layer")
                 and not getattr(model, "preserve_output_bias_init", False)
-                and bias.shape == (out_dim,)
             ):
-                with torch.no_grad():
-                    model.output_layer.bias.copy_(torch.from_numpy(bias))
+                bias = np.asarray(objectives[member].init_bias(y_enc, weight), dtype=np.float32)
+                if bias.shape == (out_dim,):
+                    with torch.no_grad():
+                        model.output_layer.bias.copy_(torch.from_numpy(bias))
+            if hasattr(model, "fit_init"):
+                model.fit_init(train)
             members.append(model)
 
-        if self.ens_mode == "vectorized" and self.n_ens > 1:
+        if vectorized:
             # Fail fast, before any training or candidate setup, with a
             # model-aware message (BatchNorm / retrieval models are ineligible).
             from masamlp.core.ensemble import check_vectorizable
@@ -467,6 +652,11 @@ class BaseMasaModel(BaseEstimator):
             # valid — to fix modernnca OOM / tabr superlinearity at scale.
             cand_idx = self._candidate_corpus_index(y_enc, n_rows)
             if cand_idx is not None:
+                if checkpoint_dir is not None and self.random_state is None:
+                    raise ValueError(
+                        "checkpoint_dir with candidate_budget needs a random_state: without "
+                        "one, every call draws other candidates and none can continue"
+                    )
                 train = train.slice(torch.from_numpy(cand_idx))
                 y_enc = y_enc[cand_idx]
             # Classification labels go in as class indices for the label
@@ -479,18 +669,21 @@ class BaseMasaModel(BaseEstimator):
                 model.set_candidates(train.x_num, train.x_cat, cand_y)
 
         def member_config(
+            member: int,
             seed: int | None,
             device: str | torch.device | None = None,
             seed_scope: str = "global",
         ) -> TrainerConfig:
+            override = overrides[member]
             return TrainerConfig(
                 n_epochs=self.n_epochs,
-                stop_epoch=self.stop_epoch,
+                stop_epoch=override.get("stop_epoch", self.stop_epoch),
                 batch_size=self.batch_size,
                 eval_batch_size=self.eval_batch_size,
-                learning_rate=self.learning_rate,
-                weight_decay=self.weight_decay,
+                learning_rate=override.get("learning_rate", self.learning_rate),
+                weight_decay=override.get("weight_decay", self.weight_decay),
                 optimizer=self.optimizer,
+                optimizer_fused=self.optimizer_fused,
                 betas=self.optimizer_betas,
                 lr_scheduler=self.lr_scheduler,
                 weight_decay_schedule=self.weight_decay_schedule,
@@ -505,7 +698,7 @@ class BaseMasaModel(BaseEstimator):
                 amp_predict=self.amp_predict,
                 xla_fuse_steps=self.xla_fuse_steps,
                 compile=self.compile,
-                early_stopping_rounds=self.early_stopping_rounds,
+                early_stopping_rounds=patience,
                 random_state=seed,
                 seed_scope=seed_scope,
                 verbose=self.verbose,
@@ -513,53 +706,112 @@ class BaseMasaModel(BaseEstimator):
             )
 
         inverse = self._inverse_target()
-        if self.ens_mode == "vectorized" and self.n_ens > 1:
+        tolerate = getattr(self, "_tolerate_divergence", False)
+        checkpoints: list[Any] = [None] * self.n_ens
+        if checkpoint_dir is not None:
+            from masamlp import __version__
+
+            settings = {k: v for k, v in self.get_params(deep=False).items()
+                        if k not in NEUTRAL_PARAMS}
+            names = [metric.name for metric in metrics]
+            if isinstance(self.eval_metric, list | tuple):
+                settings["eval_metric"] = {
+                    name if names.count(name) == 1 else f"{name}.{i}": metric
+                    for i, (name, metric) in enumerate(zip(names, self.eval_metric, strict=True))
+                }
+            arrays = [train.x_num, train.x_cat, train.y, train.weight]
+            for es in eval_sets:
+                arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
+            mark = fingerprint(
+                {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
+                 "ple_bins": ple_bins, **settings,
+                 # Options that name columns, as the positions they stand for.
+                 "resolved": member_model_params,
+                 "metric names": names},  # the saved history uses them
+                arrays,
+                trained=[p for module in objective.torch_modules()
+                         for p in module.parameters() if p.requires_grad],
+            )
+            checkpoints = [
+                FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)
+                for i in range(self.n_ens)
+            ]
+        results: list[Any] = [None] * self.n_ens
+        groups = [[member] for member in range(self.n_ens)]
+        plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
+        if plan is not None and objective.torch_modules():
+            warnings.warn(
+                "objectives with torch modules share state across members and "
+                "cannot train sharded; training sequentially on one device",
+                stacklevel=2,
+            )
+            plan = None
+        if vectorized:
             from masamlp.core.ensemble import fit_vectorized
 
-            results = fit_vectorized(
+            groups = self._vectorized_groups(member_model_params)
+            if shared_epoch and len(groups) > 1:
+                raise ValueError(
+                    "epoch_selection='ensemble' needs members with the same network graph and "
+                    "no smaller ens_chunk_size, so that all of them train together"
+                )
+            for group in groups:
+                fitted = fit_vectorized(
+                    [members[i] for i in group],
+                    [objectives[i] for i in group],
+                    train,
+                    eval_sets,
+                    metrics,
+                    # Shared batches: every group shuffles with the same seed.
+                    [member_config(i, self.random_state) for i in group],
+                    inverse,
+                    tolerate_divergence=tolerate,
+                    checkpoint=checkpoints[group[0]],
+                    on_epoch=epoch_hook(callbacks, group),
+                    shared_epoch=shared_epoch,
+                )
+                for i, result in zip(group, fitted, strict=True):
+                    results[i] = result
+        elif plan is not None:
+            # Multiple GPUs detected: shard members across them, one
+            # worker thread per device (see core/parallel.py).
+            from masamlp.core.parallel import fit_members_sharded
+
+            configs = [
+                member_config(i, seed, device=plan[i], seed_scope="device")
+                for i, seed in enumerate(seeds)
+            ]
+            results = fit_members_sharded(
                 members,
-                objective,
+                objectives,
                 train,
                 eval_sets,
                 metrics,
-                member_config(self.random_state),
+                configs,
+                plan,
                 inverse,
+                tolerate_divergence=tolerate,
+                checkpoints=checkpoints,
+                hooks=[epoch_hook(callbacks, [i]) for i in range(self.n_ens)],
             )
-            result = results[0]
         else:
-            plan = resolve_device_plan(self.device, self.n_ens)
-            if plan is not None and objective.torch_modules():
-                warnings.warn(
-                    "objectives with torch modules share state across members and "
-                    "cannot train sharded; training sequentially on one device",
-                    stacklevel=2,
+            for i, (model, seed) in enumerate(zip(members, seeds, strict=True)):
+                results[i] = fit_member(
+                    model,
+                    objectives[i],
+                    train,
+                    eval_sets,
+                    metrics,
+                    member_config(i, seed),
+                    inverse,
+                    tolerate_divergence=tolerate,
+                    checkpoint=checkpoints[i],
+                    on_epoch=epoch_hook(callbacks, [i]),
                 )
-                plan = None
-            if plan is not None:
-                # Multiple GPUs detected: shard members across them, one
-                # worker thread per device (see core/parallel.py).
-                from masamlp.core.parallel import fit_members_sharded
-
-                configs = [
-                    member_config(
-                        None if self.random_state is None else self.random_state + member,
-                        device=plan[member],
-                        seed_scope="device",
-                    )
-                    for member in range(self.n_ens)
-                ]
-                result = fit_members_sharded(
-                    members, objective, train, eval_sets, metrics, configs, plan, inverse
-                )[0]
-            else:
-                result = None
-                for member, model in enumerate(members):
-                    seed = None if self.random_state is None else self.random_state + member
-                    member_result = Trainer().fit(
-                        model, objective, train, eval_sets, metrics, member_config(seed), inverse
-                    )
-                    if result is None:
-                        result = member_result
+        if all(result.diverged for result in results):
+            raise NonFiniteError(
+                "Training loss became non-finite for every member; try a lower learning_rate"
+            )
 
         self.preprocessor_ = pre
         self.models_ = members
@@ -570,10 +822,145 @@ class BaseMasaModel(BaseEstimator):
         self.out_dim_ = out_dim
         self.n_features_in_ = pre.n_features_in_
         self.feature_names_in_ = np.asarray(pre.feature_names_in_, dtype=object)
-        self.evals_result_ = result.evals_result
-        self.best_iteration_ = result.best_iteration
-        self.best_score_ = result.best_score
+        self.resolved_member_model_params_ = member_model_params
+        self.dropped_params_: list[str] = []
+        self.batch_size_ = self.batch_size
+        if self.batch_size == "auto":
+            full = len(train) <= TrainerConfig.full_batch_threshold
+            self.batch_size_ = None if full else TrainerConfig.default_batch_size
+        self.ens_groups_ = groups
+        self._member_results = results
+        self.member_evals_results_ = [result.evals_result for result in results]
+        self.best_iterations_ = [result.best_iteration for result in results]
+        self.best_scores_ = [result.best_score for result in results]
+        # The unsuffixed attributes describe the first member.
+        self.evals_result_ = self.member_evals_results_[0]
+        self.best_iteration_ = self.best_iterations_[0]
+        self.best_score_ = self.best_scores_[0]
         return self
+
+    def refit(
+        self,
+        X: Any,
+        y: Any,
+        sample_weight: Any = None,
+        *,
+        ple_bins: dict[str, Any] | None = None,
+        checkpoint_dir: str | os.PathLike[str] | None = None,
+        checkpoint_ignore: Sequence[str] = (),
+    ) -> BaseMasaModel:
+        """Train a copy on ``X``, stopping every member at its best epoch.
+
+        For the usual last step: choose the epoch on validation rows, then train
+        on all of them. The copy keeps every setting, seed and schedule and needs
+        no ``eval_set``. ``batch_size="auto"`` keeps the size it chose in the original
+        fit. More rows still mean more optimizer steps per epoch.
+        """
+        check_is_fitted(self, "models_")
+        best = getattr(self, "best_iterations_", None)
+        if best is None:  # fitted before 0.16
+            if self.n_ens > 1:
+                raise ValueError(
+                    "this ensemble was fitted by masamlp < 0.16, which kept the best epoch "
+                    "of its first member only; fit it again before refit"
+                )
+            best = [self.best_iteration_]
+        if any(epoch is None for epoch in best):
+            raise ValueError(
+                "refit needs a best epoch: fit with eval_set and restore_best=True "
+                "or early_stopping_rounds"
+            )
+        missing = [name for name in self._missing_params() if name != "eval_metric"]
+        if missing:
+            raise ValueError(
+                f"{missing} could not be saved with this model; set them again with "
+                "set_params before refit"
+            )
+        copied = clone(self).set_params(
+            early_stopping_rounds=None,
+            restore_best=False,
+            batch_size=getattr(self, "batch_size_", self.batch_size),
+        )
+        if self.n_ens == 1 and self.member_params is None:
+            copied.set_params(stop_epoch=best[0] + 1)
+        else:
+            members = self.member_params or [{}] * self.n_ens
+            copied.set_params(
+                stop_epoch=None,
+                member_params=[
+                    {**copy.deepcopy(member), "stop_epoch": epoch + 1}
+                    for member, epoch in zip(members, best, strict=True)
+                ],
+            )
+        return copied.fit(
+            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
+            checkpoint_ignore=checkpoint_ignore,
+        )
+
+    def _missing_params(self) -> list[str]:
+        """Parameters that ``save_model`` dropped and nobody has set again."""
+        dropped = getattr(self, "dropped_params_", [])
+        defaults = type(self)().get_params(deep=False) if dropped else {}
+        return [name for name in dropped if getattr(self, name) is defaults[name]]
+
+    def _check_generative(self, objective: BaseObjective) -> None:
+        """Generative models fit p(x | y), so nothing may reshape the loss on y."""
+        if not hasattr(self, "classes_") or self.objective is not None:
+            raise ValueError(
+                f"model={self.model!r} is a generative classifier: it needs MasaClassifier "
+                "with objective=None"
+            )
+        if getattr(self, "_uses_soft_targets_", False):
+            raise ValueError(f"model={self.model!r} does not support soft targets")
+        if self.num_embedding is not None:
+            raise ValueError(f"num_embedding does not apply to model={self.model!r}")
+        smoothing = [getattr(objective, "label_smoothing", 0.0)]
+        smoothing += [m.get("label_smoothing", 0.0) for m in self.member_params or []]
+        if any(smoothing):
+            raise ValueError(f"label_smoothing does not apply to model={self.model!r}")
+
+    def _member_overrides(self, objective: BaseObjective) -> list[dict[str, Any]]:
+        """Validated ``member_params``, one (possibly empty) dict per member."""
+        if self.member_params is None:
+            return [{} for _ in range(self.n_ens)]
+        if len(self.member_params) != self.n_ens:
+            raise ValueError(
+                f"member_params has {len(self.member_params)} entries for n_ens={self.n_ens}; "
+                "it needs one dict per member"
+            )
+        overrides = []
+        for member in self.member_params:
+            if not isinstance(member, dict):
+                raise ValueError(f"member_params entries must be dicts, got {member!r}")
+            unknown = sorted(set(member) - set(MEMBER_PARAM_KEYS))
+            if unknown:
+                raise ValueError(
+                    f"member_params cannot set {unknown}; it accepts {list(MEMBER_PARAM_KEYS)} "
+                    "(architecture settings go inside model_params)"
+                )
+            if "label_smoothing" in member:
+                if not hasattr(objective, "label_smoothing"):
+                    raise ValueError("label_smoothing needs a built-in classification objective")
+                if not 0.0 <= member["label_smoothing"] < 1.0:
+                    raise ValueError("label_smoothing must be in [0, 1)")
+            resolve_epoch_count(self.n_epochs, member.get("stop_epoch", self.stop_epoch))
+            overrides.append(dict(member))
+        return overrides
+
+    def _vectorized_groups(self, member_model_params: list[dict[str, Any]]) -> list[list[int]]:
+        """Members that can train in one vmapped pass, split into chunks."""
+        chunk = self.ens_chunk_size
+        if chunk is not None and (isinstance(chunk, bool) or not isinstance(chunk, int)
+                                  or chunk < 1):
+            raise ValueError(f"ens_chunk_size must be None or a positive int, got {chunk!r}")
+        by_graph: dict[str, list[int]] = {}
+        for i, params in enumerate(member_model_params):
+            by_graph.setdefault(graph_key(self.model, params), []).append(i)
+        return [
+            group[start:start + (chunk or len(group))]
+            for group in by_graph.values()
+            for start in range(0, len(group), chunk or len(group))
+        ]
 
     def _resolve_metrics(self) -> list[BaseMetric]:
         spec = self.eval_metric

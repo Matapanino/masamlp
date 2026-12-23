@@ -1,0 +1,209 @@
+"""A class-conditional autoregressive Transformer over a row's columns.
+
+The model learns ``p(x | y)``, one column at a time given the label and the
+columns already read, and classifies with Bayes' rule:
+``log p(x | y) + log p(y)``. Every training row reads its columns in a fresh
+random order; predictions average the log-likelihood over a fixed set of orders
+and their reverses. Its mistakes differ from those of models trained on
+``p(y | x)``, which is what it is for: a member of a blend.
+
+Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from masamlp.data.dataset import TabularData
+
+
+class _Block(nn.Module):
+    def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float) -> None:
+        super().__init__()
+        self.n_heads = n_heads
+        self.dropout = dropout
+        self.norm1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.proj = nn.Linear(d_model, d_model)
+        self.norm2 = nn.LayerNorm(d_model)
+        self.ff = nn.Sequential(nn.Linear(d_model, d_ff), nn.GELU(), nn.Linear(d_ff, d_model))
+
+    def forward(self, h: Tensor) -> Tensor:
+        n, s, d = h.shape
+        q, k, v = self.qkv(self.norm1(h)).view(n, s, 3, self.n_heads, d // self.n_heads).permute(
+            2, 0, 3, 1, 4
+        )
+        drop = self.dropout if self.training else 0.0
+        a = F.scaled_dot_product_attention(q, k, v, dropout_p=drop, is_causal=True)
+        h = h + F.dropout(self.proj(a.transpose(1, 2).reshape(n, s, d)), drop)
+        return h + F.dropout(self.ff(self.norm2(h)), drop)
+
+
+class TabularGPT(nn.Module):
+    """Generative classifier; ``forward`` returns log-posterior logits.
+
+    Args:
+        slot_sizes: Codes per token slot, including 0 for "unseen".
+        field_slots: Slots per column. A column's slots always stay in order.
+        out_dim: 1 for two classes (log odds), else the number of classes.
+        d_model, n_layers, n_heads, ff_factor, dropout: Transformer size.
+        n_orders: Column orders averaged at prediction (even: each order is
+            paired with its reverse).
+        n_fit_orders: Orders used for ``eval_set`` scores during ``fit``.
+    """
+
+    #: The estimator feeds token slots instead of scaled numerics + categories.
+    embedding_kind = "fields"
+    #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
+    computes_loss = True
+    supports_vectorized = False
+
+    def __init__(
+        self,
+        slot_sizes: list[int],
+        field_slots: list[int],
+        out_dim: int,
+        d_model: int = 256,
+        n_layers: int = 6,
+        n_heads: int = 8,
+        ff_factor: float = 4.0,
+        dropout: float = 0.1,
+        n_orders: int = 8,
+        n_fit_orders: int = 2,
+    ) -> None:
+        super().__init__()
+        if d_model % n_heads:
+            raise ValueError(f"d_model={d_model} must be divisible by n_heads={n_heads}")
+        for name, value in (("n_orders", n_orders), ("n_fit_orders", n_fit_orders)):
+            if value < 1 or (value > 1 and value % 2):
+                raise ValueError(f"{name} must be 1 or an even number, got {value}")
+        if not slot_sizes:
+            raise ValueError("model='gpt' needs at least one column")
+        self.out_dim = out_dim
+        self.n_classes = 2 if out_dim == 1 else out_dim
+        self.n_fields = len(field_slots)
+        self.n_fit_orders = n_fit_orders
+        self.fitting = False
+        n_slots, widest = len(slot_sizes), max(slot_sizes)
+        sizes = torch.tensor(slot_sizes)
+        field = torch.repeat_interleave(torch.arange(len(field_slots)), torch.tensor(field_slots))
+        self.register_buffer("slot_field", field, persistent=False)
+        self.register_buffer("offsets", sizes.cumsum(0) - sizes, persistent=False)
+        # Code 0 is never a training target, so it takes no probability.
+        codes = torch.arange(widest)
+        valid = (codes > 0) & (codes < sizes[:, None])
+        self.register_buffer("invalid_code", ~valid, persistent=False)
+        self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
+        keys = torch.rand(max(1, n_orders // 2), len(field_slots))
+        both = torch.stack([keys, -keys], 1).flatten(0, 1)[:n_orders]
+        self.register_buffer("eval_orders", self._slot_order(both))
+
+        self.label = nn.Embedding(self.n_classes, d_model)
+        self.value = nn.Embedding(int(sizes.sum()), d_model)
+        self.target_slot = nn.Embedding(n_slots, d_model)
+        self.position = nn.Parameter(torch.empty(n_slots, d_model))
+        d_ff = int(d_model * ff_factor)
+        self.blocks = nn.ModuleList(
+            _Block(d_model, n_heads, d_ff, dropout) for _ in range(n_layers)
+        )
+        self.norm = nn.LayerNorm(d_model)
+        self.head = nn.Parameter(torch.empty(n_slots, widest, d_model))
+        self.head_bias = nn.Parameter(torch.zeros(n_slots, widest))
+        self._init_weights(n_layers)
+
+    def _init_weights(self, n_layers: int) -> None:
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.normal_(module.weight, std=0.02)
+                nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, std=0.02)
+        nn.init.normal_(self.position, std=0.02)
+        nn.init.normal_(self.head, std=0.02)
+        for block in self.blocks:
+            for out in (block.proj, block.ff[-1]):
+                nn.init.normal_(out.weight, std=0.02 / math.sqrt(2 * n_layers))
+
+    def param_groups(self) -> list[dict]:
+        """Weight decay on weight matrices only."""
+        decay = [m.weight for m in self.modules() if isinstance(m, nn.Linear)] + [self.head]
+        ids = {id(p) for p in decay}
+        rest = [p for p in self.parameters() if id(p) not in ids]
+        return [{"params": decay}, {"params": rest, "wd_factor": 0.0}]
+
+    def fit_init(self, train: TabularData) -> None:
+        """Class prior and each slot's marginal distribution, from weighted counts."""
+        w = torch.ones(len(train)) if train.weight is None else train.weight
+        w = w.double()  # float32 stops counting at 16.7 million rows
+        with torch.no_grad():
+            prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
+            self.log_prior.copy_(torch.log(prior / prior.sum()))
+            for slot in range(len(self.offsets)):
+                counts = w.new_zeros(self.head_bias.shape[1])
+                counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
+                counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
+                self.head_bias[slot] = torch.log(counts / counts.sum())
+
+    # ------------------------------------------------------------------ #
+    def _slot_order(self, field_keys: Tensor) -> Tensor:
+        """Columns sorted by key; the slots of one column stay together."""
+        return field_keys[:, self.slot_field].argsort(dim=1, stable=True)
+
+    def _hidden(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
+        """States that predict ``order``'s slots, each from the label and the
+        slots before it. ``order`` may be a prefix of the slots."""
+        length = order.shape[1]
+        before = order[:, : length - 1]
+        code = x.gather(1, before)
+        value = self.value(code + self.offsets[before]) * (code > 0).unsqueeze(-1)
+        h = torch.cat([self.label(y).unsqueeze(1), value], dim=1)
+        h = h + self.target_slot(order) + self.position[:length]
+        for block in self.blocks:
+            h = block(h)
+        return self.norm(h)
+
+    def log_likelihood(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
+        """``log p(slot | y, slots before it in order)``, ``(n, n_slots)`` in
+        slot order. Unseen codes contribute zero."""
+        order = order.expand(len(x), -1)
+        h = self._hidden(x, y, order)
+        h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
+        logits = torch.einsum("nsd,scd->nsc", h, self.head) + self.head_bias
+        logp = logits.float().masked_fill(self.invalid_code, -torch.inf).log_softmax(-1)
+        seen = x > 0
+        picked = logp.gather(-1, x.clamp(min=1).unsqueeze(-1)).squeeze(-1)
+        return torch.where(seen, picked, 0.0)
+
+    def class_log_likelihood(self, x: Tensor) -> Tensor:
+        """``(n, n_slots, n_classes)``, averaged over the evaluation orders."""
+        orders = self.eval_orders[: self.n_fit_orders if self.fitting else None]
+        by_class = []
+        for k in range(self.n_classes):
+            y = x.new_full((len(x),), k)
+            by_class.append(sum(self.log_likelihood(x, y, o) for o in orders) / len(orders))
+        return torch.stack(by_class, dim=-1)
+
+    def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:
+        if y is not None:
+            keys = torch.rand(len(x_cat), self.n_fields, device=x_cat.device)
+            return -self.log_likelihood(x_cat, y.long(), self._slot_order(keys)).sum(1)
+        joint = self.class_log_likelihood(x_cat).sum(1) + self.log_prior
+        return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
+
+    @torch.no_grad()
+    def sample(self, y: Tensor, generator: torch.Generator, temperature: float = 1.0) -> Tensor:
+        """Codes of one generated row per label. The rows of one call share a
+        column order."""
+        device = self.head.device
+        order = self._slot_order(torch.rand(1, self.n_fields, generator=generator).to(device))
+        x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
+        for i, slot in enumerate(order[0].tolist()):
+            h = self._hidden(x, y, order[:, : i + 1].expand(len(y), -1))[:, -1]
+            logits = (h @ self.head[slot].T + self.head_bias[slot]).float() / temperature
+            p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
+            x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
+        return x

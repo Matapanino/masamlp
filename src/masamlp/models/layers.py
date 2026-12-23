@@ -121,7 +121,12 @@ def t_softmax(x: Tensor, t: Tensor, dim: int = -1) -> Tensor:
     further than ``t`` below the max get (near-)zero weight; ``t`` can be a
     learnable per-row tensor."""
     shifted = x - x.max(dim=dim, keepdim=True).values
-    w = torch.relu(shifted + t) + 1e-8
+    support = shifted + t
+    if support.dtype == torch.float16:
+        # Use a normal fp16 floor to keep the log and its backward bounded near zero.
+        w = torch.relu(support.float()) + torch.finfo(torch.float16).tiny
+        return torch.softmax(shifted.float() + torch.log(w), dim=dim).half()
+    w = torch.relu(support) + 1e-8
     return torch.softmax(shifted + torch.log(w), dim=dim)
 
 

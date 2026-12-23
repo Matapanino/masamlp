@@ -31,6 +31,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
     binary targets, respectively.
     """
 
+    binary_two_logits = False  # pickles from before 0.16 lack the attribute
+
     def __init__(
         self,
         *,
@@ -39,6 +41,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         objective: Any = None,
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
+        restore_best: bool = False,
+        epoch_selection: str = "member",
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -46,19 +50,25 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         learning_rate: float = 1e-3,
         weight_decay: float = 0.0,
         optimizer: str = "adamw",
+        optimizer_fused: bool = False,
         lr_scheduler: str = "none",
         grad_clip: float | None = None,
         num_embedding: str | None = None,
         num_embedding_cols: list[str] | None = None,
         linear_skip_cols: list[str] | None = None,
+        estimate_cols: list[str] | None = None,
+        reliability_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
         numeric_scaler: str = "quantile",
+        numeric_missing: str = "impute",
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
+        ens_chunk_size: int | None = None,
+        member_params: list[dict[str, Any]] | None = None,
         weight_decay_schedule: str = "none",
         weight_decay_mode: str = "auto",
         label_smoothing_schedule: str = "none",
@@ -68,6 +78,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         candidate_budget: int | None = None,
         class_weight: str | dict[Any, float] | None = None,
         label_smoothing: float = 0.0,
+        binary_two_logits: bool = False,
         device: str = "auto",
         amp: str | bool = "auto",
         amp_predict: str | bool = False,
@@ -83,6 +94,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             objective=objective,
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
+            restore_best=restore_best,
+            epoch_selection=epoch_selection,
             n_epochs=n_epochs,
             stop_epoch=stop_epoch,
             batch_size=batch_size,
@@ -90,19 +103,25 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             learning_rate=learning_rate,
             weight_decay=weight_decay,
             optimizer=optimizer,
+            optimizer_fused=optimizer_fused,
             lr_scheduler=lr_scheduler,
             grad_clip=grad_clip,
             num_embedding=num_embedding,
             num_embedding_cols=num_embedding_cols,
             linear_skip_cols=linear_skip_cols,
+            estimate_cols=estimate_cols,
+            reliability_cols=reliability_cols,
             linear_skip_lr_factor=linear_skip_lr_factor,
             numeric_scaler=numeric_scaler,
+            numeric_missing=numeric_missing,
             categorical_features=categorical_features,
             cat_encoding=cat_encoding,
             onehot_max_categories=onehot_max_categories,
             optimizer_betas=optimizer_betas,
             n_ens=n_ens,
             ens_mode=ens_mode,
+            ens_chunk_size=ens_chunk_size,
+            member_params=member_params,
             weight_decay_schedule=weight_decay_schedule,
             weight_decay_mode=weight_decay_mode,
             label_smoothing_schedule=label_smoothing_schedule,
@@ -121,6 +140,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         )
         self.class_weight = class_weight
         self.label_smoothing = label_smoothing
+        self.binary_two_logits = binary_two_logits
 
     def _setup_target(self, y: np.ndarray) -> tuple[BaseObjective, np.ndarray]:
         if y.ndim != 1:
@@ -156,8 +176,10 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                 raise ValueError("y must contain at least two classes")
 
         spec = self.objective
+        if self.binary_two_logits and (n_classes != 2 or is_soft or spec is not None):
+            raise ValueError("binary_two_logits requires hard binary labels and objective=None")
         if spec is None:
-            if n_classes == 2:
+            if n_classes == 2 and not self.binary_two_logits:
                 objective: BaseObjective = BinaryLogistic(self.label_smoothing)
             else:
                 objective = MulticlassSoftmax(n_classes, self.label_smoothing)

@@ -66,6 +66,7 @@ class RetrievalBase(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.current_batch_indices: Tensor | None = None
+        self.trusted_batch_indices = False
         # Payload is subclass-defined (TabR: candidate keys; ModernNCA:
         # (encoded corpus, label representation)). The dtype key records the
         # autocast state the payload was encoded under — a cache built under
@@ -98,6 +99,17 @@ class RetrievalBase(nn.Module):
     @property
     def has_candidates(self) -> bool:
         return "cand_y" in self._buffers
+
+    def _require_batch_indices(self) -> None:
+        if self.training and self.current_batch_indices is None:
+            raise ValueError("Training retrieval requires current_batch_indices for self-exclusion")
+        if self.training and not self.trusted_batch_indices:
+            # Reading the comparison back stalls the device on every step, so
+            # the trainer, whose rows come from a permutation, opts out.
+            ordered = self.current_batch_indices.sort().values
+            if (ordered[1:] == ordered[:-1]).any():
+                raise ValueError("Training retrieval requires unique current_batch_indices; "
+                                 "duplicate row IDs allow self-label retrieval")
 
     # ------------------------------------------------------------------ #
     # Eval-time corpus-encoding cache

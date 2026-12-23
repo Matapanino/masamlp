@@ -20,14 +20,18 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 
 from masamlp.models.base import FeatureEmbedding
 from masamlp.models.layers import entmax15, sparsemax, t_softmax, t_softmax_initial_t
 
 _MASK_FUNCTIONS = ("t_softmax", "entmax15", "sparsemax")
+_TEMPERATURE_PARAMETERIZATIONS = ("rectified", "softplus")
 
 
 class GatedFeatureLearningUnit(nn.Module):
+    temperature_parameterization = "rectified"
+
     def __init__(
         self,
         n_features: int,
@@ -36,13 +40,19 @@ class GatedFeatureLearningUnit(nn.Module):
         feature_sparsity: float = 0.3,
         learnable_sparsity: bool = True,
         dropout: float = 0.0,
+        temperature_parameterization: str = "rectified",
     ) -> None:
         super().__init__()
         if mask_function not in _MASK_FUNCTIONS:
             raise ValueError(f"mask_function must be one of {_MASK_FUNCTIONS}")
+        if temperature_parameterization not in _TEMPERATURE_PARAMETERIZATIONS:
+            raise ValueError(
+                f"temperature_parameterization must be one of {_TEMPERATURE_PARAMETERIZATIONS}"
+            )
         self.n_features = n_features
         self.n_stages = n_stages
         self.mask_function = mask_function
+        self.temperature_parameterization = temperature_parameterization
         # Beta-distributed mask logits with random concentrations per stage,
         # as in the reference (drawn from the torch RNG so runs are seeded).
         concentrations = 0.5 + 9.5 * torch.rand(n_stages, 2)
@@ -53,14 +63,13 @@ class GatedFeatureLearningUnit(nn.Module):
             ]
         )
         self.feature_masks = nn.Parameter(masks)
-        self.t = (
-            nn.Parameter(
-                t_softmax_initial_t(masks, feature_sparsity),
-                requires_grad=learnable_sparsity,
-            )
-            if mask_function == "t_softmax"
-            else None
-        )
+        self.t = None
+        if mask_function == "t_softmax":
+            temperature = t_softmax_initial_t(masks, feature_sparsity)
+            if temperature_parameterization == "softplus":
+                # Invert softplus so both parameterizations start with the same masks.
+                temperature = temperature + torch.log(-torch.expm1(-temperature))
+            self.t = nn.Parameter(temperature, requires_grad=learnable_sparsity)
         self.w_in = nn.ModuleList(
             nn.Linear(2 * n_features, 2 * n_features) for _ in range(n_stages)
         )
@@ -72,7 +81,11 @@ class GatedFeatureLearningUnit(nn.Module):
     def masks(self) -> Tensor:
         """The (n_stages, n_features) sparse feature masks."""
         if self.mask_function == "t_softmax":
-            return t_softmax(self.feature_masks, torch.relu(self.t), dim=-1)
+            temperature = (
+                F.softplus(self.t) if self.temperature_parameterization == "softplus"
+                else torch.relu(self.t)
+            )
+            return t_softmax(self.feature_masks, temperature, dim=-1)
         fn = entmax15 if self.mask_function == "entmax15" else sparsemax
         return fn(self.feature_masks, dim=-1)
 
@@ -100,6 +113,7 @@ class GandalfNet(nn.Module):
         learnable_sparsity: bool = True,
         dropout: float = 0.0,
         input_batch_norm: bool = False,
+        temperature_parameterization: str = "rectified",
     ) -> None:
         super().__init__()
         self.embedding = embedding
@@ -111,6 +125,7 @@ class GandalfNet(nn.Module):
             feature_sparsity=feature_sparsity,
             learnable_sparsity=learnable_sparsity,
             dropout=dropout,
+            temperature_parameterization=temperature_parameterization,
         )
         self.output_layer = nn.Linear(embedding.d_out, out_dim)
 

@@ -8,10 +8,15 @@ can be wrapped directly with :func:`make_metric`.
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
 import numpy as np
+
+
+class NonFiniteError(ValueError):
+    """Training diverged: the loss or the predictions are no longer finite."""
 
 
 class BaseMetric(ABC):
@@ -43,6 +48,12 @@ class LogLoss(BaseMetric):
     name = "logloss"
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+        if y_pred.ndim == 2:
+            if y_pred.shape[1] != 2:
+                raise ValueError("Binary logloss expects one score or two probabilities per row")
+            # Preserve both softmax columns: float32 p1 can round to 1.0
+            # while p0 still holds a small, nonzero true-class probability.
+            return MultiLogLoss()(y_true, y_pred)
         # float64 before clipping: in float32 the upper bound rounds to 1.0
         # exactly and saturated predictions would hit log(0).
         p = np.clip(np.asarray(y_pred, dtype=np.float64), 1e-12, 1 - 1e-12)
@@ -102,24 +113,31 @@ class BalancedAccuracy(BaseMetric):
 
 
 class AUC(BaseMetric):
-    """ROC AUC via the rank-sum (Mann-Whitney U) formulation with tie handling."""
+    """ROC AUC via the Mann-Whitney U statistic; ties count one half.
+
+    Sorting each class and merging is several times faster than ranking all
+    rows, and ``2U`` is an integer, so the value is exactly the rank-sum one."""
 
     name = "auc"
     minimize = False
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+        if not np.isfinite(y_pred).all():
+            raise ValueError("AUC predictions must be finite")
+        if y_pred.ndim == 2:
+            if y_pred.shape[1] not in (1, 2):
+                raise ValueError("Binary AUC expects one score or two probabilities per row")
+            y_pred = y_pred[:, -1]
         pos = y_true == 1
         n_pos = int(pos.sum())
         n_neg = len(y_true) - n_pos
         if n_pos == 0 or n_neg == 0:
             raise ValueError("AUC is undefined when y_true contains a single class")
-        # Average (1-based) ranks of the scores, ties sharing their mean rank.
-        _, inverse, counts = np.unique(y_pred, return_inverse=True, return_counts=True)
-        group_start = np.cumsum(counts) - counts
-        avg_rank = group_start + (counts + 1) / 2.0
-        ranks = avg_rank[inverse]
-        u = ranks[pos].sum() - n_pos * (n_pos + 1) / 2.0
-        return float(u / (n_pos * n_neg))
+        scores_pos, scores_neg = np.sort(y_pred[pos]), np.sort(y_pred[~pos])
+        # Negatives strictly below each positive, plus those at or below it.
+        below = np.searchsorted(scores_neg, scores_pos, side="left").sum()
+        at_or_below = np.searchsorted(scores_neg, scores_pos, side="right").sum()
+        return float((int(below) + int(at_or_below)) / 2.0 / (n_pos * n_neg))
 
 
 class _CallableMetric(BaseMetric):
@@ -139,10 +157,18 @@ class _CallableMetric(BaseMetric):
         return float(self._fn(y_true, y_pred))
 
 
+def evaluate_metric(metric: BaseMetric, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """Reject invalid predictions before they are scored. The score itself may be
+    undefined on a monitoring set; early stopping checks the one it uses."""
+    if not np.isfinite(y_pred).all():
+        raise NonFiniteError("Evaluation predictions must be finite; try a lower learning_rate")
+    return metric(y_true, y_pred)
+
+
 def make_metric(
     fn: Callable[[np.ndarray, np.ndarray], float],
     name: str | None = None,
-    minimize: bool = True,
+    minimize: bool | None = None,
 ) -> BaseMetric:
     """Wrap a callable as an eval metric usable for monitoring/early stopping.
 
@@ -154,6 +180,15 @@ def make_metric(
         minimize: False for greater-is-better metrics — this drives the early
             stopping direction.
     """
+    if minimize is None:
+        warnings.warn(
+            "this eval metric has no declared direction, so lower is taken as better; "
+            "wrap it as make_metric(fn, minimize=True) or minimize=False",
+            stacklevel=2,
+        )
+        minimize = True
+    elif not isinstance(minimize, bool | np.bool_):
+        raise ValueError(f"minimize must be True or False, got {minimize!r}")
     if not callable(fn):
         raise TypeError(f"make_metric expects a callable, got {type(fn).__name__}")
     return _CallableMetric(fn, name or getattr(fn, "__name__", "custom_metric"), minimize)

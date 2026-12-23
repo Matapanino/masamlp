@@ -1,0 +1,57 @@
+"""Evaluation that runs out of GPU memory continues with smaller batches."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from masamlp import MasaClassifier
+from masamlp.models.realmlp import RealMLPNet
+
+_KW = dict(model="realmlp", model_params={"hidden_sizes": [8]}, n_epochs=2, batch_size=16,
+           device="cpu", n_threads=1)
+
+
+@pytest.fixture
+def data():
+    x = np.random.default_rng(0).normal(size=(64, 3)).astype("float32")
+    return x, (x[:, 0] > 0).astype(int)
+
+
+def _limit(monkeypatch, rows):
+    """Evaluation forwards on more than ``rows`` rows fail like a full GPU."""
+    forward, sizes = RealMLPNet.forward, []
+
+    def limited(self, x_num, x_cat):
+        if not self.training:
+            sizes.append(len(x_num))
+            if len(x_num) > rows:
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return forward(self, x_num, x_cat)
+
+    monkeypatch.setattr(RealMLPNet, "forward", limited)
+    return sizes
+
+
+@pytest.mark.parametrize("kw", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_halves_the_batch_and_gives_the_same_predictions(monkeypatch, data, kw):
+    x, y = data
+    plain = MasaClassifier(**_KW, **kw).fit(x, y, eval_set=[(x, y)])
+    expected = plain.predict_proba(x)
+    sizes = _limit(monkeypatch, 20)
+    with pytest.warns(UserWarning, match="eval_batch_size"):
+        est = MasaClassifier(**_KW, **kw).fit(x, y, eval_set=[(x, y)])
+    assert sizes[:6] == [64, 32, 16, 16, 16, 16]
+    with pytest.warns(UserWarning, match="eval_batch_size"):
+        np.testing.assert_allclose(est.predict_proba(x), expected, atol=1e-6)
+    np.testing.assert_allclose(est.evals_result_["valid_0"]["logloss"],
+                               plain.evals_result_["valid_0"]["logloss"], atol=1e-6)
+
+
+def test_a_single_row_that_does_not_fit_is_an_error(monkeypatch, data):
+    x, y = data
+    est = MasaClassifier(**_KW).fit(x, y)
+    _limit(monkeypatch, 0)
+    with pytest.warns(UserWarning), pytest.raises(torch.cuda.OutOfMemoryError):
+        est.predict_proba(x)

@@ -28,6 +28,8 @@ _SCALERS = ("quantile", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
+#: Bound on common-scale values, in standard deviations.
+_COMMON_LIMIT = 1e4
 # Category values are keyed by str() at fit and transform time: consistent,
 # JSON-serializable, and independent of the input container's dtype.
 _MISSING = "__nan__"
@@ -41,6 +43,50 @@ def _cat_key(value: Any) -> str:
     return str(value)
 
 
+# Object columns whose equal values always share one ``str()``. Anything else
+# (``1``/``True``/``1.0`` in one column, ``Decimal("1.0")``/``Decimal("1.00")``)
+# hashes equal but must keep separate keys.
+_HASH_SAFE_OBJECTS = frozenset({"string", "integer", "boolean", "bytes", "date", "empty"})
+
+
+def _hash_matches_key(col: pd.Series) -> bool:
+    """True when equal cells are guaranteed to have equal ``_cat_key``s."""
+    types = pd.api.types
+    if isinstance(col.dtype, pd.CategoricalDtype):
+        return True  # deduplicated by category code, never by value
+    if types.is_object_dtype(col.dtype):
+        return types.infer_dtype(col, skipna=True) in _HASH_SAFE_OBJECTS
+    if types.is_float_dtype(col.dtype):
+        # 0.0 == -0.0, but their keys are "0.0" and "-0.0".
+        values = col.to_numpy(dtype=np.float64, na_value=np.nan)
+        return not np.signbit(values[values == 0.0]).any()
+    return True
+
+
+def _factorize_keys(col: pd.Series) -> tuple[np.ndarray, list[str]]:
+    """``(codes, keys)`` with ``keys[codes[i]] == _cat_key(col.iloc[i])`` and
+    code -1 for missing. ``_cat_key`` runs once per unique value: calling it
+    per cell dominated preprocessing on wide categorical tables."""
+    if _hash_matches_key(col):
+        codes, uniques = pd.factorize(col)
+        # Iterate through a Series so values are boxed as in the column.
+        return codes, [_cat_key(v) for v in pd.Series(uniques)]
+    keys = [_cat_key(v) for v in col]
+    codes, uniques = pd.factorize(np.array(keys, dtype=object))
+    missing = np.flatnonzero(uniques == _MISSING)
+    if missing.size:
+        codes = np.where(codes == missing[0], -1, codes)
+    return codes, list(uniques)
+
+
+def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.ndarray:
+    """``mapping[_cat_key(v)]`` per cell; ``default`` for unknown/missing."""
+    codes, keys = _factorize_keys(col)
+    # The extra last slot is what code -1 (missing) indexes.
+    table = np.array([mapping.get(key, default) for key in keys] + [default], dtype=np.int64)
+    return table[codes]
+
+
 def _normal_ppf(u: np.ndarray) -> np.ndarray:
     # Inverse normal CDF via torch.erfinv — torch is a hard dependency, scipy
     # is not.
@@ -48,8 +94,30 @@ def _normal_ppf(u: np.ndarray) -> np.ndarray:
     return (math.sqrt(2.0) * torch.erfinv(t)).numpy()
 
 
+def _column_quantiles(x: np.ndarray, m: int) -> np.ndarray:
+    """``np.quantile(x, np.linspace(0, 1, m), axis=0)`` with one sort per column.
+
+    NumPy selects the ``m`` positions one by one, which is slow for columns with
+    many equal values: 0.5 s for 150 one-hot columns of 3000 rows.
+    """
+    x = np.sort(x, axis=0)
+    position = np.linspace(0.0, 1.0, m) * (len(x) - 1)
+    below = np.floor(position).astype(np.int64)
+    low, high = x[below], x[np.minimum(below + 1, len(x) - 1)]
+    share = (position - below)[:, None]
+    # The same two formulas as NumPy, for identical rounding.
+    return np.where(share < 0.5, low + (high - low) * share, high - (high - low) * (1 - share))
+
+
 class TabularPreprocessor:
     """Fit on train data; transform any split to ``(x_num, x_cat)`` arrays."""
+
+    # Pickles from before 0.16 lack these attributes: their column order is
+    # unchecked, and they have no missing indicators or common scale.
+    fitted_dataframe_ = False
+    numeric_missing = "impute"
+    missing_pos_: list[int] = []
+    common_idx_: list[int] = []
 
     def __init__(
         self,
@@ -58,7 +126,13 @@ class TabularPreprocessor:
         max_quantiles: int = 1000,
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
+        numeric_missing: str = "impute",
+        common_scale_cols: list[str] | None = None,
     ) -> None:
+        if numeric_missing not in ("impute", "indicator"):
+            raise ValueError(
+                f"numeric_missing must be 'impute' or 'indicator', got {numeric_missing!r}"
+            )
         if numeric_scaler not in _SCALERS:
             raise ValueError(f"numeric_scaler must be one of {_SCALERS}")
         if cat_encoding not in _CAT_ENCODINGS:
@@ -68,12 +142,17 @@ class TabularPreprocessor:
         self.max_quantiles = max_quantiles
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
+        self.numeric_missing = numeric_missing
+        # These columns estimate the same quantity: one center and scale for
+        # all of them keeps their differences meaningful.
+        self.common_scale_cols = common_scale_cols
 
     # ------------------------------------------------------------------ #
     # Fitting
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> TabularPreprocessor:
         df = self._as_frame(X)
+        self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
 
@@ -84,9 +163,13 @@ class TabularPreprocessor:
         self.categories_: list[list[str]] = []
         for i in self.categorical_idx_:
             col = df.iloc[:, i]
-            keys = sorted({_cat_key(v) for v in col} - {_MISSING})
-            self.categories_.append(keys)
+            _, keys = _factorize_keys(col)
+            self.categories_.append(sorted(set(keys) - {_MISSING}))
         self._resolve_cat_split()
+        self.missing_pos_ = []
+        if self.numeric_missing == "indicator" and self.numeric_idx_:
+            raw = df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64)
+            self.missing_pos_ = np.flatnonzero(~np.isfinite(raw).all(axis=0)).tolist()
 
         num = self._matrix(df)
         self.medians_ = np.zeros(num.shape[1], dtype=np.float64)
@@ -98,10 +181,7 @@ class TabularPreprocessor:
 
         if self.numeric_scaler == "quantile":
             m = int(min(self.max_quantiles, max(num.shape[0], 2)))
-            probs = np.linspace(0.0, 1.0, m)
-            self.quantiles_ = (
-                np.quantile(num, probs, axis=0).T if num.shape[1] else np.zeros((0, m))
-            )
+            self.quantiles_ = _column_quantiles(num, m).T
             self.constant_ = (
                 self.quantiles_[:, 0] == self.quantiles_[:, -1]
                 if num.shape[1]
@@ -109,22 +189,35 @@ class TabularPreprocessor:
             )
         elif self.numeric_scaler == "standard":
             self.center_ = num.mean(axis=0)
-            scale = num.std(axis=0)
-            self.scale_ = np.where(scale > 0, scale, 1.0)
+            # A constant column's std can be a rounding error instead of zero.
+            varies = num.max(axis=0) > num.min(axis=0)
+            std = num.std(axis=0)
+            self.scale_ = np.where(varies & (std > 0), std, 1.0)
         elif self.numeric_scaler == "robust":
             self.center_ = np.median(num, axis=0)
-            scale = np.quantile(num, 0.75, axis=0) - np.quantile(num, 0.25, axis=0)
+            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
+            scale = q75 - q25
             self.scale_ = np.where(scale > 0, scale, 1.0)
         elif self.numeric_scaler == "rssc":
             # RealMLP: interquartile range, min-max fallback where it is zero,
             # and factor 0 for train-constant features (stay constant later).
             self.center_ = np.median(num, axis=0)
-            quant_diff = np.quantile(num, 0.75, axis=0) - np.quantile(num, 0.25, axis=0)
+            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
+            quant_diff = q75 - q25
             zero_iqr = quant_diff == 0.0
             quant_diff[zero_iqr] = 0.5 * (num.max(axis=0) - num.min(axis=0))[zero_iqr]
             factors = 1.0 / (quant_diff + 1e-30)
             factors[quant_diff == 0.0] = 0.0
             self.factors_ = factors
+        self.common_idx_ = [
+            j for j, i in enumerate(self.numeric_idx_)
+            if self.feature_names_in_[i] in (self.common_scale_cols or ())
+        ]
+        if self.common_idx_:
+            block = num[:, self.common_idx_]
+            self.common_center_ = float(block.mean())
+            varies = block.max() > block.min()  # the std of tiny values can still be 0
+            self.common_scale_ = (float(block.std()) or 1.0) if varies else 1.0
         return self
 
     # ------------------------------------------------------------------ #
@@ -132,11 +225,11 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
-        if df.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X has {df.shape[1]} features, expected {self.n_features_in_}"
-            )
-        num = self._impute(self._matrix(df))
+        self._check_columns(X, df)
+        num = self._matrix(df)
+        missing = np.where(np.isfinite(num[:, self.missing_pos_]), -1.0, 1.0)
+        num = self._impute(num)
+        common = num[:, self.common_idx_] if self.common_idx_ else None
         if self.numeric_scaler == "quantile":
             out = np.empty_like(num)
             m = self.quantiles_.shape[1] if num.shape[1] else 0
@@ -153,12 +246,19 @@ class TabularPreprocessor:
         elif self.numeric_scaler == "rssc":
             num = self.factors_ * (num - self.center_)
             num = num / np.sqrt(1.0 + (num / 3.0) ** 2)
+        if common is not None:
+            common = (common - self.common_center_) / self.common_scale_
+            # Unlike the default scaler, this one is unbounded: a corrupt value must
+            # not overflow float32 in the network.
+            num[:, self.common_idx_] = np.clip(common, -_COMMON_LIMIT, _COMMON_LIMIT)
+        if self.missing_pos_:  # not scaled: the default scaler would make them outliers
+            num = np.concatenate([num, missing], axis=1)
 
         x_cat = np.zeros((df.shape[0], len(self.embed_pos_)), dtype=np.int64)
         for out_col, pos in enumerate(self.embed_pos_):
             mapping = {key: k + 1 for k, key in enumerate(self.categories_[pos])}
             col = df.iloc[:, self.categorical_idx_[pos]]
-            x_cat[:, out_col] = [mapping.get(_cat_key(v), 0) for v in col]
+            x_cat[:, out_col] = _lookup_codes(col, mapping, default=0)
         return num.astype(np.float32), x_cat
 
     def fit_transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -170,7 +270,7 @@ class TabularPreprocessor:
             1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos])
             for pos in self.onehot_pos_
         )
-        return n_num, len(self.embed_pos_)
+        return n_num + len(self.missing_pos_), len(self.embed_pos_)
 
     def numeric_chunk_sizes(self) -> list[int]:
         """Coordinate widths for each feature represented in ``x_num``.
@@ -180,10 +280,21 @@ class TabularPreprocessor:
         +/-1 representation), which lets TabM initialize one shared adapter
         scalar for the whole feature representation.
         """
-        return [1] * len(self.numeric_idx_) + [
+        onehot = [
             1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos])
             for pos in self.onehot_pos_
         ]
+        return [1] * len(self.numeric_idx_) + onehot + [1] * len(self.missing_pos_)
+
+    def numeric_sources(self) -> list[str]:
+        """The input column behind every coordinate of ``x_num``."""
+        names = [self.feature_names_in_[i] for i in self.numeric_idx_]
+        onehot = [
+            self.feature_names_in_[self.categorical_idx_[pos]]
+            for pos in self.onehot_pos_
+            for _ in range(1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos]))
+        ]
+        return names + onehot + [names[j] for j in self.missing_pos_]
 
     def _resolve_cat_split(self) -> None:
         """Which categorical columns are one-hot vs embedding-encoded."""
@@ -216,6 +327,15 @@ class TabularPreprocessor:
         if arr.ndim != 2:
             raise ValueError(f"X must be 2-D, got shape {arr.shape}")
         return pd.DataFrame(arr)
+
+    def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
+        if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
+                and [str(c) for c in df.columns] != self.feature_names_in_):
+            raise ValueError("DataFrame columns must match the fitted names and order")
+        if df.shape[1] != self.n_features_in_:
+            raise ValueError(
+                f"X has {df.shape[1]} features, expected {self.n_features_in_}"
+            )
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:
         spec = self.categorical_features
@@ -261,7 +381,7 @@ class TabularPreprocessor:
             i = self.categorical_idx_[pos]
             cats = self.categories_[pos]
             mapping = {key: k for k, key in enumerate(cats)}
-            idx = np.array([mapping.get(_cat_key(v), -1) for v in df.iloc[:, i]])
+            idx = _lookup_codes(df.iloc[:, i], mapping, default=-1)
             onehot = np.zeros((n, len(cats)), dtype=np.float64)
             known = idx >= 0  # unknown/missing stay all-zeros
             onehot[np.nonzero(known)[0], idx[known]] = 1.0
@@ -286,7 +406,13 @@ class TabularPreprocessor:
             "max_quantiles": self.max_quantiles,
             "cat_encoding": self.cat_encoding,
             "onehot_max_categories": self.onehot_max_categories,
+            "numeric_missing": self.numeric_missing,
+            "missing_pos": self.missing_pos_,
+            "common_idx": self.common_idx_,
+            "common_center": self.common_center_ if self.common_idx_ else 0.0,
+            "common_scale": self.common_scale_ if self.common_idx_ else 1.0,
             "feature_names_in": self.feature_names_in_,
+            "fitted_dataframe": self.fitted_dataframe_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
             "categorical_idx": self.categorical_idx_,
@@ -313,8 +439,17 @@ class TabularPreprocessor:
             max_quantiles=meta["max_quantiles"],
             cat_encoding=meta.get("cat_encoding", "embedding"),
             onehot_max_categories=meta.get("onehot_max_categories", 9),
+            numeric_missing=meta.get("numeric_missing", "impute"),
         )
+        pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
+        pre.common_idx_ = [int(i) for i in meta.get("common_idx", [])]
+        pre.common_center_ = float(meta.get("common_center", 0.0))
+        pre.common_scale_ = float(meta.get("common_scale", 1.0))
         pre.feature_names_in_ = list(meta["feature_names_in"])
+        pre.fitted_dataframe_ = meta.get(
+            "fitted_dataframe",
+            pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
+        )
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]
         pre.categorical_idx_ = [int(i) for i in meta["categorical_idx"]]
