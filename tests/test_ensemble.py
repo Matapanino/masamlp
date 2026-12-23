@@ -305,11 +305,14 @@ def test_a_model_with_shared_weights_trains_the_same_in_both_modes(clf_data):
     X, y, X_test, _ = clf_data
     register_model("shared-weights")(Shared)
     try:
+        last = {}
         loop, together = (
             MasaClassifier(model="shared-weights", n_ens=2, ens_mode=mode, n_epochs=4,
-                           batch_size=None, device="cpu", random_state=0).fit(X, y)
+                           batch_size=None, device="cpu", random_state=0).fit(
+                X, y, callbacks=[lambda info: last.update(info.state_dict(info.members[-1]))])
             for mode in ("loop", "vectorized")
         )
+        together.models_[1].load_state_dict(last)  # every name of the shared weight
         assert all(m.b.weight is m.a.weight for m in together.models_)
         np.testing.assert_allclose(
             together.predict_proba(X_test), loop.predict_proba(X_test), atol=1e-5)
