@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from masamlp.data.preprocessing import TabularPreprocessor
 
@@ -140,3 +141,54 @@ def test_standard_scaler_on_values_too_small_for_a_standard_deviation():
     x[:, 1] *= 1e-170
     scaled, _ = TabularPreprocessor(numeric_scaler="standard").fit(x).transform(x)
     assert np.isfinite(scaled).all()
+
+
+def test_midrank_gives_equal_values_the_middle_of_their_ranks():
+    rng = np.random.default_rng(0)
+    n = 4000
+    df = pd.DataFrame({
+        "binary": np.repeat([0.0, 1.0], [2400, 1600]),
+        "count": np.repeat([0.0, 1.0, 5.0], [1000, 2000, 1000]),
+        "imputed": np.where(rng.random(n) < 0.6, np.nan, rng.normal(size=n)),
+        "smooth": rng.normal(size=n),
+        "constant": 3.0,
+        "kind": np.repeat(["a", "b", "c"], [400, 2000, 1600]),
+    })
+    pre = TabularPreprocessor("midrank", cat_encoding="onehot").fit(df)
+    z = pre.transform(df)[0]
+    normal = torch.distributions.Normal(0, 1)
+
+    def ppf(u):
+        return float(normal.icdf(torch.tensor(u)))
+
+    assert z[0, 0] == pytest.approx(ppf(0.3), abs=0.01)
+    assert z[-1, 0] == pytest.approx(ppf(0.8), abs=0.01)
+    assert [z[i, 1] for i in (0, 2000, -1)] == pytest.approx(
+        [ppf(0.125), 0.0, ppf(0.875)], abs=0.01)
+    assert np.abs(z[df["imputed"].isna(), 2]).max() < 0.1
+    # Without ties it is the default transform, except for the outermost values.
+    default = TabularPreprocessor("quantile").fit(df).transform(df)[0]
+    inner = np.abs(default[:, 3]) < 3
+    np.testing.assert_allclose(z[inner, 3], default[inner, 3], atol=1e-6)
+    assert np.abs(z).max() < 3.3
+    assert (z[:, 4] == 0).all()
+    assert z[0, 5] == pytest.approx(ppf(0.95), abs=0.01)  # one-hot columns too
+
+    outside = df.iloc[:2].assign(smooth=[-1e9, 1e9], binary=[-1.0, 0.5])
+    z = pre.transform(outside)[0]
+    assert z[0, 3] == -z[1, 3] == pytest.approx(ppf(0.5 / 1000), abs=1e-4)
+    assert z[0, 0] < ppf(0.3) < z[1, 0] < ppf(0.8)
+    again = TabularPreprocessor.from_state(*pre.get_state())
+    np.testing.assert_array_equal(again.transform(df)[0], pre.transform(df)[0])
+
+
+def test_midrank_of_few_rows():
+    df = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0]})
+    z = TabularPreprocessor("midrank").fit_transform(df)[0][:, 0]
+    np.testing.assert_allclose(z, -z[::-1], atol=1e-6)
+    assert (np.diff(z) > 0).all() and z[-1] < 1.2
+
+
+def test_midrank_without_numeric_columns():
+    df = pd.DataFrame({"kind": ["a", "b", "a"]})
+    assert TabularPreprocessor("midrank").fit_transform(df)[0].shape == (3, 0)

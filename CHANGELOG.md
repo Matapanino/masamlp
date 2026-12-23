@@ -29,6 +29,8 @@ Fitting:
   history and the weights. `info.stop()` ends the training.
 - Evaluation and prediction that run out of GPU memory continue with half the rows at
   a time instead of failing.
+- `numeric_scaler="midrank"` is `"quantile"` with a fair rank for repeated values. The
+  default puts the largest value at 5.2 even if half of the rows have it.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
 - A one-hot expansion beyond 2,048 inputs warns and names the alternative.
 - `numeric_scaler="standard"` no longer divides some constant columns by a rounding

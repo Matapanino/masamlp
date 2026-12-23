@@ -23,7 +23,7 @@ def estimator(**kwargs):
                           cat_encoding="onehot", n_epochs=1, device="cpu", **kwargs)
 
 
-@pytest.mark.parametrize("scaler", ["none", "standard", "robust", "rssc", "quantile"])
+@pytest.mark.parametrize("scaler", ["none", "standard", "robust", "rssc", "quantile", "midrank"])
 def test_explicit_bins_coordinates_routing_and_load(scaler, tmp_path):
     x, y = data()
     bins = {"a": np.array([-2., 0., 2.]), "b": [11., 16., 20., 29.]}

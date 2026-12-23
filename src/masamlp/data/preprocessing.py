@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-_SCALERS = ("quantile", "standard", "robust", "rssc", "none")
+_SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
@@ -179,7 +179,7 @@ class TabularPreprocessor:
             self.medians_[j] = np.median(finite) if finite.size else 0.0
         num = self._impute(num)
 
-        if self.numeric_scaler == "quantile":
+        if self.numeric_scaler in ("quantile", "midrank"):
             m = int(min(self.max_quantiles, max(num.shape[0], 2)))
             self.quantiles_ = _column_quantiles(num, m).T
             self.constant_ = (
@@ -228,15 +228,19 @@ class TabularPreprocessor:
         self._check_columns(X, df)
         num = self._impute(self._matrix(df))
         common = num[:, self.common_idx_] if self.common_idx_ else None
-        if self.numeric_scaler == "quantile":
+        if self.numeric_scaler in ("quantile", "midrank"):
             out = np.empty_like(num)
             m = self.quantiles_.shape[1] if num.shape[1] else 0
-            eps = 1e-7
+            ranks = np.linspace(0.0, 1.0, m)
+            midrank = self.numeric_scaler == "midrank"
+            eps = 0.5 / max(m, 1) if midrank else 1e-7
             for j in range(num.shape[1]):
                 if self.constant_[j]:
                     out[:, j] = 0.0
                     continue
-                u = np.interp(num[:, j], self.quantiles_[j], np.linspace(0.0, 1.0, m))
+                u = np.interp(num[:, j], self.quantiles_[j], ranks)  # equal values: the last rank
+                if midrank:  # and, from the other end, the first
+                    u = 0.5 * (u + 1.0 - np.interp(-num[:, j], -self.quantiles_[j, ::-1], ranks))
                 out[:, j] = _normal_ppf(np.clip(u, eps, 1.0 - eps))
             num = out
         elif self.numeric_scaler in ("standard", "robust"):
@@ -418,7 +422,7 @@ class TabularPreprocessor:
             "categories": self.categories_,
         }
         arrays: dict[str, np.ndarray] = {"medians": self.medians_}
-        if self.numeric_scaler == "quantile":
+        if self.numeric_scaler in ("quantile", "midrank"):
             arrays["quantiles"] = self.quantiles_
             arrays["constant"] = self.constant_
         elif self.numeric_scaler in ("standard", "robust"):
@@ -455,7 +459,7 @@ class TabularPreprocessor:
         pre.categories_ = [list(c) for c in meta["categories"]]
         pre._resolve_cat_split()
         pre.medians_ = np.asarray(arrays["medians"], dtype=np.float64)
-        if pre.numeric_scaler == "quantile":
+        if pre.numeric_scaler in ("quantile", "midrank"):
             pre.quantiles_ = np.asarray(arrays["quantiles"], dtype=np.float64)
             pre.constant_ = np.asarray(arrays["constant"], dtype=bool)
         elif pre.numeric_scaler in ("standard", "robust"):
