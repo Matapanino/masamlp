@@ -142,7 +142,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         self.label_smoothing = label_smoothing
         self.binary_two_logits = binary_two_logits
 
-    def _setup_target(self, y: np.ndarray) -> tuple[BaseObjective, np.ndarray]:
+    def _setup_target(
+        self, y: np.ndarray, weight: np.ndarray | None = None
+    ) -> tuple[BaseObjective, np.ndarray]:
         if y.ndim != 1:
             if not np.issubdtype(y.dtype, np.floating):
                 raise ValueError(f"hard class labels must be a 1-D vector, got shape {y.shape}")
@@ -222,8 +224,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             return weight
         n_classes = len(self.classes_)
         if self.class_weight == "balanced":
-            counts = np.bincount(y_enc, minlength=n_classes).astype(np.float64)
-            per_class = len(y_enc) / (n_classes * np.maximum(counts, 1.0))
+            seen = y_enc if weight is None else y_enc[weight > 0]
+            counts = np.bincount(seen, minlength=n_classes).astype(np.float64)
+            per_class = len(seen) / (n_classes * np.maximum(counts, 1.0))
         elif isinstance(self.class_weight, dict):
             per_class = np.ones(n_classes, dtype=np.float64)
             for label, w in self.class_weight.items():

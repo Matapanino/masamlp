@@ -4,6 +4,8 @@ Both models keep the training set as a retrieval corpus in registered
 buffers (``cand_x_num``/``cand_x_cat``/``cand_y``), so it moves with
 ``.to(device)`` and is saved/loaded through ``state_dict``, and both use the
 trainer's batch-index protocol (``wants_batch_indices``) for self-exclusion.
+Rows with a ``sample_weight`` bring it along (``cand_w``): a weight of 2 counts
+like two copies of the row, and a row without weight does not show its label.
 
 ``RetrievalBase`` also owns the eval-time encoding cache: in eval mode the
 corpus encoding depends only on the parameters and the corpus, so it is
@@ -35,6 +37,8 @@ from typing import Any
 import torch
 from torch import Tensor, nn
 
+_NO_WEIGHT = -1e6  # log-weight of a row that must not count
+
 
 def _ambient_autocast_dtype(device_type: str) -> torch.dtype | None:
     """The active autocast dtype for ``device_type``, or ``None`` outside an
@@ -51,6 +55,10 @@ def _ambient_autocast_dtype(device_type: str) -> torch.dtype | None:
         return None
 
 
+def _drop_eval_cache(module: RetrievalBase, incompatible_keys: object) -> None:
+    module.invalidate_eval_cache()  # a named function, so that a model can be pickled
+
+
 class RetrievalBase(nn.Module):
     wants_batch_indices = True
     # KI-010 is a CUDA finding: autocast around the cdist/topk search is
@@ -61,7 +69,7 @@ class RetrievalBase(nn.Module):
     amp_auto = {"cuda": False}
     # Buffers that never change during fit; the trainer skips them in
     # early-stopping snapshots and restores with strict=False.
-    static_state_keys = ("cand_x_num", "cand_x_cat", "cand_y")
+    static_state_keys = ("cand_x_num", "cand_x_cat", "cand_y", "cand_w")
 
     def __init__(self) -> None:
         super().__init__()
@@ -73,9 +81,7 @@ class RetrievalBase(nn.Module):
         # bf16 prediction must not serve an fp32 predict (and vice versa).
         self._eval_cache: Any = None
         self._eval_cache_dtype: torch.dtype | None = None
-        self.register_load_state_dict_post_hook(
-            lambda module, incompatible_keys: module.invalidate_eval_cache()
-        )
+        self.register_load_state_dict_post_hook(_drop_eval_cache)
 
     def _chunk_bounds(self, n: int) -> Iterator[tuple[int, int]]:
         """(start, stop) pairs covering ``range(n)`` in
@@ -86,7 +92,9 @@ class RetrievalBase(nn.Module):
     # ------------------------------------------------------------------ #
     # Candidates (the training set)
     # ------------------------------------------------------------------ #
-    def set_candidates(self, x_num: Tensor, x_cat: Tensor, y: Tensor) -> None:
+    def set_candidates(
+        self, x_num: Tensor, x_cat: Tensor, y: Tensor, weight: Tensor | None = None
+    ) -> None:
         """Store the retrieval corpus. ``y`` is int64 class indices for
         classification, or float ``(n, 1)`` (training-scale) for regression."""
         for name, tensor in (("cand_x_num", x_num), ("cand_x_cat", x_cat), ("cand_y", y)):
@@ -94,7 +102,18 @@ class RetrievalBase(nn.Module):
                 setattr(self, name, tensor)
             else:
                 self.register_buffer(name, tensor)
+        self._buffers.pop("cand_w", None)
+        if weight is not None:
+            self.register_buffer("cand_w", weight.float().reshape(-1))
         self.invalidate_eval_cache()
+
+    def _log_weight(self) -> Tensor | None:
+        """What a row's weight adds to its similarity, before the softmax.
+        Without weight that is hopeless but finite, so that a query which
+        reaches no other row does not become NaN."""
+        if "cand_w" not in self._buffers:
+            return None
+        return self.cand_w.float().log().clamp_min(_NO_WEIGHT)
 
     @property
     def has_candidates(self) -> bool:
