@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -45,6 +47,15 @@ def test_estimates_share_one_scale_and_other_columns_keep_theirs(scaler):
     np.testing.assert_allclose(z[:, [1, 3]], (raw - raw.mean()) / raw.std(), rtol=1e-4, atol=1e-5)
     again = TabularPreprocessor.from_state(*pre.get_state())
     np.testing.assert_array_equal(again.transform(df)[0], z)
+
+
+def test_tiny_estimates_do_not_divide_by_zero():
+    df, _ = _frame()
+    df[EST] *= 1e-170
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        z = TabularPreprocessor("standard", common_scale_cols=EST).fit_transform(df)[0]
+    assert np.isfinite(z).all()
 
 
 @pytest.mark.parametrize("extra", [{}, {"num_embedding": "pbld"},

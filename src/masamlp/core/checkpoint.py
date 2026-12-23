@@ -14,7 +14,7 @@ import random
 import sys
 import time
 import types
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,8 @@ from torch import Tensor
 #: Saving may take this share of the time: when epochs are short compared to a
 #: save, some epochs are not saved.
 MAX_SAVE_SHARE = 0.05
+#: A longer collection (a lookup table, a cache) is compared as one value.
+MAX_NAMED = 100
 
 
 #: Settings that can hold the user's own code and values.
@@ -113,11 +115,17 @@ def _to_cpu(value: Any) -> Any:
 
 
 def fingerprint(
-    settings: dict[str, Any], arrays: Iterable[Tensor | np.ndarray | None]
+    settings: dict[str, Any],
+    arrays: Iterable[Tensor | np.ndarray | None],
+    trained: Iterable[Tensor] = (),
 ) -> Fingerprint:
-    """What identifies a fit, by the name (path) of each setting and stored value."""
+    """What identifies a fit, by the name (path) of each setting and stored value.
+    The current values of ``trained`` weights do not count: the file holds them."""
     out: Fingerprint = {}
-    _split_by_name(_describe(settings), (), out)
+    known = {id(weight): (("trained",), weight, None) for weight in trained}
+    # Settings are described one by one, so what two of them share counts in both.
+    described = {name: _describe(value, (name,), dict(known)) for name, value in settings.items()}
+    _split_by_name(described, (), out)
     digest = hashlib.blake2b()
     for array in arrays:
         digest.update(b"|")
@@ -167,17 +175,20 @@ def _describe(
         if isinstance(value, container) and _is_own(type(value)):
             named = value._asdict() if hasattr(value, "_asdict") else container(value)
             return each([type(value), named])
+    if isinstance(value, dict) and len(value) > MAX_NAMED:
+        names = sorted(value, key=str)
+        return _digest([[str(name) for name in names], each(value[name] for name in names)])
     if isinstance(value, dict):
         return {str(k): _describe(v, (*path, str(k)), seen) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return each(value)
+        return _digest(each(value)) if len(value) > MAX_NAMED else each(value)
     if isinstance(value, set | frozenset):
-        return sorted((_describe(v, path, seen) for v in value), key=json.dumps)
+        return each(sorted(value, key=lambda item: _digest(_describe(item))))
     if isinstance(value, pd.DataFrame | pd.Series):
         rows = pd.util.hash_pandas_object(value).to_numpy()
         return each([list(getattr(value, "columns", [])), rows])
-    if isinstance(value, torch.nn.Parameter) and value.requires_grad:
-        return ["trained", *value.shape]  # the file holds its current value
+    if isinstance(value, Tensor) and id(value) in seen:
+        return ["trained", *value.shape]
     if isinstance(value, Tensor):
         value = value.detach().cpu()
         value = (value.double() if value.is_floating_point() else value).numpy()
@@ -192,8 +203,26 @@ def _describe(
     elif isinstance(value, types.FunctionType):
         value = getattr(value, "_torchdynamo_orig_callable", value)
     if id(value) in seen:
-        return ["seen", *seen[id(value)][0]]
-    seen[id(value)] = (path, value)  # keeping the value keeps its id unique
+        first, _, content = seen[id(value)]
+        if content is None:  # it refers to itself
+            return ["seen", *first]
+        # With its content, because the first place may be below an ignored name.
+        if not isinstance(content, str):
+            content = _digest(content)
+            seen[id(value)] = (first, value, content)
+        return ["seen", *first, content]
+    seen[id(value)] = (path, value, None)  # keeping the value keeps its id unique
+    content = _describe_object(value, each)
+    seen[id(value)] = (path, value, content)
+    return content
+
+
+def _digest(description: Any) -> str:
+    return hashlib.blake2b(json.dumps(description, sort_keys=True).encode()).hexdigest()
+
+
+def _describe_object(value: Any, each: Callable[[Iterable[Any]], list[Any]]) -> Any:
+    """:func:`_describe` for functions, classes and other objects."""
     if isinstance(value, functools.partial):
         return ["partial", *each([value.func, value.args, value.keywords])]
     if isinstance(value, types.MethodType | classmethod | staticmethod):

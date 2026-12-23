@@ -329,11 +329,16 @@ def fit_vectorized(
     params = {n: p.detach().clone().requires_grad_(trainable[n]) for n, p in stacked_params.items()}
     buffers = {n: b.detach().clone() for n, b in stacked_buffers.items()}
     base = copy.deepcopy(models[0])
+    # A tensor shared between layers trains under its first name.
+    first_names: dict[int, str] = {}
+    shared_names = {
+        name: first
+        for named in (models[0].named_parameters, models[0].named_buffers)
+        for name, tensor in named(remove_duplicate=False)
+        if (first := first_names.setdefault(id(tensor), name)) != name
+    }
     # Looking for shared parameters walks the whole model on every step.
-    tied = any(
-        len(list(named())) != len(list(named(remove_duplicate=False)))
-        for named in (base.named_parameters, base.named_buffers)
-    )
+    tied = bool(shared_names)
     if not tied:  # moving to "meta" would separate what is shared
         base = base.to("meta")
 
@@ -461,6 +466,8 @@ def fit_vectorized(
     def member_state(j: int) -> dict[str, Tensor]:
         state = {name: p[j] for name, p in final_params.items()}
         state.update({name: buffers[name][j] for name in buffers if name in persistent_names})
+        state.update({name: state[first] for name, first in shared_names.items()
+                      if name in persistent_names})
         return state
 
     training = list(range(k))  # members still collecting epochs of their own
@@ -679,7 +686,7 @@ def fit_vectorized(
     # already holds the last schedule values and the others recompute theirs.
     with torch.no_grad():
         for j, model in enumerate(models):
-            model.load_state_dict(member_state(j), strict=not tied)  # shared weights: once
+            model.load_state_dict(member_state(j))
             if j > 0 and model_has_schedule and global_step:
                 model.set_schedule_t((global_step - 1) / total_steps)
             model.eval()
