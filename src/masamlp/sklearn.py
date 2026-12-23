@@ -642,20 +642,21 @@ class BaseMasaModel(BaseEstimator):
                         )
                     params["found_windows"] = found_windows[key]
             if self.model == "gnn":
+                from masamlp.models.gnn import find_keys
+
                 params["transform_name"] = objective.transform_name
                 params["robust"] = objective.name in ("mae", "huber", "quantile")
                 key = (params.get("n_keys"), params.get("pair_keys"))
+                if key not in found_keys:
+                    found_keys[key] = find_keys(
+                        train.x_num, train.x_cat, train.y, train.weight, params
+                    )
+                params["found_keys"] = found_keys[key]
                 if init_model is not None:
-                    fitted_params = init_model.resolved_member_model_params_
-                    params["found_keys"] = fitted_params[member % len(fitted_params)]["found_keys"]
-                else:
-                    if key not in found_keys:
-                        from masamlp.models.gnn import find_keys
-
-                        found_keys[key] = find_keys(
-                            train.x_num, train.x_cat, train.y, train.weight, params
-                        )
-                    params["found_keys"] = found_keys[key]
+                    before = init_model.resolved_member_model_params_
+                    before = before[member % len(before)]["found_keys"]
+                    # The keys belong to the network, the copies to these rows.
+                    params["found_keys"] = {**before, "copies": found_keys[key]["copies"]}
             if isinstance(params.get("num_embedding_idx"), list | tuple):
                 # The embedding keeps table order; bins and groups must agree with it.
                 params["num_embedding_idx"] = sorted(params["num_embedding_idx"])

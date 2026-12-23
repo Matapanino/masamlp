@@ -27,7 +27,8 @@ of its own sums, and the sums never enter the trunk: a network that receives
 row's own target from the difference, whether one row, a batch or a fold was
 left out. Inside a group, a higher own target means lower sums over the
 others, so with a weight of zero or more the leak can only cost training
-loss, and training can only switch the messages off.
+loss, and training can only switch the messages off. An exact copy of the row
+would still show its target, so copies are left out together with it.
 
 Prior art: random effects around a network (Simchoni & Rosset 2021,
 arXiv:2206.03314), residual propagation (Jia & Benson 2020, arXiv:2002.08274;
@@ -57,6 +58,7 @@ _KEY_WEIGHT = 0.5  # of the messages of a key that was found; a neighborhood sta
 _MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit must settle
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
+_COPIES = 0.99  # the correlation of equal rows' targets from which they are copies
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
@@ -131,6 +133,28 @@ def _group_statistics(codes: Tensor, n_codes: int, r: Tensor) -> tuple[float, fl
     tau2 = float(((total * total).sum(1) - squares).sum()) / pairs
     error = math.sqrt(2.0 * max(float((squares * squares - fourth).sum()), 0.0)) / pairs
     return tau2, error, int((n > 1).sum())
+
+
+def _number_equal_rows(x_num: Tensor, x_cat: Tensor) -> Tensor:
+    """A number per row, the same for rows whose inputs all agree."""
+    draw = torch.Generator().manual_seed(0)
+    code = torch.zeros(len(x_num), dtype=torch.int64)
+    for column in [*x_num.unbind(1), *x_cat.unbind(1)]:
+        if column.is_floating_point():  # its bits; + 0.0 turns -0.0 into 0.0
+            column = (column.float() + 0.0).contiguous().view(torch.int32)
+        code += column.long() * (2 * torch.randint(-(2**62), 2**62, (), generator=draw) + 1)
+    return code.unique(return_inverse=True)[1]
+
+
+def _are_copies(equal: Tensor, r: Tensor) -> bool:
+    """Whether equal rows also agree on their targets, as copies do and
+    separate observations of a table with few columns do not. One decision for
+    the table: leaving out the rows that agree would show a row its target."""
+    r, n = r.double(), torch.bincount(equal)
+    total = torch.zeros(len(n), r.shape[1], dtype=torch.float64).index_add_(0, equal, r)
+    squares = torch.zeros(len(n), dtype=torch.float64).index_add_(0, equal, (r * r).sum(1))
+    products = float(((total * total).sum(1) - squares).sum())  # over pairs of equal rows
+    return products > _COPIES * float(((n - 1) * squares).sum())
 
 
 def choose_keys(
@@ -231,6 +255,13 @@ def find_keys(
     mean = y.mean(0)
     r = _without_outliers(y) if params["robust"] else y
     r = r - r.mean(0)
+    equal = _number_equal_rows(x_num, x_cat)
+    copies = _are_copies(equal, r)
+    if copies:  # they say nothing about what connects different rows
+        first = torch.full((int(equal.max()) + 1,), len(equal)).scatter_reduce_(
+            0, equal, torch.arange(len(equal)), "amin"
+        )
+        x_num, x_cat, r = x_num[first], x_cat[first], r[first]
     keys = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True)) if n_keys else []
     slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
     slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))
@@ -240,6 +271,7 @@ def find_keys(
     return {
         "keys": [[list(c), slope * variance / max(tau2, 0.01 * variance)] for c, tau2 in keys],
         "shrinkage": 10.0 * slope,
+        "copies": copies,
     }
 
 
@@ -316,6 +348,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         self.candidate_chunk_size = candidate_chunk_size
         self.column_names = column_names
         self.key_columns = [tuple(columns) for columns, _ in found["keys"]]
+        self.copies = found.get("copies", False)  # leave the copies of a row out with it
         self.n_num = n_num
         self.trunk = build_trunk(trunk, trunk_params, embedding, out_dim)
         self.near: nn.Linear | None = None
@@ -419,7 +452,11 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         if len(rows) > _EVAL_CONTEXTS * self.neighbor_rows:
             draw = torch.Generator().manual_seed(0)
             rows = torch.randperm(len(rows), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
-        for name, value in (("nodes", nodes.int()), ("node_counts", counts), ("context", rows)):
+        equal = _number_equal_rows(x_num, x_cat) if self.copies else torch.arange(len(x_num))
+        for name, value in (
+            ("nodes", nodes.int()), ("node_counts", counts), ("context", rows),
+            ("equal", equal), ("n_equal", torch.bincount(equal).float()),
+        ):  # fmt: skip
             self.register_buffer(name, value.to(device), persistent=False)
         self.keys.to(device)
         self._corpus_ready = True
@@ -450,15 +487,18 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     # Forward
     # ------------------------------------------------------------------ #
     def _inputs(
-        self, x_num: Tensor, x_cat: Tensor, nodes: Tensor, own: bool
+        self, x_num: Tensor, x_cat: Tensor, nodes: Tensor, rows: Tensor | None
     ) -> tuple[Tensor, Tensor]:
         """The trunk's inputs: the count of every key joins the numbers, and
         categories too rare for an embedding of their own read as unknown.
-        ``own``: the rows are in the corpus and must not count themselves.
+        ``rows``: their numbers if they are in the corpus, where a row must
+        not count itself.
         Which categories are rare is a matter of the corpus, so that training
         and prediction read the same embedding."""
         total = self.node_counts[nodes]
-        counts = (total - 1.0).clamp_min(0.0) if own else total
+        counts = total
+        if rows is not None:
+            counts = (total - self.n_equal[self.equal[rows]][:, None]).clamp_min(0.0)
         counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
         if self.id_min_count:
             x_cat = x_cat.clone()
@@ -470,7 +510,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
 
     def _corpus_inputs(self, rows: Tensor) -> tuple[Tensor, Tensor]:
         nodes = self.nodes[rows].long()
-        return self._inputs(self.cand_x_num[rows], self.cand_x_cat[rows], nodes, own=True)
+        return self._inputs(self.cand_x_num[rows], self.cand_x_cat[rows], nodes, rows)
 
     def _tables(self) -> dict[str, Tensor]:
         """Residuals of all training rows and their sums per value, from one
@@ -512,6 +552,10 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 total.index_add_(0, nodes.long(), tables[name])
             total[self.n_nodes] = 0.0
             tables[f"total_{name}"] = total
+            tables[f"own_{name}"] = tables[name]
+            if self.copies:
+                sums = tables[name].new_zeros(len(self.n_equal), self.out_dim)
+                tables[f"own_{name}"] = sums.index_add_(0, self.equal, tables[name])[self.equal]
         return tables
 
     def _project(self, inputs: tuple[Tensor, Tensor]) -> Tensor:
@@ -533,8 +577,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             r, h = tables["total_r"][nodes], tables["total_h"][nodes]
             if rows is not None:
                 shared = (nodes < self.n_nodes)[:, :, None]
-                r = (r - tables["r"][rows][:, None]) * shared
-                h = ((h - tables["h"][rows][:, None]) * shared).clamp_min(0.0)
+                r = (r - tables["own_r"][rows][:, None]) * shared
+                h = ((h - tables["own_h"][rows][:, None]) * shared).clamp_min(0.0)
             out = out + (weight[:n_used] * self._level(r, h, shrinkage[:n_used])).sum(1)
         if self.near is not None:
             r, h = self._sum_near(self._project(inputs), rows, tables)
@@ -587,7 +631,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             else:
                 kernel = squared.clamp_min_(0.0).mul_(-0.5).exp_()
             if rows is not None:
-                kernel = kernel.masked_fill(rows[:, None] == part[None], 0.0)
+                kernel = kernel.masked_fill(self.equal[rows][:, None] == self.equal[part], 0.0)
             r = r + kernel @ tables["r"][part]
             h = h + kernel @ tables["h"][part]
         scale = size / len(context)
@@ -602,7 +646,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 self._read_corpus()
         rows = self.current_batch_indices if self.training else None
         nodes = self._nodes(x_num, x_cat) if rows is None else self.nodes[rows].long()
-        inputs = self._inputs(x_num, x_cat, nodes, own=rows is not None)
+        inputs = self._inputs(x_num, x_cat, nodes, rows)
         out = self.trunk(*inputs)
         if self.uses_targets and (self.keys or self.near is not None):
             tables = self._tables()

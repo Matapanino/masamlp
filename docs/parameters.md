@@ -632,8 +632,9 @@ imputed with, and the default scaler moves numbers beyond the training range ont
 
 **Leakage.** A row never receives its own residual. The sums are added after the last
 layer with weights that cannot be negative, so the network cannot recover a row's target
-from its group's total. Exact copies of a row do carry its target: give rows a
-`sample_weight` instead of repeating them. `est.model_.connections()` lists what connects
+from its group's total. Copies of a row carry its target, so a training row does not
+receive theirs either. Rows with equal inputs count as copies if their targets agree
+throughout the table; otherwise they inform each other like any rows. `est.model_.connections()` lists what connects
 rows and the weight each message got. The weight of a key starts at 0.5, so read it only
 after a fit that has converged.
 

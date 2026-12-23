@@ -51,7 +51,7 @@ def message(net, x_num, x_cat, tables, row=None):
     """The message to one row: corpus row ``row`` itself, or a new row."""
     rows = None if row is None else torch.tensor([row])
     nodes = net._nodes(x_num, x_cat) if rows is None else net.nodes[rows].long()
-    inputs = net._inputs(x_num, x_cat, nodes, own=rows is not None)
+    inputs = net._inputs(x_num, x_cat, nodes, rows)
     with torch.no_grad():
         return net._messages(inputs, nodes, rows, tables)
 
@@ -92,6 +92,68 @@ def test_the_own_residual_does_not_reach_the_own_message():
     torch.testing.assert_close(message(net, x_num, x_cat, tables, 5), before)
     assert (message(net, x_num, x_cat, tables) > before).all()  # a new row does see it
     assert all(entry["weight"] >= 0 for entry in net.connections())
+
+
+def twice(X, y):
+    return pd.concat([X, X], ignore_index=True), np.concatenate([y, y])
+
+
+def test_the_copies_of_a_row_are_left_out_with_it():
+    X, _, y = id_table(200, 40)
+    model = MasaClassifier(**SMALL).fit(*twice(X, y))
+    model.predict_proba(X)
+    net = network(model)
+    assert net.keys
+    for row in (0, 7, 101):
+        keep = torch.arange(400) % 200 != row
+        x_num, x_cat = net.cand_x_num[[row]], net.cand_x_cat[[row]]
+        residual, slope = torch.randn(200, 1).repeat(2, 1), torch.rand(200, 1).repeat(2, 1) + 0.1
+        residual[keep] -= residual[keep].mean()
+        residual[~keep] = 0.0
+        without = copy.deepcopy(net)
+        without.set_candidates(net.cand_x_num[keep], net.cand_x_cat[keep], net.cand_y[keep])
+        without._read_corpus()
+        rows = torch.tensor([row])
+        counted = net._inputs(x_num, x_cat, net.nodes[rows].long(), rows)[0]
+        new = without._inputs(x_num, x_cat, without._nodes(x_num, x_cat), None)[0]
+        torch.testing.assert_close(counted, new)
+        torch.testing.assert_close(
+            message(net, x_num, x_cat, net._sum_messages(residual, slope), row),
+            message(without, x_num, x_cat, without._sum_messages(residual[keep], slope[keep])),
+            atol=1e-5, rtol=1e-4,
+        )  # fmt: skip
+
+
+def test_copies_do_not_make_a_number_repeat():
+    """Every value of a continuous column occurs twice if every row does."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(300, 3)), columns=["a", "b", "c"])
+    y = rng.normal(size=300)
+    model = MasaRegressor(**SMALL, model_params={"pair_keys": False}).fit(*twice(X, y))
+    assert not network(model).key_columns
+
+
+def test_equal_rows_with_targets_of_their_own_inform_each_other():
+    """An id and nothing else: its rows are equal, and are no copies."""
+    X, _, y = id_table(600, 40)
+    net = network(MasaClassifier(**SMALL).fit(X[["id"]], y))
+    assert net.key_columns == [(0,)] and not net.copies
+
+
+def test_copies_are_told_from_rows_that_agree():
+    equal = torch.tensor([0, 0, 0, 1, 1, 2, 3, 3, 3, 3])
+    level = torch.tensor([1.0, 1, 1, -2, -2, 5, 0.5, 0.5, 0.5, 0.5])[:, None]
+    assert gnn._are_copies(equal, level)
+    assert not gnn._are_copies(equal, level + 0.3 * torch.randn(10, 1))
+    assert not gnn._are_copies(torch.arange(10), level)  # no equal rows at all
+
+
+def test_a_start_from_a_fitted_model_looks_for_copies_in_the_new_rows():
+    X, _, y = id_table(200, 40)
+    first = MasaClassifier(**SMALL).fit(X, y)
+    second = MasaClassifier(**SMALL).fit(*twice(X, y), init_model=first)
+    assert not network(first).copies and network(second).copies
+    assert network(first).key_columns == network(second).key_columns
 
 
 def test_noise_labels_do_not_look_learnable(monkeypatch):

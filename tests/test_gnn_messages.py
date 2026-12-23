@@ -51,7 +51,8 @@ def by_hand(net, x_num, x_cat, own=None):
         raw = net.trunk(*everyone).double()
         near = net._project(everyone).double()
         nodes = net._nodes(x_num, x_cat)
-        mine = net._project(net._inputs(x_num, x_cat, nodes, own=own is not None)).double()[:, 0]
+        rows = None if own is None else torch.tensor([own])
+        mine = net._project(net._inputs(x_num, x_cat, nodes, rows)).double()[:, 0]
     raw = raw[:, None] if raw.ndim == 2 else raw
     name = net.transform_name
     if name == "sigmoid":
@@ -109,7 +110,7 @@ def test_messages_equal_a_plain_loop(transform, targets, trunk):
     for row in (0, 17, 59):
         x_num, x_cat = net.cand_x_num[[row]], net.cand_x_cat[[row]]
         nodes = net.nodes[[row]].long()
-        inputs = net._inputs(x_num, x_cat, nodes, own=True)
+        inputs = net._inputs(x_num, x_cat, nodes, torch.tensor([row]))
         inside = net._messages(inputs, nodes, torch.tensor([row]), tables).detach()[0]
         torch.testing.assert_close(inside.double(), by_hand(net, x_num, x_cat, row), atol=2e-4,
                                    rtol=2e-4)  # fmt: skip
@@ -117,7 +118,7 @@ def test_messages_equal_a_plain_loop(transform, targets, trunk):
     x_num, x_cat = torch.tensor([[0.3, 2.0]]), torch.tensor([[4]])
     nodes = net._nodes(x_num, x_cat)
     with torch.no_grad():
-        new = net._messages(net._inputs(x_num, x_cat, nodes, own=False), nodes, None, net._tables())
+        new = net._messages(net._inputs(x_num, x_cat, nodes, None), nodes, None, net._tables())
     torch.testing.assert_close(new[0].double(), by_hand(net, x_num, x_cat), atol=2e-4, rtol=2e-4)
 
 
@@ -191,8 +192,8 @@ def test_an_id_reads_the_same_in_training_and_prediction():
     net = model.models_[0]
     x_num, x_cat = (torch.from_numpy(a) for a in model.preprocessor_.transform(X))
     nodes = net._nodes(x_num, x_cat)
-    for own in (True, False):
-        assert (net._inputs(x_num, x_cat, nodes, own=own)[1] == 0).all()
+    for rows in (torch.arange(400), None):
+        assert (net._inputs(x_num, x_cat, nodes, rows)[1] == 0).all()
 
 
 def test_the_unit_of_the_sample_weights_does_not_matter():
