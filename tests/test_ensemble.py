@@ -284,3 +284,34 @@ def test_vectorized_drop_last_drops_the_short_batch(clf_data):
     # 125 + 125 + a 50-row tail, 2 epochs, and one loss per member per step.
     assert steps(False) == 3 * 2 * 2
     assert steps(True) == 2 * 2 * 2
+
+
+def test_a_model_with_shared_weights_trains_the_same_in_both_modes(clf_data):
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Shared(torch.nn.Module):
+        def __init__(self, embedding, out_dim, d=8):
+            super().__init__()
+            self.embedding = embedding
+            self.first, self.a, self.b = (
+                torch.nn.Linear(n, d) for n in (embedding.d_out, d, d))
+            self.b.weight = self.a.weight
+            self.out = torch.nn.Linear(d, out_dim)
+
+        def forward(self, x_num, x_cat):
+            h = torch.relu(self.first(self.embedding(x_num, x_cat)))
+            return self.out(torch.relu(self.b(torch.relu(self.a(h)))))
+
+    X, y, X_test, _ = clf_data
+    register_model("shared-weights")(Shared)
+    try:
+        loop, together = (
+            MasaClassifier(model="shared-weights", n_ens=2, ens_mode=mode, n_epochs=4,
+                           batch_size=None, device="cpu", random_state=0).fit(X, y)
+            for mode in ("loop", "vectorized")
+        )
+        assert all(m.b.weight is m.a.weight for m in together.models_)
+        np.testing.assert_allclose(
+            together.predict_proba(X_test), loop.predict_proba(X_test), atol=1e-5)
+    finally:
+        del _MODEL_REGISTRY["shared-weights"]

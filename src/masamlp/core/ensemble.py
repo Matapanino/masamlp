@@ -326,12 +326,14 @@ def fit_vectorized(
     trainable = {n: p.requires_grad for n, p in models[0].named_parameters()}
     params = {n: p.detach().clone().requires_grad_(trainable[n]) for n, p in stacked_params.items()}
     buffers = {n: b.detach().clone() for n, b in stacked_buffers.items()}
-    base = copy.deepcopy(models[0]).to("meta")
+    base = copy.deepcopy(models[0])
     # Looking for shared parameters walks the whole model on every step.
     tied = any(
         len(list(named())) != len(list(named(remove_duplicate=False)))
         for named in (base.named_parameters, base.named_buffers)
     )
+    if not tied:  # moving to "meta" would separate what is shared
+        base = base.to("meta")
 
     def fmodel(p: dict, b: dict, x_num: Tensor, x_cat: Tensor) -> Tensor:
         return functional_call(base, (p, b), (x_num, x_cat), tie_weights=tied)
@@ -670,7 +672,7 @@ def fit_vectorized(
     # already holds the last schedule values and the others recompute theirs.
     with torch.no_grad():
         for j, model in enumerate(models):
-            model.load_state_dict(member_state(j))
+            model.load_state_dict(member_state(j), strict=not tied)  # shared weights: once
             if j > 0 and model_has_schedule and global_step:
                 model.set_schedule_t((global_step - 1) / total_steps)
             model.eval()

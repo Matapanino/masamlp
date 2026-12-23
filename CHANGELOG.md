@@ -95,6 +95,7 @@ Fixes:
 - Vectorized ensembles no longer train parameters that a model freezes (GANDALF
   with `learnable_sparsity=False`).
 - NumPy booleans and float32 values in `model_params` can be saved.
+- `ens_mode="vectorized"` trains a registered model that shares weights between layers.
 
 Speed, with unchanged results except for floating-point rounding:
 
