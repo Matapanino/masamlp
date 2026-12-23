@@ -24,6 +24,10 @@
 - `linear_skip_cols` also works with `realm` and `tabm`.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
   and no longer fails on a table without numeric columns or with a constant one.
+- Faster on a CPU, measured with one thread on a cloud machine: about 10% less time per
+  training step for `realmlp` and `resnet`; prediction takes 0.7 times as long with
+  `realmlp`, 0.8 with `tabr` and 0.4 with `modernnca`. Results change only by rounding.
+- `model="gpt"` draws new rows several times faster.
 
 ## 0.16.1 (2026-12-23)
 
