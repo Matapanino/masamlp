@@ -94,7 +94,7 @@ def check_vectorizable(model: nn.Module, model_name: str | None = None) -> None:
 
 
 def _name_factors(
-    model: nn.Module, param_factors: dict[str, dict[str, float]] | None
+    model: nn.Module, param_factors: dict[str, dict[str, float]] | None = None
 ) -> dict[str, tuple[float, float]]:
     """(lr_factor, wd_factor) per parameter name, from the member-0 grouping."""
     by_id: dict[int, tuple[float, float]] = {}
