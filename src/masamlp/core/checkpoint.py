@@ -30,7 +30,7 @@ MAX_SAVE_SHARE = 0.05
 
 
 #: Settings that can hold the user's own code and values.
-CUSTOM_SETTINGS = ("objective", "eval_metric")
+CUSTOM_SETTINGS = ("objective", "eval_metric", "batch_transform")
 
 Fingerprint = dict[tuple[str | int, ...], str]
 
@@ -45,8 +45,8 @@ class FitCheckpoint:
         for name in ignore:
             if name.split(".")[0] not in CUSTOM_SETTINGS:
                 raise ValueError(
-                    "checkpoint_ignore takes names inside a custom objective or eval_metric, "
-                    f"like 'eval_metric.history', got {name!r}"
+                    "checkpoint_ignore takes names inside a custom objective, eval_metric or "
+                    f"batch_transform, like 'eval_metric.history', got {name!r}"
                 )
         self.path = path
         self.fingerprint = fingerprint

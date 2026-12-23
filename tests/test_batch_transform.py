@@ -134,7 +134,8 @@ def test_a_random_transform_resumes_exactly(tmp_path, ens_mode):
     settings = {**SETTINGS, "n_ens": 2, "ens_mode": ens_mode, "batch_transform": noise}
 
     def stop(info):
-        return info.epoch == 0
+        if info.epoch == 0:
+            info.stop()
 
     whole = MasaClassifier(**settings).fit(X, Y).predict_proba(X)
     MasaClassifier(**settings).fit(X, Y, checkpoint_dir=tmp_path, callbacks=[stop])

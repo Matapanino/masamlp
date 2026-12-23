@@ -446,7 +446,7 @@ def test_values_that_do_not_matter_can_be_ignored_by_name(tmp_path, data):
         fit(history, scale=2.0, checkpoint_dir=tmp_path, checkpoint_ignore=names)
     again = fit(history, checkpoint_dir=tmp_path, checkpoint_ignore=names)
     np.testing.assert_array_equal(again.predict_proba(xv), whole)
-    with pytest.raises(ValueError, match="objective or eval_metric.*learning_rate"):
+    with pytest.raises(ValueError, match="objective, eval_metric or .*learning_rate"):
         fit(history, checkpoint_dir=tmp_path, checkpoint_ignore=["learning_rate"])
 
 
