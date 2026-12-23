@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.16.1 (2026-12-23)
+
+Fits without `sample_weight` and `class_weight` give the same results as in 0.16.0.
+
+- The label of a row with weight zero no longer enters the target's mean and scale, the
+  range of `clip_predictions` or the counts of `class_weight="balanced"`. A placeholder
+  such as -999 there used to spoil a regression fit.
+- `tabr` and `modernnca` read `sample_weight` and `class_weight` in retrieval as well, not
+  only in the loss. Until now, a row with weight zero still showed its label to its
+  neighbors, and `modernnca` could not follow `class_weight` at all.
+- `candidate_budget` draws only rows that have a weight.
+- Fitted `tabr` and `modernnca` models can be pickled, also through joblib.
+- `numeric_scaler="rssc"` maps values beyond 1e154 to its bound, not to the center.
+
 ## 0.16.0 (2026-12-23)
 
 Generative classifier:
