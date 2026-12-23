@@ -509,17 +509,6 @@ def test_realm_rejects_vectorized_outer_ensemble(clf_data):
     assert m.predict_proba_members(X_test).shape == (len(X_test), 4, 2)
 
 
-def test_realm_rejects_linear_skip_with_a_clear_message(clf_data):
-    """The additive linear skip lives on ``realmlp``; the estimator's
-    ``model_accepts`` check must name that rather than raise a TypeError."""
-    X, y, _, _ = clf_data
-    with pytest.raises(ValueError, match="linear_skip_cols is not supported"):
-        MasaClassifier(
-            model="realm", model_params={"hidden_sizes": [16], "k": 2},
-            linear_skip_cols=["0"], n_epochs=1, device="cpu",
-        ).fit(X, y)
-
-
 # --------------------------------------------------------------------- #
 # (h) The (n, k, out) objective path.
 # --------------------------------------------------------------------- #

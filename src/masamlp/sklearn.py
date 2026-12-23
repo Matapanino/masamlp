@@ -27,7 +27,8 @@ to ``None`` = the pre-0.9.1 behaviour, byte for byte.
     output — ``raw = trunk(x) + x_skip @ W_skip + b_skip`` — trained in its
     own optimizer param group at ``linear_skip_lr_factor`` (default 1.0)
     with **zero weight decay**. ``W_skip``/``b_skip`` start at zero, so the
-    model begins exactly where it would without the skip. RealMLP only.
+    model begins exactly where it would without the skip. Available on
+    ``realmlp``, ``realm`` and ``tabm`` (one map shared by all members).
 
 Both address columns by name, so a plain ndarray works too (pandas' default
 positional names, ``"0"``, ``"1"``, ...). Naming a categorical column, or a
@@ -319,7 +320,7 @@ class BaseMasaModel(BaseEstimator):
             if not model_accepts(self.model, "linear_skip_idx"):
                 raise ValueError(
                     f"linear_skip_cols is not supported by model={self.model!r}; the "
-                    "additive linear skip is implemented on model='realmlp'"
+                    "additive linear skip is implemented on 'realmlp', 'realm' and 'tabm'"
                 )
             params["linear_skip_idx"] = skip_idx
             params["linear_skip_lr_factor"] = self.linear_skip_lr_factor

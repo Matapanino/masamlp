@@ -199,6 +199,26 @@ def _resolve_column_idx(idx: object, n_num: int, param: str) -> list[int] | None
     return sorted(positions)
 
 
+class LinearSkip(nn.Module):
+    """Zero-initialized linear map from some numeric inputs onto the output of a
+    model with members: ``(n, f)`` or ``(n, k, f)`` in, ``(n, 1 or k, out_dim)`` out."""
+
+    def __init__(self, idx: list[int], n_num: int, out_dim: int, lr_factor: float) -> None:
+        super().__init__()
+        self.idx = _resolve_column_idx(idx, n_num, "linear_skip_idx")
+        self.lr_factor = lr_factor
+        self.register_buffer("_idx", torch.tensor(self.idx, dtype=torch.int64), persistent=False)
+        self.weight = nn.Parameter(torch.zeros(len(self.idx), out_dim))
+        self.bias = nn.Parameter(torch.zeros(out_dim))
+
+    def forward(self, x_num: Tensor) -> Tensor:
+        out = x_num.index_select(-1, self._idx) @ self.weight + self.bias
+        return out if x_num.ndim == 3 else out.unsqueeze(1)
+
+    def param_group(self) -> dict:
+        return {"params": [self.weight, self.bias], "lr_factor": self.lr_factor, "wd_factor": 0.0}
+
+
 class PeriodicEmbedding(nn.Module):
     """Per-feature ``[cos(2*pi*c*x), sin(2*pi*c*x)]`` with learnable
     frequencies ``c ~ N(0, sigma^2)``; output ``(n, F, 2*n_frequencies)``."""

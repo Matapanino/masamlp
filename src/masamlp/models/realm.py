@@ -55,7 +55,7 @@ import torch
 from torch import Tensor, nn
 
 from masamlp.core.trainer import flat_cos
-from masamlp.models.base import FeatureEmbedding
+from masamlp.models.base import FeatureEmbedding, LinearSkip
 from masamlp.models.layers import ScalingLayer
 from masamlp.models.realmlp import (
     ParametricActivation,
@@ -223,6 +223,8 @@ class RealMNet(nn.Module):
         *,
         preserve_output_bias_init: bool = False,
         pytabkit_decay: bool = False,
+        linear_skip_idx: list[int] | None = None,
+        linear_skip_lr_factor: float = 1.0,
     ) -> None:
         super().__init__()
         if not isinstance(k, int) or isinstance(k, bool) or k < 1:
@@ -293,6 +295,10 @@ class RealMNet(nn.Module):
         self.output_layer = EnsembleNTPHead(d_in, out_dim, k, zero_init=zero_init_output)
         if scale_position == "first_layer":
             self.front_scale = ScalingLayer(embedding.d_out)
+        if linear_skip_idx is not None:
+            self.linear_skip = LinearSkip(
+                linear_skip_idx, embedding.n_num, out_dim, linear_skip_lr_factor
+            )
 
     @staticmethod
     def _init_first_adapter(k: int, d: int, member_init: str, std: float) -> Tensor:
@@ -329,7 +335,9 @@ class RealMNet(nn.Module):
         if not member_batches:
             h = h.unsqueeze(1)
         h = h * self.first_adapter                    # (n, k, e) per member
-        return self.output_layer(self.trunk(h))      # (n, k, out_dim)
+        out = self.output_layer(self.trunk(h))       # (n, k, out_dim)
+        skip = getattr(self, "linear_skip", None)
+        return out if skip is None else out + skip(x_num)
 
     @torch.no_grad()
     def data_init(self, x_num: Tensor, x_cat: Tensor) -> None:
@@ -391,11 +399,13 @@ class RealMNet(nn.Module):
             if self.embedding.num_embedding is not None
             else []
         )
+        skip = getattr(self, "linear_skip", None)
+        own = [skip.param_group()] if skip is not None else []
         first_w = [first.weight] if first is not None else []
         first_b = [first.bias] if first is not None else []
         assigned = {
             id(p) for p in adapters + weights + biases + scale + act + plr + first_w + first_b
-        }
+        } | {id(p) for g in own for p in g["params"]}
         other = [p for p in self.parameters() if p.requires_grad and id(p) not in assigned]
         ff = self.first_layer_lr_factor
         bf = self.bias_lr_factor * af
@@ -418,5 +428,6 @@ class RealMNet(nn.Module):
             {"params": act, "lr_factor": self.act_lr_factor},
             {"params": plr, "lr_factor": self.plr_lr_factor},
             {"params": other, "lr_factor": 1.0},
+            *own,
         ]
         return [g for g in groups if g["params"]]

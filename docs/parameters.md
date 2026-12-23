@@ -190,7 +190,7 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 | `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. |
 | `num_embedding` | `None` | Numeric-feature embedding: `None` (raw), `"ple"` (quantile-bin PLE-vB from the TabM paper), `"periodic"`, or the Fourier/periodic PLR family `"pl"` / `"plr"` / `"plr-lite"` / `"pbld"` (arXiv:2203.05556 + PBLD per pytabkit). Token models accept `"ple"` and the PLR family, but not `"periodic"`, as their tokenizer. Tune the embedding via the [shared embedding keys](#shared-embedding-keys-inside-model_params). |
 | `num_embedding_cols` | `None` | Input routing: apply `num_embedding` to **these numeric columns only** (a list of column names). Every other numeric column bypasses the embedding and enters the first layer linearly, still under `num_scaling`. `None` embeds all of them. Requires `num_embedding`. On `ft_transformer` (0.9.4) the unlisted columns become plain linear tokens instead — every numeric column still gets exactly one token — since there is no flat first layer to bypass into; still rejected on `tab_transformer`, whose numerics never become tokens at all. |
-| `linear_skip_cols` | `None` | Input routing: add a linear map from these (scaled) numeric columns straight onto the output — `raw = trunk(x) + x_skip @ W_skip + b_skip`. `W_skip`/`b_skip` are zero-initialized, so the fit starts exactly where it would without the skip, and they train in their own param group with **zero weight decay**. `model="realmlp"` only. |
+| `linear_skip_cols` | `None` | Input routing: add a linear map from these (scaled) numeric columns straight onto the output — `raw = trunk(x) + x_skip @ W_skip + b_skip`. `W_skip`/`b_skip` are zero-initialized, so the fit starts exactly where it would without the skip, and they train in their own param group with **zero weight decay**. Available on `realmlp`, `realm` and `tabm`; the last two share one map between their members. |
 | `linear_skip_lr_factor` | `1.0` | Learning-rate factor for the `linear_skip_cols` parameters. `0.0` freezes them at zero (an exact no-op control). |
 | `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
@@ -324,6 +324,7 @@ defaults.
 | `first_layer_groups` | `None` | Full-only integer group ID per `embedding.feature_chunk_sizes` entry; `-1` is shared across groups. Hidden units cycle through sorted nonnegative groups, with all other first-layer connections fixed to zero. Initial active weights are rescaled for their effective fan-in. |
 | `member_feature_mask` | `None` | Full-only `k` lists of booleans, one per embedding feature chunk. False removes that entire chunk from the member in training and prediction. Each member must retain at least one chunk. Fixed masks are saved with the model. |
 | `brier_coefficient` | `0.0` | Full-only nonnegative auxiliary squared probability error for **binary classification**, added to the primary objective through trainer-weighted per-row terms. Requires one logit; use only with binary targets in `[0,1]`. Soft targets and independent member weights are supported. Zero creates no term tensors. |
+| `linear_skip_idx`, `linear_skip_lr_factor` | `None`, `1.0` | As in [`realmlp`](#realmlp--realmlp-td-s): a zero-initialized linear map from these numeric inputs onto the output, shared by all members. The estimator sets them from `linear_skip_cols`. |
 | `mixture_alpha` | `0.0` | Full-only finite coefficient in `[0,1]` mixing mean-member BCE with BCE of the deployed probability mean. Positive values require the built-in `BinaryLogistic` objective, one binary logit, and `share_training_batches=True`; hard and soft targets and sample weights are supported. Multiple outer members require `ens_mode="loop"`. |
 
 These four options are experimental departures from the paper defaults. They
@@ -451,8 +452,8 @@ original activation choices (`mish`, `selu`, `relu`), initialization modes
 **mean of their per-member losses** (never the loss of the mean prediction),
 and the per-epoch metric — hence the single, **joint** best epoch — is
 computed on the member-averaged prediction, which is also what
-`predict_proba` returns. `linear_skip_idx` is *not* implemented here (it
-stays a `realmlp` option), and `ens_mode="vectorized"` is rejected: `realm`
+`predict_proba` returns. `linear_skip_idx` and `linear_skip_lr_factor` work as in
+`realmlp`, with one map for all members. `ens_mode="vectorized"` is rejected: `realm`
 already vectorizes its inner ensemble, and the outer `n_ens` axis composes
 with it in the default loop mode. Pair with
 `masamlp.realm_td_params(task, k=...)`.

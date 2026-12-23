@@ -25,6 +25,7 @@ from torch import Tensor, nn
 from torch.nn.utils import parametrize
 
 from masamlp.core.training_terms import RowTerm, TrainingTerms
+from masamlp.models.base import LinearSkip
 
 
 class _GroupMask(nn.Module):
@@ -160,6 +161,8 @@ class TabM(nn.Module):
         *,
         official_weight_decay: bool = False,
         official_adapter_init: bool = False,
+        linear_skip_idx: list[int] | None = None,
+        linear_skip_lr_factor: float = 1.0,
     ) -> None:
         super().__init__()
         if variant not in ("mini", "full"):
@@ -258,10 +261,18 @@ class TabM(nn.Module):
             mask = torch.tensor(member_feature_mask, dtype=torch.float32)
             self.register_buffer("_member_feature_mask", mask.repeat_interleave(
                 torch.tensor(chunks), dim=1))
+        if linear_skip_idx is not None:
+            self.linear_skip = LinearSkip(
+                linear_skip_idx, embedding.n_num, out_dim, linear_skip_lr_factor
+            )
 
     def param_groups(self) -> list[dict]:
+        skip = getattr(self, "linear_skip", None)
+        skipped = {id(p) for p in skip.parameters()} if skip is not None else set()
+        trained = [p for p in self.parameters() if p.requires_grad and id(p) not in skipped]
+        own = [skip.param_group()] if skip is not None else []
         if not self.official_weight_decay:
-            return [{"params": [p for p in self.parameters() if p.requires_grad]}]
+            return [{"params": trained}, *own]
         from masamlp.models.base import (
             LinearFeatureEmbedding,
             LinearTokens,
@@ -277,9 +288,8 @@ class TabM(nn.Module):
                 )) or (isinstance(module, PLREmbedding) and
                        name in ("frequencies", "cos_bias_param"))):
                     exempt.add(id(p))
-        return [{"params": [p for p in self.parameters() if p.requires_grad and
-                            (id(p) in exempt) == no_decay],
-                 "wd_factor": 0.0 if no_decay else 1.0} for no_decay in (False, True)]
+        return [{"params": [p for p in trained if (id(p) in exempt) == no_decay],
+                 "wd_factor": 0.0 if no_decay else 1.0} for no_decay in (False, True)] + own
 
     def _brier_terms(self, batch, raw: Tensor) -> TrainingTerms:
         """Optional binary Brier loss; trainer owns row/member/weight reduction."""
@@ -308,4 +318,6 @@ class TabM(nn.Module):
             x = x * self._member_feature_mask
         for layer in self.backbone:
             x = self.dropout(torch.relu(layer(x)))
-        return self.output_layer(x)
+        out = self.output_layer(x)
+        skip = getattr(self, "linear_skip", None)
+        return out if skip is None else out + skip(x_num)

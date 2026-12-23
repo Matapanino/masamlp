@@ -190,7 +190,8 @@ The tricks from the RealMLP paper are estimator-level options usable with
   the first layer linearly, and/or send *these* numeric columns straight to
   the output through a zero-initialized linear skip
   (`raw = trunk(x) + x_skip @ W_skip + b_skip`, own param group at
-  `linear_skip_lr_factor`, no weight decay; `realmlp`). For numeric blocks
+  `linear_skip_lr_factor`, no weight decay; `realmlp`, `realm` and `tabm`).
+  For numeric blocks
   that mix raw measurements with target-encoded log-odds columns
 - `model_params={"num_scaling": True}` — learnable per-feature input scale
 - `lr_scheduler="coslog4"`, `optimizer_betas=(0.9, 0.95)` — the training
