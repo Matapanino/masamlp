@@ -229,7 +229,8 @@ def find_keys(
         used = weight.reshape(-1) > 0
         x_num, x_cat, y = x_num[used], x_cat[used], y[used]
     mean = y.mean(0)
-    r = _without_outliers(y - mean) if params["robust"] else y - mean
+    r = _without_outliers(y) if params["robust"] else y
+    r = r - r.mean(0)
     keys = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True)) if n_keys else []
     slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
     slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))

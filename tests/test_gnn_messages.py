@@ -292,6 +292,8 @@ def test_outliers_do_not_hide_a_column_from_a_robust_loss():
     params = {"transform_name": "identity", "robust": True}
     assert gnn.find_keys(*args, params)["keys"][0][0] == [0]
     assert not gnn.find_keys(*args, {**params, "robust": False})["keys"]
+    noise = rng.permutation(y)  # the outliers shift the mean, which is no level of a group
+    assert not gnn.find_keys(*args[:2], torch.from_numpy(noise)[:, None], None, params)["keys"]
 
 
 def test_a_schedule_free_optimizer_starts_every_epoch_with_current_tables(monkeypatch):
