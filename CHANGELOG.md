@@ -6,6 +6,8 @@
   a pair of columns) or are near each other in a learned space, and passes on what the
   inner network could not explain about them. Any one-vector-per-row model can be that
   network.
+- `model="cnn"` convolves over windows of related columns, whatever their order in the
+  table, and shows an inner network how far a row departs from their usual relation.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
 - Add `param_factors`, which scales the learning rate and weight decay of parameters

@@ -731,3 +731,31 @@ class TokenEmbedding(nn.Module):
         else:
             out = x_num.new_zeros(x_num.shape[0], 0, self.d_token)
         return out, num_flat
+
+
+class TrunkWrapper:
+    """Mixin of a model that adds inputs or outputs to another one, its
+    ``trunk``, which answers what the estimator and the trainer ask."""
+
+    trunk: nn.Module
+
+    @property
+    def output_layer(self) -> nn.Module:
+        return self.trunk.output_layer
+
+    @property
+    def preserve_output_bias_init(self) -> bool:
+        return getattr(self.trunk, "preserve_output_bias_init", False)
+
+    @property
+    def pytabkit_decay(self) -> bool:
+        return getattr(self.trunk, "pytabkit_decay", False)
+
+    def set_schedule_t(self, t: float) -> None:
+        if hasattr(self.trunk, "set_schedule_t"):
+            self.trunk.set_schedule_t(t)
+
+    def _trunk_groups(self) -> list[dict]:
+        if hasattr(self.trunk, "param_groups"):
+            return [dict(group) for group in self.trunk.param_groups()]
+        return [{"params": list(self.trunk.parameters())}]

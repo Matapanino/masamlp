@@ -93,6 +93,7 @@ from masamlp.models import (
     build_model,
     embedding_kind,
     graph_key,
+    model_accepts,
     reads_tokens,
 )
 from masamlp.utils.random import seed_everything
@@ -284,7 +285,7 @@ class BaseMasaModel(BaseEstimator):
         """``given`` over the defaults of the model and, where it wraps
         another one, of its trunk."""
         defaults = self._model_param_defaults(self.model)
-        if self.model != "gnn":
+        if not model_accepts(self.model, "trunk"):
             return {**defaults, **given}
         trunk = self._model_param_defaults(given.get("trunk", "realmlp"))
         shared = {key: trunk.pop(key) for key in _EMBEDDING_KEYS if key in trunk}
@@ -334,8 +335,6 @@ class BaseMasaModel(BaseEstimator):
 
     def _routing_params(self, pre: TabularPreprocessor) -> dict[str, Any]:
         """The ``model_params`` entries the routing options resolve to."""
-        from masamlp.models import model_accepts
-
         params: dict[str, Any] = {}
         emb_idx = self._resolve_numeric_cols(self.num_embedding_cols, pre, "num_embedding_cols")
         if emb_idx is not None:
@@ -602,6 +601,8 @@ class BaseMasaModel(BaseEstimator):
                 **self._with_model_defaults({**(self.model_params or {}), **member_model_params}),
                 **routing,
             }
+            if self.model == "cnn" and not isinstance(pre, FieldTokenizer):
+                params["missing_idx"] = pre.missing_pos_
             if self.model == "gnn":
                 params["transform_name"] = objective.transform_name
                 params["robust"] = objective.name in ("mae", "huber", "quantile")
@@ -710,7 +711,7 @@ class BaseMasaModel(BaseEstimator):
                     with torch.no_grad():
                         model.output_layer.bias.copy_(torch.from_numpy(bias))
             if hasattr(model, "fit_init"):
-                model.fit_init(train)
+                model.fit_init(train, *members[:1])
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
                 _copy_weights(start, model)

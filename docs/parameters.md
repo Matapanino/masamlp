@@ -635,6 +635,32 @@ with grouped folds in that case.
 **Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred
 rows. Pass an `eval_set` and stop early, or set `neighbor_heads=0`.
 
+### `cnn` — convolution over windows of related columns
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `windows` | `("related", "target")` | Kinds of windows. `"related"`: each column with the columns most correlated with it. `"target"`: each column with those whose product with it explains the target. `"random"`: a control. |
+| `kernel_size` | `3` | Columns per window: the column itself and its partners. `1`: no partners, a control. |
+| `channels` | `32` | Width of the convolution. `0`: no convolution; the trunk reads the contrasts of the windows as plain inputs. |
+| `trunk` | `"realmlp"` | The network that reads the result next to its ordinary inputs, as for `gnn`. |
+| `trunk_params` | `None` | Its own `model_params`. |
+
+**What it adds.** Contrasts of columns that belong together: how far a row departs from
+the usual relation between two of them. Think of two measurements of the same thing, a
+total and its parts, a value and what is usual for its category. The model maps every
+number to normal scores, divides sums and differences by their standard deviations, and
+reads all windows with one kernel. A column that is related to no other keeps an empty
+window, so a table without such columns trains its trunk with little on top.
+
+**What the windows are.** They are chosen once per fit on at most 50,000 training rows;
+`"target"` uses the training labels, as any supervised feature selection does. There are
+at most 128 windows of each kind. `est.model_.window_list()` lists them. The order of the
+columns in the table plays no part.
+
+**Use it with** `numeric_missing="indicator"`: the model then ignores contrasts with
+imputed values. Keep `cat_encoding="embedding"`, or categories lose their mean. It works
+with `ens_mode="vectorized"`.
+
 ### `gandalf` — GANDALF
 
 | Parameter | Default | Meaning |

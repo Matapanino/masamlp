@@ -37,6 +37,7 @@ from masamlp.models.base import (
     TokenEmbedding,
     compute_quantile_bins,
 )
+from masamlp.models.cnn import TabularCNN
 from masamlp.models.danet import DANet
 from masamlp.models.ft_transformer import FTTransformer
 from masamlp.models.gandalf import GandalfNet, GatedFeatureLearningUnit
@@ -91,6 +92,8 @@ _NON_PARAM_KEYS = frozenset(
         "transform_name",
         "robust",
         "found_keys",
+        "missing_idx",
+        "n_num",
         "slot_sizes",
         "field_slots",
     }
@@ -123,6 +126,7 @@ register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
 register_model("gpt")(TabularGPT)
 register_model("gnn")(TabularGNN)
+register_model("cnn")(TabularCNN)
 
 
 def graph_key(name: str, params: dict) -> str:
@@ -230,7 +234,8 @@ def build_model(
             num_embedding = None
         elif num_embedding is not None and embed_kwargs.get("num_embedding_idx") is None:
             embed_kwargs["num_embedding_idx"] = list(range(n_num))
-        n_num += builder.n_extra_numeric(params)
+        params["n_num"] = n_num
+        n_num += builder.n_extra_numeric(params, n_num + len(cat_cardinalities))
     embedding = FeatureEmbedding(
         n_num, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
@@ -247,12 +252,15 @@ def build_trunk(
     if (
         embedding_kind(name) != "flat"
         or params.get("mixture_alpha")
-        or any(hasattr(builder, hook) for hook in ("set_candidates", "training_terms"))
+        or any(hasattr(builder, hook) for hook in ("set_candidates", "training_terms", "fit_init"))
     ):
         raise ValueError(
             f"trunk={name!r} does not work with these settings: a trunk reads one vector per "
             "row, retrieves no rows and brings no loss of its own"
         )
+    for option in ("tower_groups", "first_layer_groups"):
+        if params.get(option) is not None:
+            raise ValueError(f"trunk_params cannot hold {option}: the trunk has inputs of its own")
     _check_model_params(name, builder, params)
     return builder(embedding=embedding, out_dim=out_dim, **params)
 
@@ -285,6 +293,7 @@ __all__ = [
     "TabTransformer",
     "TabM",
     "TabularGPT",
+    "TabularCNN",
     "TabularGNN",
     "EnsembleHead",
     "ModernNCA",

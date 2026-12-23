@@ -44,7 +44,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from masamlp.models.base import FeatureEmbedding
+from masamlp.models.base import FeatureEmbedding, TrunkWrapper
 from masamlp.models.retrieval import RetrievalBase
 
 _N_KEYS = 16
@@ -259,7 +259,7 @@ def _mean_and_slope(raw: Tensor, transform_name: str) -> tuple[Tensor, Tensor]:
     return raw, torch.ones_like(raw)
 
 
-class TabularGNN(RetrievalBase):
+class TabularGNN(TrunkWrapper, RetrievalBase):
     """See the module docstring.
 
     ``trunk`` is any registered model that reads one vector per row
@@ -281,6 +281,7 @@ class TabularGNN(RetrievalBase):
         self,
         embedding: FeatureEmbedding,
         out_dim: int,
+        n_num: int,
         n_label_classes: int | None = None,
         transform_name: str = "identity",
         robust: bool = False,
@@ -314,7 +315,7 @@ class TabularGNN(RetrievalBase):
         self.neighbor_dim = neighbor_dim
         self.context_size = context_size
         self.key_columns = [tuple(columns) for columns, _ in found["keys"]]
-        self.n_num = embedding.n_num - len(self.key_columns)
+        self.n_num = n_num
         self.trunk = build_trunk(trunk, trunk_params, embedding, out_dim)
         self.near: nn.Linear | None = None
         if neighbor_heads:
@@ -333,7 +334,7 @@ class TabularGNN(RetrievalBase):
         self.register_load_state_dict_post_hook(_corpus_may_have_changed)
 
     @staticmethod
-    def n_extra_numeric(params: dict) -> int:
+    def n_extra_numeric(params: dict, n_cols: int) -> int:
         """Inputs this model adds to the numeric columns: one count per key."""
         return len((params.get("found_keys") or {"keys": []})["keys"])
 
@@ -349,34 +350,12 @@ class TabularGNN(RetrievalBase):
         keep = keep.repeat_interleave(torch.tensor(sizes), dim=1)
         self.near.weight.mul_(keep.repeat_interleave(self.neighbor_dim, dim=0))
 
-    # ------------------------------------------------------------------ #
-    # What the estimator and the trainer ask a model for: the trunk answers
-    # ------------------------------------------------------------------ #
-    @property
-    def output_layer(self) -> nn.Module:
-        return self.trunk.output_layer
-
-    @property
-    def preserve_output_bias_init(self) -> bool:
-        return getattr(self.trunk, "preserve_output_bias_init", False)
-
-    @property
-    def pytabkit_decay(self) -> bool:
-        return getattr(self.trunk, "pytabkit_decay", False)
-
     @property
     def needs_data_init(self) -> bool:
         return self.near is not None or getattr(self.trunk, "needs_data_init", False)
 
-    def set_schedule_t(self, t: float) -> None:
-        if hasattr(self.trunk, "set_schedule_t"):
-            self.trunk.set_schedule_t(t)
-
     def param_groups(self) -> list[dict]:
-        if hasattr(self.trunk, "param_groups"):
-            groups = [dict(group) for group in self.trunk.param_groups()]
-        else:
-            groups = [{"params": list(self.trunk.parameters())}]
+        groups = self._trunk_groups()
         if self.near is not None:
             groups.append({"params": [self.near.weight]})
         own = [self.message_weight, self.message_shrinkage]

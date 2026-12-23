@@ -137,7 +137,7 @@ class TabularGPT(nn.Module):
         rest = [p for p in self.parameters() if id(p) not in ids]
         return [{"params": decay}, {"params": rest, "wd_factor": 0.0}]
 
-    def fit_init(self, train: TabularData) -> None:
+    def fit_init(self, train: TabularData, first: TabularGPT | None = None) -> None:
         """Class prior and each slot's marginal distribution, from weighted counts."""
         w = torch.ones(len(train)) if train.weight is None else train.weight
         w = w.double()  # float32 stops counting at 16.7 million rows
