@@ -14,6 +14,7 @@ Missing is a value of its own when the fitting rows contain it. Code 0 means
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,7 @@ from masamlp.data.preprocessing import (
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
 _FINE_BINS = 16
+_INTEGER = re.compile(r"u?int\d+", re.IGNORECASE)  # not Sparse[int64] or int64[pyarrow]
 
 
 class FieldTokenizer(TabularPreprocessor):
@@ -164,8 +166,10 @@ class FieldTokenizer(TabularPreprocessor):
             values = _value(spec, level, missing, rng)
             if not missing.any() and dtype == "bool":
                 values = values == "True"
-            elif not missing.any() and spec["kind"] != "category" and "int" in dtype:
-                values = np.rint(values).astype(dtype.lower())
+            elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
+                # New digit combinations can lie outside the range of a small type.
+                limits = np.iinfo(dtype.lower())
+                values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
             out.append(pd.Series(values))
         return pd.concat(out, axis=1).set_axis(self.feature_names_in_, axis=1)
 
