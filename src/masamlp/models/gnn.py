@@ -48,7 +48,7 @@ from masamlp.models.base import FeatureEmbedding, TrunkWrapper
 from masamlp.models.retrieval import RetrievalBase
 
 _N_KEYS = 16
-_MIN_VALUES = 16  # distinct values below which an embedding does the job
+_MIN_VALUES = 16  # shared values below which an embedding does the job
 _MIN_PAIR_VALUES = 30  # shared values a pair needs before it is tested
 _MIN_PEERS = 0.2  # rows of a numeric column whose exact value must repeat
 _MAX_LEVELS = 256  # numeric levels kept apart inside a pair; more are binned
@@ -159,10 +159,10 @@ def choose_keys(
         values, codes, counts = x.unique(return_inverse=True, return_counts=True)
         if len(values) < 2:
             continue
-        tau2, error, _ = _group_statistics(codes, len(values), r)
+        tau2, error, shared = _group_statistics(codes, len(values), r)
         evidence = tau2 / error if error > 0 else 0.0
         repeats = float(counts[counts > 1].sum()) / n
-        connects = len(values) >= _MIN_VALUES and (column >= n_num or repeats >= _MIN_PEERS)
+        connects = shared >= _MIN_VALUES and (column >= n_num or repeats >= _MIN_PEERS)
         if connects and evidence >= needed:
             found.append((evidence, (column,), tau2))
         if column < n_num and len(values) > _MAX_LEVELS:

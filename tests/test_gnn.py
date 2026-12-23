@@ -220,6 +220,17 @@ def test_a_repeated_number_and_a_pair_of_columns_become_edges():
     assert ("a", "b") in found
 
 
+@pytest.mark.parametrize("gap", [np.nan, 0.0])
+def test_one_repeated_number_connects_nothing(gap):
+    # Filled gaps, or the zeros of an amount: a single group, which the trunk can tell apart.
+    rng = np.random.default_rng(0)
+    amount, empty = rng.normal(size=2000), rng.random(2000) < 0.4
+    X = pd.DataFrame({"amount": np.where(empty, gap, amount), "x": rng.normal(size=2000)})
+    y = 3.0 * empty + rng.normal(size=2000)
+    with pytest.warns(UserWarning, match="no column whose values repeat"):
+        MasaRegressor(**SMALL, model_params={"neighbor_heads": 0}).fit(X, y)
+
+
 def test_connections_are_named_whatever_the_order_of_the_columns():
     X, logit, _ = id_table()
     X.loc[::5, "b"] = np.nan

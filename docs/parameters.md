@@ -620,12 +620,12 @@ identify. The number of rows that share a value is an input of its own. For a lo
 weights of the messages learn at 30 times the `learning_rate`, since a short fit must
 settle them; `param_factors={"message_*": {"lr_factor": 0.1}}` slows them down.
 
-**What connects rows.** A column must have at least 16 different values, and its groups must
-differ on the training rows by more than luck explains; the bar rises with the number of
-columns, and it is higher for pairs. One-hot columns have two values and connect nothing:
-use `cat_encoding="embedding"` or `"hybrid"`. That includes `realmlp_params()`, which sets
-`"onehot"`. In a pair, a number with many values is first cut into
-16 quantile bins, so a pair can also be an interaction of two continuous columns. If
+**What connects rows.** At least 16 values of a column must occur in two rows or more, and
+its groups must differ on the training rows by more than luck explains; the bar rises with
+the number of columns, and it is higher for pairs. One-hot columns have two values and
+connect nothing: use `cat_encoding="embedding"` or `"hybrid"`. That includes
+`realmlp_params()`, which sets `"onehot"`. In a pair, a number with many values is first cut
+into 16 quantile bins, so a pair can also be an interaction of two continuous columns. If
 nothing passes, only the neighborhoods are left.
 Values are compared after preprocessing: a missing number counts as the value it was
 imputed with, and the default scaler moves numbers beyond the training range onto its ends.
