@@ -26,6 +26,7 @@
   only in the loss. Until now, a row with weight zero still showed its label to its
   neighbors, and `modernnca` could not follow `class_weight` at all. Unweighted fits are
   unchanged.
+- `numeric_scaler="rssc"` maps values beyond 1e154 to its bound, not to the center.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
   and no longer fails on a table without numeric columns or with a constant one.
 

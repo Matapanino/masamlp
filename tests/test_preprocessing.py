@@ -192,3 +192,12 @@ def test_midrank_of_few_rows():
 def test_midrank_without_numeric_columns():
     df = pd.DataFrame({"kind": ["a", "b", "a"]})
     assert TabularPreprocessor("midrank").fit_transform(df)[0].shape == (3, 0)
+
+
+@pytest.mark.parametrize("value", [1e20, 1e160, 1e308])
+def test_rssc_keeps_its_bound_for_huge_values(value):
+    x = np.random.default_rng(0).normal(size=(300, 1))
+    x[0], x[1] = value, -value
+    z, _ = TabularPreprocessor(numeric_scaler="rssc").fit_transform(x)
+    np.testing.assert_allclose(z[:2, 0], [3.0, -3.0])
+    assert np.abs(z[2:]).max() < 3.0

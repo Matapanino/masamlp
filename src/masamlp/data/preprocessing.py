@@ -248,7 +248,8 @@ class TabularPreprocessor:
         elif self.numeric_scaler in ("standard", "robust"):
             num = (num - self.center_) / self.scale_
         elif self.numeric_scaler == "rssc":
-            num = self.factors_ * (num - self.center_)
+            with np.errstate(over="ignore"):
+                num = np.clip(self.factors_ * (num - self.center_), -1e100, 1e100)  # is squared
             num = num / np.sqrt(1.0 + (num / 3.0) ** 2)
         if common is not None:
             common = (common - self.common_center_) / self.common_scale_
