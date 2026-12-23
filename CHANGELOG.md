@@ -16,6 +16,8 @@ Fitting:
 
 - `est.refit(X, y)` trains a copy on new rows and stops each member at the epoch
   selected by the original fit, keeping the learning-rate schedule.
+- `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
+  trained on related rows, and keeps its preprocessing and target scale.
 - `fit(..., checkpoint_dir=...)` saves progress. The same call continues an
   interrupted fit and gives the same model as an uninterrupted one. If anything
   differs, the error names it; `checkpoint_ignore` skips values that do not matter.

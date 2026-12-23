@@ -60,6 +60,8 @@ class TabularGPT(nn.Module):
     embedding_kind = "fields"
     #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
     computes_loss = True
+    # Counted from the training rows before the first step, then constant.
+    static_state_keys = ("log_prior",)
     supports_vectorized = False
 
     def __init__(

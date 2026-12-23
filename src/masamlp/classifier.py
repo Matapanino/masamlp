@@ -146,7 +146,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         self.label_smoothing = label_smoothing
         self.binary_two_logits = binary_two_logits
 
-    def _setup_target(self, y: np.ndarray) -> tuple[BaseObjective, np.ndarray]:
+    def _setup_target(
+        self, y: np.ndarray, init_model: BaseMasaModel | None = None
+    ) -> tuple[BaseObjective, np.ndarray]:
         if y.ndim != 1:
             if not np.issubdtype(y.dtype, np.floating):
                 raise ValueError(f"hard class labels must be a 1-D vector, got shape {y.shape}")
@@ -165,10 +167,22 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                     "sample_weight for per-row weighting"
                 )
             self.classes_ = np.asarray([0, 1], dtype=np.int64)
+            if init_model is not None and init_model.classes_.tolist() != [0, 1]:
+                raise ValueError(
+                    "soft binary targets need an init_model trained on the classes 0 and 1"
+                )
             y_enc = y.astype(np.float32, copy=False)
             n_classes = 2
         else:
             self.classes_, y_enc = np.unique(y, return_inverse=True)
+            if init_model is not None:
+                unknown = np.setdiff1d(self.classes_, init_model.classes_)
+                if len(unknown):
+                    raise ValueError(
+                        f"init_model was not trained on the classes {unknown.tolist()}"
+                    )
+                y_enc = np.searchsorted(init_model.classes_, self.classes_)[y_enc]
+                self.classes_ = init_model.classes_
             n_classes = len(self.classes_)
             if n_classes < 2:
                 if is_float and y[0] in (0.0, 1.0):

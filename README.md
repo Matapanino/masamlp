@@ -140,6 +140,20 @@ length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 100-epoch schedule. With more rows, each epoch has more optimizer steps.
 `batch_size="auto"` keeps the size it chose for the original fit.
 
+### Start from a fitted model
+
+```python
+first = MasaClassifier(**params).fit(X_other, y_other)           # related rows
+params["learning_rate"] = 0.1 * params["learning_rate"]
+model = MasaClassifier(**params).fit(X, y, eval_set=[(X_valid, y_valid)], init_model=first)
+```
+
+The second fit starts from the weights of the first one. It also keeps its scales,
+categories, bins, class order and target scale, because the weights depend on them.
+A category that only the second table has is treated as unknown. Training settings
+such as the learning rate, dropout or number of epochs may differ. Compare the result
+with a model trained on `X` alone, and with one trained on both tables at once.
+
 ### Continue an interrupted fit
 
 ```python

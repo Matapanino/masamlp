@@ -85,6 +85,7 @@ def save_model_dir(est: Any, path: str) -> None:
         "best_score": est.best_score_,
         "evals_result": est.evals_result_,
         "batch_size": getattr(est, "batch_size_", est.batch_size),
+        "used_init_model": getattr(est, "used_init_model_", False),
     }
     for key in ("best_iterations", "best_scores", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
@@ -192,6 +193,7 @@ def load_model_dir(path: str, cls: type) -> Any:
 
     est.dropped_params_ = manifest.get("dropped_params", [])
     est.batch_size_ = fitted.get("batch_size", est.batch_size)
+    est.used_init_model_ = fitted.get("used_init_model", False)
     est.objective_ = None
     est.transform_name_ = fitted["transform_name"]
     est.out_dim_ = fitted["out_dim"]

@@ -97,6 +97,18 @@ from masamlp.utils.validation import as_sample_weight, as_target, check_consiste
 NEUTRAL_PARAMS = frozenset(
     ("device", "eval_batch_size", "n_threads", "verbose", "compile", "xla_fuse_steps")
 )
+#: Settings that a fit from ``init_model`` must share with it: they decide what
+#: the network's inputs and outputs mean, which its weights do not record.
+INIT_MODEL_PARAMS = (
+    "model",
+    "num_embedding",
+    "numeric_scaler",
+    "numeric_missing",
+    "categorical_features",
+    "cat_encoding",
+    "onehot_max_categories",
+    "estimate_cols",
+)
 #: One-hot inputs above which the expansion is worth a warning.
 WIDE_INPUT = 2048
 #: Rows fed to a model's data-driven initialization (`needs_data_init`).
@@ -379,6 +391,7 @@ class BaseMasaModel(BaseEstimator):
         eval_set: list[tuple[Any, Any]] | None = None,
         *,
         ple_bins: dict[str, Any] | None = None,
+        init_model: BaseMasaModel | None = None,
         checkpoint_dir: str | os.PathLike[str] | None = None,
         checkpoint_ignore: Sequence[str] = (),
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None = None,
@@ -411,6 +424,13 @@ class BaseMasaModel(BaseEstimator):
                 must fit supervised knots inside the training boundary. None
                 retains quantile fitting. Converted edges persist on save/load;
                 refitting requires supplying this fit-time argument again.
+            init_model: Optional fitted estimator of the same kind and network
+                whose weights this fit starts from, such as one trained on
+                auxiliary rows. Its preprocessing (scales, categories, PLE bins),
+                class order and target scale are kept, because the weights depend
+                on them; the optimizer and the schedule start anew. It has
+                ``n_ens`` members, or one that every member starts from. ``refit``
+                needs it again.
             checkpoint_dir: Optional folder for progress files, one per member
                 or vectorized group. Calling the same ``fit`` again with the
                 same folder continues after the last saved epoch and ends at
@@ -441,11 +461,17 @@ class BaseMasaModel(BaseEstimator):
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
+        if init_model is not None:
+            self._check_init_model(init_model)
+            if ple_bins is not None:
+                raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         y_arr = as_target(y)
 
-        if reads_tokens(self.model):
-            pre: TabularPreprocessor = FieldTokenizer(self.categorical_features)
+        if init_model is not None:
+            pre: TabularPreprocessor = init_model.preprocessor_
+        elif reads_tokens(self.model):
+            pre = FieldTokenizer(self.categorical_features)
         else:
             pre = TabularPreprocessor(
                 self.numeric_scaler,
@@ -457,7 +483,8 @@ class BaseMasaModel(BaseEstimator):
                     None if self.estimate_cols is None else [str(c) for c in self.estimate_cols]
                 ),
             )
-        pre.fit(X)
+        if init_model is None:
+            pre.fit(X)
         onehot = [] if reads_tokens(self.model) else pre.onehot_pos_
         sizes = [len(pre.categories_[pos]) for pos in onehot]
         onehot_width = sum(1 if size == 2 else size for size in sizes)
@@ -476,7 +503,7 @@ class BaseMasaModel(BaseEstimator):
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
 
-        objective, y_enc = self._setup_target(y_arr)
+        objective, y_enc = self._setup_target(y_arr, init_model)
         if self.model in ("tabr", "modernnca") and getattr(self, "_uses_soft_targets_", False):
             raise ValueError(
                 "soft binary targets are not supported for retrieval models (tabr, modernnca)"
@@ -548,7 +575,7 @@ class BaseMasaModel(BaseEstimator):
         )
         quantile_bins: dict[Any, Any] = {}
 
-        def resolve_params(member_model_params: dict[str, Any]) -> dict[str, Any]:
+        def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
                 **self._model_param_defaults(),
                 **(self.model_params or {}),
@@ -572,7 +599,11 @@ class BaseMasaModel(BaseEstimator):
                 embedded_idx = params.get("num_embedding_idx")
                 # 2026-09-05 WP5: opt-in explicit knots must not be overwritten.
                 key = (n_bins, None if embedded_idx is None else tuple(embedded_idx))
-                if key not in quantile_bins and ple_bins is None:
+                if init_model is not None:
+                    fitted_params = init_model.resolved_member_model_params_
+                    key = member % len(fitted_params)
+                    quantile_bins[key] = fitted_params[key]["_ple_bins"]
+                elif key not in quantile_bins and ple_bins is None:
                     block = x_num[:, :n_numeric] if embedded_idx is None else x_num[:, embedded_idx]
                     quantile_bins[key] = quantile_ple_bins(block, n_bins)
                 elif key not in quantile_bins:
@@ -593,8 +624,10 @@ class BaseMasaModel(BaseEstimator):
 
         resolved_params = resolve_params({})
         member_model_params = [
-            resolve_params(o["model_params"]) if o.get("model_params") else resolved_params
-            for o in overrides
+            resolve_params(o.get("model_params", {}), i)
+            if o.get("model_params") or init_model is not None
+            else resolved_params
+            for i, o in enumerate(overrides)
         ]
         objectives = []
         for override in overrides:
@@ -643,6 +676,9 @@ class BaseMasaModel(BaseEstimator):
                         model.output_layer.bias.copy_(torch.from_numpy(bias))
             if hasattr(model, "fit_init"):
                 model.fit_init(train)
+            if init_model is not None:
+                start = init_model.models_[member % len(init_model.models_)]
+                _copy_weights(start, model)
             members.append(model)
 
         if vectorized:
@@ -729,6 +765,9 @@ class BaseMasaModel(BaseEstimator):
             mark = fingerprint(
                 {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
                  "ple_bins": ple_bins, **settings,
+                 "init_model": None if init_model is None else [
+                     list(model.state_dict().items()) for model in init_model.models_
+                 ],
                  # Options that name columns, as the positions they stand for.
                  "resolved": member_model_params},
                 arrays,
@@ -825,6 +864,7 @@ class BaseMasaModel(BaseEstimator):
         self.feature_names_in_ = np.asarray(pre.feature_names_in_, dtype=object)
         self.resolved_member_model_params_ = member_model_params
         self.dropped_params_: list[str] = []
+        self.used_init_model_ = init_model is not None
         self.batch_size_ = self.batch_size
         if self.batch_size == "auto":
             full = len(train) <= TrainerConfig.full_batch_threshold
@@ -847,6 +887,7 @@ class BaseMasaModel(BaseEstimator):
         sample_weight: Any = None,
         *,
         ple_bins: dict[str, Any] | None = None,
+        init_model: BaseMasaModel | None = None,
         checkpoint_dir: str | os.PathLike[str] | None = None,
         checkpoint_ignore: Sequence[str] = (),
     ) -> BaseMasaModel:
@@ -871,6 +912,8 @@ class BaseMasaModel(BaseEstimator):
                 "refit needs a best epoch: fit with eval_set and restore_best=True "
                 "or early_stopping_rounds"
             )
+        if getattr(self, "used_init_model_", False) and init_model is None:
+            raise ValueError("this model was fitted from an init_model; pass it to refit too")
         missing = [name for name in self._missing_params() if name != "eval_metric"]
         if missing:
             raise ValueError(
@@ -894,9 +937,33 @@ class BaseMasaModel(BaseEstimator):
                 ],
             )
         return copied.fit(
-            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
-            checkpoint_ignore=checkpoint_ignore,
+            X, y, sample_weight, ple_bins=ple_bins, init_model=init_model,
+            checkpoint_dir=checkpoint_dir, checkpoint_ignore=checkpoint_ignore,
         )
+
+    def _check_init_model(self, init_model: Any) -> None:
+        """What the weights of ``init_model`` need in order to mean the same here."""
+        if not isinstance(init_model, BaseMasaModel) or (
+            hasattr(init_model, "class_weight") != hasattr(self, "class_weight")
+        ):
+            raise TypeError(
+                f"init_model must be a fitted {type(self).__name__}, got {init_model!r:.80}"
+            )
+        if not hasattr(init_model, "models_"):
+            raise ValueError("init_model must be fitted")
+        ours, theirs = (  # as lists: saving a model turns tuples into lists
+            {name: np.asarray(getattr(est, name), dtype=object).tolist()
+             for name in INIT_MODEL_PARAMS}
+            for est in (self, init_model)
+        )
+        other = [name for name in INIT_MODEL_PARAMS if ours[name] != theirs[name]]
+        if other:
+            raise ValueError(f"init_model was fitted with other values of {other}")
+        if len(init_model.models_) not in (1, self.n_ens):
+            raise ValueError(
+                f"init_model has {len(init_model.models_)} members; n_ens={self.n_ens} needs "
+                "as many, or one"
+            )
 
     def _missing_params(self) -> list[str]:
         """Parameters that ``save_model`` dropped and nobody has set again."""
@@ -1109,6 +1176,19 @@ class BaseMasaModel(BaseEstimator):
         from masamlp.core import serialization
 
         return serialization.load_model_dir(path, cls)
+
+
+def _copy_weights(source: torch.nn.Module, target: torch.nn.Module) -> None:
+    """Everything ``source`` learned; ``target`` keeps what its own rows define."""
+    own = getattr(target, "static_state_keys", ())
+    state = {name: value for name, value in source.state_dict().items() if name not in own}
+    expected = set(target.state_dict()) - set(own)
+    try:
+        if set(state) != expected:
+            raise RuntimeError(f"only one of them has {sorted(set(state) ^ expected)}")
+        target.load_state_dict(state, strict=False)
+    except RuntimeError as err:
+        raise ValueError(f"init_model has another network: {err}") from err
 
 
 def resolve_custom_objective(

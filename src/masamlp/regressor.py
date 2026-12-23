@@ -134,7 +134,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions
 
-    def _setup_target(self, y: np.ndarray) -> tuple[BaseObjective, np.ndarray]:
+    def _setup_target(
+        self, y: np.ndarray, init_model: BaseMasaModel | None = None
+    ) -> tuple[BaseObjective, np.ndarray]:
         if y.dtype == object:
             raise ValueError("regression targets must be numeric")
         spec = self.objective
@@ -159,10 +161,19 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         # Raw outputs must live on the target scale for standardization to be
         # invertible; skip it for log-link objectives like Poisson.
         standardize = self.target_standardize and objective.transform_name == "identity"
+        if init_model is not None and (init_model.target_mean_ is not None) != standardize:
+            raise ValueError(
+                "init_model was trained on another target scale: target_standardize and the "
+                "objective's output transform must match"
+            )
         if standardize:
-            self.target_mean_ = np.atleast_1d(y_enc.mean(axis=0)).astype(np.float64)
-            std = np.atleast_1d(y_enc.std(axis=0)).astype(np.float64)
-            self.target_std_ = np.where(std > 0, std, 1.0)
+            if init_model is None:
+                self.target_mean_ = np.atleast_1d(y_enc.mean(axis=0)).astype(np.float64)
+                std = np.atleast_1d(y_enc.std(axis=0)).astype(np.float64)
+                self.target_std_ = np.where(std > 0, std, 1.0)
+            else:
+                self.target_mean_ = init_model.target_mean_
+                self.target_std_ = init_model.target_std_
             mean = self.target_mean_ if y_enc.ndim == 2 else self.target_mean_[0]
             scale = self.target_std_ if y_enc.ndim == 2 else self.target_std_[0]
             y_enc = (y_enc - mean) / scale
