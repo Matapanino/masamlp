@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copyreg
 import dis
 import functools
 import hashlib
@@ -13,7 +14,7 @@ import random
 import sys
 import time
 import types
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +29,28 @@ from torch import Tensor
 MAX_SAVE_SHARE = 0.05
 
 
-class FitCheckpoint:
-    """One training run's file. ``fingerprint`` identifies its data and settings."""
+#: Settings that can hold the user's own code and values.
+CUSTOM_SETTINGS = ("objective", "eval_metric")
 
-    def __init__(self, path: Path, fingerprint: str) -> None:
+Fingerprint = dict[tuple[str | int, ...], str]
+
+
+class FitCheckpoint:
+    """One training run's file. ``fingerprint`` identifies its data and settings;
+    differences below the names in ``ignore`` do not count."""
+
+    def __init__(self, path: Path, fingerprint: Fingerprint, ignore: Sequence[str] = ()) -> None:
+        if isinstance(ignore, str):
+            raise ValueError("checkpoint_ignore must be a list of names")
+        for name in ignore:
+            if name.split(".")[0] not in CUSTOM_SETTINGS:
+                raise ValueError(
+                    "checkpoint_ignore takes names inside a custom objective or eval_metric, "
+                    f"like 'eval_metric.history', got {name!r}"
+                )
         self.path = path
         self.fingerprint = fingerprint
+        self.ignore = tuple(ignore)
         self._next_save = 0.0
 
     def load(self) -> dict[str, Any] | None:
@@ -41,15 +58,33 @@ class FitCheckpoint:
             return None
         try:
             state = torch.load(self.path, map_location="cpu", weights_only=True)
-        except (EOFError, RuntimeError, pickle.UnpicklingError) as err:
+        except (EOFError, OSError, RuntimeError, pickle.UnpicklingError) as err:
             raise ValueError(f"{self.path} is unreadable; delete it to train anew") from err
-        if state["fingerprint"] != self.fingerprint:
-            raise ValueError(
-                f"{self.path} belongs to another fit: the data, the settings, a custom "
-                "objective or metric (its code or stored values), or the masamlp version "
-                "differs. Use a new checkpoint_dir, or delete the old one"
-            )
+        self._check_same_fit(state["fingerprint"])
         return state
+
+    def _check_same_fit(self, saved: Fingerprint) -> None:
+        changed: dict[str, str] = {}  # name -> description
+        for key in dict.fromkeys([*saved, *self.fingerprint]):
+            old, new = saved.get(key), self.fingerprint.get(key)
+            name = ".".join(part for part in key if isinstance(part, str))
+            if old == new or any(f"{name}.".startswith(f"{n}.") for n in self.ignore):
+                continue
+            short = old and new and not (old + new).count("#")
+            changed.setdefault(name, f"{name} ({old} -> {new})" if short else name)
+        # The positions that column names stand for only matter on their own.
+        listed = {k: v for k, v in changed.items() if not k.startswith("resolved")} or changed
+        if not listed:
+            return
+        message = f"{self.path} belongs to another fit. Different: {', '.join(listed.values())}. "
+        if all(name.split(".")[0] in CUSTOM_SETTINGS for name in listed):
+            message += (
+                "If none of this changes the training, continue with "
+                f"checkpoint_ignore={list(listed)}. Otherwise use"
+            )
+        else:
+            message += "Use"
+        raise ValueError(f"{message} a new checkpoint_dir, or delete the old one")
 
     def due(self) -> bool:
         return time.monotonic() >= self._next_save
@@ -77,8 +112,13 @@ def _to_cpu(value: Any) -> Any:
     return value.item() if isinstance(value, np.generic) else value
 
 
-def fingerprint(settings: dict[str, Any], arrays: Iterable[Tensor | np.ndarray | None]) -> str:
-    digest = hashlib.blake2b(json.dumps(_describe(settings), sort_keys=True).encode())
+def fingerprint(
+    settings: dict[str, Any], arrays: Iterable[Tensor | np.ndarray | None]
+) -> Fingerprint:
+    """What identifies a fit, by the name (path) of each setting and stored value."""
+    out: Fingerprint = {}
+    _split_by_name(_describe(settings), (), out)
+    digest = hashlib.blake2b()
     for array in arrays:
         digest.update(b"|")
         if array is not None:
@@ -87,44 +127,73 @@ def fingerprint(settings: dict[str, Any], arrays: Iterable[Tensor | np.ndarray |
             )
             digest.update(f"{array.shape}{array.dtype}".encode())
             digest.update(array.reshape(-1))
-    return digest.hexdigest()
+    out[("the training data or eval_set",)] = f"#{digest.hexdigest()}"
+    return out
 
 
-def _describe(value: Any, seen: dict[int, Any] | None = None) -> Any:
+def _split_by_name(node: Any, path: tuple[str | int, ...], out: Fingerprint) -> Any:
+    """Move everything that a dict in ``node`` names to ``out``; return the rest."""
+    if isinstance(node, dict):
+        for name, value in node.items():
+            key = (*path, name)
+            text = json.dumps(_split_by_name(value, key, out), sort_keys=True)
+            long = len(text) > 40 or "#" in text
+            out[key] = f"#{hashlib.blake2b(text.encode()).hexdigest()}" if long else text
+        return sorted(node)
+    if isinstance(node, list | tuple):
+        return [_split_by_name(value, (*path, i), out) for i, value in enumerate(node)]
+    return node
+
+
+def _describe(
+    value: Any, path: tuple[str | int, ...] = (), seen: dict[int, Any] | None = None
+) -> Any:
     """JSON-ready description that is the same in every process (no addresses).
 
     The user's own functions and classes are described by their code and by what
     it refers to, so an edited loss does not pass for the old one. Library code is
     described by name, and an unknown library's objects (a logger, a progress
-    bar) by type: their contents change without changing the fit.
+    bar) by type and by the user's functions they wrap: their other contents
+    change without changing the fit. Values are named by dict keys.
     """
     seen = {} if seen is None else seen
 
     def each(items: Iterable[Any]) -> list[Any]:
-        return [_describe(item, seen) for item in items]
+        return [_describe(item, (*path, i), seen) for i, item in enumerate(items)]
 
     if value is None or isinstance(value, str | int | float | bool):
         return value
+    for container in (dict, list, tuple, set, frozenset):
+        if isinstance(value, container) and _is_own(type(value)):
+            named = value._asdict() if hasattr(value, "_asdict") else container(value)
+            return each([type(value), named])
     if isinstance(value, dict):
-        return {str(k): _describe(v, seen) for k, v in value.items()}
+        return {str(k): _describe(v, (*path, str(k)), seen) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return each(value)
     if isinstance(value, set | frozenset):
-        return sorted(each(value), key=json.dumps)
+        return sorted((_describe(v, path, seen) for v in value), key=json.dumps)
     if isinstance(value, pd.DataFrame | pd.Series):
         rows = pd.util.hash_pandas_object(value).to_numpy()
-        return [each(getattr(value, "columns", [])), _describe(rows, seen)]
+        return each([list(getattr(value, "columns", [])), rows])
+    if isinstance(value, torch.nn.Parameter) and value.requires_grad:
+        return ["trained", *value.shape]  # the file holds its current value
     if isinstance(value, Tensor):
         value = value.detach().cpu()
         value = (value.double() if value.is_floating_point() else value).numpy()
     if isinstance(value, np.ndarray) and value.size > 1000 and value.dtype != object:
         return [str(value.dtype), value.shape, hashlib.blake2b(value.tobytes()).hexdigest()]
     if hasattr(value, "tolist"):  # NumPy scalars and arrays, pandas indexes
-        return _describe(value.tolist(), seen)
+        return _describe(value.tolist(), path, seen)
 
+    # torch.compile's wrapper has a new number in every process.
+    if isinstance(value, torch.nn.Module):
+        value = getattr(value, "_orig_mod", value)
+    elif isinstance(value, types.FunctionType):
+        value = getattr(value, "_torchdynamo_orig_callable", value)
     if id(value) in seen:
-        return ["seen", seen[id(value)][0]]
-    seen[id(value)] = (len(seen), value)  # keeping the value keeps its id unique
+        return ["seen", *seen[id(value)][0]]
+    seen[id(value)] = (path, value)  # keeping the value keeps its id unique
     if isinstance(value, functools.partial):
         return ["partial", *each([value.func, value.args, value.keywords])]
     if isinstance(value, types.MethodType | classmethod | staticmethod):
@@ -138,11 +207,15 @@ def _describe(value: Any, seen: dict[int, Any] | None = None) -> Any:
     kind = value if hasattr(value, "__name__") else type(value)
     name = f"{getattr(kind, '__module__', '')}.{getattr(kind, '__qualname__', kind.__name__)}"
     if isinstance(value, types.FunctionType):
+        code = value.__code__
         cells = [_cell_contents(cell) for cell in value.__closure__ or ()]
-        parts = [value.__defaults__, value.__kwdefaults__, vars(value), cells]
+        defaults = value.__defaults__ or ()
+        arguments = code.co_varnames[: code.co_argcount][-len(defaults) :] if defaults else ()
+        parts = [dict(zip(arguments, defaults, strict=True)), value.__kwdefaults__, vars(value),
+                 dict(zip(code.co_freevars, cells, strict=True))]
         if _is_own(value):
-            used = [n for n in _global_names(value.__code__) if n in value.__globals__]
-            parts += [value.__code__, {n: value.__globals__[n] for n in used}]
+            used = [n for n in _global_names(code) if n in value.__globals__]
+            parts += [code, {n: value.__globals__[n] for n in used}]
         return [name, *each(parts)]
     if isinstance(value, type):
         if not _is_own(value):
@@ -152,13 +225,15 @@ def _describe(value: Any, seen: dict[int, Any] | None = None) -> Any:
             if not k.startswith("__") or isinstance(v, types.FunctionType)
         }
         return [name, *each([value.__bases__, members])]
+    kind = type(value)
+    if _is_own(kind) or kind.__module__.startswith("masamlp.") or isinstance(value, _OPEN_TYPES):
+        slots = [n for n in copyreg._slotnames(kind) if hasattr(value, n)]
+        return each([kind, {n: getattr(value, n) for n in slots} | getattr(value, "__dict__", {})])
     if not hasattr(value, "__dict__"):
         text = repr(value)
         return [name, None if " at 0x" in text else text]
-    kind = type(value)
-    if _is_own(kind) or kind.__module__.startswith("masamlp.") or isinstance(value, _OPEN_TYPES):
-        return each([kind, vars(value)])
-    return name
+    own = {k: v for k, v in vars(value).items() if isinstance(v, types.FunctionType) and _is_own(v)}
+    return each([name, own])
 
 
 #: Library classes whose attributes are settings worth comparing.

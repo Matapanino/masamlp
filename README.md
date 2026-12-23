@@ -150,9 +150,23 @@ If the machine goes away, run the same line again. The fit continues after the
 last saved epoch and ends at the same model as a fit that was never interrupted;
 members that had finished are loaded. This needs the same data, settings and
 masamlp version, and the same kind of device for identical dropout masks.
-Otherwise you get an error instead of the old model. An edit to a custom
-objective or metric is noticed too, except inside modules that it calls by name
-(`my_losses.focal`).
+Otherwise you get an error that names what differs, instead of the old model.
+
+A custom objective or metric is compared too: its code, the variables it uses and
+the values it holds. Some of those may change without changing the training, such as
+a start time or a list of past scores. Pass their names from the error, and the fit
+continues (`["eval_metric"]` skips the whole metric):
+
+```python
+model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1",
+          checkpoint_ignore=["eval_metric.history"])
+```
+
+Not compared: code inside a module that is called by name (`my_losses.focal`),
+settings inside another library's object, and the current values of trained weights.
+An objective that changes while it trains must keep that state in `nn.Module` buffers
+or parameters, because only those are saved.
+
 `refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
 at most about 5% of the training time, so very short epochs are not all saved.
 

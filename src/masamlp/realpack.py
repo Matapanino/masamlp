@@ -112,6 +112,7 @@ class _RealPack(BaseEstimator):
         *,
         eval_set: Any,
         checkpoint_dir: str | os.PathLike[str] | None = None,
+        checkpoint_ignore: Sequence[str] = (),
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None = None,
     ) -> _RealPack:
         """Train every configuration and select on ``eval_set``.
@@ -146,7 +147,8 @@ class _RealPack(BaseEstimator):
         )
         candidates._tolerate_divergence = True
         candidates.fit(
-            X, y, sample_weight, eval_set=pairs, checkpoint_dir=checkpoint_dir, callbacks=callbacks
+            X, y, sample_weight, eval_set=pairs, checkpoint_dir=checkpoint_dir,
+            checkpoint_ignore=checkpoint_ignore, callbacks=callbacks,
         )
 
         results = candidates._member_results
@@ -212,6 +214,7 @@ class _RealPack(BaseEstimator):
         sample_weight: Any = None,
         *,
         checkpoint_dir: str | os.PathLike[str] | None = None,
+        checkpoint_ignore: Sequence[str] = (),
     ) -> BaseMasaModel:
         """Train the selected members on ``X``, without validation data.
 
@@ -220,7 +223,9 @@ class _RealPack(BaseEstimator):
         rows still mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "estimator_")
-        return self.estimator_.refit(X, y, sample_weight, checkpoint_dir=checkpoint_dir)
+        return self.estimator_.refit(
+            X, y, sample_weight, checkpoint_dir=checkpoint_dir, checkpoint_ignore=checkpoint_ignore
+        )
 
     def predict(self, X: Any) -> np.ndarray:
         """Prediction of the selected members' average."""
