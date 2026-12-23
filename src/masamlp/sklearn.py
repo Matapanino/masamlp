@@ -380,6 +380,7 @@ class BaseMasaModel(BaseEstimator):
         *,
         ple_bins: dict[str, Any] | None = None,
         checkpoint_dir: str | os.PathLike[str] | None = None,
+        checkpoint_ignore: Sequence[str] = (),
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None = None,
     ) -> BaseMasaModel:
         """Fit on arrays/DataFrames.
@@ -414,11 +415,14 @@ class BaseMasaModel(BaseEstimator):
                 or vectorized group. Calling the same ``fit`` again with the
                 same folder continues after the last saved epoch and ends at
                 the model an uninterrupted fit gives. A folder that belongs to
-                other data or settings is an error.
+                other data or settings is an error that names the differences.
+            checkpoint_ignore: Names from that error, inside a custom objective or
+                metric, whose values do not affect the training (a start time, a
+                list of past scores): the fit continues although they differ.
             callbacks: Functions called after every epoch with an
                 :class:`~masamlp.core.callbacks.EpochInfo`: the epoch, member
                 numbers, training loss, metric history and a getter for the
-                weights. Returning True ends that training loop (one member, or
+                weights. ``info.stop()`` ends that training loop (one member, or
                 all vectorized members); with ``checkpoint_dir``, the same call
                 without that callback continues it. With several GPUs, members
                 call from their own threads.
@@ -723,14 +727,14 @@ class BaseMasaModel(BaseEstimator):
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
             mark = fingerprint(
-                {"masamlp": __version__, "class": type(self), "tolerate": tolerate,
-                 "ple_bins": ple_bins, "params": settings,
+                {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
+                 "ple_bins": ple_bins, **settings,
                  # Options that name columns, as the positions they stand for.
                  "resolved": member_model_params},
                 arrays,
             )
             checkpoints = [
-                FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark)
+                FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)
                 for i in range(self.n_ens)
             ]
         results: list[Any] = [None] * self.n_ens
@@ -823,7 +827,7 @@ class BaseMasaModel(BaseEstimator):
         self.dropped_params_: list[str] = []
         self.batch_size_ = self.batch_size
         if self.batch_size == "auto":
-            full = n_rows <= TrainerConfig.full_batch_threshold
+            full = len(train) <= TrainerConfig.full_batch_threshold
             self.batch_size_ = None if full else TrainerConfig.default_batch_size
         self.ens_groups_ = groups
         self._member_results = results
@@ -844,6 +848,7 @@ class BaseMasaModel(BaseEstimator):
         *,
         ple_bins: dict[str, Any] | None = None,
         checkpoint_dir: str | os.PathLike[str] | None = None,
+        checkpoint_ignore: Sequence[str] = (),
     ) -> BaseMasaModel:
         """Train a copy on ``X``, stopping every member at its best epoch.
 
@@ -889,7 +894,8 @@ class BaseMasaModel(BaseEstimator):
                 ],
             )
         return copied.fit(
-            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir
+            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
+            checkpoint_ignore=checkpoint_ignore,
         )
 
     def _missing_params(self) -> list[str]:

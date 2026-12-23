@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 import os
 import random
+import re
 import subprocess
 import sys
 import types
+import typing
 
 import numpy as np
 import pandas as pd
@@ -17,6 +20,7 @@ import torch
 import torch.nn.functional as F
 
 from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, make_metric
+from masamlp.core.checkpoint import fingerprint
 
 
 @pytest.fixture
@@ -263,20 +267,21 @@ class Loss(torch.nn.Module):
     def forward(self, y, raw): return helper(raw[:, 0]) + len(NAMES)
 def score(y, p):
     log.debug("score"); return float(np.mean(helper(p)))
-settings = {"loss": make_objective(Loss()), "metric": make_metric(score, minimize=True)}
-print(fingerprint(settings, []))
+settings = {"objective": make_objective(Loss()),
+            "eval_metric": make_metric(score, minimize=True),
+            "compiled": torch.compile(helper), "module": torch.compile(Loss())}
+print(sorted(fingerprint(settings, []).items(), key=repr))
 """
-    runs = [
-        subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                       env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout
+    processes = [
+        subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                         env={**os.environ, "PYTHONHASHSEED": str(seed)})
         for seed in (1, 2)
     ]
+    runs = [process.communicate()[0] for process in processes]
     assert runs[0] == runs[1] and len(runs[0]) > 20
 
 
 def test_library_objects_are_told_apart_by_name_not_by_contents():
-    from masamlp.core.checkpoint import fingerprint
-
     def mark(value):
         return fingerprint({"f": lambda y, p: value}, [])
 
@@ -287,7 +292,7 @@ def test_library_objects_are_told_apart_by_name_not_by_contents():
                  pd.DataFrame({"b": [1, 2]}), types.SimpleNamespace(a=[1]),
                  types.SimpleNamespace(a=[2])]
     marks = [mark(value) for value in [*functions, *settings]]
-    assert len(set(marks)) == len(marks)
+    assert all(a != b for i, a in enumerate(marks) for b in marks[:i])
     logger = logging.getLogger("masamlp-test")
     before = mark(logger)
     logger.addHandler(logging.NullHandler())
@@ -346,3 +351,122 @@ def test_unseeded_candidates_cannot_resume(tmp_path, data):
     with pytest.raises(ValueError, match="random_state"):
         MasaClassifier(**kw).fit(x, y, checkpoint_dir=tmp_path)
     MasaClassifier(**kw).fit(x, y)
+
+
+def _wrapped(kind):
+    """A metric whose code ``sign`` sits behind something the standard library made."""
+    def make(sign):
+        helper = _cell(f"def f(p):\n    return {sign}p")
+        if kind == "lru_cache":
+            cached = functools.lru_cache(_cell(f"def f():\n    return {sign}1.0"))
+            return _cell("def f(y, p):\n    return np.mean(p) * cached()", cached=cached)
+        if kind == "vectorize":
+            return _cell("def f(y, p):\n    return np.mean(v(p))", v=np.vectorize(helper))
+        if kind == "jit":  # numba.njit returns a library object that keeps py_func
+            jit = types.new_class("Dispatcher", (), {}, lambda ns: ns.update(
+                __module__="scipy.special", __call__=lambda self, *a: self.py_func(*a)))()
+            jit.py_func = _cell(f"def f(y, p):\n    return {sign}np.mean(p)")
+            return _cell("def f(y, p):\n    return jit(y, p)", jit=jit)
+        base = {"slots": object, "named_tuple": typing.NamedTuple, "cached_property": object}[kind]
+        body = {
+            "slots": f"class C:\n __slots__ = ('w',)\n def go(self, p): return {sign}np.mean(p)",
+            "named_tuple": "class C(base):\n w: float = 1.0\n"
+                           f" def go(self, p): return {sign}np.mean(p)",
+            "cached_property": "class C:\n @functools.cached_property\n"
+                               f" def w(self): return {sign}1.0\n"
+                               " def go(self, p): return self.w * np.mean(p)",
+        }[kind]
+        scope = {"np": np, "base": base, "functools": functools, "__name__": "__main__"}
+        exec(body + "\nc = C()\ndef f(y, p):\n    return c.go(p)", scope)
+        return scope["f"]
+    return make
+
+
+@pytest.mark.parametrize(
+    "kind", ["lru_cache", "vectorize", "jit", "slots", "named_tuple", "cached_property"]
+)
+def test_an_edit_behind_a_wrapper_is_noticed(kind):
+    make = _wrapped(kind)
+    assert fingerprint({"eval_metric": make("")}, []) == fingerprint({"eval_metric": make("")}, [])
+    assert fingerprint({"eval_metric": make("")}, []) != fingerprint({"eval_metric": make("-")}, [])
+
+
+def test_values_of_slots_and_named_tuples_are_compared():
+    @dataclasses.dataclass(slots=True)
+    class Settings:
+        gamma: float
+
+    class Pair(typing.NamedTuple):
+        gamma: float
+
+    for make in (Settings, Pair):
+        marks = [fingerprint({"objective": functools.partial(_weighted, positive=make(g))}, [])
+                 for g in (1.0, 1.0, 2.0)]
+        assert marks[0] == marks[1] != marks[2]
+
+
+def test_the_error_names_what_differs(tmp_path, data):
+    x, y, *_ = data
+    kw = {**_KW, "n_epochs": 1}
+    loss = functools.partial(_cell, f"{_LOSS}_weighted(y, raw, GAMMA)")
+    MasaClassifier(**kw, objective=loss(GAMMA=2.0)).fit(x, y, checkpoint_dir=tmp_path)
+    for change, target, match in [
+        ({"learning_rate": 0.01}, y, r"learning_rate \(0.03 -> 0.01\)"),
+        ({"model_params": {"hidden_sizes": [8]}}, y, r"model_params.hidden_sizes"),
+        ({}, 1 - y, "the training data"),
+        ({"objective": loss(GAMMA=3.0)}, y, r"objective.*GAMMA \(2.0 -> 3.0\)"),
+    ]:
+        est = MasaClassifier(**{**kw, "objective": loss(GAMMA=2.0), **change})
+        with pytest.raises(ValueError, match=match):
+            est.fit(x, target, checkpoint_dir=tmp_path)
+
+
+def test_values_that_do_not_matter_can_be_ignored_by_name(tmp_path, data):
+    x, y, xv, yv = data
+
+    def fit(history, scale=1.0, stop_at=None, **options):
+        def score(y_true, p):
+            history.append(len(history))
+            if stop_at is not None and len(history) > stop_at:
+                raise _Interrupt
+            return scale * float(np.mean((y_true - p) ** 2))
+
+        est = MasaClassifier(**_KW, eval_metric=make_metric(score, minimize=True))
+        return est.fit(x, y, eval_set=[(xv, yv)], **options)
+
+    whole = fit([]).predict_proba(xv)
+    history: list = []
+    with pytest.raises(_Interrupt):
+        fit(history, stop_at=4, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="checkpoint_ignore=.*history") as err:
+        fit(history, checkpoint_dir=tmp_path)
+    names = [n for n in re.findall(r"'([\w.]+)'", str(err.value)) if n.startswith("eval_metric")]
+    assert any(name.endswith("history") for name in names)
+    with pytest.raises(ValueError, match="scale"):
+        fit(history, scale=2.0, checkpoint_dir=tmp_path, checkpoint_ignore=names)
+    again = fit(history, checkpoint_dir=tmp_path, checkpoint_ignore=names)
+    np.testing.assert_array_equal(again.predict_proba(xv), whole)
+    with pytest.raises(ValueError, match="objective or eval_metric.*learning_rate"):
+        fit(history, checkpoint_dir=tmp_path, checkpoint_ignore=["learning_rate"])
+
+
+def test_a_loss_with_trained_weights_continues_in_the_same_process(tmp_path, data):
+    x, y, xv, yv = data
+
+    class Scaled(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.log_scale = torch.nn.Parameter(torch.zeros(()))
+
+        def forward(self, y_true, raw):
+            return _weighted(y_true, raw * self.log_scale.exp()) + self.log_scale**2
+
+    def fit(loss, stop_at=None, folder=None):
+        est = MasaClassifier(**_KW, objective=loss, eval_metric=_metric(stop_at)[0])
+        return est.fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=folder)
+
+    whole = fit(Scaled()).predict_proba(xv)
+    loss = Scaled()
+    with pytest.raises(_Interrupt):
+        fit(loss, 4, tmp_path)
+    np.testing.assert_array_equal(fit(loss, None, tmp_path).predict_proba(xv), whole)

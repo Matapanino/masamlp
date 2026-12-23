@@ -191,7 +191,8 @@ class TabularPreprocessor:
             self.center_ = num.mean(axis=0)
             # A constant column's std can be a rounding error instead of zero.
             varies = num.max(axis=0) > num.min(axis=0)
-            self.scale_ = np.where(varies, num.std(axis=0), 1.0)
+            std = num.std(axis=0)
+            self.scale_ = np.where(varies & (std > 0), std, 1.0)
         elif self.numeric_scaler == "robust":
             self.center_ = np.median(num, axis=0)
             q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)

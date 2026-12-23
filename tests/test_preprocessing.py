@@ -133,3 +133,10 @@ def test_state_roundtrip():
     b_num, b_cat = restored.transform(df)
     np.testing.assert_array_equal(a_num, b_num)
     np.testing.assert_array_equal(a_cat, b_cat)
+
+
+def test_standard_scaler_on_values_too_small_for_a_standard_deviation():
+    x = np.random.default_rng(0).random((50, 2))
+    x[:, 1] *= 1e-170
+    scaled, _ = TabularPreprocessor(numeric_scaler="standard").fit(x).transform(x)
+    assert np.isfinite(scaled).all()

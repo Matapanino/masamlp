@@ -67,6 +67,5 @@
 
 ## API
 
-- Public callbacks (LightGBM-style) once the surface stabilizes.
 - Optional integration with catstat target encoding (same author) as a
   preprocessing option.

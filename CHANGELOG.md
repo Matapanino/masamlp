@@ -17,13 +17,14 @@ Fitting:
 - `est.refit(X, y)` trains a copy on new rows and stops each member at the epoch
   selected by the original fit, keeping the learning-rate schedule.
 - `fit(..., checkpoint_dir=...)` saves progress. The same call continues an
-  interrupted fit and gives the same model as an uninterrupted one.
+  interrupted fit and gives the same model as an uninterrupted one. If anything
+  differs, the error names it; `checkpoint_ignore` skips values that do not matter.
 - `restore_best=True` runs the whole schedule and keeps the best epoch. Without it
   or `early_stopping_rounds`, a fit still ends with its last epoch.
 - `epoch_selection="ensemble"` stops a vectorized ensemble at the epoch where its
   averaged prediction is best, instead of each member at its own best epoch.
 - `fit(..., callbacks=[fn])` calls `fn` after every epoch with the losses, the metric
-  history and the weights. Returning `True` stops training.
+  history and the weights. `info.stop()` ends the training.
 - Evaluation and prediction that run out of GPU memory continue with half the rows at
   a time instead of failing.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
@@ -103,6 +104,7 @@ Fixes:
 - Vectorized ensembles no longer train parameters that a model freezes (GANDALF
   with `learnable_sparsity=False`).
 - NumPy booleans and float32 values in `model_params` can be saved.
+- `ens_mode="vectorized"` trains a registered model that shares weights between layers.
 
 Speed, with unchanged results except for floating-point rounding:
 

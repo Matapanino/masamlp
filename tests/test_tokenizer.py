@@ -135,3 +135,24 @@ def test_state_round_trip():
     assert again.field_slots_ == tok.field_slots_
     with pytest.raises(ValueError, match="names"):
         again.transform(df[df.columns[::-1]])
+
+
+@pytest.mark.parametrize("dtype", ["int8", "uint8", "int16"])
+def test_generated_integers_stay_inside_their_dtype(dtype):
+    limits = np.iinfo(dtype)
+    rng = np.random.default_rng(0)
+    values = rng.integers(limits.max // 2, limits.max, 500, endpoint=True).astype(dtype)
+    tokens = FieldTokenizer().fit(pd.DataFrame({"a": values}))
+    # Every combination of digits, including numbers the table never had.
+    sizes = [len(observed) for observed in tokens.columns_[0]["parts"]]
+    codes = np.stack(np.meshgrid(*[np.arange(1, n + 1) for n in sizes]), -1).reshape(-1, len(sizes))
+    out = tokens.decode(codes, rng)["a"]
+    assert out.dtype == dtype and out.min() >= limits.max // 4
+
+
+def test_generated_values_of_integer_types_numpy_does_not_know():
+    values = np.random.default_rng(0).integers(0, 9, 300)
+    frame = pd.DataFrame({"a": pd.arrays.SparseArray(values)})
+    tokens = FieldTokenizer().fit(frame)
+    out = tokens.decode(tokens.transform(frame)[1], np.random.default_rng(0))["a"]
+    np.testing.assert_allclose(out.astype(float), values)

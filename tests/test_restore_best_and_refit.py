@@ -151,3 +151,23 @@ def test_refit_keeps_the_automatic_batch_size(tmp_path, data, monkeypatch):
     np.testing.assert_array_equal(
         large.refit(x, y).predict_proba(xv), want.refit(x, y).predict_proba(xv)
     )
+
+
+def test_refit_batch_size_counts_the_rows_that_were_trained(data, monkeypatch):
+    from masamlp.core.trainer import TrainerConfig
+
+    monkeypatch.setattr(TrainerConfig, "full_batch_threshold", 60)
+    x, y, xv, yv = data
+    est = MasaClassifier(model="tabr", model_params={"d_main": 8, "context_size": 4}, n_epochs=2,
+                         device="cpu", restore_best=True, candidate_budget=40, random_state=0)
+    est.fit(x, y, eval_set=[(xv, yv)])
+    assert len(x) > 60 and est.batch_size_ is None  # 40 rows were one full batch
+
+
+@pytest.mark.parametrize("size", [0, -1])
+def test_a_batch_size_without_rows_is_an_error(data, size):
+    x, y, *_ = data
+    est = MasaClassifier(model="realmlp", model_params={"hidden_sizes": [8]}, n_epochs=1,
+                         device="cpu").fit(x, y)
+    with pytest.raises(ValueError, match="eval_batch_size"):
+        est.set_params(eval_batch_size=size).predict_proba(x)
