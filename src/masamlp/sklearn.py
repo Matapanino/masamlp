@@ -256,9 +256,15 @@ class BaseMasaModel(BaseEstimator):
     # ------------------------------------------------------------------ #
     # Subclass hooks
     # ------------------------------------------------------------------ #
-    def _setup_target(self, y: np.ndarray) -> tuple[BaseObjective, np.ndarray]:
+    def _setup_target(
+        self,
+        y: np.ndarray,
+        init_model: BaseMasaModel | None = None,
+        weight: np.ndarray | None = None,
+    ) -> tuple[BaseObjective, np.ndarray]:
         """Resolve the objective and encode/standardize the training target
-        (sets fitted attrs like ``classes_`` / target statistics)."""
+        (sets fitted attrs like ``classes_`` / target statistics). The labels
+        of rows with weight zero do not enter the statistics."""
         raise NotImplementedError
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
@@ -532,7 +538,7 @@ class BaseMasaModel(BaseEstimator):
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
 
-        objective, y_enc = self._setup_target(y_arr, init_model)
+        objective, y_enc = self._setup_target(y_arr, init_model, weight)
         if self.model in ("tabr", "modernnca", "gnn") and getattr(
             self, "_uses_soft_targets_", False
         ):

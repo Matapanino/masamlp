@@ -137,7 +137,10 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         self.clip_predictions = clip_predictions
 
     def _setup_target(
-        self, y: np.ndarray, init_model: BaseMasaModel | None = None
+        self,
+        y: np.ndarray,
+        init_model: BaseMasaModel | None = None,
+        weight: np.ndarray | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
         if y.dtype == object:
             raise ValueError("regression targets must be numeric")
@@ -152,11 +155,12 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             )
 
         y_enc = np.asarray(y, dtype=np.float64)
+        seen = y_enc if weight is None else y_enc[weight > 0]  # labels that may be read
         # RealMLP-style output clipping: predictions never leave the observed
         # target range (original scale).
         if self.clip_predictions:
-            self.target_min_ = np.atleast_1d(y_enc.min(axis=0)).astype(np.float64)
-            self.target_max_ = np.atleast_1d(y_enc.max(axis=0)).astype(np.float64)
+            self.target_min_ = np.atleast_1d(seen.min(axis=0)).astype(np.float64)
+            self.target_max_ = np.atleast_1d(seen.max(axis=0)).astype(np.float64)
         else:
             self.target_min_ = None
             self.target_max_ = None
@@ -170,8 +174,8 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             )
         if standardize:
             if init_model is None:
-                self.target_mean_ = np.atleast_1d(y_enc.mean(axis=0)).astype(np.float64)
-                std = np.atleast_1d(y_enc.std(axis=0)).astype(np.float64)
+                self.target_mean_ = np.atleast_1d(seen.mean(axis=0)).astype(np.float64)
+                std = np.atleast_1d(seen.std(axis=0)).astype(np.float64)
                 self.target_std_ = np.where(std > 0, std, 1.0)
             else:
                 self.target_mean_ = init_model.target_mean_
@@ -179,6 +183,8 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             mean = self.target_mean_ if y_enc.ndim == 2 else self.target_mean_[0]
             scale = self.target_std_ if y_enc.ndim == 2 else self.target_std_[0]
             y_enc = (y_enc - mean) / scale
+            if weight is not None:
+                y_enc[weight == 0] = 0.0  # a placeholder must not overflow in the loss
         else:
             self.target_mean_ = None
             self.target_std_ = None

@@ -58,8 +58,10 @@ scale-equivalent gradients. A zero weight means that row contributes no
 training loss. If every row in a minibatch has zero weight, that minibatch is
 skipped; the full vector must still contain at least one positive weight.
 In `tabr`, `modernnca` and `gnn`, which answer from training rows, a weight also scales
-what a row passes on: a weight of 2 counts like two copies of the row, and the label of a
-row with weight zero is never shown. The same holds for `class_weight`.
+what a row passes on: a weight of 2 counts like two copies of the row. The same holds for
+`class_weight`. The label of a row with weight zero is never read, so any number can stand
+in its place (in classification: any label that also occurs elsewhere); its features still
+enter the scaling of the inputs.
 
 ### Model and objective
 
