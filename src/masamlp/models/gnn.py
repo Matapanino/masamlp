@@ -16,7 +16,8 @@ not explain. Both sums are shrunk like a random effect,
 
     D_i = sum_j k_ij w_j r_j / (sum_j k_ij w_j h_j + lambda),
 
-with ``h`` the derivative of the output transform, and are added to the
+with ``h`` the derivative of the output transform (and ``log(1 + D)`` for a
+log link, the level a multiplicative group effect has), and are added to the
 trunk's raw output with a weight that is **never negative**. How many rows
 share a value needs no target; it enters the trunk as an ordinary input.
 
@@ -54,6 +55,7 @@ _MAX_LEVELS = 256  # numeric levels kept apart inside a pair; more are binned
 _N_BINS = 16
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
+_ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 8  # prediction reads this many times ``context_size`` rows
 
@@ -140,19 +142,22 @@ def choose_keys(
     """The columns and pairs whose equal values connect rows, with the
     variance between their groups, strongest evidence first.
 
-    Any category, and any number that repeats, may serve: a useless one is
-    harmless, as its weight can only shrink. A pair is accepted only when its
-    groups agree far beyond chance and beyond what either column shows alone,
-    because picking the luckiest of hundreds of pairs is a leak of its own.
+    Any category, and any number that repeats, may serve. Leaving a row out of
+    its own sums does not undo a choice made with its target: among hundreds of
+    useless columns the luckiest agree with every row, and only the training
+    rows. So a column needs more evidence the more of them compete, and a pair
+    also needs to show more than either of its columns alone.
     """
     n, n_num = x_num.shape
     if n > _SELECTION_ROWS:
         rows = torch.randperm(n, generator=torch.Generator().manual_seed(0))[:_SELECTION_ROWS]
         x_num, x_cat, r, n = x_num[rows], x_cat[rows], r[rows], _SELECTION_ROWS
     r = r.double()
+    n_columns = n_num + x_cat.shape[1]
+    needed = 1.0 + math.sqrt(2.0 * math.log(max(n_columns, 1)))
     found: list[tuple[float, tuple[int, ...], float]] = []
     coarse: list[tuple[float, int, Tensor, int]] = []
-    for column in range(n_num + x_cat.shape[1]):
+    for column in range(n_columns):
         x = x_num[:, column] if column < n_num else x_cat[:, column - n_num]
         values, codes, counts = x.unique(return_inverse=True, return_counts=True)
         if len(values) < 2:
@@ -160,7 +165,8 @@ def choose_keys(
         tau2, error, _ = _group_statistics(codes, len(values), r)
         evidence = tau2 / error if error > 0 else 0.0
         repeats = float(counts[counts > 1].sum()) / n
-        if len(values) >= _MIN_VALUES and (column >= n_num or repeats >= _MIN_PEERS):
+        connects = len(values) >= _MIN_VALUES and (column >= n_num or repeats >= _MIN_PEERS)
+        if connects and evidence >= needed:
             found.append((evidence, (column,), tau2))
         if column < n_num and len(values) > _MAX_LEVELS:
             codes = torch.searchsorted(_bin_edges(x), x.contiguous(), right=True)
@@ -190,6 +196,55 @@ def choose_keys(
     return [(columns, tau2) for _, columns, tau2 in found[:n_keys]]
 
 
+def _without_outliers(r: Tensor) -> Tensor:
+    """Residuals limited to a few robust standard deviations per output."""
+    center = r.median(0).values
+    limit = _ROBUST_LIMIT * 1.4826 * (r - center).abs().median(0).values
+    limit = torch.where(limit > 0, limit, torch.inf)
+    return torch.minimum(torch.maximum(r, center - limit), center + limit)
+
+
+def _as_targets(y: Tensor, transform_name: str, n_classes: int | None) -> Tensor:
+    """``(n, K)`` on the scale of the predictions."""
+    if transform_name == "softmax":
+        return F.one_hot(y.long(), n_classes).float()
+    y = y.float()
+    return y[:, None] if y.ndim == 1 else y
+
+
+def _check_int(name: str, value: object, low: int) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < low:
+        raise ValueError(f"{name} must be an int of at least {low}, got {value!r}")
+
+
+@torch.no_grad()
+def find_keys(
+    x_num: Tensor, x_cat: Tensor, y: Tensor, weight: Tensor | None, params: dict
+) -> dict[str, object]:
+    """Which values connect the training rows, and the shrinkage their messages
+    start with, for the ``model_params`` of one member. The network is built
+    from the answer, so a table without such values trains the plain trunk."""
+    n_keys = params.get("n_keys", _N_KEYS)
+    _check_int("n_keys", n_keys, 0)
+    name = params["transform_name"]
+    y = _as_targets(y, name, params.get("n_label_classes"))
+    if weight is not None and bool((weight > 0).any()):
+        used = weight.reshape(-1) > 0
+        x_num, x_cat, y = x_num[used], x_cat[used], y[used]
+    mean = y.mean(0)
+    r = _without_outliers(y - mean) if params["robust"] else y - mean
+    keys = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True)) if n_keys else []
+    slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
+    slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))
+    variance = max(float(r.var(0, correction=0).sum()), 1e-12)
+    # Noise over between-group variance, the shrinkage of a random effect; 10
+    # rows' worth for the neighborhoods, whose groups are not known yet.
+    return {
+        "keys": [[list(c), slope * variance / max(tau2, 0.01 * variance)] for c, tau2 in keys],
+        "shrinkage": 10.0 * slope,
+    }
+
+
 def _mean_and_slope(raw: Tensor, transform_name: str) -> tuple[Tensor, Tensor]:
     """The prediction and the derivative of the output transform."""
     if transform_name == "sigmoid":
@@ -211,8 +266,8 @@ class TabularGNN(RetrievalBase):
     (``"realmlp"``, ``"tabm"``, ``"resnet"``, ...), with ``trunk_params``.
     ``n_keys`` bounds the columns and pairs whose shared values become edges
     (0: none), ``pair_keys`` admits pairs. A category with fewer than
-    ``id_min_count`` other rows is read as unknown by the trunk when its
-    column is an edge: an embedding fitted on a handful of rows absorbs their
+    ``id_min_count`` other rows reads as unknown in the trunk when its column
+    is an edge: an embedding fitted on a handful of rows absorbs their
     level, and then no residual is left to pass on. ``neighbor_heads`` (0:
     none) and ``neighbor_dim`` shape the learned neighborhoods;
     ``context_size`` training rows are drawn for them at each step.
@@ -228,6 +283,7 @@ class TabularGNN(RetrievalBase):
         out_dim: int,
         n_label_classes: int | None = None,
         transform_name: str = "identity",
+        robust: bool = False,
         trunk: str = "realmlp",
         trunk_params: dict | None = None,
         n_keys: int = _N_KEYS,
@@ -236,27 +292,29 @@ class TabularGNN(RetrievalBase):
         neighbor_heads: int = 4,
         neighbor_dim: int = 4,
         context_size: int = 1024,
+        found_keys: dict | None = None,
     ) -> None:
         super().__init__()
         from masamlp.models import build_trunk
 
-        for name, value, low in (
-            ("n_keys", n_keys, 0), ("id_min_count", id_min_count, 0),
-            ("neighbor_heads", neighbor_heads, 0), ("neighbor_dim", neighbor_dim, 1),
-            ("context_size", context_size, 1),
-        ):  # fmt: skip
-            if not isinstance(value, int) or isinstance(value, bool) or value < low:
-                raise ValueError(f"{name} must be an int of at least {low}, got {value!r}")
+        _check_int("n_keys", n_keys, 0)
+        _check_int("id_min_count", id_min_count, 0)
+        _check_int("neighbor_heads", neighbor_heads, 0)
+        _check_int("neighbor_dim", neighbor_dim, 1)
+        _check_int("context_size", context_size, 1)
+        found = found_keys or {"keys": [], "shrinkage": 10.0}
         self.n_label_classes = n_label_classes
         self.out_dim = out_dim
         self.transform_name = transform_name
+        self.robust = robust  # the loss does not follow outliers; nor may the messages
         self.n_keys = n_keys
         self.pair_keys = pair_keys
         self.id_min_count = id_min_count
         self.neighbor_heads = neighbor_heads
         self.neighbor_dim = neighbor_dim
         self.context_size = context_size
-        self.n_num = embedding.n_num - n_keys
+        self.key_columns = [tuple(columns) for columns, _ in found["keys"]]
+        self.n_num = embedding.n_num - len(self.key_columns)
         self.trunk = build_trunk(trunk, trunk_params, embedding, out_dim)
         self.near: nn.Linear | None = None
         if neighbor_heads:
@@ -264,10 +322,10 @@ class TabularGNN(RetrievalBase):
             self._start_on_few_columns(embedding.feature_chunk_sizes)
         # One weight and one shrinkage per key, then per head. Positive by
         # construction: softplus and exp.
-        self.message_weight = nn.Parameter(torch.zeros(n_keys + neighbor_heads))
-        self.message_shrinkage = nn.Parameter(torch.zeros(n_keys + neighbor_heads))
-        self.register_buffer("key_cols", torch.full((n_keys, 2), -1))  # -1: no column
-        self.register_buffer("keys_decided", torch.tensor(False))
+        start = [value for _, value in found["keys"]] + [found["shrinkage"]] * neighbor_heads
+        share = 1.0 / max(len(start), 1)
+        self.message_weight = nn.Parameter(torch.full((len(start),), math.log(math.expm1(share))))
+        self.message_shrinkage = nn.Parameter(torch.tensor(start).log())
         self.keys = nn.ModuleList()
         self.uses_targets = True
         self._stale = False  # a training step has passed since the tables were built
@@ -277,13 +335,13 @@ class TabularGNN(RetrievalBase):
     @staticmethod
     def n_extra_numeric(params: dict) -> int:
         """Inputs this model adds to the numeric columns: one count per key."""
-        return params.get("n_keys", _N_KEYS)
+        return len((params.get("found_keys") or {"keys": []})["keys"])
 
     @torch.no_grad()
     def _start_on_few_columns(self, sizes: list[int]) -> None:
         """Every head starts on about sqrt(F) columns; the others start at
         zero and can grow. Heads that see different columns stay different."""
-        columns = [c for c in range(len(sizes)) if not self.n_num <= c < self.n_num + self.n_keys]
+        columns = [c for c in range(len(sizes)) if not 0 <= c - self.n_num < len(self.key_columns)]
         take = max(min(len(columns), 2), round(math.sqrt(len(columns))))
         keep = torch.zeros(self.neighbor_heads, len(sizes))
         for head in range(self.neighbor_heads):
@@ -327,7 +385,7 @@ class TabularGNN(RetrievalBase):
 
     @torch.no_grad()
     def data_init(self, x_num: Tensor, x_cat: Tensor) -> None:
-        x_num = torch.cat([x_num, x_num.new_zeros(len(x_num), self.n_keys)], dim=1)
+        x_num = torch.cat([x_num, x_num.new_zeros(len(x_num), len(self.key_columns))], dim=1)
         if getattr(self.trunk, "needs_data_init", False):
             self.trunk.data_init(x_num, x_cat)
         if self.near is not None:
@@ -347,43 +405,15 @@ class TabularGNN(RetrievalBase):
             weight = self.cand_w  # a second call with the same rows on a device
         if weight is None:
             weight = torch.ones(len(y))
-        self.register_buffer("cand_w", weight.float().reshape(-1).to(y.device))
-        if not self.keys_decided:
-            self._decide_keys()
+        weight = weight.float().reshape(-1).to(y.device)
+        if not bool((weight > 0).any()):
+            raise ValueError("model='gnn' needs a training row with a positive sample_weight")
+        # The unit of the weights must not matter, as it does not in the loss.
+        self.register_buffer("cand_w", weight / weight[weight > 0].mean())
         self._corpus_ready = False
 
     def _targets(self) -> Tensor:
-        """``(n, K)`` on the scale of the predictions."""
-        if self.n_label_classes is not None and self.transform_name == "softmax":
-            return F.one_hot(self.cand_y.long(), self.n_label_classes).float()
-        y = self.cand_y.float()
-        return y[:, None] if y.ndim == 1 else y
-
-    @torch.no_grad()
-    def _decide_keys(self) -> None:
-        """Once per fit, on the training rows: which values connect rows, and
-        where the weights of the messages start."""
-        used = self.cand_w.cpu() > 0
-        x_num, x_cat = self.cand_x_num.cpu()[used], self.cand_x_cat.cpu()[used]
-        y = self._targets().cpu()[used]
-        mean = y.mean(0)
-        keys = choose_keys(x_num, x_cat, y - mean, self.n_keys, self.pair_keys)
-        for row, (columns, _) in enumerate(keys):
-            self.key_cols[row, : len(columns)] = torch.tensor(columns)
-        self.keys_decided.fill_(True)
-        slope = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}.get(
-            self.transform_name, torch.ones(1)
-        )
-        slope = float(slope.mean().clamp_min(1e-6))
-        variance = max(float(y.var(0, correction=0).sum()), 1e-12)
-        # Noise over between-group variance, the shrinkage of a random effect;
-        # 10 rows' worth for the heads, whose groups are not known yet.
-        shrinkage = torch.full((len(self.message_shrinkage),), 10.0 * slope)
-        for row, (_, tau2) in enumerate(keys):
-            shrinkage[row] = slope * variance / max(tau2, 0.01 * variance)
-        self.message_shrinkage.copy_(shrinkage.log())
-        share = 1.0 / max(len(keys) + self.neighbor_heads, 1)
-        self.message_weight.fill_(math.log(math.expm1(share)))
+        return _as_targets(self.cand_y, self.transform_name, self.n_label_classes)
 
     @torch.no_grad()
     def _read_corpus(self) -> None:
@@ -391,8 +421,7 @@ class TabularGNN(RetrievalBase):
         a loaded model rebuilds it instead of carrying it in its file."""
         x_num, x_cat, device = self.cand_x_num.cpu(), self.cand_x_cat.cpu(), self.cand_y.device
         self.uses_targets = self._targets().shape[1] == self.out_dim
-        keys = [tuple(c for c in key if c >= 0) for key in self.key_cols.tolist()]
-        self.keys = nn.ModuleList([_Key(key, x_num, x_cat) for key in keys if key])
+        self.keys = nn.ModuleList([_Key(key, x_num, x_cat) for key in self.key_columns])
         self.n_nodes = sum(key.n_values for key in self.keys)
         nodes = self._nodes(x_num, x_cat)
         counts = torch.bincount(nodes.flatten(), minlength=self.n_nodes + 1).float()
@@ -436,14 +465,14 @@ class TabularGNN(RetrievalBase):
     ) -> tuple[Tensor, Tensor]:
         """The trunk's inputs: the count of every key joins the numbers, and
         categories too rare for an embedding of their own read as unknown.
-        ``own``: the rows are in the corpus and must not count themselves."""
-        counts = self.node_counts[nodes]
-        if own:
-            counts = (counts - 1.0).clamp_min(0.0)
-        extra = x_num.new_zeros(len(x_num), self.n_keys)
-        extra[:, : counts.shape[1]] = (0.2 * torch.log1p(counts)).to(extra.dtype)
+        ``own``: the rows are in the corpus and must not count themselves.
+        Which categories are rare is a matter of the corpus, so that training
+        and prediction read the same embedding."""
+        total = self.node_counts[nodes]
+        counts = (total - 1.0).clamp_min(0.0) if own else total
+        counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
         rare = {
-            key.columns[0] - self.n_num: counts[:, c] < self.id_min_count
+            key.columns[0] - self.n_num: total[:, c] <= self.id_min_count
             for c, key in enumerate(self.keys)
             if len(key.columns) == 1 and key.columns[0] >= self.n_num
         }
@@ -455,7 +484,7 @@ class TabularGNN(RetrievalBase):
                 ],
                 dim=1,
             )
-        return torch.cat([x_num, extra], dim=1), x_cat
+        return torch.cat([x_num, counts], dim=1), x_cat
 
     def _corpus_inputs(self, rows: Tensor) -> tuple[Tensor, Tensor]:
         nodes = self.nodes[rows].long()
@@ -491,6 +520,8 @@ class TabularGNN(RetrievalBase):
 
     def _sum_messages(self, residual: Tensor, slope: Tensor) -> dict[str, Tensor]:
         weight = self.cand_w[:, None]
+        if self.robust:
+            residual = _without_outliers(residual)
         residual = residual - (weight * residual).sum(0) / weight.sum()
         tables = {"r": weight * residual, "h": weight * slope}
         for name in ("r", "h"):
@@ -522,12 +553,20 @@ class TabularGNN(RetrievalBase):
                 shared = (nodes < self.n_nodes)[:, :, None]
                 r = (r - tables["r"][rows][:, None]) * shared
                 h = ((h - tables["h"][rows][:, None]) * shared).clamp_min(0.0)
-            out = out + (weight[:n_used] * r / (h + shrinkage[:n_used])).sum(1)
+            out = out + (weight[:n_used] * self._level(r, h, shrinkage[:n_used])).sum(1)
         if self.near is not None:
             r, h = self._sum_near(self._project(inputs), rows, tables)
-            head = slice(self.n_keys, None)
-            out = out + (weight[head, None] * r / (h + shrinkage[head, None])).sum(0)
+            head = slice(len(self.key_columns), None)
+            out = out + (weight[head, None] * self._level(r, h, shrinkage[head, None])).sum(0)
         return out
+
+    def _level(self, r: Tensor, h: Tensor, shrinkage: Tensor) -> Tensor:
+        """What the sums say about the group, on the scale of the raw output.
+        One step from the prediction is enough except for a log link, where
+        ``y / mu - 1`` would be taken for ``log(y / mu)`` and then
+        exponentiated."""
+        level = r / (h + shrinkage)
+        return torch.log1p(level.clamp_min(-0.999)) if self.transform_name == "exp" else level
 
     def _sum_near(
         self, z: Tensor, rows: Tensor | None, tables: dict[str, Tensor]
@@ -539,9 +578,12 @@ class TabularGNN(RetrievalBase):
         size = min(self.context_size, n)
         if rows is None:
             context = self.context
-            if "z" not in tables:
-                tables["z"] = self._project(self._corpus_inputs(context))
-            other = tables["z"]
+            cached = self._eval_cache_usable()
+            other = tables.get("z") if cached else None
+            if other is None:
+                other = self._project(self._corpus_inputs(context))
+                if cached:
+                    tables["z"] = other
         else:
             context = (
                 torch.arange(n, device=z.device) if size == n
@@ -597,12 +639,10 @@ class TabularGNN(RetrievalBase):
         ``shrinkage``. A weight near zero says the signal was not there."""
         weight = F.softplus(self.message_weight).tolist()
         shrinkage = self.message_shrinkage.exp().tolist()
-        columns = [tuple(c for c in key if c >= 0) or None for key in self.key_cols.tolist()]
-        columns += [None] * self.neighbor_heads
+        columns = [*self.key_columns, *[None] * self.neighbor_heads]
         return [
             {"columns": c, "weight": w, "shrinkage": s}
-            for i, (c, w, s) in enumerate(zip(columns, weight, shrinkage, strict=True))
-            if c is not None or i >= self.n_keys
+            for c, w, s in zip(columns, weight, shrinkage, strict=True)
         ]
 
 

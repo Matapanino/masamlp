@@ -178,8 +178,9 @@ MasaClassifier(batch_transform=mixup)
 
 Random numbers drawn with `torch` follow `random_state`, and a resumed fit draws
 the same ones. The number of rows may change, except for `tabr`, `modernnca` and `gnn`.
-With `gnn`, do not mix the targets of different rows (mixup): its protection against
-leaking a row's own target assumes that a batch holds the training rows themselves.
+These three exclude a row from what it retrieves by its position in the batch, so the
+rows must also keep their order: re-drawing or shuffling them inside the batch leaks
+targets. With `gnn`, do not mix the targets of different rows (mixup) either.
 With `ens_mode="vectorized"` all members share the changed batch. With
 `share_training_batches=False` the tensors have an extra member dimension after
 the rows. The function is not stored by `save_model`; a loaded model predicts
@@ -597,8 +598,8 @@ uses the full corpus (bound it with `candidate_budget`).
 | `trunk` | `"realmlp"` | The network that reads each row: any model that takes one vector per row and retrieves nothing (`"realmlp"`, `"realm"`, `"tabm"`, `"resnet"`, `"grn"`, ...). |
 | `trunk_params` | `None` | Its own `model_params`. Shared embedding options (`cat_emb_dim`, `num_scaling`, ...) stay in `model_params`. |
 | `n_keys` | `16` | Columns and pairs of columns whose equal values connect rows, at most. `0`: none. |
-| `pair_keys` | `True` | Whether pairs may connect rows. A pair needs strong evidence on the training rows. |
-| `id_min_count` | `20` | A category with fewer other rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
+| `pair_keys` | `True` | Whether pairs may connect rows. |
+| `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
 | `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
 | `context_size` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads eight times as many. |
@@ -607,18 +608,32 @@ uses the full corpus (bound it with `candidate_budget`).
 trunk's prediction. A row receives the shrunken sum from the rows that share a value
 with it and from those near it. Use it for ids and other categories with few rows each,
 for numbers that repeat exactly, and for entities that only two columns together
-identify. The number of rows that share a value is an input of its own.
+identify. The number of rows that share a value is an input of its own. For a log link
+(`objective="poisson"`) the level is multiplicative, and robust objectives (`"mae"`,
+`"huber"`, `"quantile"`) limit the residuals to five robust standard deviations.
+
+**What connects rows.** A column must have at least 16 different values, and its groups must
+differ on the training rows by more than luck explains; the bar rises with the number of
+columns, and it is higher for pairs. In a pair, a number with many values is first cut into
+16 quantile bins, so a pair can also be an interaction of two continuous columns. If
+nothing passes, only the neighborhoods are left.
+Values are compared after preprocessing: a missing number counts as the value it was
+imputed with, and the default scaler moves numbers beyond the training range onto its ends.
 
 **Leakage.** A row never receives its own residual. The sums are added after the last
 layer with weights that cannot be negative, so the network cannot recover a row's target
-from its group's total. `est.model_.edges()` lists what connects rows and the weight each
-message got; a weight near zero means that the signal was not there.
+from its group's total. Exact copies of a row do carry its target: give rows a
+`sample_weight` instead of repeating them. `est.model_.edges()` lists what connects rows
+and the weight each message got; a weight near zero means that the signal was not there.
 
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
 epoch. The neighborhoods cost `batch × context_size × neighbor_heads` kernel values per
 step: negligible on a GPU, several times the trunk on a CPU. Set `neighbor_heads=0` there
 for large tables. New rows that bring new ids gain nothing from the old ones; validate
 with grouped folds in that case.
+
+**Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred
+rows. Pass an `eval_set` and stop early, or set `neighbor_heads=0`.
 
 ### `gandalf` — GANDALF
 

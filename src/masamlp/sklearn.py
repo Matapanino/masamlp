@@ -595,6 +595,7 @@ class BaseMasaModel(BaseEstimator):
             self.n_ens > 1 or self.member_params is not None
         )
         quantile_bins: dict[Any, Any] = {}
+        found_keys: dict[Any, Any] = {}
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
@@ -603,6 +604,19 @@ class BaseMasaModel(BaseEstimator):
             }
             if self.model == "gnn":
                 params["transform_name"] = objective.transform_name
+                params["robust"] = objective.name in ("mae", "huber", "quantile")
+                key = (params.get("n_keys"), params.get("pair_keys"))
+                if init_model is not None:
+                    fitted_params = init_model.resolved_member_model_params_
+                    params["found_keys"] = fitted_params[member % len(fitted_params)]["found_keys"]
+                else:
+                    if key not in found_keys:
+                        from masamlp.models.gnn import find_keys
+
+                        found_keys[key] = find_keys(
+                            train.x_num, train.x_cat, train.y, train.weight, params
+                        )
+                    params["found_keys"] = found_keys[key]
             if isinstance(params.get("num_embedding_idx"), list | tuple):
                 # The embedding keeps table order; bins and groups must agree with it.
                 params["num_embedding_idx"] = sorted(params["num_embedding_idx"])

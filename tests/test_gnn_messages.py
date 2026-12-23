@@ -1,0 +1,320 @@
+"""``model="gnn"`` against plain loops, and the cases an independent review broke."""
+
+from __future__ import annotations
+
+import copy
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from masamlp import MasaClassifier, MasaRegressor
+from masamlp.models import build_model, gnn
+
+SMALL = {"model": "gnn", "n_epochs": 2, "batch_size": 64, "device": "cpu", "random_state": 0}
+
+
+def network(transform="sigmoid", n=60, targets=1, trunk="realmlp", **params):
+    """An untrained network with three keys (an id, a repeated number, their pair)."""
+    rng = torch.Generator().manual_seed(1)
+    x_num = torch.randn(n, 2, generator=rng)
+    x_num[:, 1] = torch.randint(6, (n,), generator=rng).float()
+    x_cat = torch.randint(1, 9, (n, 1), generator=rng)
+    y = {
+        "sigmoid": lambda: torch.randint(2, (n,), generator=rng),
+        "softmax": lambda: torch.randint(targets, (n,), generator=rng),
+        "exp": lambda: torch.randint(9, (n, targets), generator=rng).float(),
+        "identity": lambda: torch.randn(n, targets, generator=rng),
+    }[transform]()
+    torch.manual_seed(0)
+    classes = {"sigmoid": 2, "softmax": targets}.get(transform)
+    own = {"n_label_classes": classes, "transform_name": transform, "trunk": trunk, **params}
+    found = {"keys": [[[2], 0.7], [[1], 2.0], [[1, 2], 1.3]], "shrinkage": 3.0}
+    net = build_model("gnn", {"id_min_count": 3, "found_keys": found, **own}, 2, [9], targets)
+    net.data_init(x_num, x_cat)
+    with torch.no_grad():
+        net.output_layer.weight.normal_(std=0.5)
+        net.message_weight.normal_()
+    net.set_candidates(x_num, x_cat, y, torch.rand(n, generator=rng) + 0.1)
+    net._read_corpus()
+    return net
+
+
+def by_hand(net, x_num, x_cat, own=None):
+    """The message to one row, one pair of rows at a time, in fp64."""
+    n, weight = len(net.cand_y), net.cand_w.double()
+    net.trunk.eval()
+    with torch.no_grad():
+        everyone = net._corpus_inputs(torch.arange(n))
+        raw = net.trunk(*everyone).double()
+        near = net._project(everyone).double()
+        nodes = net._nodes(x_num, x_cat)
+        mine = net._project(net._inputs(x_num, x_cat, nodes, own=own is not None)).double()[:, 0]
+    raw = raw[:, None] if raw.ndim == 2 else raw
+    name = net.transform_name
+    if name == "sigmoid":
+        p = 1 / (1 + torch.exp(-raw))
+        target, slope = net.cand_y.double()[:, None], p * (1 - p)
+    elif name == "softmax":
+        p = torch.exp(raw) / torch.exp(raw).sum(-1, keepdim=True)
+        target, slope = torch.eye(net.out_dim).double()[net.cand_y], p * (1 - p)
+    elif name == "exp":
+        p = torch.exp(raw)
+        target, slope = net.cand_y.double(), p
+    else:
+        p = raw
+        target, slope = net.cand_y.double(), torch.ones_like(raw)
+    r, h = target - p.mean(1), slope.mean(1)
+    r = r - (weight[:, None] * r).sum(0) / weight.sum()
+
+    def same(j, columns):
+        def value(a, b, c):
+            return a[0, c] if c < 2 else b[0, c - 2]
+
+        other = net.cand_x_num[[j]], net.cand_x_cat[[j]]
+        return all(value(x_num, x_cat, c) == value(*other, c) for c in columns)
+
+    total = torch.zeros(net.out_dim, dtype=torch.float64)
+    kinds = [(k, lambda j, c=c: float(same(j, c))) for k, c in enumerate([(2,), (1,), (1, 2)])]
+    kinds += [
+        (3 + k, lambda j, k=k: math.exp(-0.5 * float(((mine[k] - near[k, j]) ** 2).sum())))
+        for k in range(net.neighbor_heads)
+    ]
+    for k, kernel in kinds:
+        above = torch.zeros_like(total)
+        below = torch.zeros_like(total)
+        for j in range(n):
+            if j != own:
+                above += kernel(j) * weight[j] * r[j]
+                below += kernel(j) * weight[j] * h[j]
+        level = above / (below + math.exp(net.message_shrinkage[k]))
+        if name == "exp":
+            level = torch.log1p(level.clamp_min(-0.999))
+        total += math.log1p(math.exp(net.message_weight[k])) * level
+    return total
+
+
+@pytest.mark.parametrize(
+    ("transform", "targets", "trunk"),
+    [("sigmoid", 1, "realmlp"), ("softmax", 3, "realmlp"), ("exp", 2, "realmlp"),
+     ("identity", 2, "realmlp"), ("sigmoid", 1, "tabm")],
+)  # fmt: skip
+def test_messages_equal_a_plain_loop(transform, targets, trunk):
+    net = network(transform, targets=targets, trunk=trunk)
+    net.train()  # dropout must not reach the tables
+    net.current_batch_indices = torch.arange(60)
+    tables = net._tables()
+    for row in (0, 17, 59):
+        x_num, x_cat = net.cand_x_num[[row]], net.cand_x_cat[[row]]
+        nodes = net.nodes[[row]].long()
+        inputs = net._inputs(x_num, x_cat, nodes, own=True)
+        inside = net._messages(inputs, nodes, torch.tensor([row]), tables).detach()[0]
+        torch.testing.assert_close(inside.double(), by_hand(net, x_num, x_cat, row), atol=2e-4,
+                                   rtol=2e-4)  # fmt: skip
+    net.eval()
+    x_num, x_cat = torch.tensor([[0.3, 2.0]]), torch.tensor([[4]])
+    nodes = net._nodes(x_num, x_cat)
+    with torch.no_grad():
+        new = net._messages(net._inputs(x_num, x_cat, nodes, own=False), nodes, None, net._tables())
+    torch.testing.assert_close(new[0].double(), by_hand(net, x_num, x_cat), atol=2e-4, rtol=2e-4)
+
+
+def test_values_without_peers_have_no_node():
+    net = network()
+    x_num = torch.tensor([[0.0, 2.0], [0.0, 2.5], [0.0, 2.0], [0.0, 99.0]])
+    x_cat = torch.tensor([[4], [4], [0], [8]])
+    known = net._nodes(x_num, x_cat) < net.n_nodes
+    seen_pair = bool(((net.cand_x_num[:, 1] == 2) & (net.cand_x_cat[:, 0] == 4)).any())
+    assert known.tolist() == [
+        [True, True, seen_pair], [True, False, False], [False, True, False], [True, False, False],
+    ]  # fmt: skip
+
+
+def test_two_pairs_never_share_a_node():
+    x_num = torch.arange(300.0).repeat_interleave(300)[:, None]
+    x_cat = torch.arange(1, 301).repeat(300)[:, None]
+    key = gnn._Key((0, 1), x_num[:60000], x_cat[:60000])
+    assert key.n_values == 60000 and len(key(x_num[:60000], x_cat[:60000]).unique()) == 60000
+
+
+def test_prediction_from_more_rows_keeps_the_scale():
+    """The kernel sums over 480 rows are scaled down to those over 60."""
+    net = network(neighbor_heads=2, context_size=60)
+    big = copy.deepcopy(net)
+    big.set_candidates(
+        net.cand_x_num.repeat(8, 1), net.cand_x_cat.repeat(8, 1), net.cand_y.repeat(8),
+        net.cand_w.repeat(8),
+    )  # fmt: skip
+    big._read_corpus()
+    z = net._project(net._corpus_inputs(torch.arange(5)))
+    r, h = torch.randn(60, 1), torch.rand(60, 1)
+    small_sums = net._sum_near(z, None, net._sum_messages(r, h))
+    tables = big._sum_messages(r.repeat(8, 1), h.repeat(8, 1))
+    # The same projections: eight copies change the counts the trunk reads.
+    tables["z"] = net._project(net._corpus_inputs(torch.arange(60))).repeat(1, 8, 1)
+    tables = {k: v[torch.arange(480) % 480] if k in "rh" else v for k, v in tables.items()}
+    big.context = torch.arange(480)
+    for a, b in zip(small_sums, big._sum_near(z, None, tables), strict=True):
+        torch.testing.assert_close(a, b, atol=1e-4, rtol=1e-4)
+
+
+def test_noise_columns_do_not_become_keys():
+    rng = torch.Generator().manual_seed(0)
+    x_cat = torch.randint(1, 151, (2000, 120), generator=rng)
+    y = torch.randn(2000, 1, generator=rng)
+    none = torch.empty(2000, 0)
+    assert len(gnn.choose_keys(none, x_cat, y, 16, False)) <= 1
+    y += torch.randn(151, 1, generator=rng)[x_cat[:, 7]]
+    assert gnn.choose_keys(none, x_cat, y, 16, False)[0][0] == (7,)
+
+
+def test_selection_on_a_part_of_a_large_table():
+    rng = torch.Generator().manual_seed(0)
+    x_cat = torch.randint(1, 1001, (250_000, 2), generator=rng)
+    y = torch.randn(250_000, 1, generator=rng) + torch.randn(1001, 1, generator=rng)[x_cat[:, 1]]
+    assert gnn.choose_keys(torch.empty(250_000, 0), x_cat, y, 4, True)[0][0] == (1,)
+
+
+def ids(n, n_ids, seed=0):
+    rng = np.random.default_rng(seed)
+    codes = np.arange(n) % n_ids
+    X = pd.DataFrame({"x": rng.normal(size=n), "id": [f"v{i}" for i in codes]})
+    return X, np.random.default_rng(9).normal(size=n_ids)[codes], rng
+
+
+def test_an_id_reads_the_same_in_training_and_prediction():
+    """20 rows per id: a training row has 19 others, a new row 20."""
+    X, level, rng = ids(400, 20)
+    model = MasaClassifier(**SMALL).fit(X, (level + rng.logistic(size=400) > 0).astype(int))
+    net = model.models_[0]
+    x_num, x_cat = (torch.from_numpy(a) for a in model.preprocessor_.transform(X))
+    nodes = net._nodes(x_num, x_cat)
+    for own in (True, False):
+        assert (net._inputs(x_num, x_cat, nodes, own=own)[1] == 0).all()
+
+
+def test_the_unit_of_the_sample_weights_does_not_matter():
+    X, level, rng = ids(400, 40)
+    y, w = (level + rng.logistic(size=400) > 0).astype(int), rng.uniform(0.5, 2, size=400)
+    a, b = (
+        MasaClassifier(**SMALL).fit(X, y, sample_weight=w * unit).predict_proba(X)
+        for unit in (1.0, 1e-3)
+    )
+    np.testing.assert_allclose(a, b, atol=1e-5)
+
+
+def test_strong_levels_of_a_count_target_do_not_explode():
+    X, level, rng = ids(1500, 150)
+    y = rng.poisson(np.exp(2 * level - 1))
+    settings = {**SMALL, "n_epochs": 15, "learning_rate": 3e-3}
+    model = MasaRegressor(**settings, objective="poisson", model_params={"neighbor_heads": 0})
+    assert model.fit(X, y).predict(X).max() < 3 * y.max()
+
+
+def test_outliers_do_not_hide_a_level_from_a_robust_loss():
+    X, level, rng = ids(1500, 150)
+    y = level + 0.3 * rng.normal(size=1500)
+    y[::100] += 200.0
+    settings = {**SMALL, "n_epochs": 25, "learning_rate": 3e-3}
+    model = MasaRegressor(**settings, objective="mae", model_params={"neighbor_heads": 0})
+    assert np.corrcoef(model.fit(X, y).predict(X), level)[0, 1] > 0.8
+
+
+def test_no_row_with_weight_is_an_error():
+    net = network()
+    with pytest.raises(ValueError, match="weight"):
+        net.set_candidates(net.cand_x_num, net.cand_x_cat, net.cand_y, torch.zeros(60))
+
+
+def test_the_rows_keep_their_weights_when_they_move_to_a_device():
+    net = network()
+    weight = net.cand_w.clone()
+    net.set_candidates(net.cand_x_num, net.cand_x_cat, net.cand_y)
+    torch.testing.assert_close(net.cand_w, weight)
+
+
+def test_gradients_of_a_prediction():
+    X, level, rng = ids(400, 40)
+    model = MasaClassifier(**SMALL).fit(X, (level + rng.logistic(size=400) > 0).astype(int))
+    model.predict_proba(X)
+    x_num, x_cat = (torch.from_numpy(a) for a in model.preprocessor_.transform(X))
+    for _ in range(2):
+        x = x_num.clone().requires_grad_()
+        model.models_[0](x, x_cat).sum().backward()
+        assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0
+
+
+def test_members_share_the_search_for_keys(monkeypatch):
+    X, level, rng = ids(400, 40)
+    calls, choose = [], gnn.choose_keys
+    monkeypatch.setattr(gnn, "choose_keys", lambda *a: calls.append(1) or choose(*a))
+    y = (level * 3 + rng.logistic(size=400) > 0).astype(int)
+    model = MasaClassifier(**SMALL, n_ens=3).fit(X, y)
+    assert len(calls) == 1
+    assert all(net.edges()[0]["columns"] == (1,) for net in model.models_)
+
+
+def test_a_table_without_keys_trains_the_plain_trunk():
+    """No unused inputs: they would change the first layer's scale."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(300, 4))).add_prefix("x")
+    y = X["x0"] + rng.normal(size=300)
+    plain = MasaRegressor(**{**SMALL, "model": "realmlp"}).fit(X, y)
+    with pytest.warns(UserWarning, match="alone"):
+        graph = MasaRegressor(**SMALL, model_params={"neighbor_heads": 0}).fit(X, y)
+    np.testing.assert_array_equal(plain.predict(X), graph.predict(X))
+
+
+def test_a_missing_category_joins_no_group():
+    x_cat = torch.tensor([[1], [0], [0], [1]])
+    key = gnn._Key((0,), torch.empty(4, 0), x_cat)
+    assert key(torch.empty(4, 0), x_cat).tolist() == [0, key.n_values, key.n_values, 0]
+
+
+def test_a_pair_of_noise_columns_is_no_key():
+    found = 0
+    for seed in range(6):
+        rng = torch.Generator().manual_seed(seed)
+        x_cat = torch.randint(1, 13, (1500, 8), generator=rng)  # below 16 values alone
+        r = torch.randn(1500, 1, generator=rng)
+        found += len(gnn.choose_keys(torch.empty(1500, 0), x_cat, r, 16, True))
+    assert found == 0
+
+
+def test_outliers_do_not_hide_a_column_from_a_robust_loss():
+    X, level, rng = ids(1500, 150)
+    y = level + 0.3 * rng.normal(size=1500)
+    y[rng.permutation(1500)[:30]] += 1000.0
+    x_cat = torch.from_numpy(X["id"].str[1:].astype(int).to_numpy() + 1)[:, None]
+    args = torch.empty(1500, 0), x_cat, torch.from_numpy(y)[:, None], None
+    params = {"transform_name": "identity", "robust": True}
+    assert gnn.find_keys(*args, params)["keys"][0][0] == [0]
+    assert not gnn.find_keys(*args, {**params, "robust": False})["keys"]
+
+
+def test_a_schedule_free_optimizer_starts_every_epoch_with_current_tables(monkeypatch):
+    """It evaluates with averaged weights and swaps the others back in."""
+    pytest.importorskip("schedulefree")
+    X, level, rng = ids(400, 40)
+    differences, forward, train = [], gnn.TabularGNN.forward, gnn.TabularGNN.train
+
+    def epoch_begins(self, mode=True):
+        self.first = mode
+        return train(self, mode)
+
+    def compare(self, x_num, x_cat):
+        out = forward(self, x_num, x_cat)
+        if self.training and self.first:
+            used, self._eval_cache = self._eval_cache, None
+            differences.append(float((used["r"] - self._tables()["r"]).abs().max()))
+            self._eval_cache, self.first = used, False
+        return out
+
+    monkeypatch.setattr(gnn.TabularGNN, "train", epoch_begins)
+    monkeypatch.setattr(gnn.TabularGNN, "forward", compare)
+    settings = {**SMALL, "n_epochs": 4, "learning_rate": 0.01, "optimizer": "schedulefree_adamw"}
+    model = MasaRegressor(**settings, model_params={"trunk_params": {"dropout": 0.0}})
+    model.fit(X, level, eval_set=[(X, level)])
+    assert len(differences) == 4 and max(differences) < 1e-6

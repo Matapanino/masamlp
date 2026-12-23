@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp.models import gnn
 from masamlp.models.gnn import TabularGNN
 
 SMALL = {"model": "gnn", "n_epochs": 3, "batch_size": 64, "device": "cpu", "random_state": 0}
@@ -92,8 +93,9 @@ def test_the_own_residual_does_not_reach_the_own_message():
     assert all(edge["weight"] >= 0 for edge in net.edges())
 
 
-def test_noise_labels_do_not_look_learnable():
+def test_noise_labels_do_not_look_learnable(monkeypatch):
     """With labels that nothing explains, the training rows must not score well."""
+    monkeypatch.setattr(gnn, "choose_keys", lambda *args: [((1,), 0.01)])
     rng = np.random.default_rng(1)
     ids = [f"v{i}" for i in rng.integers(150, size=600)]
     X = pd.DataFrame({"a": rng.normal(size=600), "id": ids})
@@ -207,11 +209,12 @@ def test_a_repeated_number_and_a_pair_of_columns_become_edges():
     rng = np.random.default_rng(0)
     a, b, price = (rng.integers(k, size=3000) for k in (30, 30, 40))
     level = rng.normal(size=(30, 30)) * 3
-    y = level[a, b] + rng.normal(size=3000)
+    y = level[a, b] + rng.normal(size=40)[price] + rng.normal(size=3000)
     X = pd.DataFrame({"a": a.astype(str), "b": b.astype(str), "price": price * 10.5,
                       "x": rng.normal(size=3000)})
     found = [edge["columns"] for edge in network(MasaRegressor(**SMALL).fit(X, y)).edges()]
-    assert (0,) in found and (1,) not in found  # price repeats, x does not
+    assert (0,) in found  # price repeats and carries a level
+    assert not any(1 in columns for columns in found if columns)  # x never repeats
     assert (2, 3) in found  # a and b
 
 

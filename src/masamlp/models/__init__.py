@@ -89,6 +89,8 @@ _NON_PARAM_KEYS = frozenset(
         "out_dim",
         "n_label_classes",
         "transform_name",
+        "robust",
+        "found_keys",
         "slot_sizes",
         "field_slots",
     }
