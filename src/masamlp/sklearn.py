@@ -813,7 +813,7 @@ class BaseMasaModel(BaseEstimator):
         self.dropped_params_: list[str] = []
         self.batch_size_ = self.batch_size
         if self.batch_size == "auto":
-            full = n_rows <= TrainerConfig.full_batch_threshold
+            full = len(train) <= TrainerConfig.full_batch_threshold
             self.batch_size_ = None if full else TrainerConfig.default_batch_size
         self.ens_groups_ = groups
         self._member_results = results

@@ -301,6 +301,8 @@ def forward_in_chunks(
 ) -> Iterator[Tensor]:
     """``forward(start, stop)`` over all rows, with half the rows per call
     whenever the GPU runs out of memory."""
+    if batch_size < 1:
+        raise ValueError(f"eval_batch_size must be at least 1, got {batch_size!r}")
     start = 0
     while start < n_rows:
         stop = min(start + batch_size, n_rows)
