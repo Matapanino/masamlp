@@ -20,6 +20,7 @@ import math
 import warnings
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 
 import numpy as np
 import torch
@@ -67,6 +68,8 @@ class TrainerConfig:
     # (pytabkit's RealMLP-TD is DECOUPLED, and additionally scales the decay
     # by lr, which `adamw` already does.)
     weight_decay_mode: str = "auto"
+    # Name pattern -> extra "lr_factor" / "wd_factor" for the matching parameters.
+    param_factors: dict[str, dict[str, float]] | None = None
     # "coslog4" / "flat_cos" scale the objective's label smoothing per step
     # (pytabkit's `ls_eps_sched`); "none" keeps it constant.
     label_smoothing_schedule: str = "none"
@@ -371,8 +374,48 @@ def predict_transformed(
     return pred[:, 0] if pred.ndim == 2 and pred.shape[1] == 1 else pred
 
 
+def _apply_param_factors(
+    model: nn.Module, groups: list[dict], factors: dict[str, dict[str, float]]
+) -> list[dict]:
+    """Split ``groups`` so that every parameter also gets the factors of the first
+    pattern in ``factors`` that matches its name."""
+    for pattern, extra in factors.items():
+        if not isinstance(extra, dict) or not set(extra) <= {"lr_factor", "wd_factor"}:
+            raise ValueError(
+                f"param_factors[{pattern!r}] must be a dict with 'lr_factor' and/or "
+                f"'wd_factor', got {extra!r}"
+            )
+        if any(value < 0 for value in extra.values()):
+            raise ValueError(f"param_factors[{pattern!r}] must not be negative, got {extra!r}")
+    named = list(model.named_parameters(remove_duplicate=False))
+    chosen: dict[int, str] = {}
+    for pattern in factors:
+        matched = [p for name, p in named if fnmatchcase(name, pattern)]
+        if not matched:
+            raise ValueError(
+                f"param_factors pattern {pattern!r} matches no parameter; the model has "
+                f"{[name for name, _ in named]}"
+            )
+        for p in matched:
+            chosen.setdefault(id(p), pattern)
+    split = []
+    for group in groups:
+        parts: dict[str | None, list[Tensor]] = {}
+        for p in group["params"]:
+            parts.setdefault(chosen.get(id(p)), []).append(p)
+        for pattern, params in parts.items():
+            extra = {} if pattern is None else factors[pattern]
+            own = {key: group.get(key, 1.0) * value for key, value in extra.items()}
+            split.append({**group, **own, "params": params})
+    return split
+
+
 def _build_param_groups(
-    model: nn.Module, extra_modules: list[nn.Module], lr: float, weight_decay: float = 0.0
+    model: nn.Module,
+    extra_modules: list[nn.Module],
+    lr: float,
+    weight_decay: float = 0.0,
+    param_factors: dict[str, dict[str, float]] | None = None,
 ) -> list[dict]:
     """Optimizer param groups. Models may expose ``param_groups()`` returning
     ``[{"params": [...], "lr_factor": f}, ...]`` (RealMLP trains its scaling
@@ -381,6 +424,8 @@ def _build_param_groups(
         groups = [dict(g) for g in model.param_groups()]
     else:
         groups = [{"params": [p for p in model.parameters() if p.requires_grad]}]
+    if param_factors:
+        groups = _apply_param_factors(model, groups, param_factors)
     for module in extra_modules:
         params = [p for p in module.parameters() if p.requires_grad]
         if params:
@@ -622,7 +667,11 @@ class Trainer:
 
         run_model = maybe_compile(model, config.compile, device)
         groups = _build_param_groups(
-            model, extra_modules, config.learning_rate, config.weight_decay
+            model,
+            extra_modules,
+            config.learning_rate,
+            config.weight_decay,
+            config.param_factors,
         )
         if config.optimizer == "muon":
             groups = muon_param_groups(model, groups)

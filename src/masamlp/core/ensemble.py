@@ -93,10 +93,12 @@ def check_vectorizable(model: nn.Module, model_name: str | None = None) -> None:
             )
 
 
-def _name_factors(model: nn.Module) -> dict[str, tuple[float, float]]:
+def _name_factors(
+    model: nn.Module, param_factors: dict[str, dict[str, float]] | None
+) -> dict[str, tuple[float, float]]:
     """(lr_factor, wd_factor) per parameter name, from the member-0 grouping."""
     by_id: dict[int, tuple[float, float]] = {}
-    for group in _build_param_groups(model, [], 1.0):
+    for group in _build_param_groups(model, [], 1.0, param_factors=param_factors):
         for p in group["params"]:
             by_id[id(p)] = (group["lr_factor"], group["wd_factor"])
     return {name: by_id.get(id(p), (1.0, 1.0)) for name, p in model.named_parameters()}
@@ -155,7 +157,7 @@ def _member_optimizer(
     slices of the stacked storage (whose gradients the caller must assign).
     """
     config = configs[0]
-    factors = [_name_factors(model) for model in models]
+    factors = [_name_factors(model, config.param_factors) for model in models]
     same = all(
         f == factors[0]
         and c.learning_rate == config.learning_rate
@@ -203,7 +205,9 @@ def _member_optimizer(
             member = {name: p.detach()[j].requires_grad_(True) for name, p in params.items()}
             slices.append(member)
             names = {id(p): name for name, p in model.named_parameters()}
-            member_groups = _build_param_groups(model, [], member_config.learning_rate)
+            member_groups = _build_param_groups(
+                model, [], member_config.learning_rate, param_factors=config.param_factors
+            )
             if config.optimizer == "muon":
                 member_groups = muon_param_groups(model, member_groups)
             for group in member_groups:

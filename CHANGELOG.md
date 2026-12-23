@@ -4,6 +4,8 @@
 
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
+- Add `param_factors`, which scales the learning rate and weight decay of parameters
+  chosen by name, for example to freeze the embeddings.
 - `numeric_scaler="midrank"` is `"quantile"` with a fair rank for repeated values. The
   default puts the largest value at 5.2 even if half of the rows have it.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup

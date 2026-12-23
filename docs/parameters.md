@@ -107,6 +107,7 @@ Built-in metrics (string values):
 | `lr_scheduler` | `"none"` | `"none"`, `"cosine"` (per-epoch cosine annealing), or any [shared per-step schedule](#shared-per-step-schedules). |
 | `weight_decay_schedule` | `"none"` | `"none"` or any [shared per-step schedule](#shared-per-step-schedules). Parameter groups retain their weight-decay factors, including zero for opted-out groups. |
 | `weight_decay_mode` | `"auto"` | How weight decay enters the update. `"auto"` keeps each optimizer's own convention (`adamw` decoupled, `adam`/`sgd` coupled) — the pre-0.9.0 behaviour. `"decoupled"` is AdamW's `p *= 1 - lr·wd`; `"coupled"` adds `wd·p` to the gradient so it passes through Adam's second moment. pytabkit's RealMLP-TD is **decoupled**. |
+| `param_factors` | `None` | Extra factors on the learning rate and weight decay of parameters chosen by name. See [factors for chosen parameters](#factors-for-chosen-parameters). |
 | `label_smoothing_schedule` | `"none"` | `"none"` or any [shared per-step schedule](#shared-per-step-schedules), multiplying the objective's initial `label_smoothing`. Requires an objective with that attribute. |
 | `drop_last` | `False` | Drop each epoch's final short batch, so every optimizer step sees exactly `batch_size` rows (pytabkit's dataloader default). Also shortens the per-step schedule denominator to `floor(n/batch_size)` steps per epoch. |
 | `share_training_batches` | `True` | Inner ensembles (`tabm`, `realm`): `True` broadcasts the same shuffled row batch to every member (the historical code default); `False` gives every member an independently shuffled row stream, as in the TabM paper's headline experiments. Labels and `sample_weight` follow the member-indexed rows. |
@@ -114,6 +115,32 @@ Built-in metrics (string values):
 | `grad_clip` | `None` | Global gradient-norm clip; `None` disables. |
 | `ema_decay` | `None` | Exponential moving average (Polyak averaging) of the weights, e.g. `0.999`; evaluation, early stopping, and the final model use the averaged parameters. |
 | `ema_debias` | `False` | Leave the initial weights out of that average. Without it they keep a share of `ema_decay ** steps`: 37% after 1000 steps with `0.999`, so the first epochs of a short fit score too low. |
+
+### Factors for chosen parameters
+
+`param_factors` maps name patterns to `"lr_factor"` and `"wd_factor"`, which multiply
+the learning rate and the weight decay of the matching parameters. This fine-tunes a
+fitted model with its embeddings frozen and its hidden layers at a tenth of the rate:
+
+```python
+from masamlp import MasaClassifier
+
+settings = {"model": "realmlp", "learning_rate": 0.01}
+start = MasaClassifier(**settings).fit(X_all, y_all)
+MasaClassifier(**settings, param_factors={
+    "embedding.*": {"lr_factor": 0.0},
+    "trunk.*": {"lr_factor": 0.1},
+}).fit(X, y, init_model=start)
+```
+
+`[name for name, _ in start.models_[0].named_parameters()]` lists the names. Patterns
+use shell wildcards (`*`, `?`, `[...]`) and match the whole name. The first matching
+pattern applies, so `{"output_layer.*": {}, "*": {"lr_factor": 0.0}}` trains only the
+output layer. The factors multiply those the model already sets, such as the higher rate
+of RealMLP's scaling layer. A pattern that matches nothing is an error.
+
+A parameter with `"lr_factor": 0.0` keeps its value, but `grad_clip` still counts its
+gradient. The parameters of an objective are not covered.
 
 ### Batch transforms
 

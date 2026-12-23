@@ -177,6 +177,7 @@ class BaseMasaModel(BaseEstimator):
         member_params: list[dict[str, Any]] | None = None,
         weight_decay_schedule: str = "none",
         weight_decay_mode: str = "auto",
+        param_factors: dict[str, dict[str, float]] | None = None,
         label_smoothing_schedule: str = "none",
         drop_last: bool = False,
         share_training_batches: bool = True,
@@ -228,6 +229,7 @@ class BaseMasaModel(BaseEstimator):
         self.member_params = member_params
         self.weight_decay_schedule = weight_decay_schedule
         self.weight_decay_mode = weight_decay_mode
+        self.param_factors = param_factors
         self.label_smoothing_schedule = label_smoothing_schedule
         self.drop_last = drop_last
         self.share_training_batches = share_training_batches
@@ -732,6 +734,7 @@ class BaseMasaModel(BaseEstimator):
                 lr_scheduler=self.lr_scheduler,
                 weight_decay_schedule=self.weight_decay_schedule,
                 weight_decay_mode=self.weight_decay_mode,
+                param_factors=self.param_factors,
                 label_smoothing_schedule=self.label_smoothing_schedule,
                 drop_last=self.drop_last,
                 share_training_batches=self.share_training_batches,
@@ -765,6 +768,8 @@ class BaseMasaModel(BaseEstimator):
                     name if names.count(name) == 1 else f"{name}.{i}": metric
                     for i, (name, metric) in enumerate(zip(names, self.eval_metric, strict=True))
                 }
+            if self.param_factors:  # the first match wins, so the order counts
+                settings["param_factors"] = list(self.param_factors.items())
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
