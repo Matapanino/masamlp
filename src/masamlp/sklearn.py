@@ -88,7 +88,13 @@ from masamlp.core.trainer import (
 from masamlp.data.dataset import TabularData
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
-from masamlp.models import build_model, embedding_kind, graph_key, reads_tokens
+from masamlp.models import (
+    _EMBEDDING_KEYS,
+    build_model,
+    embedding_kind,
+    graph_key,
+    reads_tokens,
+)
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
@@ -267,12 +273,23 @@ class BaseMasaModel(BaseEstimator):
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None
 
-    def _model_param_defaults(self) -> dict[str, Any]:
+    def _model_param_defaults(self, model: str) -> dict[str, Any]:
         """Architecture defaults per model/task, overridable via
         ``model_params`` (e.g. RealMLP's SELU-for-classification)."""
-        if self.model in ("realmlp", "realm"):
+        if model in ("realmlp", "realm"):
             return {"num_scaling": True}
         return {}
+
+    def _with_model_defaults(self, given: dict[str, Any]) -> dict[str, Any]:
+        """``given`` over the defaults of the model and, where it wraps
+        another one, of its trunk."""
+        defaults = self._model_param_defaults(self.model)
+        if self.model != "gnn":
+            return {**defaults, **given}
+        trunk = self._model_param_defaults(given.get("trunk", "realmlp"))
+        shared = {key: trunk.pop(key) for key in _EMBEDDING_KEYS if key in trunk}
+        trunk.update(given.get("trunk_params") or {})
+        return {**defaults, **shared, **given, "trunk_params": trunk}
 
     # ------------------------------------------------------------------ #
     # Input routing (see the module docstring)
@@ -506,9 +523,11 @@ class BaseMasaModel(BaseEstimator):
         weight = as_sample_weight(sample_weight, n_rows)
 
         objective, y_enc = self._setup_target(y_arr, init_model)
-        if self.model in ("tabr", "modernnca") and getattr(self, "_uses_soft_targets_", False):
+        if self.model in ("tabr", "modernnca", "gnn") and getattr(
+            self, "_uses_soft_targets_", False
+        ):
             raise ValueError(
-                "soft binary targets are not supported for retrieval models (tabr, modernnca)"
+                "soft binary targets are not supported for retrieval models (tabr, modernnca, gnn)"
             )
         if reads_tokens(self.model):
             self._check_generative(objective)
@@ -579,11 +598,11 @@ class BaseMasaModel(BaseEstimator):
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
-                **self._model_param_defaults(),
-                **(self.model_params or {}),
-                **member_model_params,
+                **self._with_model_defaults({**(self.model_params or {}), **member_model_params}),
                 **routing,
             }
+            if self.model == "gnn":
+                params["transform_name"] = objective.transform_name
             if isinstance(params.get("num_embedding_idx"), list | tuple):
                 # The embedding keeps table order; bins and groups must agree with it.
                 params["num_embedding_idx"] = sorted(params["num_embedding_idx"])
@@ -711,8 +730,9 @@ class BaseMasaModel(BaseEstimator):
                 cand_y = torch.from_numpy(np.asarray(y_enc, dtype=np.int64))
             else:
                 cand_y = objective.prepare_target(y_enc)
+            weights = {"weight": train.weight} if self.model == "gnn" else {}
             for model in members:
-                model.set_candidates(train.x_num, train.x_cat, cand_y)
+                model.set_candidates(train.x_num, train.x_cat, cand_y, **weights)
 
         def member_config(
             member: int,
@@ -1066,7 +1086,7 @@ class BaseMasaModel(BaseEstimator):
     def _candidate_corpus_index(self, y_enc: np.ndarray, n_rows: int) -> np.ndarray | None:
         """Seeded corpus subsample (class-stratified for classification) for
         retrieval models, or ``None`` when ``candidate_budget`` imposes no
-        bound. Only meaningful for ``tabr``/``modernnca``; ignored otherwise."""
+        bound. Only for ``tabr``/``modernnca``/``gnn``; ignored otherwise."""
         budget = self.candidate_budget
         if budget is None or n_rows <= budget:
             return None

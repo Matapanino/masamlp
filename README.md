@@ -61,6 +61,7 @@ builds on.
 | `danet` | Chen et al. AAAI 2022 (arXiv:2112.02962) | Abstract Layers with learnable sparse feature groups (in-house entmax15) |
 | `tabr` | Gorishniy et al. 2023 (arXiv:2307.14338) | retrieval-augmented: nearest training rows are aggregated into each prediction |
 | `modernnca` | Ye et al. 2024 (arXiv:2407.03257) | soft-nearest-neighbor aggregation with stochastic candidate sampling; pairs well with `num_embedding="plr-lite"` |
+| `gnn` | masaMLP's own design (see [attribution](docs/attribution.md)) | graph over the rows, around another model: rows that share a value, or are near in a learned space, pass on what the network could not explain about them |
 | `gandalf` | Joseph & Raj 2022 (arXiv:2207.08548) | GFLU stages: learnable sparse feature masks (t-softmax) with GRU-style gating; exposes `feature_importances()` |
 | `gpt` | order-agnostic autoregressive Transformer (see [attribution](docs/attribution.md)) | **generative classifier**: learns how rows of each class look, `p(x \| y)`, and predicts with Bayes' rule; a different kind of member for a blend. Can also `sample` rows. Preset `masamlp.gpt_params()`; see [docs/generative.md](docs/generative.md) |
 | `grn` | GRN blocks from TFT, Lim et al. 2021 (arXiv:1912.09363) | stack of Gated Residual Networks over embedded features (masaMLP's own composition) |
@@ -251,7 +252,7 @@ The tricks from the RealMLP paper are estimator-level options usable with
 - `ema_decay=0.999` — exponential moving average (Polyak averaging) of the
   weights; evaluation, early stopping, and the final model all use the
   averaged parameters
-- `candidate_budget=N` — bound the retrieval corpus of `tabr`/`modernnca`
+- `candidate_budget=N` — bound the retrieval corpus of `tabr`/`modernnca`/`gnn`
   with a seeded, class-stratified subsample (keeps memory/compute in check on
   large data; no-op for other models)
 - `masamlp.realmlp_td_params(task)` — the **full RealMLP-TD recipe**:

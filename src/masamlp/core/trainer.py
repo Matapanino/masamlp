@@ -847,6 +847,8 @@ class Trainer:
         for epoch in range(first_epoch, first_epoch if should_stop else executed_epochs):
             run_model.train()
             optimizer_train(optimizer)
+            if hasattr(optimizer, "train") and hasattr(model, "invalidate_eval_cache"):
+                model.invalidate_eval_cache()  # a schedule-free optimizer swaps the weights
             epoch_loss = torch.zeros((), device=device)
             unflushed_steps = 0
             batches = _make_epoch_batches(

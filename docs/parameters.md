@@ -177,7 +177,9 @@ MasaClassifier(batch_transform=mixup)
 ```
 
 Random numbers drawn with `torch` follow `random_state`, and a resumed fit draws
-the same ones. The number of rows may change, except for `tabr` and `modernnca`.
+the same ones. The number of rows may change, except for `tabr`, `modernnca` and `gnn`.
+With `gnn`, do not mix the targets of different rows (mixup): its protection against
+leaking a row's own target assumes that a batch holds the training rows themselves.
 With `ens_mode="vectorized"` all members share the changed batch. With
 `share_training_batches=False` the tensors have an extra member dimension after
 the rows. The function is not stored by `save_model`; a loaded model predicts
@@ -252,7 +254,7 @@ tokens, so there is nothing to route between.
 | `ens_mode` | `"loop"` | `"loop"` trains members sequentially (sharded across GPUs when several are visible). `"vectorized"` trains all members in one vmapped forward/backward (`torch.func`) — BatchNorm-free models only (`grn`, `realmlp`, `ft_transformer`, `gandalf`, `lnn`). All members of a vectorized fit see the same batches (shuffled by `random_state`). `ema_decay`, `grad_clip` (per member), every `optimizer` and an explicit `amp=True` work in both modes; `amp="auto"` trains vectorized ensembles in float32. In fp16 (GPUs without bf16) the members share one loss scale, so an overflow in one skips that step for all. |
 | `member_params` | `None` | One dict per member (length `n_ens`) of settings that replace the estimator's for that member: `learning_rate`, `weight_decay`, `label_smoothing` (classifier), `stop_epoch`, `random_state` and `model_params` (merged over the shared ones). In vectorized mode, members whose networks compute the same graph train together and the rest in their own group (`ens_groups_`); learning rate, decay, smoothing and stop epoch never split a group, and neither do `realmlp`'s initialization, optimizer factors and scheduled dropout rate. `best_iterations_`, `best_scores_` and `member_evals_results_` report every member. |
 | `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. |
-| `candidate_budget` | `None` | For `tabr` / `modernnca`: bounds the retrieval corpus with a seeded, class-stratified subsample of at most this many training rows (memory/compute control on large data). This also removes those rows from training, for every epoch, to keep self-exclusion indices aligned. No-op for other models. |
+| `candidate_budget` | `None` | For `tabr` / `modernnca` / `gnn`: bounds the retrieval corpus with a seeded, class-stratified subsample of at most this many training rows (memory/compute control on large data). This also removes those rows from training, for every epoch, to keep self-exclusion indices aligned. No-op for other models. |
 
 `model="tabm"` adds a second, **inner** ensemble axis: `k` weight-shared
 members inside one model (see the [`tabm` section](#tabm--tabm-parameter-efficient-deep-ensemble)).
@@ -587,6 +589,36 @@ paper's strongest configuration adds PLR-lite numeric embeddings
 (`num_embedding="plr-lite"`) and trains with lr 0.01, weight decay 2e-4.
 `sample_rate` trades step cost against gradient quality; inference always
 uses the full corpus (bound it with `candidate_budget`).
+
+### `gnn` — graph network over the rows
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `trunk` | `"realmlp"` | The network that reads each row: any model that takes one vector per row and retrieves nothing (`"realmlp"`, `"realm"`, `"tabm"`, `"resnet"`, `"grn"`, ...). |
+| `trunk_params` | `None` | Its own `model_params`. Shared embedding options (`cat_emb_dim`, `num_scaling`, ...) stay in `model_params`. |
+| `n_keys` | `16` | Columns and pairs of columns whose equal values connect rows, at most. `0`: none. |
+| `pair_keys` | `True` | Whether pairs may connect rows. A pair needs strong evidence on the training rows. |
+| `id_min_count` | `20` | A category with fewer other rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
+| `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
+| `neighbor_dim` | `4` | Dimensions of each neighborhood. |
+| `context_size` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads eight times as many. |
+
+**What it adds.** Each training row passes on its residual: its target minus the
+trunk's prediction. A row receives the shrunken sum from the rows that share a value
+with it and from those near it. Use it for ids and other categories with few rows each,
+for numbers that repeat exactly, and for entities that only two columns together
+identify. The number of rows that share a value is an input of its own.
+
+**Leakage.** A row never receives its own residual. The sums are added after the last
+layer with weights that cannot be negative, so the network cannot recover a row's target
+from its group's total. `est.model_.edges()` lists what connects rows and the weight each
+message got; a weight near zero means that the signal was not there.
+
+**Cost.** Shared values cost about as much as a forward pass over the training rows per
+epoch. The neighborhoods cost `batch × context_size × neighbor_heads` kernel values per
+step: negligible on a GPU, several times the trunk on a CPU. Set `neighbor_heads=0` there
+for large tables. New rows that bring new ids gain nothing from the old ones; validate
+with grouped folds in that case.
 
 ### `gandalf` — GANDALF
 

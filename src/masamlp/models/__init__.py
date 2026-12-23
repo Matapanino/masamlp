@@ -40,6 +40,7 @@ from masamlp.models.base import (
 from masamlp.models.danet import DANet
 from masamlp.models.ft_transformer import FTTransformer
 from masamlp.models.gandalf import GandalfNet, GatedFeatureLearningUnit
+from masamlp.models.gnn import TabularGNN
 from masamlp.models.gpt import TabularGPT
 from masamlp.models.grn import GatedResidualBlock, GRNNet
 from masamlp.models.hierarchical import HierarchicalRealMLPNet
@@ -87,6 +88,7 @@ _NON_PARAM_KEYS = frozenset(
         "embedding_config",
         "out_dim",
         "n_label_classes",
+        "transform_name",
         "slot_sizes",
         "field_slots",
     }
@@ -118,6 +120,7 @@ register_model("gandalf")(GandalfNet)
 register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
 register_model("gpt")(TabularGPT)
+register_model("gnn")(TabularGNN)
 
 
 def graph_key(name: str, params: dict) -> str:
@@ -218,9 +221,37 @@ def build_model(
             )
         slots = private_embed_kwargs["_field_slots"]
         return builder(cat_cardinalities, slots, out_dim, **params)
+    if hasattr(builder, "n_extra_numeric"):
+        # Inputs the model computes itself, next to the numeric columns and
+        # past the numeric embedding, whose bins and indices the caller set.
+        if n_num == 0:
+            num_embedding = None
+        elif num_embedding is not None and embed_kwargs.get("num_embedding_idx") is None:
+            embed_kwargs["num_embedding_idx"] = list(range(n_num))
+        n_num += builder.n_extra_numeric(params)
     embedding = FeatureEmbedding(
         n_num, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
+    return builder(embedding=embedding, out_dim=out_dim, **params)
+
+
+def build_trunk(
+    name: str, params: dict | None, embedding: FeatureEmbedding, out_dim: int
+) -> nn.Module:
+    """A registered model as the inner network of another one."""
+    if name not in _MODEL_REGISTRY:
+        raise ValueError(f"Unknown model {name!r} as trunk. Available: {sorted(_MODEL_REGISTRY)}")
+    builder, params = _MODEL_REGISTRY[name], dict(params or {})
+    if (
+        embedding_kind(name) != "flat"
+        or params.get("mixture_alpha")
+        or any(hasattr(builder, hook) for hook in ("set_candidates", "training_terms"))
+    ):
+        raise ValueError(
+            f"trunk={name!r} does not work with these settings: a trunk reads one vector per "
+            "row, retrieves no rows and brings no loss of its own"
+        )
+    _check_model_params(name, builder, params)
     return builder(embedding=embedding, out_dim=out_dim, **params)
 
 
@@ -252,6 +283,7 @@ __all__ = [
     "TabTransformer",
     "TabM",
     "TabularGPT",
+    "TabularGNN",
     "EnsembleHead",
     "ModernNCA",
     "GandalfNet",

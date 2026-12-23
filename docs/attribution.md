@@ -49,6 +49,12 @@ stopping on any metric), not the model designs.
   ICLR 2024 (arXiv:2307.14338). Clean-room reimplementation following the
   MIT-licensed official repository (yandex-research/tabular-dl-tabr), using
   torch-native search instead of faiss.
+- **Row graph (`gnn`)** — masaMLP's own design, built on three published ideas:
+  random effects around a network (Simchoni, Rosset, *Using Random Effects to Account
+  for High-Cardinality Categorical Features and Repeated Measures in Deep Neural
+  Networks*, NeurIPS 2021; arXiv:2206.03314), residual propagation (Jia, Benson, 2020,
+  arXiv:2002.08274; Huang et al., *Correct and Smooth*, 2021, arXiv:2010.13993) and
+  learned soft neighborhoods (ModernNCA). No code was reused.
 - **GANDALF** — Joseph, Raj, *GANDALF: Gated Adaptive Network for Deep
   Automated Learning of Features*, 2022 (arXiv:2207.08548). Clean-room
   reimplementation following the MIT-licensed reference in pytorch_tabular

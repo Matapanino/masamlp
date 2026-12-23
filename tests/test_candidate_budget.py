@@ -14,6 +14,7 @@ from masamlp.regressor import MasaRegressor
 RETRIEVAL = {
     "tabr": {"d_main": 16, "context_size": 8},
     "modernnca": {"dim": 32, "d_block": 64},
+    "gnn": {"context_size": 64},
 }
 
 
@@ -27,7 +28,7 @@ def test_retrieval_classifier_rejects_soft_targets(model, candidate_budget, clf_
         ValueError,
         match=(
             "soft binary targets are not supported for retrieval models "
-            r"\(tabr, modernnca\)"
+            r"\(tabr, modernnca, gnn\)"
         ),
     ):
         MasaClassifier(

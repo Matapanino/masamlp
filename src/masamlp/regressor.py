@@ -190,11 +190,11 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     def _default_metric_name(self) -> str:
         return "rmse"
 
-    def _model_param_defaults(self) -> dict[str, Any]:
-        if self.model == "realmlp":
+    def _model_param_defaults(self, model: str) -> dict[str, Any]:
+        if model == "realmlp":
             # RealMLP-TD-S uses Mish for regression.
             return {"num_scaling": True, "activation": "mish"}
-        return super()._model_param_defaults()
+        return super()._model_param_defaults(model)
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         mean, std = self.target_mean_, self.target_std_

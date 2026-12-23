@@ -1,0 +1,229 @@
+"""``model="gnn"``: messages from rows that share a value and from near rows."""
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from masamlp import MasaClassifier, MasaRegressor
+from masamlp.models.gnn import TabularGNN
+
+SMALL = {"model": "gnn", "n_epochs": 3, "batch_size": 64, "device": "cpu", "random_state": 0}
+
+
+def id_table(n=400, n_ids=80, effect=2.0, seed=0):
+    """Two numbers, and an id whose hidden level shifts the target."""
+    rng = np.random.default_rng(seed)
+    ids = rng.integers(n_ids, size=n)
+    x = rng.normal(size=(n, 2))
+    level = np.random.default_rng(99).normal(size=n_ids) * effect
+    logit = x[:, 0] + level[ids]
+    frame = pd.DataFrame({"a": x[:, 0], "b": x[:, 1], "id": [f"v{i}" for i in ids]})
+    return frame, logit, (logit + rng.logistic(size=n) > 0).astype(int)
+
+
+def network(model, member=0) -> TabularGNN:
+    return model.models_[member]
+
+
+def inputs(model, X):
+    x_num, x_cat = model.preprocessor_.transform(X)
+    return torch.from_numpy(x_num), torch.from_numpy(x_cat)
+
+
+def test_binary_multiclass_and_regression_fit_and_predict():
+    X, logit, y = id_table()
+    assert MasaClassifier(**SMALL).fit(X, y).predict_proba(X).shape == (400, 2)
+    three = np.digitize(logit, [-1, 1])
+    proba = MasaClassifier(**SMALL).fit(X, three).predict_proba(X)
+    np.testing.assert_allclose(proba.sum(1), 1, atol=1e-5)
+    assert MasaRegressor(**SMALL).fit(X, logit).predict(X).shape == (400,)
+    two = np.column_stack([logit, -logit])
+    assert MasaRegressor(**SMALL).fit(X, two).predict(X).shape == (400, 2)
+
+
+def message(net, x_num, x_cat, tables, row=None):
+    """The message to one row: corpus row ``row`` itself, or a new row."""
+    rows = None if row is None else torch.tensor([row])
+    nodes = net._nodes(x_num, x_cat) if rows is None else net.nodes[rows].long()
+    inputs = net._inputs(x_num, x_cat, nodes, own=rows is not None)
+    with torch.no_grad():
+        return net._messages(inputs, nodes, rows, tables)
+
+
+def fitted(n=200, n_ids=40, **params):
+    X, _, y = id_table(n, n_ids)
+    model = MasaClassifier(**SMALL, model_params=params).fit(X, y)
+    model.predict_proba(X)
+    return network(model)
+
+
+def test_a_training_row_gets_what_it_would_get_as_a_new_row():
+    net = fitted()
+    for row in (0, 7, 101):
+        keep = torch.arange(200) != row
+        x_num, x_cat = net.cand_x_num[[row]], net.cand_x_cat[[row]]
+        residual, slope = torch.randn(200, 1), torch.rand(200, 1) + 0.1
+        # Both corpora must be centered already, or the shift differs.
+        residual[keep] -= residual[keep].mean()
+        residual[row] = 0.0
+        without = copy.deepcopy(net)
+        without.set_candidates(net.cand_x_num[keep], net.cand_x_cat[keep], net.cand_y[keep])
+        without._read_corpus()
+        torch.testing.assert_close(
+            message(net, x_num, x_cat, net._sum_messages(residual, slope), row),
+            message(without, x_num, x_cat, without._sum_messages(residual[keep], slope[keep])),
+            atol=1e-5, rtol=1e-4,
+        )  # fmt: skip
+
+
+def test_the_own_residual_does_not_reach_the_own_message():
+    net = fitted()
+    tables = net._sum_messages(torch.randn(200, 1), torch.full((200, 1), 0.2))
+    x_num, x_cat = net.cand_x_num[[5]], net.cand_x_cat[[5]]
+    before = message(net, x_num, x_cat, tables, 5)
+    tables["r"][5] += 1.0
+    tables["total_r"][net.nodes[5].long()] += 1.0
+    torch.testing.assert_close(message(net, x_num, x_cat, tables, 5), before)
+    assert (message(net, x_num, x_cat, tables) > before).all()  # a new row does see it
+    assert all(edge["weight"] >= 0 for edge in net.edges())
+
+
+def test_noise_labels_do_not_look_learnable():
+    """With labels that nothing explains, the training rows must not score well."""
+    rng = np.random.default_rng(1)
+    ids = [f"v{i}" for i in rng.integers(150, size=600)]
+    X = pd.DataFrame({"a": rng.normal(size=600), "id": ids})
+    y = rng.integers(2, size=600)
+    fresh = pd.DataFrame({"a": rng.normal(size=600), "id": rng.permutation(ids)})
+    settings = {**SMALL, "n_epochs": 30, "learning_rate": 3e-3,
+                "model_params": {"trunk_params": {"hidden_sizes": [32]}}}
+    model = MasaClassifier(**settings).fit(X, y)
+    net = network(model).train()
+    net.current_batch_indices = torch.arange(600)
+    with torch.no_grad():
+        inside = net(*inputs(model, X)).sigmoid()[:, 0].numpy()
+    outside = model.predict_proba(fresh)[:, 1]
+    loss = -np.log(np.where(y == 1, inside, 1 - inside).clip(1e-6)).mean()
+    assert loss > 0.6  # a leak drives this towards 0
+    assert abs(inside.std() - outside.std()) < 0.1
+
+
+def test_the_hidden_level_of_an_id_is_found():
+    from sklearn.metrics import log_loss
+
+    X, _, y = id_table(1500, 300)
+    X_new, _, y_new = id_table(1500, 300, seed=5)
+    settings = {**SMALL, "n_epochs": 25, "learning_rate": 3e-3}
+    small = {"hidden_sizes": [32]}
+    gnn = MasaClassifier(**settings, model_params={"trunk_params": small}).fit(X, y)
+    plain = MasaClassifier(**{**settings, "model": "realmlp"}, model_params=small).fit(X, y)
+    losses = [log_loss(y_new, model.predict_proba(X_new)) for model in (gnn, plain)]
+    assert losses[0] < losses[1] - 0.02
+
+
+def test_zero_weight_rows_send_no_message():
+    X, _, y = id_table(300, 40)
+    weight = np.ones(300)
+    weight[200:] = 0.0
+    flipped = y.copy()
+    flipped[200:] = 1 - flipped[200:]
+    a, b = (
+        MasaClassifier(**SMALL).fit(X, t, sample_weight=weight).predict_proba(X)
+        for t in (y, flipped)
+    )
+    np.testing.assert_allclose(a, b, atol=1e-6)
+
+
+def test_switched_off_it_is_its_trunk():
+    X, _, y = id_table()
+    off = MasaClassifier(**SMALL, model_params={"n_keys": 0, "neighbor_heads": 0}).fit(X, y)
+    trunk = MasaClassifier(**{**SMALL, "model": "realmlp"}).fit(X, y)
+    np.testing.assert_array_equal(off.predict_proba(X), trunk.predict_proba(X))
+
+
+@pytest.mark.parametrize("num_embedding", ["ple", "plr-lite"])
+@pytest.mark.parametrize("columns", [["a", "b", "id"], ["id"]])
+def test_numeric_embeddings_leave_the_counts_alone(num_embedding, columns):
+    X, _, y = id_table()
+    model = MasaClassifier(**SMALL, num_embedding=num_embedding).fit(X[columns], y)
+    assert np.isfinite(model.predict_proba(X[columns])).all()
+
+
+def test_a_fitted_model_as_the_start():
+    X, _, y = id_table()
+    first = MasaClassifier(**SMALL).fit(X, y)
+    second = MasaClassifier(**{**SMALL, "n_epochs": 0}).fit(X, y, init_model=first)
+    np.testing.assert_allclose(second.predict_proba(X), first.predict_proba(X), atol=1e-6)
+
+
+@pytest.mark.parametrize("columns", [["a", "b"], ["id"]])
+def test_only_numeric_or_only_categorical_columns(columns):
+    X, _, y = id_table()
+    assert np.isfinite(MasaClassifier(**SMALL).fit(X[columns], y).predict_proba(X[columns])).all()
+
+
+def test_unseen_and_missing_values():
+    X, _, y = id_table()
+    X.loc[:20, "id"] = None
+    X.loc[10:30, "a"] = np.nan
+    new = X.copy()
+    new.loc[:50, "id"] = "never seen"
+    assert np.isfinite(MasaClassifier(**SMALL).fit(X, y).predict_proba(new)).all()
+
+
+@pytest.mark.parametrize("n_ens", [1, 2])
+def test_save_and_load_give_the_same_predictions(tmp_path, n_ens):
+    X, _, y = id_table()
+    model = MasaClassifier(**SMALL, n_ens=n_ens).fit(X, y)
+    model.save_model(tmp_path / "m")
+    again = MasaClassifier.load_model(tmp_path / "m")
+    np.testing.assert_allclose(again.predict_proba(X), model.predict_proba(X), atol=1e-6)
+
+
+@pytest.mark.parametrize("extra", [{}, {"ema_decay": 0.9}, {"early_stopping_rounds": 2}])
+def test_a_resumed_fit_equals_an_uninterrupted_one(tmp_path, extra):
+    X, _, y = id_table()
+    settings = {**SMALL, "n_epochs": 6, **extra}
+    args = dict(eval_set=[(X[:100], y[:100])])
+    whole = MasaClassifier(**settings).fit(X, y, **args)
+    stop = [lambda info: info.stop() if info.epoch == 2 else None]
+    MasaClassifier(**settings).fit(X, y, **args, callbacks=stop, checkpoint_dir=tmp_path)
+    resumed = MasaClassifier(**settings).fit(X, y, **args, checkpoint_dir=tmp_path)
+    np.testing.assert_allclose(resumed.predict_proba(X), whole.predict_proba(X), atol=1e-6)
+
+
+@pytest.mark.parametrize("trunk", ["realmlp", "tabm", "resnet"])
+def test_other_trunks(trunk):
+    X, _, y = id_table()
+    model = MasaClassifier(**SMALL, model_params={"trunk": trunk}).fit(X, y)
+    assert model.predict_proba(X).shape == (400, 2)
+
+
+def test_a_repeated_number_and_a_pair_of_columns_become_edges():
+    rng = np.random.default_rng(0)
+    a, b, price = (rng.integers(k, size=3000) for k in (30, 30, 40))
+    level = rng.normal(size=(30, 30)) * 3
+    y = level[a, b] + rng.normal(size=3000)
+    X = pd.DataFrame({"a": a.astype(str), "b": b.astype(str), "price": price * 10.5,
+                      "x": rng.normal(size=3000)})
+    found = [edge["columns"] for edge in network(MasaRegressor(**SMALL).fit(X, y)).edges()]
+    assert (0,) in found and (1,) not in found  # price repeats, x does not
+    assert (2, 3) in found  # a and b
+
+
+def test_mistakes_are_reported():
+    X, _, y = id_table()
+    for params, words in [
+        ({"trunk": "gnn"}, "trunk"),
+        ({"trunk": "tabr"}, "trunk"),
+        ({"trunk": "nope"}, "Unknown model"),
+        ({"neighbor_heads": -1}, "neighbor_heads"),
+    ]:
+        with pytest.raises(ValueError, match=words):
+            MasaClassifier(**SMALL, model_params=params).fit(X, y)
+    with pytest.raises(ValueError, match="vectorized"):
+        MasaClassifier(**SMALL, n_ens=2, ens_mode="vectorized").fit(X, y)

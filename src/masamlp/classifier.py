@@ -259,14 +259,14 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
     def _default_metric_name(self) -> str:
         return "logloss" if len(self.classes_) == 2 else "multi_logloss"
 
-    def _model_param_defaults(self) -> dict[str, Any]:
-        if self.model in ("realmlp", "realm"):
+    def _model_param_defaults(self, model: str) -> dict[str, Any]:
+        if model in ("realmlp", "realm"):
             # RealMLP-TD-S uses SELU for classification.
             return {"num_scaling": True, "activation": "selu"}
-        if self.model in ("tabr", "modernnca"):
+        if model in ("tabr", "modernnca", "gnn"):
             # Retrieval models aggregate labels and need the class count.
             return {"n_label_classes": len(self.classes_)}
-        return super()._model_param_defaults()
+        return super()._model_param_defaults(model)
 
     def predict_proba(self, X: Any) -> np.ndarray:
         """Class probabilities, shape ``(n, n_classes)`` (binary included)."""
