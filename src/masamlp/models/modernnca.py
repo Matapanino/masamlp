@@ -166,11 +166,12 @@ class ModernNCA(RetrievalBase):
         den = torch.zeros(z.shape[0], device=z.device, dtype=acc)
         log_weight = self._log_weight()
         for start, stop in self._chunk_bounds(cand_z.shape[0]):
-            scores = (-torch.cdist(z, cand_z[start:stop], p=2) / self.temperature).to(acc)
+            # No gradient passes here, so every step reuses the B x chunk matrix.
+            scores = torch.cdist(z, cand_z[start:stop], p=2).div_(-self.temperature).to(acc)
             if log_weight is not None:
-                scores = scores + log_weight[start:stop]
-            new_max = torch.maximum(running_max, scores.max(dim=1).values)
-            weights = torch.exp(scores - new_max[:, None])
+                scores.add_(log_weight[start:stop])
+            new_max = torch.maximum(running_max, scores.amax(dim=1))
+            weights = scores.sub_(new_max[:, None]).exp_()
             rescale = torch.exp(running_max - new_max)  # 0 on the first chunk
             num = num * rescale[:, None] + _aggregate_labels(weights, y_repr[start:stop])
             den = den * rescale + weights.sum(dim=1)
