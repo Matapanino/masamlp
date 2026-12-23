@@ -15,6 +15,7 @@
 - Add `ema_debias`, which leaves the initial weights out of the `ema_decay` average.
 - Add the `tabm_params()` preset, the default recipe of the TabM authors.
 - `linear_skip_cols` also works with `realm` and `tabm`.
+- Fitted `tabr` and `modernnca` models can be pickled, also through joblib.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
   and no longer fails on a table without numeric columns or with a constant one.
 

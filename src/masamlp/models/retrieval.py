@@ -51,6 +51,10 @@ def _ambient_autocast_dtype(device_type: str) -> torch.dtype | None:
         return None
 
 
+def _drop_eval_cache(module: RetrievalBase, incompatible_keys: object) -> None:
+    module.invalidate_eval_cache()  # a named function, so that a model can be pickled
+
+
 class RetrievalBase(nn.Module):
     wants_batch_indices = True
     # KI-010 is a CUDA finding: autocast around the cdist/topk search is
@@ -73,9 +77,7 @@ class RetrievalBase(nn.Module):
         # bf16 prediction must not serve an fp32 predict (and vice versa).
         self._eval_cache: Any = None
         self._eval_cache_dtype: torch.dtype | None = None
-        self.register_load_state_dict_post_hook(
-            lambda module, incompatible_keys: module.invalidate_eval_cache()
-        )
+        self.register_load_state_dict_post_hook(_drop_eval_cache)
 
     def _chunk_bounds(self, n: int) -> Iterator[tuple[int, int]]:
         """(start, stop) pairs covering ``range(n)`` in
