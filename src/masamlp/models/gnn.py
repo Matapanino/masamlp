@@ -571,7 +571,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 else torch.randint(n, (size,), device=z.device)
             )
             other = self._project(self._corpus_inputs(context))
-        step = len(context) if rows is not None else max(256, 2**25 // (len(z) * z.shape[1] + 1))
+        # On a CPU a block that stays in the cache is faster than one large one.
+        entries = 2**20 if z.device.type == "cpu" else 2**25
+        step = len(context) if rows is not None else max(256, entries // (len(z) * len(z[0]) + 1))
         r = h = 0.0
         for start in range(0, len(context), step):
             part, there = context[start : start + step], other[:, start : start + step]
@@ -579,7 +581,10 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 (z * z).sum(-1)[:, :, None] + (there * there).sum(-1)[:, None],
                 z, there.transpose(1, 2), alpha=-2.0,
             )  # fmt: skip
-            kernel = torch.exp(-0.5 * squared.clamp_min(0.0))
+            if torch.is_grad_enabled():
+                kernel = torch.exp(-0.5 * squared.clamp_min(0.0))
+            else:
+                kernel = squared.clamp_min_(0.0).mul_(-0.5).exp_()
             if rows is not None:
                 kernel = kernel.masked_fill(rows[:, None] == part[None], 0.0)
             r = r + kernel @ tables["r"][part]
