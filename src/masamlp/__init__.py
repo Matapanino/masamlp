@@ -29,7 +29,7 @@ from masamlp.presets import (
 from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 
 __all__ = [
     "MasaRegressor",
