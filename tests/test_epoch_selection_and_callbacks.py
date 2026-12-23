@@ -105,12 +105,12 @@ def test_callbacks_see_every_epoch_and_the_weights(data, mode):
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
 @pytest.mark.parametrize("tracking", [False, True])
-def test_returning_true_stops_and_the_same_call_continues(tmp_path, data, mode, tracking):
+def test_stop_ends_the_training_and_the_same_call_continues(tmp_path, data, mode, tracking):
     x, y, xv, yv = data
     est = MasaClassifier(**{**_KW, "n_epochs": 6}, n_ens=2, ens_mode=mode, restore_best=tracking)
     kw = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
     full = MasaClassifier(**est.get_params()).fit(x, y, eval_set=[(xv, yv)])
-    est.fit(x, y, **kw, callbacks=[lambda info: info.epoch == 1])
+    est.fit(x, y, **kw, callbacks=[lambda i: i.stop() if i.epoch == 1 else None])
     assert [len(r["valid_0"]["logloss"]) for r in est.member_evals_results_] == [2, 2]
     short = MasaClassifier(**{**est.get_params(), "stop_epoch": 2}).fit(x, y, eval_set=[(xv, yv)])
     np.testing.assert_array_equal(short.predict_proba(xv), est.predict_proba(xv))
@@ -121,7 +121,48 @@ def test_returning_true_stops_and_the_same_call_continues(tmp_path, data, mode, 
 def test_realpack_passes_callbacks_on(data):
     x, y, xv, yv = data
     epochs = []
+
+    def watch(info):
+        epochs.append(info.epoch)
+        if info.epoch == 2:
+            info.stop()
+
     pack = RealPackClassifier(MasaClassifier(**_KW, ens_mode="vectorized"), n_members=2, top_k=1,
                               member_params=[{}, {"learning_rate": 0.01}])
-    pack.fit(x, y, eval_set=(xv, yv), callbacks=[lambda i: epochs.append(i.epoch) or i.epoch == 2])
+    pack.fit(x, y, eval_set=(xv, yv), callbacks=[watch])
     assert epochs == [0, 1, 2]
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_what_a_callback_returns_does_not_matter(data, mode):
+    x, y, *_ = data
+    seen = []
+
+    def like_a_progress_bar(info):
+        seen.append(info.epoch)
+        return True  # tqdm's update() does this whenever it redraws
+
+    est = MasaClassifier(**{**_KW, "n_epochs": 4}, n_ens=2, ens_mode=mode)
+    est.fit(x, y, callbacks=[like_a_progress_bar])
+    assert seen == ([0, 1, 2, 3] * 2 if mode == "loop" else [0, 1, 2, 3])
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_refit_after_a_stop_trains_the_epochs_that_ran(data, mode):
+    x, y, xv, _ = data
+    kw = {**_KW, "n_epochs": 8}
+    est = MasaClassifier(**kw, stop_epoch=6, n_ens=2, ens_mode=mode)
+    est.fit(x, y, callbacks=[lambda info: info.stop() if info.epoch == 2 else None])
+    assert est.best_iterations_ == [2, 2]
+    np.testing.assert_allclose(est.refit(x, y).predict_proba(xv), est.predict_proba(xv), atol=1e-6)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_clipped_ensemble_is_scored_like_predict(data, seed):
+    x, y, xv, yv = data
+    target, valid = 3.0 * x[:, 0] + y, 3.0 * xv[:, 0] + yv
+    est = MasaRegressor(**{**_KW, "eval_metric": "rmse"}, n_ens=3, ens_mode="vectorized",
+                        restore_best=True, epoch_selection="ensemble", clip_predictions=True)
+    est.set_params(random_state=seed).fit(x[:30], target[:30], eval_set=[(xv, valid)])
+    rmse = np.sqrt(np.mean((est.predict(xv) - valid) ** 2))
+    assert est.best_score_ == pytest.approx(rmse, rel=1e-6)

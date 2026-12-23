@@ -453,8 +453,6 @@ def fit_vectorized(
             pred = objective.transform(raw[j]).float().cpu().numpy()
             if pred.ndim == 2 and pred.shape[1] == 1:
                 pred = pred[:, 0]
-            if inverse_target is not None:
-                pred = inverse_target(pred)
             preds[j] = pred
         return preds
 
@@ -477,10 +475,11 @@ def fit_vectorized(
             results[j].diverged = True
             training.remove(j)
 
-    first_epoch = 0
+    first_epoch = epochs_run = 0
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is not None:
         first_epoch, global_step = saved["epochs"], saved["global_step"]
+        epochs_run = first_epoch
         with torch.no_grad():
             for live, stored in [
                 (params, saved["params"]),
@@ -505,6 +504,7 @@ def fit_vectorized(
             print(f"resumed after {first_epoch} epochs from {checkpoint.path}")
 
     for epoch in range(first_epoch, executed_epochs if training else first_epoch):
+        epochs_run = epoch + 1
         base.train()
         optimizer_train(optimizer)
         epoch_losses = torch.zeros(k, device=device)
@@ -591,14 +591,16 @@ def fit_vectorized(
                 drop_diverged(
                     [j for j in training if not np.isfinite(preds[j]).all()], epoch
                 )
+            to_target = inverse_target or (lambda pred: pred)
+            if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
+                mean = to_target(np.mean([preds[j] for j in training], axis=0))
+                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
             for j in training:
+                pred = to_target(preds[j])
                 for metric in metrics:
                     results[j].evals_result[es.name][metric.name].append(
-                        evaluate_metric(metric, es.y_metric, preds[j])
+                        evaluate_metric(metric, es.y_metric, pred)
                     )
-            if shared_epoch and es is eval_sets[0]:
-                mean = np.mean([preds[j] for j in training], axis=0)
-                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
 
         if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
             parts = [f"[{epoch}] mean_train_loss: {np.mean(epoch_values[training]):.5f}"]
@@ -659,7 +661,7 @@ def fit_vectorized(
             result.best_iteration = stoppers[j].best_epoch
             result.best_score = float(stoppers[j].best_value)
         elif configs[j].stop_epoch is not None and not result.diverged:
-            result.best_iteration = stop_epochs[j] - 1
+            result.best_iteration = min(stop_epochs[j], epochs_run) - 1
     if keeps_weights:
         # A diverged member that was never kept falls back to its initial weights.
         rows = torch.tensor(sorted(kept | lost), device=device, dtype=torch.int64)

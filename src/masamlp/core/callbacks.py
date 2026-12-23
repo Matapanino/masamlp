@@ -20,8 +20,11 @@ class EpochInfo:
     # Same layout as ``evals_result_``, up to and including this epoch.
     evals_result: dict[int, dict[str, dict[str, list[float]]]]
     # ``state_dict(member)`` copies the weights that were just evaluated (the
-    # averaged ones with ``ema_decay``) to the CPU.
+    # averaged ones with ``ema_decay``) to the CPU. Call it during the callback:
+    # later it returns later weights, and ``evals_result`` keeps growing too.
     state_dict: Callable[[int], dict[str, Tensor]]
+    # ``stop()`` ends the training after this epoch.
+    stop: Callable[[], None]
 
 
 # epoch, train losses, histories and weight getter, by position in the call.
@@ -35,6 +38,7 @@ def epoch_hook(callbacks: Sequence[Callable] | None, members: Sequence[int]) -> 
     members = tuple(members)
 
     def hook(epoch, losses, histories, state_dict) -> bool:
+        stops: list[int] = []
         info = EpochInfo(
             epoch=epoch,
             members=members,
@@ -44,8 +48,10 @@ def epoch_hook(callbacks: Sequence[Callable] | None, members: Sequence[int]) -> 
                 name: value.detach().to("cpu", copy=True)
                 for name, value in state_dict(members.index(member)).items()
             },
+            stop=lambda: stops.append(epoch),
         )
-        # Every callback runs, even when an earlier one asks to stop.
-        return any([bool(callback(info)) for callback in callbacks])
+        for callback in callbacks:
+            callback(info)
+        return bool(stops)
 
     return hook

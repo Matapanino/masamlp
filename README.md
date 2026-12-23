@@ -165,14 +165,16 @@ deadline = time.monotonic() + 3600
 
 def log(info):
     print(info.epoch, info.train_loss, info.evals_result)
-    return time.monotonic() > deadline      # True stops the training
+    if time.monotonic() > deadline:
+        info.stop()                         # ends the training after this epoch
 
 model.fit(X, y, eval_set=[(X_valid, y_valid)], callbacks=[log])
 ```
 
 `info.train_loss` and `info.evals_result` are keyed by ensemble member, and
-`info.state_dict(member)` copies a member's current weights. A fit that a callback
-stopped continues with the same call if it had a `checkpoint_dir`.
+`info.state_dict(member)` copies a member's current weights. Read them during the
+call; what a callback returns is ignored. A fit that a callback stopped continues
+with the same call if it had a `checkpoint_dir`.
 
 ### RealMLP insights are composable options
 
