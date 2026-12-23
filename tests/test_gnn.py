@@ -10,7 +10,6 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier, MasaRegressor, realmlp_td_params
-from masamlp.core.trainer import _build_param_groups
 from masamlp.models import gnn
 from masamlp.models.gnn import TabularGNN
 
@@ -240,16 +239,25 @@ def test_one_hot_ids_are_reported():
         MasaRegressor(**SMALL, cat_encoding="hybrid").fit(X, logit)
 
 
-def test_the_rate_of_the_messages_does_not_follow_the_rate_of_the_trunk():
-    net = network(MasaRegressor(**SMALL).fit(*id_table()[:2]))
-    for lr, factors, expected in [
-        (1e-3, None, 0.3), (0.04, None, 0.3), (0.0, None, 0.0),
-        (1e-3, {"message_*": {"lr_factor": 0.5}}, 0.15),
-    ]:  # fmt: skip
-        groups = _build_param_groups(net, [], lr, param_factors=factors)
-        rates = [g["lr"] for g in groups if any(p is net.message_weight for p in g["params"])]
-        assert rates == [pytest.approx(expected)]
-        assert all("fixed_lr" not in g for g in groups)
+def test_a_key_that_was_found_starts_with_half_of_its_message():
+    X, y, _ = id_table()
+    model = MasaRegressor(**{**SMALL, "learning_rate": 1e-9}).fit(X, y)
+    found = network(model).connections()
+    start = {bool(c["columns"]): c["weight"] for c in found}
+    assert start == {True: pytest.approx(0.5), False: pytest.approx(1 / len(found))}
+
+
+def test_training_that_goes_on_slowly_leaves_the_messages_alone():
+    """They learn faster than the trunk, not at a rate of their own."""
+    X, y, _ = id_table()
+    first = MasaRegressor(**{**SMALL, "n_epochs": 5, "learning_rate": 3e-3}).fit(X, y)
+    slow = {**SMALL, "n_epochs": 3, "learning_rate": 1e-7}
+    again = MasaRegressor(**slow).fit(X, y, init_model=first)
+    before, after = (np.array([c["weight"] for c in network(m).connections()])
+                     for m in (first, again))  # fmt: skip
+    assert np.abs(before - 0.5).max() > 0.02  # the first fit did move them
+    np.testing.assert_allclose(after, before, rtol=1e-3)
+    np.testing.assert_allclose(again.predict(X), first.predict(X), atol=0.01 * np.std(y))
 
 
 @pytest.mark.parametrize("embedded", [None, ["x3", "x7"]])

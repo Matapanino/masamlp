@@ -419,8 +419,7 @@ def _build_param_groups(
 ) -> list[dict]:
     """Optimizer param groups. Models may expose ``param_groups()`` returning
     ``[{"params": [...], "lr_factor": f}, ...]`` (RealMLP trains its scaling
-    layer at 6x and biases at 0.1x); schedulers preserve the factors.
-    ``"fixed_lr": r`` instead sets a rate that does not depend on ``lr``."""
+    layer at 6x and biases at 0.1x); schedulers preserve the factors."""
     if hasattr(model, "param_groups"):
         groups = [dict(g) for g in model.param_groups()]
     else:
@@ -434,9 +433,6 @@ def _build_param_groups(
     for group in groups:
         group.setdefault("lr_factor", 1.0)
         group.setdefault("wd_factor", 1.0)
-        if "fixed_lr" in group:
-            rate = group.pop("fixed_lr")
-            group["lr_factor"] *= rate / lr if lr else 0.0
         if getattr(model, "pytabkit_decay", False):
             # AdamW already supplies lr*lf: adding wf^2*lf gives lr*wd*lf^2*wf^2.
             group["wd_factor"] = group["wd_factor"] ** 2 * group["lr_factor"]

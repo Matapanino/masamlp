@@ -53,7 +53,8 @@ _MIN_PAIR_VALUES = 30  # shared values a pair needs before it is tested
 _MIN_PEERS = 0.2  # rows of a numeric column whose exact value must repeat
 _MAX_LEVELS = 256  # numeric levels kept apart inside a pair; more are binned
 _N_BINS = 16
-_MESSAGE_LR = 0.3  # per step: the weights must arrive within a short fit, whatever its rate
+_KEY_WEIGHT = 0.5  # of the messages of a key that was found; a neighborhood starts lower
+_MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit must settle
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
@@ -323,8 +324,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         # One weight and one shrinkage per key, then per head. Positive by
         # construction: softplus and exp.
         start = [value for _, value in found["keys"]] + [found["shrinkage"]] * neighbor_heads
-        share = 1.0 / max(len(start), 1)
-        self.message_weight = nn.Parameter(torch.full((len(start),), math.log(math.expm1(share))))
+        first = [_KEY_WEIGHT] * len(found["keys"]) + [1.0 / max(len(start), 1)] * neighbor_heads
+        self.message_weight = nn.Parameter(torch.tensor([math.log(math.expm1(w)) for w in first]))
         self.message_shrinkage = nn.Parameter(torch.tensor(start).log())
         self.keys = nn.ModuleList()
         self.uses_targets = True
@@ -367,7 +368,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         if self.near is not None:
             groups.append({"params": [self.near.weight]})
         own = [self.message_weight, self.message_shrinkage]
-        groups.append({"params": own, "fixed_lr": _MESSAGE_LR, "wd_factor": 0.0})
+        groups.append({"params": own, "lr_factor": _MESSAGE_LR, "wd_factor": 0.0})
         return groups
 
     @torch.no_grad()

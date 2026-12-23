@@ -617,7 +617,8 @@ for numbers that repeat exactly, and for entities that only two columns together
 identify. The number of rows that share a value is an input of its own. For a log link
 (`objective="poisson"`) the level is multiplicative, and robust objectives (`"mae"`,
 `"huber"`, `"quantile"`) limit the residuals to five robust standard deviations. The
-weights of the messages learn at a rate of their own, whatever `learning_rate` is.
+weights of the messages learn at 30 times the `learning_rate`, since a short fit must
+settle them; `param_factors={"message_*": {"lr_factor": 0.1}}` slows them down.
 
 **What connects rows.** A column must have at least 16 different values, and its groups must
 differ on the training rows by more than luck explains; the bar rises with the number of
@@ -633,8 +634,8 @@ imputed with, and the default scaler moves numbers beyond the training range ont
 layer with weights that cannot be negative, so the network cannot recover a row's target
 from its group's total. Exact copies of a row do carry its target: give rows a
 `sample_weight` instead of repeating them. `est.model_.connections()` lists what connects
-rows and the weight each message got. Compare the weights with each other, and only after
-a fit that has converged: they all start at the same value.
+rows and the weight each message got. The weight of a key starts at 0.5, so read it only
+after a fit that has converged.
 
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
 epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
