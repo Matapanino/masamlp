@@ -140,3 +140,12 @@ def test_standard_scaler_on_values_too_small_for_a_standard_deviation():
     x[:, 1] *= 1e-170
     scaled, _ = TabularPreprocessor(numeric_scaler="standard").fit(x).transform(x)
     assert np.isfinite(scaled).all()
+
+
+@pytest.mark.parametrize("value", [1e20, 1e160, 1e308])
+def test_rssc_keeps_its_bound_for_huge_values(value):
+    x = np.random.default_rng(0).normal(size=(300, 1))
+    x[0], x[1] = value, -value
+    z, _ = TabularPreprocessor(numeric_scaler="rssc").fit_transform(x)
+    np.testing.assert_allclose(z[:2, 0], [3.0, -3.0])
+    assert np.abs(z[2:]).max() < 3.0
