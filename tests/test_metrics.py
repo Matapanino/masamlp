@@ -69,3 +69,19 @@ def test_make_metric_name_and_direction():
 def test_unknown_metric_raises():
     with pytest.raises(ValueError, match="Unknown metric"):
         get_metric("nope")
+
+
+def test_auc_of_several_classes_is_the_mean_over_one_against_the_rest():
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(3)
+    y = rng.integers(0, 4, 300)
+    p = rng.random((300, 4)).round(1) + np.eye(4)[y] * 0.3 + 0.01  # with ties
+    p /= p.sum(axis=1, keepdims=True)
+    want = roc_auc_score(y, p, multi_class="ovr")
+    assert get_metric("auc")(y, p) == pytest.approx(want, abs=1e-12)
+    seen = y != 2  # a class without validation rows has no AUC of its own
+    parts = [roc_auc_score(y[seen] == c, p[seen, c]) for c in (0, 1, 3)]
+    assert get_metric("auc")(y[seen], p[seen]) == pytest.approx(np.mean(parts), abs=1e-12)
+    with pytest.raises(ValueError, match="single class"):
+        get_metric("auc")(np.zeros(5), np.full((5, 3), 1 / 3))

@@ -86,7 +86,7 @@ Built-in metrics (string values):
 | `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. |
 | `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). `"logloss"` also scores multiclass fits. |
 | `"accuracy"`, `"balanced_accuracy"` | classification | Thresholded / argmax predictions. |
-| `"auc"` | binary classification | Rank-based (Mann–Whitney U), tie-aware. |
+| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. |
 
 ### Training loop
 

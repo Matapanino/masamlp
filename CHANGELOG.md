@@ -65,7 +65,8 @@ Optimizers:
   `optimizer="schedulefree_adamw"` (`pip install 'masamlp[optimizers]'`).
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
   and other augmentation).
-- `eval_metric="logloss"` also scores multiclass fits, instead of raising an error.
+- `eval_metric="logloss"` and `"auc"` also score multiclass fits, instead of raising an
+  error. AUC is the mean over each class against the rest.
 - Add `ema_debias`, which leaves the initial weights out of the `ema_decay` average.
 - Add the `tabm_params()` preset, the default recipe of the TabM authors.
 - `linear_skip_cols` also works with `realm` and `tabm`.

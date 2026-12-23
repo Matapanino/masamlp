@@ -116,7 +116,9 @@ class BalancedAccuracy(BaseMetric):
 
 
 class AUC(BaseMetric):
-    """ROC AUC via the Mann-Whitney U statistic; ties count one half.
+    """ROC AUC via the Mann-Whitney U statistic; ties count one half. With three
+    or more classes, the unweighted mean of each class against the rest, over the
+    classes in ``y_true`` (scikit-learn's ``multi_class="ovr"``).
 
     Sorting each class and merging is several times faster than ranking all
     rows, and ``2U`` is an integer, so the value is exactly the rank-sum one."""
@@ -128,8 +130,9 @@ class AUC(BaseMetric):
         if not np.isfinite(y_pred).all():
             raise ValueError("AUC predictions must be finite")
         if y_pred.ndim == 2:
-            if y_pred.shape[1] not in (1, 2):
-                raise ValueError("Binary AUC expects one score or two probabilities per row")
+            if y_pred.shape[1] > 2:
+                classes = np.unique(y_true).astype(np.int64)
+                return float(np.mean([self(y_true == c, y_pred[:, c]) for c in classes]))
             y_pred = y_pred[:, -1]
         pos = y_true == 1
         n_pos = int(pos.sum())
