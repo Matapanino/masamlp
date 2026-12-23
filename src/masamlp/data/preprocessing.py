@@ -216,7 +216,8 @@ class TabularPreprocessor:
         if self.common_idx_:
             block = num[:, self.common_idx_]
             self.common_center_ = float(block.mean())
-            self.common_scale_ = float(block.std()) if block.max() > block.min() else 1.0
+            varies = block.max() > block.min()  # the std of tiny values can still be 0
+            self.common_scale_ = (float(block.std()) or 1.0) if varies else 1.0
         return self
 
     # ------------------------------------------------------------------ #
