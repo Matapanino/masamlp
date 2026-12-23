@@ -713,6 +713,12 @@ class BaseMasaModel(BaseEstimator):
 
             settings = {k: v for k, v in self.get_params(deep=False).items()
                         if k not in NEUTRAL_PARAMS}
+            names = [metric.name for metric in metrics]
+            if isinstance(self.eval_metric, list | tuple):
+                settings["eval_metric"] = {
+                    name if names.count(name) == 1 else f"{name}.{i}": metric
+                    for i, (name, metric) in enumerate(zip(names, self.eval_metric, strict=True))
+                }
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
@@ -720,8 +726,11 @@ class BaseMasaModel(BaseEstimator):
                 {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
                  "ple_bins": ple_bins, **settings,
                  # Options that name columns, as the positions they stand for.
-                 "resolved": member_model_params},
+                 "resolved": member_model_params,
+                 "metric names": names},  # the saved history uses them
                 arrays,
+                trained=[p for module in objective.torch_modules()
+                         for p in module.parameters() if p.requires_grad],
             )
             checkpoints = [
                 FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)

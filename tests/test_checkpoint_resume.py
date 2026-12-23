@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import functools
 import logging
@@ -20,7 +21,7 @@ import torch
 import torch.nn.functional as F
 
 from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, make_metric
-from masamlp.core.checkpoint import fingerprint
+from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 
 
 @pytest.fixture
@@ -470,3 +471,151 @@ def test_a_loss_with_trained_weights_continues_in_the_same_process(tmp_path, dat
     with pytest.raises(_Interrupt):
         fit(loss, 4, tmp_path)
     np.testing.assert_array_equal(fit(loss, None, tmp_path).predict_proba(xv), whole)
+
+
+def _suggested(error):
+    """The checkpoint_ignore that an error message recommends."""
+    return ast.literal_eval(re.search(r"checkpoint_ignore=(\[.*?\])", str(error)).group(1))
+
+
+def test_ignoring_a_metric_does_not_ignore_what_it_shares_with_the_loss(tmp_path, data):
+    x, y, xv, yv = data
+
+    def fit(gamma, started, ignore=()):
+        config = types.SimpleNamespace(gamma=gamma, started=started)
+
+        def loss(y_true, raw):
+            weight = torch.where(y_true[:, 0] > 0.5, config.gamma, 1.0)
+            return weight * F.binary_cross_entropy_with_logits(raw, y_true, reduction="none")[:, 0]
+
+        def score(y_true, p):
+            assert config.started
+            return float(np.mean((y_true - p) ** 2))
+
+        return MasaClassifier(**_KW, objective=loss, eval_metric=make_metric(score, minimize=True)
+                              ).fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=tmp_path,
+                                    checkpoint_ignore=ignore)
+
+    fit(1.0, 100)
+    with pytest.raises(ValueError, match="objective.config.gamma") as error:
+        fit(9.0, 100, ["eval_metric"])
+    with pytest.raises(ValueError, match="objective.config.started"):
+        fit(1.0, 200, ["eval_metric"])
+    fit(9.0, 100, ["eval_metric", *_suggested(error.value)])
+
+
+def test_ignoring_one_name_does_not_ignore_what_is_reachable_from_it():
+    def metric(top, note):
+        config = {"top": top}
+        log = types.SimpleNamespace(config=config, note=note)
+
+        def score(y, p):
+            return log, config
+
+        return score
+
+    before, after = (fingerprint({"eval_metric": metric(*args)}, []) for args in ((1, 1), (2, 1)))
+    checkpoint = FitCheckpoint("file", after, ["eval_metric.log"])
+    with pytest.raises(ValueError, match="another fit"):
+        checkpoint._check_same_fit(before)
+    noted = fingerprint({"eval_metric": metric(1, 2)}, [])
+    FitCheckpoint("file", noted, ["eval_metric.log"])._check_same_fit(before)
+
+
+def test_weights_that_the_fit_does_not_train_are_compared(tmp_path, data):
+    def distill(seed):
+        torch.manual_seed(seed)
+        teacher = torch.nn.Linear(1, 1)  # requires_grad, like every new module
+
+        def loss(y_true, raw):
+            with torch.no_grad():
+                soft = torch.sigmoid(teacher(y_true))
+            return F.binary_cross_entropy_with_logits(raw, soft, reduction="none")[:, 0]
+
+        return loss
+
+    x, y = data[:2]
+    MasaClassifier(**_KW, objective=distill(0)).fit(x, y, checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, objective=distill(0)).fit(x, y, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="objective.teacher"):
+        MasaClassifier(**_KW, objective=distill(1)).fit(x, y, checkpoint_dir=tmp_path)
+
+
+def test_frozen_weights_of_a_loss_module_are_compared(tmp_path, data):
+    class Distill(torch.nn.Module):
+        def __init__(self, bias):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.ones(()))
+            self.teacher = torch.nn.Linear(1, 1).requires_grad_(False)
+            self.teacher.weight.fill_(1.0)
+            self.teacher.bias.fill_(bias)
+
+        def forward(self, y_true, raw):
+            soft = torch.sigmoid(self.teacher(y_true))
+            loss = F.binary_cross_entropy_with_logits(raw * self.scale, soft, reduction="none")
+            return loss[:, 0]
+
+    x, y = data[:2]
+    MasaClassifier(**_KW, objective=Distill(0.0)).fit(x, y, checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, objective=Distill(0.0)).fit(x, y, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="objective.*teacher.*bias"):
+        MasaClassifier(**_KW, objective=Distill(1.0)).fit(x, y, checkpoint_dir=tmp_path)
+
+
+@pytest.mark.parametrize("mode", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_other_metric_names_cannot_be_ignored(tmp_path, data, mode):
+    x, y, xv, yv = data
+    MasaClassifier(**_KW, **mode, eval_metric="auc").fit(
+        x, y, eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    for metric in ("logloss", ["auc", "logloss"]):
+        est = MasaClassifier(**_KW, **mode, eval_metric=metric)
+        with pytest.raises(ValueError, match="metric names") as error:
+            est.fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=tmp_path,
+                    checkpoint_ignore=["eval_metric"])
+        assert "checkpoint_ignore" not in str(error.value)
+
+
+def test_metrics_of_a_list_have_names_of_their_own(tmp_path, data):
+    x, y, xv, yv = data
+
+    def fit(stop, watch, names=("stop", "watch"), ignore=()):
+        def precision(k):
+            return lambda y_true, p: float(y_true[np.argsort(-p)[:k]].mean())
+
+        metrics = [make_metric(precision(k), name=name, minimize=False)
+                   for name, k in zip(names, (stop, watch), strict=True)]
+        folder = tmp_path / names[1]
+        return MasaClassifier(**_KW, restore_best=True, eval_metric=metrics).fit(
+            x, y, eval_set=[(xv, yv)], checkpoint_dir=folder, checkpoint_ignore=ignore)
+
+    for names in (("stop", "watch"), ("same", "same")):
+        fit(5, 10, names)
+        with pytest.raises(ValueError, match="another fit") as error:
+            fit(5, 20, names)
+        ignore = _suggested(error.value)
+        fit(5, 20, names, ignore)
+        with pytest.raises(ValueError, match="another fit"):
+            fit(9, 20, names, ignore)
+
+
+def test_the_choice_among_a_set_of_losses_is_compared():
+    def pick(active):
+        known, used = {_weighted, _factory}, active
+
+        def loss(y, raw):
+            return known, used
+
+        return fingerprint({"objective": loss}, [])
+
+    assert pick(_weighted) == pick(_weighted) != pick(_factory)
+
+
+def test_a_large_table_is_one_name():
+    def loss(shift, nested):
+        table = {i: {"value": i + shift} if nested else i + shift for i in range(5000)}
+        rows = list(table.values())
+        return fingerprint({"objective": lambda y, raw: (table, rows)}, [])
+
+    for nested in (False, True):
+        assert len(loss(0, nested)) < 20
+        assert loss(0, nested) == loss(0, nested) != loss(1, nested)
