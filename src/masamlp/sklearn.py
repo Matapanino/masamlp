@@ -49,6 +49,7 @@ stay linear, and two of them also feed the skip::
 from __future__ import annotations
 
 import copy
+import inspect
 import os
 import warnings
 from collections.abc import Callable, Sequence
@@ -116,16 +117,14 @@ MEMBER_PARAM_KEYS = (
 class BaseMasaModel(BaseEstimator):
     """Do not instantiate directly; use MasaRegressor or MasaClassifier."""
 
-    # Pre-0.15 pickles restore the instance without calling __init__.
-    stop_epoch: int | None = None
-    ens_chunk_size: int | None = None
-    member_params: list[dict[str, Any]] | None = None
-    optimizer_fused: bool = False
-    restore_best: bool = False
-    epoch_selection: str = "member"
-    numeric_missing: str = "impute"
-    estimate_cols: list[str] | None = None
-    reliability_cols: list[str] | None = None
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # A pickle from an older version lacks the options added since.
+        super().__setstate__(state)
+        for cls in type(self).__mro__[:-1]:
+            if "__init__" in vars(cls):
+                for name, p in inspect.signature(cls.__init__).parameters.items():
+                    if p.default is not p.empty:
+                        vars(self).setdefault(name, p.default)
 
     def __init__(
         self,

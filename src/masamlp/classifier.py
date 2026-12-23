@@ -33,8 +33,6 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
     binary targets, respectively.
     """
 
-    binary_two_logits = False  # pickles from before 0.16 lack the attribute
-
     def __init__(
         self,
         *,
