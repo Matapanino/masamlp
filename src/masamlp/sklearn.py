@@ -761,7 +761,7 @@ class BaseMasaModel(BaseEstimator):
             # seeded, class-stratified subsample — and subsamples the aligned
             # training rows with it so each row's self-exclusion index stays
             # valid — to fix modernnca OOM / tabr superlinearity at scale.
-            cand_idx = self._candidate_corpus_index(y_enc, n_rows)
+            cand_idx = self._candidate_corpus_index(y_enc, train.weight)
             if cand_idx is not None:
                 if checkpoint_dir is not None and self.random_state is None:
                     raise ValueError(
@@ -776,9 +776,8 @@ class BaseMasaModel(BaseEstimator):
                 cand_y = torch.from_numpy(np.asarray(y_enc, dtype=np.int64))
             else:
                 cand_y = objective.prepare_target(y_enc)
-            weights = {"weight": train.weight} if self.model == "gnn" else {}
             for model in members:
-                model.set_candidates(train.x_num, train.x_cat, cand_y, **weights)
+                model.set_candidates(train.x_num, train.x_cat, cand_y, train.weight)
 
         def member_config(
             member: int,
@@ -1129,20 +1128,27 @@ class BaseMasaModel(BaseEstimator):
                 )
         return metrics
 
-    def _candidate_corpus_index(self, y_enc: np.ndarray, n_rows: int) -> np.ndarray | None:
+    def _candidate_corpus_index(
+        self, y_enc: np.ndarray, weight: torch.Tensor | None
+    ) -> np.ndarray | None:
         """Seeded corpus subsample (class-stratified for classification) for
         retrieval models, or ``None`` when ``candidate_budget`` imposes no
         bound. Only for ``tabr``/``modernnca``/``gnn``; ignored otherwise."""
-        budget = self.candidate_budget
+        budget, n_rows = self.candidate_budget, len(y_enc)
         if budget is None or n_rows <= budget:
             return None
         if not isinstance(budget, int) or budget < 1:
             raise ValueError(f"candidate_budget must be a positive int, got {budget!r}")
         from sklearn.model_selection import train_test_split
 
-        stratify = y_enc if hasattr(self, "classes_") else None
+        rows = np.arange(n_rows)
+        if weight is not None:  # a row without weight teaches nothing
+            rows = np.flatnonzero(weight.numpy() > 0)
+            if len(rows) <= budget:
+                return rows
+        stratify = y_enc[rows] if hasattr(self, "classes_") else None
         idx, _ = train_test_split(
-            np.arange(n_rows),
+            rows,
             train_size=budget,
             random_state=self.random_state,
             stratify=stratify,

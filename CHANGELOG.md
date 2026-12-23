@@ -22,6 +22,10 @@
 - Add the `tabm_params()` preset, the default recipe of the TabM authors.
 - `linear_skip_cols` also works with `realm` and `tabm`.
 - Fitted `tabr` and `modernnca` models can be pickled, also through joblib.
+- `tabr` and `modernnca` read `sample_weight` and `class_weight` in retrieval as well, not
+  only in the loss. Until now, a row with weight zero still showed its label to its
+  neighbors, and `modernnca` could not follow `class_weight` at all. Unweighted fits are
+  unchanged.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
   and no longer fails on a table without numeric columns or with a constant one.
 

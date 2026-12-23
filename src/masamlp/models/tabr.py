@@ -151,10 +151,14 @@ class TabR(RetrievalBase):
         ``candidate_chunk_size`` blocks so peak memory is B x chunk. Row ``i``
         excludes global candidate index ``exclude[i]`` when given. Matches an
         unchunked ``cdist(...).topk(...)`` up to ties in the distances."""
+        # Rows without weight come after all others, but before the excluded row.
+        penalty = 1e6 * (self.cand_w == 0) if "cand_w" in self._buffers else None
         best_vals: Tensor | None = None
         best_idx: Tensor | None = None
         for start, stop in self._chunk_bounds(cand_k.shape[0]):
             dists = torch.cdist(k, cand_k[start:stop])
+            if penalty is not None:
+                dists = dists.float() + penalty[start:stop]
             if exclude is not None:
                 # Scatter +inf into each row's excluded column with static
                 # shapes; a nonzero() row gather has a data-dependent size
@@ -211,7 +215,10 @@ class TabR(RetrievalBase):
         ctx_k = ctx_k.reshape(batch_size, m, -1)
 
         similarities = -((k[:, None, :] - ctx_k) ** 2).sum(dim=-1)  # (B, m)
-        probs = self.context_dropout(torch.softmax(similarities, dim=-1))
+        log_weight = self._log_weight()
+        if log_weight is not None:
+            similarities = similarities.float() + log_weight[context_idx]
+        probs = self.context_dropout(torch.softmax(similarities, dim=-1).to(ctx_k.dtype))
 
         y_ctx = self.cand_y[flat]
         if isinstance(self.label_encoder, nn.Embedding):

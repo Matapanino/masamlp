@@ -270,7 +270,6 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     """
 
     amp_auto = True  # an ordinary network; the messages run in fp32 anyway
-    static_state_keys = (*RetrievalBase.static_state_keys, "cand_w")
 
     def __init__(
         self,
@@ -388,9 +387,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     def set_candidates(
         self, x_num: Tensor, x_cat: Tensor, y: Tensor, weight: Tensor | None = None
     ) -> None:
-        super().set_candidates(x_num, x_cat, y)
         if weight is None and "cand_w" in self._buffers and len(self.cand_w) == len(y):
             weight = self.cand_w  # a second call with the same rows on a device
+        super().set_candidates(x_num, x_cat, y)
         if weight is None:
             weight = torch.ones(len(y))
         weight = weight.float().reshape(-1).to(y.device)

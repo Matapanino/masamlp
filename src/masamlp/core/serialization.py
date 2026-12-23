@@ -185,6 +185,7 @@ def load_model_dir(path: str, cls: type) -> Any:
                 torch.zeros(shapes["x_num"], dtype=torch.float32),
                 torch.zeros(shapes["x_cat"], dtype=torch.int64),
                 torch.zeros(shapes["y"], dtype=getattr(torch, shapes["y_dtype"])),
+                torch.ones(shapes["y"][0]) if "cand_w" in member_state else None,
             )
         model.load_state_dict(member_state)
         model.eval()

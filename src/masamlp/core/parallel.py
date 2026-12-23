@@ -138,6 +138,7 @@ def fit_members_sharded(
                     first.cand_x_num.to(device),
                     first.cand_x_cat.to(device),
                     first.cand_y.to(device),
+                    first.cand_w.to(device) if "cand_w" in first._buffers else None,
                 )
         except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
             raise _MemberError(member_ids[0], exc) from exc

@@ -164,8 +164,11 @@ class ModernNCA(RetrievalBase):
         running_max = torch.full((z.shape[0],), -torch.inf, device=z.device, dtype=acc)
         num = torch.zeros(z.shape[0], y_repr.shape[1], device=z.device, dtype=acc)
         den = torch.zeros(z.shape[0], device=z.device, dtype=acc)
+        log_weight = self._log_weight()
         for start, stop in self._chunk_bounds(cand_z.shape[0]):
             scores = (-torch.cdist(z, cand_z[start:stop], p=2) / self.temperature).to(acc)
+            if log_weight is not None:
+                scores = scores + log_weight[start:stop]
             new_max = torch.maximum(running_max, scores.max(dim=1).values)
             weights = torch.exp(scores - new_max[:, None])
             rescale = torch.exp(running_max - new_max)  # 0 on the first chunk
@@ -204,6 +207,9 @@ class ModernNCA(RetrievalBase):
                 # Preserve the exact GEMM shapes of the deterministic legacy path.
                 cand_z = self._encode(self.cand_x_num[idx], self.cand_x_cat[idx])
             distances = torch.cdist(z, cand_z, p=2) / self.temperature
+            log_weight = self._log_weight()
+            if log_weight is not None:
+                distances = distances.float() - log_weight[idx]
             if self.training and self.current_batch_indices is not None:
                 rows = torch.arange(z.shape[0], device=z.device)
                 distances[rows, rows] = torch.inf  # batch rows lead `idx`
