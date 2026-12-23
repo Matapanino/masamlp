@@ -51,7 +51,10 @@ evidence = scores[:, :, 1] - scores[:, :, 0]      # per column, for class 1
 
 For a single model (`n_ens=1`), `evidence` summed over columns plus the log prior odds
 is the model's logit. The separate columns can be useful features for a second-stage
-model. Generated categories come back as text, and integer columns with missing values
+model. Compute them out of fold for the rows the second stage trains on: a model has seen
+its own training rows with their labels and scores them too well.
+
+Generated categories come back as text, and integer columns with missing values
 as floats. Generated rows are not anonymous: a model that has overfitted repeats its
 training rows.
 
