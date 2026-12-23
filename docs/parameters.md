@@ -596,13 +596,14 @@ uses the full corpus (bound it with `candidate_budget`).
 | Parameter | Default | Meaning |
 |---|---|---|
 | `trunk` | `"realmlp"` | The network that reads each row: any model that takes one vector per row and retrieves nothing (`"realmlp"`, `"realm"`, `"tabm"`, `"resnet"`, `"grn"`, ...). |
-| `trunk_params` | `None` | Its own `model_params`. Shared embedding options (`cat_emb_dim`, `num_scaling`, ...) stay in `model_params`. |
+| `trunk_params` | `None` | Its own `model_params`. The options of the shared embedding (`cat_emb_dim`, `num_scaling`, ...) may be given here or in `model_params`. |
 | `n_keys` | `16` | Columns and pairs of columns whose equal values connect rows, at most. `0`: none. |
 | `pair_keys` | `True` | Whether pairs may connect rows. |
 | `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
 | `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
-| `context_size` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads eight times as many. |
+| `neighbor_rows` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads four times as many. |
+| `candidate_chunk_size` | `8192` | Training rows per forward pass when the residuals are computed (memory knob, as in `tabr`). |
 
 **What it adds.** Each training row passes on its residual: its target minus the
 trunk's prediction. A row receives the shrunken sum from the rows that share a value
@@ -610,11 +611,14 @@ with it and from those near it. Use it for ids and other categories with few row
 for numbers that repeat exactly, and for entities that only two columns together
 identify. The number of rows that share a value is an input of its own. For a log link
 (`objective="poisson"`) the level is multiplicative, and robust objectives (`"mae"`,
-`"huber"`, `"quantile"`) limit the residuals to five robust standard deviations.
+`"huber"`, `"quantile"`) limit the residuals to five robust standard deviations. The
+weights of the messages learn at a rate of their own, whatever `learning_rate` is.
 
 **What connects rows.** A column must have at least 16 different values, and its groups must
 differ on the training rows by more than luck explains; the bar rises with the number of
-columns, and it is higher for pairs. In a pair, a number with many values is first cut into
+columns, and it is higher for pairs. One-hot columns have two values and connect nothing:
+use `cat_encoding="embedding"` or `"hybrid"`. That includes `realmlp_params()`, which sets
+`"onehot"`. In a pair, a number with many values is first cut into
 16 quantile bins, so a pair can also be an interaction of two continuous columns. If
 nothing passes, only the neighborhoods are left.
 Values are compared after preprocessing: a missing number counts as the value it was
@@ -623,12 +627,14 @@ imputed with, and the default scaler moves numbers beyond the training range ont
 **Leakage.** A row never receives its own residual. The sums are added after the last
 layer with weights that cannot be negative, so the network cannot recover a row's target
 from its group's total. Exact copies of a row do carry its target: give rows a
-`sample_weight` instead of repeating them. `est.model_.edges()` lists what connects rows
-and the weight each message got; a weight near zero means that the signal was not there.
+`sample_weight` instead of repeating them. `est.model_.connections()` lists what connects
+rows and the weight each message got. Compare the weights with each other, and only after
+a fit that has converged: they all start at the same value.
 
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
-epoch. The neighborhoods cost `batch × context_size × neighbor_heads` kernel values per
-step: negligible on a GPU, several times the trunk on a CPU. Set `neighbor_heads=0` there
+epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
+step and four times that in prediction, which also runs after every epoch if there is an
+`eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there
 for large tables. New rows that bring new ids gain nothing from the old ones; validate
 with grouped folds in that case.
 

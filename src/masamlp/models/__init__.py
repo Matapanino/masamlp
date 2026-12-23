@@ -254,15 +254,17 @@ def build_trunk(
     if name not in _MODEL_REGISTRY:
         raise ValueError(f"Unknown model {name!r} as trunk. Available: {sorted(_MODEL_REGISTRY)}")
     builder, params = _MODEL_REGISTRY[name], dict(params or {})
-    if (
-        embedding_kind(name) != "flat"
-        or params.get("mixture_alpha")
-        or any(hasattr(builder, hook) for hook in ("set_candidates", "training_terms", "fit_init"))
-    ):
-        raise ValueError(
-            f"trunk={name!r} does not work with these settings: a trunk reads one vector per "
-            "row, retrieves no rows and brings no loss of its own"
-        )
+    problem = None
+    if embedding_kind(name) != "flat":
+        problem = "reads one token per column; a trunk reads one vector per row"
+    elif hasattr(builder, "set_candidates"):
+        problem = "retrieves training rows itself"
+    elif hasattr(builder, "fit_init"):
+        problem = "is itself wrapped around a trunk"
+    elif hasattr(builder, "training_terms") or params.get("mixture_alpha"):
+        problem = "brings a loss of its own"
+    if problem:
+        raise ValueError(f"trunk={name!r} does not work here: it {problem}")
     for option in ("tower_groups", "first_layer_groups"):
         if params.get(option) is not None:
             raise ValueError(f"trunk_params cannot hold {option}: the trunk has inputs of its own")

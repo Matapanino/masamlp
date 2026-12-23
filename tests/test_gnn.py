@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import copy
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
 
-from masamlp import MasaClassifier, MasaRegressor
+from masamlp import MasaClassifier, MasaRegressor, realmlp_td_params
+from masamlp.core.trainer import _build_param_groups
 from masamlp.models import gnn
 from masamlp.models.gnn import TabularGNN
 
@@ -90,7 +92,7 @@ def test_the_own_residual_does_not_reach_the_own_message():
     tables["total_r"][net.nodes[5].long()] += 1.0
     torch.testing.assert_close(message(net, x_num, x_cat, tables, 5), before)
     assert (message(net, x_num, x_cat, tables) > before).all()  # a new row does see it
-    assert all(edge["weight"] >= 0 for edge in net.edges())
+    assert all(entry["weight"] >= 0 for entry in net.connections())
 
 
 def test_noise_labels_do_not_look_learnable(monkeypatch):
@@ -212,10 +214,74 @@ def test_a_repeated_number_and_a_pair_of_columns_become_edges():
     y = level[a, b] + rng.normal(size=40)[price] + rng.normal(size=3000)
     X = pd.DataFrame({"a": a.astype(str), "b": b.astype(str), "price": price * 10.5,
                       "x": rng.normal(size=3000)})
-    found = [edge["columns"] for edge in network(MasaRegressor(**SMALL).fit(X, y)).edges()]
-    assert (0,) in found  # price repeats and carries a level
-    assert not any(1 in columns for columns in found if columns)  # x never repeats
-    assert (2, 3) in found  # a and b
+    entries = network(MasaRegressor(**SMALL).fit(X, y)).connections()
+    found = [entry["columns"] for entry in entries]
+    assert ("price",) in found  # repeats and carries a level
+    assert not any("x" in columns for columns in found if columns)  # never repeats
+    assert ("a", "b") in found
+
+
+def test_connections_are_named_whatever_the_order_of_the_columns():
+    X, logit, _ = id_table()
+    X.loc[::5, "b"] = np.nan
+    for columns in (["id", "a", "b"], ["b", "id", "a"]):
+        for encoding in ("embedding", "hybrid"):
+            model = MasaRegressor(**SMALL, numeric_missing="indicator", cat_encoding=encoding)
+            net = network(model.fit(X[columns].assign(flag=X.index % 2 == 0), logit))
+            assert net.connections()[0]["columns"] == ("id",)
+
+
+def test_one_hot_ids_are_reported():
+    X, logit, _ = id_table()
+    with pytest.warns(UserWarning, match="hybrid"):
+        MasaRegressor(**SMALL, cat_encoding="onehot").fit(X, logit)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        MasaRegressor(**SMALL, cat_encoding="hybrid").fit(X, logit)
+
+
+def test_the_rate_of_the_messages_does_not_follow_the_rate_of_the_trunk():
+    net = network(MasaRegressor(**SMALL).fit(*id_table()[:2]))
+    for lr, factors, expected in [
+        (1e-3, None, 0.3), (0.04, None, 0.3), (0.0, None, 0.0),
+        (1e-3, {"message_*": {"lr_factor": 0.5}}, 0.15),
+    ]:  # fmt: skip
+        groups = _build_param_groups(net, [], lr, param_factors=factors)
+        rates = [g["lr"] for g in groups if any(p is net.message_weight for p in g["params"])]
+        assert rates == [pytest.approx(expected)]
+        assert all("fixed_lr" not in g for g in groups)
+
+
+@pytest.mark.parametrize("embedded", [None, ["x3", "x7"]])
+def test_neighborhoods_start_where_two_numbers_interact(embedded):
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(3000, 10))).add_prefix("x")
+    y = 2 * np.sign(np.sin(2.2 * X["x3"] + 0.4) * np.sin(2.2 * X["x7"] + 0.4)) + X["x0"]
+    routing = {} if embedded is None else {"num_embedding": "pbld", "num_embedding_cols": embedded}
+    model = MasaRegressor(**{**SMALL, "learning_rate": 1e-9}, **routing).fit(X, y)
+    net = network(model)
+    assert ("x3", "x7") in [entry["columns"] for entry in net.connections()]
+    x = torch.zeros(1, 10)
+    none, moved = torch.empty(1, 0, dtype=torch.int64), []
+    counts = torch.zeros(1, len(net.key_columns))
+    base = net._project((torch.cat([x, counts], 1), none))
+    for j in range(10):
+        other = x.clone()
+        other[0, j] = 1.0
+        moved.append((net._project((torch.cat([other, counts], 1), none)) - base).abs().sum((1, 2)))
+    moved = torch.stack(moved) > 1e-6  # (columns, heads)
+    assert moved[:, 0].nonzero().flatten().tolist() == [3, 7]
+    assert not all(moved[:, h].equal(moved[:, 0]) for h in range(4))  # the others still look around
+
+
+def test_the_settings_of_the_embedding_may_sit_with_the_trunk():
+    X, _, y = id_table()
+    a = MasaClassifier(**SMALL, model_params={"cat_emb_dim": 3}).fit(X, y)
+    b = MasaClassifier(**SMALL, model_params={"trunk_params": {"cat_emb_dim": 3}}).fit(X, y)
+    np.testing.assert_array_equal(a.predict_proba(X), b.predict_proba(X))
+    recipe = realmlp_td_params("classification")
+    settings = {**recipe, **SMALL, "model_params": {"trunk_params": recipe["model_params"]}}
+    assert MasaClassifier(**settings).fit(X, y).predict_proba(X).shape == (400, 2)
 
 
 def test_mistakes_are_reported():
@@ -225,6 +291,10 @@ def test_mistakes_are_reported():
         ({"trunk": "tabr"}, "trunk"),
         ({"trunk": "nope"}, "Unknown model"),
         ({"neighbor_heads": -1}, "neighbor_heads"),
+        ({"n_keys": None}, "n_keys"),
+        ({"trunk_params": [64, 64]}, "trunk_params"),
+        ({"trunk": "ft_transformer"}, "one token per column"),
+        ({"trunk": "tabr"}, "retrieves"),
     ]:
         with pytest.raises(ValueError, match=words):
             MasaClassifier(**SMALL, model_params=params).fit(X, y)

@@ -199,12 +199,13 @@ def find_windows(
         return {"windows": [[kinds[0], j, []] for j in alone], "codes": []}
     rows, w = _choice_rows(len(x_num), weight)
     x_num, x_cat, y, w = x_num[rows], x_cat[rows], y[rows], w[:, None]
+    missing_idx = params.get("missing_idx") or []
     n = len(rows)
     n_eff = n * n / float(w.square().sum())
 
     # Every column as standardized numbers: its scores, or an indicator of
     # each of its frequent categories.
-    scale = _NormalScores(list(range(n_num)), n_num, params.get("missing_idx") or [])
+    scale = _NormalScores(list(range(n_num)), n_num, missing_idx)
     z, seen = scale.fit(x_num)
     mean = (z * w).sum(0) / (seen * w).sum(0).clamp_min(1e-6)
     z = (z - mean) * seen
@@ -232,6 +233,7 @@ def find_windows(
     names = params.get("column_names") or list(range(n_cols))
     number = {name: k for k, name in enumerate(dict.fromkeys(names))}
     source = torch.tensor([number[name] for name in names])
+    source[n_num - len(missing_idx) : n_num] = source[missing_idx]
     same = source[:, None] == source  # a column, its categories, its missing indicator
 
     def by_column(score: Tensor, n_scores: int = 1) -> Tensor:

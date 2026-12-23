@@ -53,11 +53,12 @@ _MIN_PAIR_VALUES = 30  # shared values a pair needs before it is tested
 _MIN_PEERS = 0.2  # rows of a numeric column whose exact value must repeat
 _MAX_LEVELS = 256  # numeric levels kept apart inside a pair; more are binned
 _N_BINS = 16
+_MESSAGE_LR = 0.3  # per step: the weights must arrive within a short fit, whatever its rate
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
-_EVAL_CONTEXTS = 8  # prediction reads this many times ``context_size`` rows
+_EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
 
 
 class _Key(nn.Module):
@@ -72,17 +73,12 @@ class _Key(nn.Module):
         super().__init__()
         self.columns = columns
         self.n_num = x_num.shape[1]
-        self.sizes: list[int] = []
+        self.binned: list[bool] = []  # intervals instead of exact values
         for side, column in enumerate(columns):
-            levels, size = torch.empty(0), 0
-            if column < self.n_num:
-                levels = x_num[:, column].unique()
-                if len(columns) == 2 and len(levels) > _MAX_LEVELS:
-                    levels = _bin_edges(x_num[:, column])
-                    size = -(len(levels) + 2)  # negative: intervals, not exact values
-                else:
-                    size = len(levels) + 1
-            self.sizes.append(size)
+            levels = x_num[:, column].unique() if column < self.n_num else torch.empty(0)
+            self.binned.append(len(columns) == 2 and len(levels) > _MAX_LEVELS)
+            if self.binned[-1]:
+                levels = _bin_edges(x_num[:, column])
             self.register_buffer(f"levels_{side}", levels, persistent=False)
         joint = self._joint(x_num, x_cat)
         self.register_buffer("values", joint[joint >= 0].unique(), persistent=False)
@@ -90,11 +86,11 @@ class _Key(nn.Module):
 
     def _codes(self, side: int, x_num: Tensor, x_cat: Tensor) -> Tensor:
         """0 for "no value", else 1 and up."""
-        column, size = self.columns[side], self.sizes[side]
+        column = self.columns[side]
         if column >= self.n_num:
             return x_cat[:, column - self.n_num]
         levels, x = getattr(self, f"levels_{side}"), x_num[:, column].contiguous()
-        if size < 0:
+        if self.binned[side]:
             return torch.searchsorted(levels, x, right=True) + 1
         position = torch.searchsorted(levels, x).clamp(max=len(levels) - 1)
         return torch.where(levels[position] == x, position + 1, 0)
@@ -265,17 +261,16 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     ``trunk`` is any registered model that reads one vector per row
     (``"realmlp"``, ``"tabm"``, ``"resnet"``, ...), with ``trunk_params``.
     ``n_keys`` bounds the columns and pairs whose shared values become edges
-    (0: none), ``pair_keys`` admits pairs. A category with fewer than
-    ``id_min_count`` other rows reads as unknown in the trunk when its column
+    (0: none), ``pair_keys`` admits pairs. A category with at most
+    ``id_min_count`` rows reads as unknown in the trunk when its column
     is an edge: an embedding fitted on a handful of rows absorbs their
     level, and then no residual is left to pass on. ``neighbor_heads`` (0:
     none) and ``neighbor_dim`` shape the learned neighborhoods;
-    ``context_size`` training rows are drawn for them at each step.
+    ``neighbor_rows`` training rows are drawn for them at each step.
     """
 
     amp_auto = True  # an ordinary network; the messages run in fp32 anyway
     static_state_keys = (*RetrievalBase.static_state_keys, "cand_w")
-    candidate_chunk_size = 8192
 
     def __init__(
         self,
@@ -292,7 +287,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         id_min_count: int = 20,
         neighbor_heads: int = 4,
         neighbor_dim: int = 4,
-        context_size: int = 1024,
+        neighbor_rows: int = 1024,
+        candidate_chunk_size: int = 8192,
+        column_names: list[str] | None = None,
         found_keys: dict | None = None,
     ) -> None:
         super().__init__()
@@ -302,7 +299,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         _check_int("id_min_count", id_min_count, 0)
         _check_int("neighbor_heads", neighbor_heads, 0)
         _check_int("neighbor_dim", neighbor_dim, 1)
-        _check_int("context_size", context_size, 1)
+        _check_int("neighbor_rows", neighbor_rows, 1)
+        _check_int("candidate_chunk_size", candidate_chunk_size, 1)
         found = found_keys or {"keys": [], "shrinkage": 10.0}
         self.n_label_classes = n_label_classes
         self.out_dim = out_dim
@@ -313,14 +311,16 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         self.id_min_count = id_min_count
         self.neighbor_heads = neighbor_heads
         self.neighbor_dim = neighbor_dim
-        self.context_size = context_size
+        self.neighbor_rows = neighbor_rows
+        self.candidate_chunk_size = candidate_chunk_size
+        self.column_names = column_names
         self.key_columns = [tuple(columns) for columns, _ in found["keys"]]
         self.n_num = n_num
         self.trunk = build_trunk(trunk, trunk_params, embedding, out_dim)
         self.near: nn.Linear | None = None
         if neighbor_heads:
             self.near = nn.Linear(embedding.d_out, neighbor_heads * neighbor_dim, bias=False)
-            self._start_on_few_columns(embedding.feature_chunk_sizes)
+            self._start_on_few_columns(embedding)
         # One weight and one shrinkage per key, then per head. Positive by
         # construction: softplus and exp.
         start = [value for _, value in found["keys"]] + [found["shrinkage"]] * neighbor_heads
@@ -339,14 +339,23 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         return len((params.get("found_keys") or {"keys": []})["keys"])
 
     @torch.no_grad()
-    def _start_on_few_columns(self, sizes: list[int]) -> None:
+    def _start_on_few_columns(self, embedding: FeatureEmbedding) -> None:
         """Every head starts on about sqrt(F) columns; the others start at
-        zero and can grow. Heads that see different columns stay different."""
+        zero and can grow. Heads that see different columns stay different.
+        Up to half of them start on a pair of numbers that the search for
+        keys has found to interact."""
+        sizes = embedding.feature_chunk_sizes
         columns = [c for c in range(len(sizes)) if not 0 <= c - self.n_num < len(self.key_columns)]
         take = max(min(len(columns), 2), round(math.sqrt(len(columns))))
         keep = torch.zeros(self.neighbor_heads, len(sizes))
         for head in range(self.neighbor_heads):
             keep[head, torch.tensor(columns)[torch.randperm(len(columns))[:take]]] = 1.0
+        embedded = embedding.num_embedding_idx or []  # these come first
+        order = [*embedded, *(j for j in range(self.n_num) if j not in embedded)]
+        pairs = [key for key in self.key_columns if len(key) == 2 and max(key) < self.n_num]
+        for head, pair in enumerate(pairs[: self.neighbor_heads // 2]):
+            keep[head] = 0.0
+            keep[head, [order.index(j) for j in pair]] = 1.0
         keep = keep.repeat_interleave(torch.tensor(sizes), dim=1)
         self.near.weight.mul_(keep.repeat_interleave(self.neighbor_dim, dim=0))
 
@@ -359,7 +368,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         if self.near is not None:
             groups.append({"params": [self.near.weight]})
         own = [self.message_weight, self.message_shrinkage]
-        groups.append({"params": own, "lr_factor": 10.0, "wd_factor": 0.0})
+        groups.append({"params": own, "fixed_lr": _MESSAGE_LR, "wd_factor": 0.0})
         return groups
 
     @torch.no_grad()
@@ -406,9 +415,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         counts = torch.bincount(nodes.flatten(), minlength=self.n_nodes + 1).float()
         counts[self.n_nodes] = 0.0  # the rows without a value have nothing in common
         rows = torch.arange(len(x_num))
-        if len(rows) > _EVAL_CONTEXTS * self.context_size:
+        if len(rows) > _EVAL_CONTEXTS * self.neighbor_rows:
             draw = torch.Generator().manual_seed(0)
-            rows = torch.randperm(len(rows), generator=draw)[: _EVAL_CONTEXTS * self.context_size]
+            rows = torch.randperm(len(rows), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
         for name, value in (("nodes", nodes.int()), ("node_counts", counts), ("context", rows)):
             self.register_buffer(name, value.to(device), persistent=False)
         self.keys.to(device)
@@ -450,19 +459,12 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         total = self.node_counts[nodes]
         counts = (total - 1.0).clamp_min(0.0) if own else total
         counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
-        rare = {
-            key.columns[0] - self.n_num: total[:, c] <= self.id_min_count
-            for c, key in enumerate(self.keys)
-            if len(key.columns) == 1 and key.columns[0] >= self.n_num
-        }
-        if rare and self.id_min_count:
-            x_cat = torch.stack(
-                [
-                    x_cat[:, j].masked_fill(rare[j], 0) if j in rare else x_cat[:, j]
-                    for j in range(x_cat.shape[1])
-                ],
-                dim=1,
-            )
+        if self.id_min_count:
+            x_cat = x_cat.clone()
+            for c, key in enumerate(self.keys):
+                column = key.columns[0] - self.n_num
+                if len(key.columns) == 1 and column >= 0:
+                    x_cat[:, column].masked_fill_(total[:, c] <= self.id_min_count, 0)
         return torch.cat([x_num, counts], dim=1), x_cat
 
     def _corpus_inputs(self, rows: Tensor) -> tuple[Tensor, Tensor]:
@@ -550,11 +552,11 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     def _sum_near(
         self, z: Tensor, rows: Tensor | None, tables: dict[str, Tensor]
     ) -> tuple[Tensor, Tensor]:
-        """``(heads, B, K)`` kernel sums. Training draws ``context_size``
+        """``(heads, B, K)`` kernel sums. Training draws ``neighbor_rows``
         rows; prediction reads more and scales down to as many, so that one
         shrinkage fits both."""
         n = len(self.cand_y)
-        size = min(self.context_size, n)
+        size = min(self.neighbor_rows, n)
         if rows is None:
             context = self.context
             cached = self._eval_cache_usable()
@@ -611,17 +613,19 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         return nn.Module.train(self, mode)
 
     @torch.no_grad()
-    def edges(self) -> list[dict]:
-        """What connects rows, one entry per message: the ``columns`` (by
-        position: numbers first, then categories; ``None`` for a learned
-        neighborhood), the ``weight`` training gave it and its
-        ``shrinkage``. A weight near zero says the signal was not there."""
+    def connections(self) -> list[dict]:
+        """What connects rows, one entry per message: the names of the
+        ``columns`` (``None`` for a learned neighborhood), the ``weight``
+        that training gave the message and its ``shrinkage``."""
         weight = F.softplus(self.message_weight).tolist()
         shrinkage = self.message_shrinkage.exp().tolist()
-        columns = [*self.key_columns, *[None] * self.neighbor_heads]
+        names = self.column_names or range(self.n_num + self.cand_x_cat.shape[1])
+        columns = [tuple(names[j] for j in key) for key in self.key_columns]
         return [
             {"columns": c, "weight": w, "shrinkage": s}
-            for c, w, s in zip(columns, weight, shrinkage, strict=True)
+            for c, w, s in zip(
+                [*columns, *[None] * self.neighbor_heads], weight, shrinkage, strict=True
+            )
         ]
 
 

@@ -25,7 +25,7 @@ the TPU/XLA design session (ADR 0002/0003); grows as designs do.
   are distributed round-robin across devices and trained concurrently, one
   worker thread per device (`core/parallel.py`). Member parallelism, not
   batch splitting — these models are too small for scatter/gather.
-- **Retrieval corpus / candidates** — the training rows tabr/modernnca keep
+- **Retrieval corpus / candidates** — the training rows tabr/modernnca/gnn keep
   in `nn` buffers and search per batch (cdist + topk). Static during fit;
   excluded from early-stopping snapshots via `static_state_keys`.
 - **Verdict** — a dated measurement report under `docs/verdicts/` produced

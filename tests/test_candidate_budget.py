@@ -14,7 +14,7 @@ from masamlp.regressor import MasaRegressor
 RETRIEVAL = {
     "tabr": {"d_main": 16, "context_size": 8},
     "modernnca": {"dim": 32, "d_block": 64},
-    "gnn": {"context_size": 64},
+    "gnn": {"neighbor_rows": 64},
 }
 
 

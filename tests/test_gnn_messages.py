@@ -141,7 +141,7 @@ def test_two_pairs_never_share_a_node():
 
 def test_prediction_from_more_rows_keeps_the_scale():
     """The kernel sums over 480 rows are scaled down to those over 60."""
-    net = network(neighbor_heads=2, context_size=60)
+    net = network(neighbor_heads=2, neighbor_rows=60)
     big = copy.deepcopy(net)
     big.set_candidates(
         net.cand_x_num.repeat(8, 1), net.cand_x_cat.repeat(8, 1), net.cand_y.repeat(8),
@@ -253,7 +253,7 @@ def test_members_share_the_search_for_keys(monkeypatch):
     y = (level * 3 + rng.logistic(size=400) > 0).astype(int)
     model = MasaClassifier(**SMALL, n_ens=3).fit(X, y)
     assert len(calls) == 1
-    assert all(net.edges()[0]["columns"] == (1,) for net in model.models_)
+    assert all(net.connections()[0]["columns"] == ("id",) for net in model.models_)
 
 
 def test_a_table_without_keys_trains_the_plain_trunk():

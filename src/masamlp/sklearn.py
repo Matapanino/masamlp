@@ -288,8 +288,12 @@ class BaseMasaModel(BaseEstimator):
         if not model_accepts(self.model, "trunk"):
             return {**defaults, **given}
         trunk = self._model_param_defaults(given.get("trunk", "realmlp"))
+        own = given.get("trunk_params") or {}
+        if not isinstance(own, dict):
+            raise ValueError(f"trunk_params must be a dict, got {own!r}")
+        trunk.update(own)
+        # The two networks share one embedding, wherever its settings are given.
         shared = {key: trunk.pop(key) for key in _EMBEDDING_KEYS if key in trunk}
-        trunk.update(given.get("trunk_params") or {})
         return {**defaults, **shared, **given, "trunk_params": trunk}
 
     # ------------------------------------------------------------------ #
@@ -516,6 +520,13 @@ class BaseMasaModel(BaseEstimator):
                 "columns with many categories instead",
                 stacklevel=2,
             )
+        if self.model == "gnn" and max(sizes, default=0) >= 16:
+            warnings.warn(
+                f"cat_encoding={self.cat_encoding!r} turns categories into two-valued inputs, "
+                "and model='gnn' connects no rows through those; cat_encoding='hybrid' or "
+                "'embedding' keeps the columns with many categories whole",
+                stacklevel=2,
+            )
         x_num, x_cat = pre.transform(X)
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
@@ -602,10 +613,14 @@ class BaseMasaModel(BaseEstimator):
                 **self._with_model_defaults({**(self.model_params or {}), **member_model_params}),
                 **routing,
             }
+            if self.model in ("cnn", "gnn"):
+                names = [str(name) for name in pre.numeric_sources()]
+                for j in range(len(names) - len(pre.missing_pos_), len(names)):
+                    names[j] += " (missing)"
+                embedded = [pre.feature_names_in_[pre.categorical_idx_[j]] for j in pre.embed_pos_]
+                params["column_names"] = [*names, *map(str, embedded)]
             if self.model == "cnn":
                 params["missing_idx"] = pre.missing_pos_
-                embedded = [pre.feature_names_in_[pre.categorical_idx_[j]] for j in pre.embed_pos_]
-                params["column_names"] = [str(c) for c in [*pre.numeric_sources(), *embedded]]
                 key = repr([params.get(k) for k in ("windows", "kernel_size", "channels")])
                 if init_model is not None:
                     fitted_params = init_model.resolved_member_model_params_

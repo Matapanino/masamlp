@@ -42,7 +42,7 @@ parallelism, not batch splitting: these models are far too small for
 DataParallel-style scatter/gather to pay off.
 
 - Each device gets **one** copy of the training split, the eval sets, and
-  (for `tabr`/`modernnca`) the retrieval corpus, shared by all of its
+  (for `tabr`/`modernnca`/`gnn`) the retrieval corpus, shared by all of its
   members.
 - Prediction after a sharded fit also runs on the members' resident
   devices; results are averaged on CPU. Saved models load onto CPU as
