@@ -140,6 +140,10 @@ class TrainResult:
     diverged: bool = False
 
 
+# Rows per evaluation chunk on a CPU, where activations that leave the cache cost more
+# than the calls saved. ``eval_batch_size`` can only lower it.
+CPU_EVAL_ROWS = 1024
+
 NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
 
 
@@ -304,12 +308,14 @@ def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor
 
 
 def forward_in_chunks(
-    forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int
+    forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int, device: torch.device
 ) -> Iterator[Tensor]:
     """``forward(start, stop)`` over all rows, with half the rows per call
     whenever the GPU runs out of memory."""
     if batch_size < 1:
         raise ValueError(f"eval_batch_size must be at least 1, got {batch_size!r}")
+    if device.type == "cpu":
+        batch_size = min(batch_size, CPU_EVAL_ROWS)
     start = 0
     while start < n_rows:
         stop = min(start + batch_size, n_rows)
@@ -366,7 +372,9 @@ def predict_transformed(
             return transform(model(x_num, x_cat)).float()
 
     with no_autograd:
-        for chunk, out in enumerate(forward_in_chunks(forward, len(data), batch_size), start=1):
+        for chunk, out in enumerate(
+            forward_in_chunks(forward, len(data), batch_size, device), start=1
+        ):
             outs.append(out)
             if barrier is not None and chunk % sync_chunks == 0:
                 barrier()

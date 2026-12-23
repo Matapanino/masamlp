@@ -1,9 +1,11 @@
-"""CPU fast paths."""
+"""CPU fast paths: one Adam kernel per step and evaluation in chunks that fit the cache."""
 
+import numpy as np
 import pytest
 import torch
 
-from masamlp.core import trainer
+from masamlp import MasaRegressor
+from masamlp.core import ensemble, trainer
 
 
 # ------------------------------------------------------------------ #
@@ -33,3 +35,38 @@ def test_adam_on_cpu_updates_like_the_plain_loop(mode):
         reference.step()
     for a, b in zip(fast, plain, strict=True):
         torch.testing.assert_close(a, b, rtol=1e-6, atol=1e-7)
+
+
+# ------------------------------------------------------------------ #
+# Evaluation chunks
+# ------------------------------------------------------------------ #
+@pytest.mark.parametrize("ens", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_cpu_evaluation_reads_small_chunks(monkeypatch, ens):
+    monkeypatch.setattr(trainer, "CPU_EVAL_ROWS", 16)
+    seen = []
+    real = trainer._prediction_inputs
+
+    def inputs(data, start, stop):
+        seen.append(stop - start)
+        return real(data, start, stop)
+
+    monkeypatch.setattr(trainer, "_prediction_inputs", inputs)
+    monkeypatch.setattr(ensemble, "_prediction_inputs", inputs)
+    x = np.random.default_rng(0).normal(size=(40, 3)).astype("float32")
+    params = dict(model="realmlp", model_params={"hidden_sizes": [8]}, n_epochs=2, batch_size=16,
+                  device="cpu", random_state=0, **ens)
+
+    def fitted(**extra):
+        seen.clear()
+        est = MasaRegressor(**params, **extra).fit(x, x[:, 0], eval_set=[(x, x[:, 0])])
+        return est, est.predict(x), list(seen)
+
+    small, prediction, chunks = fitted()
+    assert set(chunks) == {16, 8}
+    assert set(fitted(eval_batch_size=5)[2]) == {5}  # the user's limit still holds
+    monkeypatch.setattr(trainer, "CPU_EVAL_ROWS", 10_000)
+    whole, reference, chunks = fitted()
+    assert set(chunks) == {40}
+    np.testing.assert_allclose(prediction, reference, rtol=0, atol=1e-6)
+    a, b = (e.evals_result_["valid_0"]["rmse"] for e in (small, whole))
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-6)
