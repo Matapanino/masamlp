@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
+  trained on related rows, and keeps its preprocessing and target scale.
+- `numeric_scaler="midrank"` is `"quantile"` with a fair rank for repeated values. The
+  default puts the largest value at 5.2 even if half of the rows have it.
+- Add `batch_transform`, a function that changes every training batch (noise, mixup
+  and other augmentation).
+- `eval_metric="logloss"` and `"auc"` also score multiclass fits, instead of raising an
+  error. AUC is the mean over each class against the rest.
+- Add `ema_debias`, which leaves the initial weights out of the `ema_decay` average.
+- Add the `tabm_params()` preset, the default recipe of the TabM authors.
+- `linear_skip_cols` also works with `realm` and `tabm`.
+- `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
+  and no longer fails on a table without numeric columns or with a constant one.
+
 ## 0.16.0 (2026-12-23)
 
 Generative classifier:
@@ -16,8 +32,6 @@ Fitting:
 
 - `est.refit(X, y)` trains a copy on new rows and stops each member at the epoch
   selected by the original fit, keeping the learning-rate schedule.
-- `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
-  trained on related rows, and keeps its preprocessing and target scale.
 - `fit(..., checkpoint_dir=...)` saves progress. The same call continues an
   interrupted fit and gives the same model as an uninterrupted one. If anything
   differs, the error names it; `checkpoint_ignore` skips values that do not matter.
@@ -29,8 +43,6 @@ Fitting:
   history and the weights. `info.stop()` ends the training.
 - Evaluation and prediction that run out of GPU memory continue with half the rows at
   a time instead of failing.
-- `numeric_scaler="midrank"` is `"quantile"` with a fair rank for repeated values. The
-  default puts the largest value at 5.2 even if half of the rows have it.
 - `numeric_missing="indicator"` adds an input that marks imputed numbers.
 - A one-hot expansion beyond 2,048 inputs warns and names the alternative.
 - `numeric_scaler="standard"` no longer divides some constant columns by a rounding
@@ -65,15 +77,6 @@ Optimizers:
 
 - Add `optimizer="muon"` (native `torch.optim.Muon`) and
   `optimizer="schedulefree_adamw"` (`pip install 'masamlp[optimizers]'`).
-- Add `batch_transform`, a function that changes every training batch (noise, mixup
-  and other augmentation).
-- `eval_metric="logloss"` and `"auc"` also score multiclass fits, instead of raising an
-  error. AUC is the mean over each class against the rest.
-- Add `ema_debias`, which leaves the initial weights out of the `ema_decay` average.
-- Add the `tabm_params()` preset, the default recipe of the TabM authors.
-- `linear_skip_cols` also works with `realm` and `tabm`.
-- `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
-  and no longer fails on a table without numeric columns or with a constant one.
 - Add `optimizer_fused` for fused Adam/AdamW kernels.
 
 Opt-in switches that follow a model's reference implementation (off by default):
