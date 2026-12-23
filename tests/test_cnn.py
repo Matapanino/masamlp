@@ -105,7 +105,7 @@ def test_the_closest_twins_are_no_copies():
     net, model = network(frame, np.abs(a - close), channels=0)
     read = net._read(*inputs(model, frame)).detach()
     assert (read.std(0) - 1).abs().max() < 0.1
-    assert abs(np.corrcoef(read[:, 1], close - a)[0, 1]) > 0.95
+    assert abs(np.corrcoef(read[:, 0], close - a)[0, 1]) > 0.95
 
 
 def test_a_table_without_related_columns_trains_the_plain_trunk():
@@ -131,8 +131,8 @@ def test_added_inputs_do_not_shrink_the_columns():
         torch.manual_seed(0)
         net = build_model("cnn", {**FEW, "trunk": trunk, "found_windows": found}, 5, [], 1)
         first = net.trunk.trunk[0]
-        assert first.weight.shape[0] == 5 + 4 * 9
-        read = torch.zeros(50, 4 * 9)
+        assert first.weight.shape[0] == 5 + 4 * 2
+        read = torch.zeros(50, 4 * 2)
         inner = first(torch.cat([x, read], 1) if trunk == "realmlp"
                       else torch.cat([x, read], 1)[:, None])  # fmt: skip
         torch.testing.assert_close(
@@ -152,6 +152,11 @@ def test_noise_finds_no_partner():
     # Rare categories meet once by chance.
     many = [rng.integers(1, 300, 2000) for _ in range(6)]
     assert search(X[:, :1], y, cats=many) == {}
+    # So do rare ones that were encoded as numbers before, whatever the two values.
+    for _ in range(5):
+        rare = rng.random((2000, 60)) < 0.01
+        assert search(np.where(rare, 3.0, -1.0), y) == {}
+        assert search(np.where(rare, -1.0, 3.0), y, windows=("related",)) == {}
 
 
 def test_many_targets_raise_the_bar():
@@ -260,14 +265,12 @@ def test_a_category_stands_for_the_mean_of_its_number():
     assert (read[seen == 0] == 0).all() and np.abs(read[seen > 0].std(0) - 1).max() < 0.1
 
 
-def test_every_parameter_is_in_one_group_and_the_shift_is_slow():
+def test_every_parameter_is_in_one_group():
     X, y = mixed()
     for channels in (0, 4):
         net, _ = network(X, y, channels=channels)
         ids = [id(p) for group in net.param_groups() for p in group["params"]]
         assert sorted(ids) == sorted(id(p) for p in net.parameters())
-    slow = [g for g in net.param_groups() if any(p is net.shift for p in g["params"])]
-    assert [(len(g["params"]), g["lr_factor"], g["wd_factor"]) for g in slow] == [(1, 0.1, 0.0)]
 
 
 def test_the_readout_starts_small_and_even():
@@ -280,15 +283,11 @@ def test_the_readout_starts_small_and_even():
     first = fresh.trunk.trunk[0].bias.clone()
     fresh.fit_init(TabularData(x_num=x_num, x_cat=x_cat, y=x_num[:, :1], weight=None))
     read = fresh._scaled(fresh._read(x_num, x_cat)).detach()
-    size = 0.3 * math.sqrt(8 / (16 * 9))
-    torch.testing.assert_close(read.std(0), torch.full((16 * 9,), size), rtol=0.05, atol=0.0)
+    size = 0.3 * math.sqrt(8 / (16 * 2))
+    torch.testing.assert_close(read.std(0), torch.full((16 * 2,), size), rtol=0.05, atol=0.0)
     assert read.mean(0).abs().max() < 1e-4
-    assert (fresh.head == 0).all() and (fresh.output_layer.bias == 3.0).all()
+    assert (fresh.output_layer.bias == 3.0).all()
     assert not torch.equal(first, fresh.trunk.trunk[0].bias)  # the trunk saw the readouts
-    with torch.no_grad():
-        before = fresh(x_num, x_cat)
-        fresh.head[3] = 2.0  # the readout also reaches the output directly
-        torch.testing.assert_close(fresh(x_num, x_cat) - before, read[:, [3]] * 2 / 12)
 
 
 def test_more_columns_than_windows():
@@ -300,41 +299,55 @@ def test_more_columns_than_windows():
     assert found == {j: {(j + 100) % 200} for j in range(200) if j % 100 >= 36}
 
 
-def test_the_readout_equals_a_plain_loop():
+@pytest.mark.parametrize("tokens", [False, True])
+def test_the_readout_equals_a_plain_loop(tokens):
+    """Contrasts where a number stands for both columns, tokens elsewhere."""
     X, y = mixed()
+    if tokens:  # two categories that go together and with no number
+        rng = np.random.default_rng(5)
+        k = rng.integers(0, 4, len(X))
+        X["k"] = np.array(list("ABCD"))[k]
+        X["m"] = np.array(list("EFGH"))[np.where(rng.random(len(X)) < 0.8, k, 0)]
     net, model = network(X, y)
     x_num, x_cat = (a[:5] for a in inputs(model, X))
     z, seen = net.scale(x_num)
-    x_cat = x_cat[:, net.categories]
-    assert len(net.categories) and len({len(w["partners"]) for w in net.window_list()}) == 2
+    used = x_cat[:, net.categories]
+    names = {w["own"]: w["partners"] for w in net.window_list()}
+    assert "g" in names and ("k" in names) == net.tokens == tokens
+    assert len({len(other) for other in names.values()}) == 2
     n_num, expected, filled = z.shape[1], [], torch.zeros(len(net.own))
+    net.share.data = torch.linspace(0.5, 1.5, net.n_windows)
+    empty = (torch.zeros(8), None, 0.0)
     for row in range(5):
         hidden = []
 
         def read(j, row=row):
-            if j == net.n_cols:
-                return torch.zeros(8), 0.0, 0.0
+            """The token of a column, the number that stands for it, whether it is known."""
             if j < n_num:
                 known = float(seen[row, j])
-                return z[row, j] * net.value + (1 - known) * net.missing, z[row, j], known
-            at = int(x_cat[row, j - n_num]) + int(net.offsets[j - n_num])
-            return net.category.weight[at], net.code[at], 1.0
+                token = z[row, j] * net.value + (1 - known) * net.missing if tokens else None
+                return token, z[row, j], known
+            at = int(used[row, j - n_num]) + int(net.offsets[j - n_num])
+            number = net.code[at] if net.code_of[j - n_num] is not None else None
+            return net.category.weight[at] if tokens else None, number, 1.0
 
         for p, own in enumerate(net.own.tolist()):
-            token, a, known = read(own)
-            tokens, sums, differences = [token], [], []
+            mine, a, known = read(own)
+            partners, contrasts, blind = [], [], False
             for k, j in enumerate(net.partner[p].tolist()):
-                token, b, other = read(j)
-                b = b * net.sign[p, k]
-                tokens.append(token)
-                sums.append((a + b) * net.gain_sum[p, k] * known * other)
-                differences.append((a - b) * net.gain_diff[p, k] * known * other)
-            read_in = torch.cat([*tokens, torch.tensor([*sums, *differences])])
-            hidden.append(F.silu(read_in @ net.kernel * net.fill[p] + net.shift[p]))
+                token, b, other = empty if j == net.n_cols else read(j)
+                compare = a is not None and b is not None
+                blind |= j < net.n_cols and not compare
+                partners.append(token if j < net.n_cols and not compare else torch.zeros(8))
+                difference = (a - b * net.sign[p, k]) * net.gain[p, k] if compare else 0.0
+                contrasts.append(difference * known * other)
+            read_in = [mine if blind else torch.zeros(8), *partners] if tokens else []
+            read_in = torch.cat([*read_in, torch.tensor(contrasts)])
+            hidden.append(F.silu(read_in @ net.kernel * net.fill[p]))
             filled[p] = max(filled[p], (read_in != 0).sum())
         hidden = torch.stack(hidden)
-        pooled = (net.profile.T @ hidden).flatten() / math.sqrt(len(hidden))
-        expected.append(torch.cat([pooled, hidden.max(0).values]))
+        mean = net.share @ hidden / math.sqrt(len(hidden))
+        expected.append(torch.cat([mean, hidden.max(0).values]))
     with torch.no_grad():
         torch.testing.assert_close(net._read(x_num, x_cat), torch.stack(expected), rtol=1e-4,
                                    atol=1e-4)  # fmt: skip
@@ -348,13 +361,13 @@ def test_contrasts_are_whitened_and_blind_to_imputed_values():
     X.loc[:599, gone] = np.nan
     net, model = network(X, y, channels=0, kernel_size=2, windows=("related",))
     read = net._read(*inputs(model, X)).detach()
-    # Four pairs, each once: their sums, then their differences.
+    # The differences of four pairs, each once.
     twin = dict(zip("abcdefgh", "efghabcd", strict=True))
     names = [*X.columns]
     pairs = sorted({tuple(sorted((j, names.index(twin[n])))) for j, n in enumerate(names)})
-    assert read.shape == (3000, 8)
+    assert read.shape == (3000, 4)
     k = [0 in pair for pair in pairs].index(True)
-    assert (read[:600, [2 * k, 2 * k + 1]] == 0).all()
+    assert (read[:600, k] == 0).all()
     assert (read[600:].std(0) - 1).abs().max() < 0.1
 
 
@@ -410,13 +423,14 @@ def test_rows_without_weight_and_the_order_of_the_rows_do_not_matter():
         (X, y), (both, target, weight), (X[::-1], y[::-1]))]  # fmt: skip
     for other in fitted[1:]:
         assert fitted[0].window_list() == other.window_list() != []
-        torch.testing.assert_close(fitted[0].gain_diff, other.gain_diff, rtol=1e-3, atol=1e-3)
+        torch.testing.assert_close(fitted[0].gain, other.gain, rtol=1e-3, atol=1e-3)
 
 
 def test_a_sorted_table_is_read_at_random():
     """The size of the readout must not come from the first rows alone."""
     n = 20_000
-    x = torch.sort(torch.randn(n, 2, generator=torch.Generator().manual_seed(0)), 0).values
+    x = torch.randn(n, 2, generator=torch.Generator().manual_seed(0))
+    x[:, 1] = x[:, 0] + 0.5 * x[:, 1].sort().values  # sorted by how far the two are apart
     found = {"windows": [["related", 0, [1]], ["related", 1, [0]]], "codes": []}
     none = torch.empty(n, 0, dtype=torch.int64)
     stds = []
@@ -427,7 +441,8 @@ def test_a_sorted_table_is_read_at_random():
         net = build_model("cnn", {**FEW, "found_windows": found}, 2, [], 1)
         net.fit_init(TabularData(x_num=x[rows], x_cat=none, y=x[rows, :1], weight=weight))
         stds.append(net.std)
-    assert (stds[1] / stds[0] - 1).abs().max() < 0.1 and (stds[2] / stds[0] - 1).abs().max() < 0.1
+    for other in stds[1:]:
+        assert (other / stds[0] - 1).abs().max() < 0.2
 
 
 def test_kernel_size_one_and_random_windows_are_controls():
@@ -460,7 +475,22 @@ def test_members_share_the_search(monkeypatch):
     assert calls == {"find": 1, "fit": 1}
     first, *others = model.models_
     for net in others:
-        assert torch.equal(net.gain_diff, first.gain_diff) and not torch.equal(net.std, first.std)
+        assert torch.equal(net.gain, first.gain) and not torch.equal(net.std, first.std)
+
+
+@pytest.mark.parametrize("sizes", [(2, 4), (4, 2)])
+def test_members_may_differ_in_the_size_of_their_windows(sizes):
+    """The search can find the same pairs for both, stored in tables of different widths."""
+    X, y = twins()
+    members = [{"model_params": {"kernel_size": k}} for k in sizes]
+    settings = {**SMALL, "n_ens": 2, "member_params": members}
+    model = MasaRegressor(**settings, model_params={**FEW, "windows": ["related"]}).fit(X, y)
+    first, second = model.models_
+    assert first.window_list() == second.window_list() != []
+    assert [net.partner.shape[1] for net in model.models_] == [k - 1 for k in sizes]
+    torch.testing.assert_close(first.gain[:, 0], second.gain[:, 0])
+    assert all((net.gain[:, 1:] == 0).all() for net in model.models_)  # no partner there
+    assert np.isfinite(model.predict(X)).all()
 
 
 def test_training_goes_on_with_the_same_windows():

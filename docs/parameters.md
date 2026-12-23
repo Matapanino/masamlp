@@ -652,23 +652,31 @@ rows. Pass an `eval_set` and stop early, or set `neighbor_heads=0`.
 |---|---|---|
 | `windows` | `("related", "target")` | Kinds of windows. `"related"`: each column with the columns most correlated with it. `"target"`: each column with those whose product with it explains the target. `"random"`: a control. |
 | `kernel_size` | `3` | Columns per window: the column itself and its partners. `1`: no partners, a control. |
-| `channels` | `32` | Width of the convolution. `0`: no convolution; the trunk reads the sum and the difference of every pair as plain inputs. |
+| `channels` | `32` | Width of the convolution. `0`: no convolution; the trunk reads the difference of every pair as a plain input. |
 | `trunk` | `"realmlp"` | The network that reads the result next to its ordinary inputs, as for `gnn`. |
 | `trunk_params` | `None` | Its own `model_params`. |
 
 **What it adds.** Contrasts of columns that belong together: how far a row departs from
 the usual relation between two of them. Think of two measurements of the same thing, a
 total and its parts, a value and what is usual for its category. The model maps every
-number to normal scores, divides sums and differences by their standard deviations, and
-reads all windows with one kernel. A column that is related to no other gets no window,
-and a table without such columns trains exactly its trunk.
+number to normal scores, divides each difference by its standard deviation, and
+reads all windows with one kernel. The trunk gets the mean and the maximum over the
+windows, so one pair that is far off counts, whichever it is. A column that is related to
+no other gets no window, and a table without windows trains exactly its trunk.
 
 **What the windows are.** They are chosen once per fit on at most 50,000 training rows,
 by `sample_weight`; `"target"` uses the training labels, as any supervised feature
 selection does, and looks at no more than 32 classes or outputs. A pair must be related
 by more than the luckiest of that many pairs of noise. A column and its exact copy have no
 contrast and are not paired. There are at most 128 windows of each kind, for the columns
-with the strongest relations. `est.model_.window_list()` names their columns.
+with the strongest relations. `est.model_.window_list()` names their columns. The bar
+takes rows for independent: repeated rows, or rows in order of time with slow trends, can
+pass it with columns that have nothing to do with each other.
+
+**When it does not help.** If the target does not depend on such contrasts, the extra
+inputs let the trunk overfit sooner. That can cost a few percent where all columns are
+related to each other. Stop early with an `eval_set`, or try a lower `learning_rate` than
+the trunk alone needs.
 
 **Use it with** `numeric_missing="indicator"`: the model then ignores contrasts with
 imputed values. A column that was complete in training has no indicator, so its first

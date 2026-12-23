@@ -455,10 +455,11 @@ class BaseMasaModel(BaseEstimator):
             init_model: Optional fitted estimator of the same kind and network
                 whose weights this fit starts from, such as one trained on
                 auxiliary rows. Its preprocessing (scales, categories, PLE bins),
-                class order and target scale are kept, because the weights depend
-                on them; the optimizer and the schedule start anew. It has
-                ``n_ens`` members, or one that every member starts from. ``refit``
-                needs it again.
+                class order, target scale and what ``gnn`` and ``cnn`` chose from
+                the data (keys, windows) are kept, whatever ``model_params`` says,
+                because the weights depend on them; the optimizer and the schedule
+                start anew. It has ``n_ens`` members, or one that every member
+                starts from. ``refit`` needs it again.
             checkpoint_dir: Optional folder for progress files, one per member
                 or vectorized group. Calling the same ``fit`` again with the
                 same folder continues after the last saved epoch and ends at

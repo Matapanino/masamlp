@@ -20,12 +20,16 @@ every window:
   table without windows trains the plain trunk.
 * **One scale.** Every number is mapped to normal scores, whatever
   ``numeric_scaler`` does for the trunk.
-* **Whitening.** A window enters as tokens and as the sum and the difference
-  of the column and each partner, both divided by their standard deviations.
+* **Whitening.** A window enters as the difference of the column and each
+  partner, divided by its standard deviation.
 
-Categories take part through a learned token and through the shrunken mean of
-their most related number, which uses no labels. A contrast with a missing
-value is zero; it needs ``numeric_missing="indicator"`` to know of it.
+The trunk gets a weighted mean of what the kernel finds in all windows, and the
+maximum: one pair that is far off counts, wherever it is.
+
+A category takes part through the shrunken mean of its most related number,
+which uses no labels. Where there is no such number the window holds learned
+tokens instead of a contrast. A contrast with a missing value is zero; it
+needs ``numeric_missing="indicator"`` to know of it.
 
 Prior art: convolution over neighbors taken from a graph of the inputs
 (Hechtlinger, Chakravarti & Qin 2017, arXiv:1704.08165). Written from the
@@ -46,7 +50,6 @@ from masamlp.models.base import FeatureEmbedding, TrunkWrapper
 
 KINDS = ("related", "target", "random")
 _TOKEN = 8
-_PROFILES = 8  # weighted means over the windows, next to the maximum
 _KNOTS = 32
 _MAX_WINDOWS = 128  # per kind
 _MAX_TARGETS = 32  # classes or outputs that take part in the choice
@@ -210,7 +213,12 @@ def find_windows(
     mean = (z * w).sum(0) / (seen * w).sum(0).clamp_min(1e-6)
     z = (z - mean) * seen
     z = z / ((z.square() * w).sum(0) / (seen * w).sum(0).clamp_min(1e-6)).sqrt().clamp_min(1e-6)
-    parts, known, share, owner = [z], [seen], [torch.ones(n_num)], [torch.arange(n_num)]
+    # A number with two values is a category that was encoded before.
+    high = x_num == x_num.amax(0)
+    binary = (high ^ (x_num == x_num.amin(0))).all(0)
+    p = (high * w).sum(0) / n
+    p = torch.where(binary, torch.minimum(p, 1 - p), 1.0)
+    parts, known, share, owner = [z], [seen], [p], [torch.arange(n_num)]
     for g in range(x_cat.shape[1]):
         counts = torch.bincount(x_cat[:, g], weights=w[:, 0]).float() / n
         top = counts.topk(min(_LEVELS, len(counts)))
@@ -225,7 +233,7 @@ def find_windows(
     corr, together = _moments(e, known, w)
     # The largest correlation among this many noise columns, and a standard
     # error. Two categories must meet often enough for a normal limit.
-    levels = torch.arange(width) >= n_num
+    levels = torch.cat([binary, binary.new_ones(width - n_num)])
     meet = share[:, None] * share * n_eff >= _MIN_MEETINGS
     unusable = levels[:, None] & levels & ~meet
     error = (n_eff * together).clamp_min(1.0).rsqrt()
@@ -299,7 +307,7 @@ class TabularCNN(TrunkWrapper, nn.Module):
     ``windows`` lists the kinds of windows, ``kernel_size`` counts the column
     itself and its partners, ``channels`` is the width of the convolution.
     ``channels=0`` leaves the convolution out: the trunk reads the whitened
-    sum and difference of every pair. ``"random"`` partners and
+    difference of every pair. ``"random"`` partners and
     ``kernel_size=1`` are controls that show what the choice of columns adds.
     ``trunk`` is any registered model that reads one vector per row, with
     ``trunk_params``.
@@ -348,8 +356,15 @@ class TabularCNN(TrunkWrapper, nn.Module):
         fixed("categories", [j - n_num for j in columns if j >= n_num])
         fixed("offsets", [sum(cards[:g]) for g in range(len(cards))])
         self.code_of = [place.get(codes.get(j)) for j in columns if j >= n_num]
+        # A pair has a contrast if a number stands for both of its columns.
+        # The others need tokens, and so does a column without partners.
+        number = torch.tensor([j < n_num or j in codes for j in columns] + [False])
+        self.register_buffer("pair", number[self.own][:, None] & number[self.partner], False)
+        blind = (self.partner < self.n_cols) & ~self.pair
+        alone = blind.any(1, keepdim=True) | (partners == 0)
+        self.register_buffer("blind", torch.cat([alone, blind], dim=1), persistent=False)
         self.scale = _NormalScores(numbers, n_num, missing_idx or [])
-        for name in ("sign", "gain_sum", "gain_diff"):
+        for name in ("sign", "gain"):
             self.register_buffer(name, torch.zeros(self.n_windows, partners))
         self.register_buffer("fill", torch.ones(self.n_windows))
         self.register_buffer("code", torch.zeros(sum(cards)))  # one number per category
@@ -358,17 +373,16 @@ class TabularCNN(TrunkWrapper, nn.Module):
         # Many readouts together weigh as much as the trunk's own inputs, no more.
         self.size = (_START if channels else 1.0) * min(1.0, math.sqrt(embedding.fan_in / d_read))
 
-        self.head = nn.Parameter(torch.zeros(d_read, out_dim))
         if not channels:
             return
-        self.value = nn.Parameter(torch.randn(_TOKEN))
-        self.missing = nn.Parameter(torch.randn(_TOKEN)) if missing_idx else None
-        self.category = nn.Embedding(sum(cards), _TOKEN) if cards else None
-        self.kernel = nn.Parameter(torch.randn(kernel_size * _TOKEN + 2 * partners, channels))
-        self.shift = nn.Parameter(torch.zeros(self.n_windows, channels))
-        profile = torch.randn(self.n_windows, _PROFILES)
-        profile[:, 0] = 1.0  # a plain mean
-        self.profile = nn.Parameter(profile)
+        self.tokens = bool(self.blind.any())
+        if self.tokens:
+            self.value = nn.Parameter(torch.randn(_TOKEN))
+            self.missing = nn.Parameter(torch.randn(_TOKEN)) if missing_idx else None
+            self.category = nn.Embedding(sum(cards), _TOKEN) if cards else None
+        width = partners + kernel_size * _TOKEN * self.tokens
+        self.kernel = nn.Parameter(torch.randn(width, channels))
+        self.share = nn.Parameter(torch.ones(self.n_windows))  # of each window in the mean
 
     @staticmethod
     def n_extra_numeric(params: dict, n_cols: int) -> int:
@@ -376,7 +390,7 @@ class TabularCNN(TrunkWrapper, nn.Module):
         channels = _settings(params)[2]
         found = (params.get("found_windows") or {"windows": []})["windows"]
         used = _windows_to_read(found, channels)
-        return (channels * (_PROFILES + 1) if used else 0) if channels else 2 * len(used)
+        return 2 * channels * bool(used) if channels else len(used)
 
     # ------------------------------------------------------------------ #
     # Forward
@@ -390,24 +404,23 @@ class TabularCNN(TrunkWrapper, nn.Module):
         known = torch.cat([seen, torch.ones_like(at, dtype=z.dtype), nothing], dim=1)
         a, b = numbers[:, self.own].unsqueeze(-1), numbers[:, self.partner] * self.sign
         both = known[:, self.own].unsqueeze(-1) * known[:, self.partner]
-        contrasts = torch.cat(
-            [(a + b) * self.gain_sum * both, (a - b) * self.gain_diff * both], dim=-1
-        )
+        window = (a - b) * self.gain * both
         if not self.channels:
-            return contrasts.flatten(1)
+            return window.flatten(1)
 
-        tokens = z.unsqueeze(-1) * self.value
-        if self.missing is not None:
-            tokens = tokens + (1.0 - seen).unsqueeze(-1) * self.missing
-        if self.category is not None:
-            tokens = torch.cat([tokens, self.category(at)], dim=1)
-        tokens = torch.cat([tokens, tokens.new_zeros(len(z), 1, _TOKEN)], dim=1)
-        window = torch.cat(
-            [tokens[:, self.own], tokens[:, self.partner].flatten(2), contrasts], dim=-1
-        )
-        hidden = F.silu(window @ self.kernel * self.fill[:, None] + self.shift)
-        pooled = torch.einsum("npc,pk->nkc", hidden, self.profile).flatten(1)
-        return torch.cat([pooled / math.sqrt(hidden.shape[1]), hidden.amax(1)], dim=1)
+        if self.tokens:
+            tokens = z.unsqueeze(-1) * self.value
+            if self.missing is not None:
+                tokens = tokens + (1.0 - seen).unsqueeze(-1) * self.missing
+            if self.category is not None:
+                tokens = torch.cat([tokens, self.category(at)], dim=1)
+            tokens = torch.cat([tokens, tokens.new_zeros(len(z), 1, _TOKEN)], dim=1)
+            members = torch.cat([self.own[:, None], self.partner], dim=1)
+            read = tokens[:, members] * self.blind.unsqueeze(-1)
+            window = torch.cat([read.flatten(2), window], dim=-1)
+        hidden = F.silu(window @ self.kernel * self.fill[:, None])
+        mean = (hidden * self.share[:, None]).sum(1) / math.sqrt(self.n_windows)
+        return torch.cat([mean, hidden.amax(1)], dim=1)
 
     def _scaled(self, read: Tensor) -> Tensor:
         return (read - self.mean) / self.std * self.size
@@ -416,9 +429,7 @@ class TabularCNN(TrunkWrapper, nn.Module):
         if not self.n_windows:
             return self.trunk(x_num, x_cat)
         read = self._scaled(self._read(x_num, x_cat))
-        raw = self.trunk(torch.cat([x_num, read], dim=1), x_cat)
-        direct = read @ self.head / math.sqrt(read.shape[1])
-        return raw + (direct if raw.ndim == 2 else direct.unsqueeze(1))
+        return self.trunk(torch.cat([x_num, read], dim=1), x_cat)
 
     @property
     def needs_data_init(self) -> bool:
@@ -438,9 +449,14 @@ class TabularCNN(TrunkWrapper, nn.Module):
         if not self.n_windows:
             return
         rows, w = _choice_rows(len(train.x_num), train.weight)
-        if first is not None and first.found == self.found and first.channels == self.channels:
+        if (
+            first is not None
+            and first.found == self.found
+            and torch.equal(first.own, self.own)
+            and torch.equal(first.partner, self.partner)
+        ):
             self.scale.load_state_dict(first.scale.state_dict())
-            for name in ("sign", "gain_sum", "gain_diff", "fill", "code"):
+            for name in ("sign", "gain", "fill", "code"):
                 getattr(self, name).copy_(getattr(first, name))
         else:
             self._fit_contrasts(train.x_num[rows], train.x_cat[rows], w[:, None])
@@ -460,12 +476,10 @@ class TabularCNN(TrunkWrapper, nn.Module):
     def _fit_contrasts(self, x_num: Tensor, x_cat: Tensor, w: Tensor) -> None:
         z, seen = self.scale.fit(x_num)
         x_cat = x_cat[:, self.categories]
-        coded = torch.ones(self.n_cols + 1, dtype=torch.bool)
         ends = [*self.offsets.tolist(), len(self.code)]
         by = w[:, 0]
         for g, (start, end) in enumerate(itertools.pairwise(ends)):
             j = self.code_of[g]
-            coded[self.n_num + g] = j is not None
             if j is None:
                 continue
             # The shrunken mean, per category, of the number most related to the column.
@@ -480,13 +494,10 @@ class TabularCNN(TrunkWrapper, nn.Module):
         known = torch.cat([seen, torch.ones_like(x_cat, dtype=z.dtype)], dim=1)
         rho = F.pad(_moments(numbers, known, w)[0], (0, 1, 0, 1))
         here, there = self.own[:, None].expand_as(self.partner), self.partner
-        pair = (there < self.n_cols) & coded[here] & coded[there]
-        rho = torch.where(pair, rho[here, there], 0.0)
+        rho = torch.where(self.pair, rho[here, there], 0.0)
         self.sign.copy_(torch.where(rho < 0, -1.0, 1.0))
-        self.gain_sum.copy_((2.0 * (1.0 + rho.abs())).rsqrt() * pair)
-        later = torch.where(here > there, 1.0, -1.0)  # the later column minus the earlier one
-        self.gain_diff.copy_((2.0 * (1.0 - rho.abs())).clamp_min(1e-6).rsqrt() * later * pair)
-        filled = _TOKEN * (1 + (there < self.n_cols).sum(1)) + 2 * pair.sum(1)
+        self.gain.copy_((2.0 * (1.0 - rho.abs())).clamp_min(1e-6).rsqrt() * self.pair)
+        filled = _TOKEN * self.blind.sum(1) + self.pair.sum(1)
         self.fill.copy_(filled.float().rsqrt())  # a short window must not be a small one
 
     def window_list(self) -> list[dict]:
@@ -505,15 +516,9 @@ class TabularCNN(TrunkWrapper, nn.Module):
     def param_groups(self) -> list[dict]:
         if not self.n_windows:
             return self._trunk_groups()
-        shift = [self.shift] if self.channels else []
-        skip = {id(p) for p in [*self.trunk.parameters(), *shift]}
-        groups = [
-            *self._trunk_groups(),
-            {"params": [p for p in self.parameters() if id(p) not in skip]},
-        ]
-        if shift:  # a bias: slower than the weights, as in RealMLP
-            groups.append({"params": shift, "lr_factor": 0.1, "wd_factor": 0.0})
-        return groups
+        trunk = {id(p) for p in self.trunk.parameters()}
+        own = [p for p in self.parameters() if id(p) not in trunk]
+        return [*self._trunk_groups(), *([{"params": own}] if own else [])]
 
 
 def _windows_to_read(found: list, channels: int) -> list[tuple[int, list[int]]]:
