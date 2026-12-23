@@ -152,10 +152,10 @@ members that had finished are loaded. This needs the same data, settings and
 masamlp version, and the same kind of device for identical dropout masks.
 Otherwise you get an error that names what differs, instead of the old model.
 
-A custom objective, metric or `batch_transform` is compared too: its code, the variables it uses and
-the values it holds. Some of those may change without changing the training, such as
-a start time or a list of past scores. Pass their names from the error, and the fit
-continues (`["eval_metric"]` skips the whole metric):
+A custom objective, metric or `batch_transform` is compared too: its code, the
+variables it uses and the values it holds. Some of those may change without changing
+the training, such as a start time or a list of past scores. Pass their names from
+the error, and the fit continues (`["eval_metric"]` skips the whole metric):
 
 ```python
 model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1",
