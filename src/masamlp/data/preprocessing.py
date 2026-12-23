@@ -226,7 +226,9 @@ class TabularPreprocessor:
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
         self._check_columns(X, df)
-        num = self._impute(self._matrix(df))
+        num = self._matrix(df)
+        missing = np.where(np.isfinite(num[:, self.missing_pos_]), -1.0, 1.0)
+        num = self._impute(num)
         common = num[:, self.common_idx_] if self.common_idx_ else None
         if self.numeric_scaler == "quantile":
             out = np.empty_like(num)
@@ -249,6 +251,8 @@ class TabularPreprocessor:
             # Unlike the default scaler, this one is unbounded: a corrupt value must
             # not overflow float32 in the network.
             num[:, self.common_idx_] = np.clip(common, -_COMMON_LIMIT, _COMMON_LIMIT)
+        if self.missing_pos_:  # not scaled: the default scaler would make them outliers
+            num = np.concatenate([num, missing], axis=1)
 
         x_cat = np.zeros((df.shape[0], len(self.embed_pos_)), dtype=np.int64)
         for out_col, pos in enumerate(self.embed_pos_):
@@ -360,15 +364,12 @@ class TabularPreprocessor:
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
         """Raw numeric columns, plus the one-hot-encoded categorical columns
-        — appended before scaling so the scaler sees them, like RealMLP — and
-        a +/-1 column per numeric feature that was missing in fit, if asked."""
+        — appended before scaling so the scaler sees them, like RealMLP."""
         parts: list[np.ndarray] = []
         if self.numeric_idx_:
             parts.append(df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64, copy=True))
         if self.onehot_pos_:
             parts.append(self._onehot_block(df))
-        if self.missing_pos_:
-            parts.append(np.where(np.isfinite(parts[0][:, self.missing_pos_]), -1.0, 1.0))
         if not parts:
             return np.zeros((df.shape[0], 0), dtype=np.float64)
         return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)

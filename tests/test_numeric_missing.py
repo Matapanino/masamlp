@@ -34,8 +34,7 @@ def test_only_columns_missing_in_fit_get_an_indicator(scaler, encoding):
     np.testing.assert_array_equal(x[:, :-1], base)  # existing columns keep their place
     np.testing.assert_array_equal(codes, codes2)
     flag = df["b"].isna().to_numpy()
-    assert len(np.unique(x[flag, -1])) == len(np.unique(x[~flag, -1])) == 1
-    assert x[flag, -1][0] > x[~flag, -1][0]
+    np.testing.assert_array_equal(x[:, -1], np.where(flag, 1.0, -1.0))  # whatever the scaler
 
     new = _frame(20, seed=1)
     new.loc[0, "a"] = np.nan  # never missing in fit: imputed as before, no new column
