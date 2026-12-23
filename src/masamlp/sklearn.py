@@ -231,9 +231,12 @@ class BaseMasaModel(BaseEstimator):
     # ------------------------------------------------------------------ #
     # Subclass hooks
     # ------------------------------------------------------------------ #
-    def _setup_target(self, y: np.ndarray) -> tuple[BaseObjective, np.ndarray]:
+    def _setup_target(
+        self, y: np.ndarray, weight: np.ndarray | None = None
+    ) -> tuple[BaseObjective, np.ndarray]:
         """Resolve the objective and encode/standardize the training target
-        (sets fitted attrs like ``classes_`` / target statistics)."""
+        (sets fitted attrs like ``classes_`` / target statistics). The labels
+        of rows with weight zero do not enter the statistics."""
         raise NotImplementedError
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
@@ -472,7 +475,7 @@ class BaseMasaModel(BaseEstimator):
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
 
-        objective, y_enc = self._setup_target(y_arr)
+        objective, y_enc = self._setup_target(y_arr, weight)
         if self.model in ("tabr", "modernnca") and getattr(self, "_uses_soft_targets_", False):
             raise ValueError(
                 "soft binary targets are not supported for retrieval models (tabr, modernnca)"
@@ -650,7 +653,7 @@ class BaseMasaModel(BaseEstimator):
             # seeded, class-stratified subsample — and subsamples the aligned
             # training rows with it so each row's self-exclusion index stays
             # valid — to fix modernnca OOM / tabr superlinearity at scale.
-            cand_idx = self._candidate_corpus_index(y_enc, n_rows)
+            cand_idx = self._candidate_corpus_index(y_enc, train.weight)
             if cand_idx is not None:
                 if checkpoint_dir is not None and self.random_state is None:
                     raise ValueError(
@@ -666,7 +669,7 @@ class BaseMasaModel(BaseEstimator):
             else:
                 cand_y = objective.prepare_target(y_enc)
             for model in members:
-                model.set_candidates(train.x_num, train.x_cat, cand_y)
+                model.set_candidates(train.x_num, train.x_cat, cand_y, train.weight)
 
         def member_config(
             member: int,
@@ -981,20 +984,27 @@ class BaseMasaModel(BaseEstimator):
                 )
         return metrics
 
-    def _candidate_corpus_index(self, y_enc: np.ndarray, n_rows: int) -> np.ndarray | None:
+    def _candidate_corpus_index(
+        self, y_enc: np.ndarray, weight: torch.Tensor | None
+    ) -> np.ndarray | None:
         """Seeded corpus subsample (class-stratified for classification) for
         retrieval models, or ``None`` when ``candidate_budget`` imposes no
         bound. Only meaningful for ``tabr``/``modernnca``; ignored otherwise."""
-        budget = self.candidate_budget
+        budget, n_rows = self.candidate_budget, len(y_enc)
         if budget is None or n_rows <= budget:
             return None
         if not isinstance(budget, int) or budget < 1:
             raise ValueError(f"candidate_budget must be a positive int, got {budget!r}")
         from sklearn.model_selection import train_test_split
 
-        stratify = y_enc if hasattr(self, "classes_") else None
+        rows = np.arange(n_rows)
+        if weight is not None:  # a row without weight teaches nothing
+            rows = np.flatnonzero(weight.numpy() > 0)
+            if len(rows) <= budget:
+                return rows
+        stratify = y_enc[rows] if hasattr(self, "classes_") else None
         idx, _ = train_test_split(
-            np.arange(n_rows),
+            rows,
             train_size=budget,
             random_state=self.random_state,
             stratify=stratify,
