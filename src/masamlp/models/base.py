@@ -348,6 +348,7 @@ class FeatureEmbedding(nn.Module):
     """
 
     unknown_category_zero = False  # pickles from before 0.16 lack the attribute
+    n_extra = 0  # inputs a wrapping model computes, the last numeric columns
 
     def __init__(
         self,
@@ -482,6 +483,13 @@ class FeatureEmbedding(nn.Module):
             self.feature_chunk_sizes.append(n_mixtures)
         if sum(self.feature_chunk_sizes) != self.d_out:
             raise RuntimeError("feature chunk sizes do not cover the embedding output")
+
+    @property
+    def fan_in(self) -> int:
+        """Inputs of the first layer that belong to the table. A layer that
+        divides by the root of their number must not count the inputs a
+        wrapping model adds, or the table's own would shrink."""
+        return self.d_out - self.n_extra
 
     def adapter_feature_groups(self) -> list[list[int]]:
         """Output coordinates per original feature, including split embedding routes.

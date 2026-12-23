@@ -595,14 +595,30 @@ class BaseMasaModel(BaseEstimator):
         )
         quantile_bins: dict[Any, Any] = {}
         found_keys: dict[Any, Any] = {}
+        found_windows: dict[str, Any] = {}
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
                 **self._with_model_defaults({**(self.model_params or {}), **member_model_params}),
                 **routing,
             }
-            if self.model == "cnn" and not isinstance(pre, FieldTokenizer):
+            if self.model == "cnn":
                 params["missing_idx"] = pre.missing_pos_
+                embedded = [pre.feature_names_in_[pre.categorical_idx_[j]] for j in pre.embed_pos_]
+                params["column_names"] = [str(c) for c in [*pre.numeric_sources(), *embedded]]
+                key = repr([params.get(k) for k in ("windows", "kernel_size", "channels")])
+                if init_model is not None:
+                    fitted_params = init_model.resolved_member_model_params_
+                    found = fitted_params[member % len(fitted_params)]["found_windows"]
+                    params["found_windows"] = found
+                else:
+                    if key not in found_windows:
+                        from masamlp.models.cnn import find_windows
+
+                        found_windows[key] = find_windows(
+                            train.x_num, train.x_cat, train.y, train.weight, params
+                        )
+                    params["found_windows"] = found_windows[key]
             if self.model == "gnn":
                 params["transform_name"] = objective.transform_name
                 params["robust"] = objective.name in ("mae", "huber", "quantile")

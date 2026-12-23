@@ -92,6 +92,8 @@ _NON_PARAM_KEYS = frozenset(
         "transform_name",
         "robust",
         "found_keys",
+        "found_windows",
+        "column_names",
         "missing_idx",
         "n_num",
         "slot_sizes",
@@ -235,10 +237,13 @@ def build_model(
         elif num_embedding is not None and embed_kwargs.get("num_embedding_idx") is None:
             embed_kwargs["num_embedding_idx"] = list(range(n_num))
         params["n_num"] = n_num
-        n_num += builder.n_extra_numeric(params, n_num + len(cat_cardinalities))
+        n_extra = builder.n_extra_numeric(params, n_num + len(cat_cardinalities))
+    else:
+        n_extra = 0
     embedding = FeatureEmbedding(
-        n_num, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
+        n_num + n_extra, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
+    embedding.n_extra = n_extra
     return builder(embedding=embedding, out_dim=out_dim, **params)
 
 

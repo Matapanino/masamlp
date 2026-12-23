@@ -392,6 +392,8 @@ class RealMLPNet(nn.Module):
                         else nn.Dropout(dropout)
                     )
                 d_in = width
+            if layers and groups is None:
+                layers[0].in_features = embedding.fan_in
             self.trunk = nn.Sequential(*layers)
         self.remainder_layer: NTPLinear | None = None
         if self.towers is not None:
