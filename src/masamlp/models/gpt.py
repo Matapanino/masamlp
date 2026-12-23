@@ -32,13 +32,19 @@ class _Block(nn.Module):
         self.norm2 = nn.LayerNorm(d_model)
         self.ff = nn.Sequential(nn.Linear(d_model, d_ff), nn.GELU(), nn.Linear(d_ff, d_model))
 
-    def forward(self, h: Tensor) -> Tensor:
+    def forward(self, h: Tensor, past: list[Tensor] | None = None) -> Tensor:
+        """``past`` holds the keys and values of the slots read so far; ``h`` is
+        then the next slot alone, and ``past`` grows by it."""
         n, s, d = h.shape
         q, k, v = self.qkv(self.norm1(h)).view(n, s, 3, self.n_heads, d // self.n_heads).permute(
             2, 0, 3, 1, 4
         )
+        if past is not None:
+            if past:
+                k, v = torch.cat([past[0], k], dim=2), torch.cat([past[1], v], dim=2)
+            past[:] = [k, v]
         drop = self.dropout if self.training else 0.0
-        a = F.scaled_dot_product_attention(q, k, v, dropout_p=drop, is_causal=True)
+        a = F.scaled_dot_product_attention(q, k, v, dropout_p=drop, is_causal=past is None)
         h = h + F.dropout(self.proj(a.transpose(1, 2).reshape(n, s, d)), drop)
         return h + F.dropout(self.ff(self.norm2(h)), drop)
 
@@ -203,9 +209,15 @@ class TabularGPT(nn.Module):
         device = self.head.device
         order = self._slot_order(torch.rand(1, self.n_fields, generator=generator).to(device))
         x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
+        read = self.label(y)
+        past: list[list[Tensor]] = [[] for _ in self.blocks]
         for i, slot in enumerate(order[0].tolist()):
-            h = self._hidden(x, y, order[:, : i + 1].expand(len(y), -1))[:, -1]
+            h = (read + self.target_slot.weight[slot] + self.position[i]).unsqueeze(1)
+            for block, seen in zip(self.blocks, past, strict=True):
+                h = block(h, seen)
+            h = self.norm(h)[:, 0]
             logits = (h @ self.head[slot].T + self.head_bias[slot]).float() / temperature
             p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
             x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
+            read = self.value(x[:, slot] + self.offsets[slot])
         return x

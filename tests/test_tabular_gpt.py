@@ -95,6 +95,25 @@ def test_unseen_values_do_not_score():
     assert (out[:, 3] == 0).all() and torch.isfinite(out).all()
 
 
+def test_sampling_matches_a_full_pass_per_slot():
+    """Kept keys and values change nothing but the time."""
+    net = _net(sizes=(4, 3, 5, 3, 9), fields=(1, 2, 1, 1), n_layers=3)
+    y = torch.arange(200) % 2
+    for seed in range(3):
+        generator = torch.Generator().manual_seed(seed)
+        order = net._slot_order(torch.rand(1, net.n_fields, generator=generator))
+        want = torch.zeros(len(y), order.shape[1], dtype=torch.int64)
+        with torch.no_grad():
+            for i, slot in enumerate(order[0].tolist()):
+                h = net._hidden(want, y, order[:, : i + 1].expand(len(y), -1))[:, -1]
+                p = (h @ net.head[slot].T + net.head_bias[slot]) / 0.7
+                p = p.masked_fill(net.invalid_code[slot], -torch.inf).softmax(-1)
+                want[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0]
+        got = net.sample(y, torch.Generator().manual_seed(seed), temperature=0.7)
+        assert torch.equal(got, want)
+        assert (got > 0).all()
+
+
 def _xor(n=1500, seed=0):
     """Only the interaction of two columns carries the label."""
     rng = np.random.default_rng(seed)
