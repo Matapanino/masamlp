@@ -473,11 +473,13 @@ def _make_optimizer(
             else weight_decay_mode
         )
         cls = torch.optim.AdamW if mode == "decoupled" else torch.optim.Adam
-        # Keep the original dispatch on CPU/XLA/MPS and when not requested.
-        # GradScaler passes found_inf to fused Adam/AdamW on CUDA, preserving
-        # skipped-step semantics without a Python scalar read per step.
+        # One kernel for all parameters. The CPU always takes it: the same arithmetic
+        # without a round through Python per parameter. CUDA takes it on request, where
+        # GradScaler passes it found_inf, preserving skipped-step semantics without
+        # a Python scalar read per step. XLA and MPS keep the default dispatch.
         kwargs = {}
-        if fused and all(p.device.type == "cuda" for g in groups for p in g["params"]):
+        devices = {p.device.type for g in groups for p in g["params"]}
+        if devices == {"cpu"} or (fused and devices == {"cuda"}):
             kwargs["fused"] = True
         return cls(groups, lr=lr, weight_decay=weight_decay,
                    betas=betas or (0.9, 0.999), **kwargs)

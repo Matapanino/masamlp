@@ -1,4 +1,4 @@
-"""The fused opt-in preserves CPU behavior and optimizer decay semantics."""
+"""The fused opt-in changes nothing on a CPU and preserves optimizer decay semantics."""
 
 import copy
 from types import SimpleNamespace
@@ -59,7 +59,8 @@ def test_constructor_dispatch(monkeypatch, name, mode, expected, device, fused):
     fake = SimpleNamespace(device=torch.device(device))
     _make_optimizer(name, [{"params": [fake]}], 0.01, 0.03, None, mode, fused=fused)
     kwargs = constructors[expected].call_args.kwargs
-    assert (kwargs.get("fused") is True) == (fused and device == "cuda" and expected != "SGD")
+    one_kernel = device == "cpu" or (fused and device == "cuda")
+    assert (kwargs.get("fused") is True) == (one_kernel and expected != "SGD")
 
 
 @pytest.mark.parametrize("cls", [MasaClassifier, MasaRegressor])
