@@ -17,6 +17,7 @@ a saved model can predict without reconstructing the objective object.
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
@@ -359,4 +360,9 @@ _OBJECTIVE_REGISTRY: dict[str, type[BaseObjective]] = {
 def get_objective(name: str, **kwargs: object) -> BaseObjective:
     if name not in _OBJECTIVE_REGISTRY:
         raise ValueError(f"Unknown objective {name!r}. Available: {sorted(_OBJECTIVE_REGISTRY)}")
-    return _OBJECTIVE_REGISTRY[name](**kwargs)  # type: ignore[arg-type]
+    cls = _OBJECTIVE_REGISTRY[name]
+    accepted = list(inspect.signature(cls).parameters)
+    unknown = [key for key in kwargs if key not in accepted]
+    if unknown:
+        raise ValueError(f"objective {name!r} has no parameters {unknown}; it accepts {accepted}")
+    return cls(**kwargs)  # type: ignore[arg-type]

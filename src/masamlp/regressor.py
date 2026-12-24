@@ -72,6 +72,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         ema_decay: float | None = None,
         ema_debias: bool = False,
         candidate_budget: int | None = None,
+        objective_params: dict[str, Any] | None = None,
         target_standardize: bool = True,
         clip_predictions: bool = False,
         device: str = "auto",
@@ -139,6 +140,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             verbose=verbose,
             random_state=random_state,
         )
+        self.objective_params = objective_params
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions
 
@@ -150,11 +152,11 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     ) -> tuple[BaseObjective, np.ndarray]:
         if y.dtype == object:
             raise ValueError("regression targets must be numeric")
-        spec = self.objective
-        if spec is None:
-            objective = get_objective("squared_error")
-        elif isinstance(spec, str):
-            objective = get_objective(spec)
+        spec = "squared_error" if self.objective is None else self.objective
+        if isinstance(spec, str):
+            objective = get_objective(spec, **(self.objective_params or {}))
+        elif self.objective_params:
+            raise ValueError("objective_params needs a built-in objective given by its name")
         else:
             objective = resolve_custom_objective(
                 spec, transform="identity", out_dim=None, target_dtype="float32"

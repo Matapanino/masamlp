@@ -150,6 +150,9 @@
   model's row of class 0 predicted as exactly 1 used to cost 27.6, while the same mistake
   on a row of class 1 was scored by its tiny probability. Validation log losses of very
   sure models change, and with them possibly the epoch that early stopping selects.
+- Add `objective_params` to `MasaRegressor`, such as `{"alpha": 0.9}` for
+  `objective="quantile"` and `{"delta": 2.0}` for `"huber"`. They are saved with the model.
+  An objective given as an instance is not, so a loaded model cannot be refit without it.
 - `eval_metric="multi_logloss"` also scores binary fits, instead of raising an error.
 - `eval_metric="auc"` is `nan`, with one warning, on an `eval_set` with a single class. It
   used to end the fit after its first epoch, even on a set that is only monitored. If the

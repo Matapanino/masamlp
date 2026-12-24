@@ -83,8 +83,8 @@ Built-in objectives (string values; regression unless noted):
 |---|---|
 | `"squared_error"` (aliases `"l2"`, `"mse"`) | Squared error — regressor default. |
 | `"mae"` (alias `"l1"`) | Absolute error. |
-| `"huber"` | Huber loss; for a custom `delta` pass an instance: `masamlp.core.objectives.Huber(delta=2.0)`. |
-| `"quantile"` | Pinball loss; pass `masamlp.core.objectives.Quantile(alpha=0.9)` for other quantiles. |
+| `"huber"` | Huber loss with `delta=1.0`; `objective_params={"delta": 2.0}` or an instance, `masamlp.core.objectives.Huber(delta=2.0)`, sets another one. `delta` is on the scale of the training target, standard deviations with `target_standardize=True`. |
+| `"quantile"` | Pinball loss for the median; `objective_params={"alpha": 0.9}` or `masamlp.core.objectives.Quantile(alpha=0.9)` predicts another quantile. |
 | `"poisson"` | Poisson deviance with log link (predictions come out through `exp`; target standardization is skipped). |
 | `"binary_logistic"` | Logistic loss — classifier default for 2 classes. |
 | `"multiclass_softmax"` | Softmax cross-entropy — classifier default for 3+ classes. |
@@ -341,6 +341,7 @@ not bind.
 
 | Parameter | Default | Meaning |
 |---|---|---|
+| `objective_params` | `None` | Parameters of a built-in `objective` given by its name: `{"alpha": 0.9}` for `"quantile"`, `{"delta": 2.0}` for `"huber"`. Unlike an instance, they are saved with the model, so a loaded one can be refit. A name that the objective does not have is an error. |
 | `target_standardize` | `True` | Standardize the target for training; predictions are transformed back, and metrics are computed on the original scale. Skipped for log-link objectives (`"poisson"`). |
 | `clip_predictions` | `False` | Clip predictions to the observed target range (RealMLP-style). |
 
