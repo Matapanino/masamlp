@@ -101,6 +101,12 @@
 - `predict` moves `eval_batch_size` rows at a time to the GPU instead of the whole table.
 - `cat_missing="category"` gives missing categories a code of their own, so that a category
   first seen at prediction time is not read as a missing one.
+- A date or duration column is one number, in seconds, and `NaT` a missing one. Until now
+  `categorical_features="auto"` made every time stamp a category, so that all new dates
+  were unknown. Such columns come after the other numeric inputs, whose positions
+  (`linear_skip_idx`, for example) stay the same. Where the categories were listed, dates
+  were numbers already, in a unit that depended on their dtype. Saved models keep reading
+  dates as they did. `docs/parameters.md` shows how to add months or weekdays.
 - A category is its value, not the dtype of its column: `1` and `1.0` are the same one.
   A single missing cell turns a column of integers into floats, and every category in it
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers

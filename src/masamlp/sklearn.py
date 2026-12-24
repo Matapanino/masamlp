@@ -10,6 +10,7 @@ Input routing (0.9.1)
 Two opt-in options say *how* individual numeric columns reach the network.
 Both take column **names**, resolved at ``fit`` time against the numeric
 block the model sees (the non-categorical columns in their original order,
+but the dates that ``categorical_features="auto"`` finds after the others,
 followed by the one-hot block when ``cat_encoding`` makes one); both default
 to ``None`` = the pre-0.9.1 behaviour, byte for byte.
 
@@ -326,7 +327,7 @@ class BaseMasaModel(BaseEstimator):
     def _resolve_numeric_cols(cols: Any, pre: TabularPreprocessor, param: str) -> list[int] | None:
         """Column names -> ascending positions in the model's numeric block.
 
-        The block is ``pre.numeric_idx_`` in the input's column order; any
+        The block is the input's columns ``pre.numeric_idx_``; any
         one-hot columns ``cat_encoding`` produces are appended *after* it, so
         they never shift a named column's position (and are not addressable —
         they are categorical). ``None`` passes through: the option is off.

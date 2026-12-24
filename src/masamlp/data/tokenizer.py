@@ -15,12 +15,18 @@ Missing is a value of its own when the fitting rows contain it. Code 0 means
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from masamlp.data.preprocessing import TabularPreprocessor, _fit_categories, _lookup_codes
+from masamlp.data.preprocessing import (
+    TabularPreprocessor,
+    _fit_categories,
+    _lookup_codes,
+    _seconds,
+)
 
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
@@ -45,6 +51,7 @@ class FieldTokenizer(TabularPreprocessor):
     def fit(self, X: Any) -> FieldTokenizer:
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
+        self.times_in_seconds_ = True
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
         self.dtypes_ = [str(dtype) for dtype in df.dtypes]
@@ -163,12 +170,20 @@ class FieldTokenizer(TabularPreprocessor):
                 # New digit combinations can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())
                 values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
+            elif spec["kind"] != "category" and dtype.startswith(("datetime64", "timedelta64")):
+                convert = pd.to_datetime if dtype.startswith("datetime") else pd.to_timedelta
+                values = pd.Series(convert(values, unit="s")).dt.round("us")
+                if "," in dtype:  # a time zone
+                    values = values.dt.tz_localize("UTC")
+                with suppress(TypeError):  # the text of some zones is no name: UTC
+                    values = values.astype(dtype)
             out.append(pd.Series(values))
         return pd.concat(out, axis=1).set_axis(self.feature_names_in_, axis=1)
 
-    @staticmethod
-    def _numeric(df: pd.DataFrame, i: int) -> np.ndarray:
+    def _numeric(self, df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
+        if col.dtype.kind in "mM" and self.times_in_seconds_:
+            return _seconds(col)
         values = col.to_numpy(dtype=np.float64, na_value=np.nan)
         dtype = getattr(col.dtype, "numpy_dtype", col.dtype)  # also pandas' Float32
         if dtype in (np.float32, np.float16):
@@ -197,6 +212,7 @@ class FieldTokenizer(TabularPreprocessor):
             "max_tokens": self.max_tokens,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
+            "times_in_seconds": self.times_in_seconds_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,
@@ -207,6 +223,7 @@ class FieldTokenizer(TabularPreprocessor):
         self = cls(meta["categorical_features"], meta["max_tokens"])
         self.feature_names_in_ = list(meta["feature_names_in"])
         self.fitted_dataframe_ = meta["fitted_dataframe"]
+        self.times_in_seconds_ = meta.get("times_in_seconds", False)
         self.n_features_in_ = len(self.feature_names_in_)
         self.columns_ = meta["columns"]
         self.dtypes_ = list(meta["dtypes"])

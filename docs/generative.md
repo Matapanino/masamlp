@@ -27,6 +27,7 @@ Columns become tokens directly from the raw values, so `numeric_scaler`,
 - Numbers with a short decimal form are split into digit groups: 37.4 may become
   `37 | 4`. Rows that share leading digits share what was learned about them.
 - Other numbers become a quantile bin and a sub-bin inside it.
+- Dates and durations are read as numbers of seconds.
 - Missing is a value like any other. A category never seen in `fit` is skipped, and a
   number never seen in `fit` is read as a close one that was.
 

@@ -3,9 +3,10 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import torch
 
-from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.preprocessing import TabularPreprocessor, _seconds
 from masamlp.models.base import compute_quantile_bins
 
 
@@ -50,7 +51,10 @@ def explicit_ple_bins(
     result = []
     for index, name in zip(indices, expected, strict=True):
         try:
-            edges = np.asarray(bins[name], dtype=np.float64)
+            edges = np.asarray(bins[name])
+            if edges.dtype.kind in "mM":
+                edges = _seconds(pd.Series(edges))
+            edges = edges.astype(np.float64)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"ple_bins[{name!r}] must contain numeric edges") from exc
         if edges.ndim != 1:

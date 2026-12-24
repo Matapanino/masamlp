@@ -161,7 +161,8 @@ returns it or a changed copy. Evaluation and prediction never see it. The batch
 has four tensors:
 
 - `x_num` — the numeric inputs after imputation and scaling, in the column order
-  of `X`, followed by one-hot and missing-value indicator columns if those are on
+  of `X` (dates [after the others](#preprocessing-and-numeric-embeddings)), followed by
+  one-hot and missing-value indicator columns if those are on
 - `x_cat` — category codes; `0` means unknown or missing (see `cat_missing`)
 - `y` — class indices, or the standardized regression target
 - `weight` — row weights, or `None`
@@ -236,7 +237,7 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 |---|---|---|
 | `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1, one-hot or count column has its largest value at 5.2 and an imputed value its highest rank), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. |
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
-| `categorical_features` | `"auto"` | `"auto"` takes the columns that are not numbers (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
+| `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
 | `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. |
 | `cat_missing` | `"unknown"` | `"unknown"` encodes a missing category like one that `fit` never saw, so what the model learned about missing cells it also applies to every new category. `"category"` makes missing a category of its own in the columns that had missing cells in `fit`: the last code, or one more one-hot input. It counts towards `onehot_max_categories`, and a column with two categories and missing cells gets three one-hot inputs instead of one ±1. |
@@ -247,9 +248,26 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 | `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
+**Dates and durations.** A `datetime64` or `timedelta64` column is one numeric
+input, in seconds: since 1970 in UTC for a date (one without a time zone counts
+as UTC), its length for a duration. `NaT` is a missing number. All dates after
+the last one in `fit` look the same to the default `"quantile"` scaler;
+`numeric_scaler="standard"` keeps them apart. Seasons, weekdays and hours are
+hard to read from one number, so add the ones that may matter:
+
+```python
+X["month"] = X["date"].dt.month.astype("category")
+X["weekday"] = X["date"].dt.dayofweek.astype("category")
+X["hour"] = X["date"].dt.hour
+```
+
+A date listed in `categorical_features` is a category per time stamp instead, and
+new time stamps are then unknown.
+
 **Input routing.** Both options take column **names**, resolved at `fit`
 against the numeric block the model sees: the non-categorical columns in
-their original order, followed by the one-hot block `cat_encoding` produces
+their original order, but dates that `categorical_features="auto"` found after
+the other numbers, followed by the one-hot block `cat_encoding` produces
 (so a one-hot column never shifts a named column's position, and is not
 itself addressable). Naming a categorical or unknown column raises. A plain
 ndarray works too — pandas' positional names `"0"`, `"1"`, … Note that with
@@ -848,7 +866,8 @@ explicit rejection of vectorized outer ensembles.
 raw-coordinate **edges including endpoints**, with `num_embedding="ple"`.
 Use `num_embedding_cols=["income"]` to restrict the embedded block. The mapping
 must cover exactly the embedded original numeric columns; categorical/one-hot
-columns and duplicate input names are rejected. Arrays and lists are accepted.
+columns and duplicate input names are rejected. Arrays and lists are accepted; the
+edges of a date or duration column are seconds, or a `datetime64`/`timedelta64` array.
 Each column may have a different edge count; `model_params["n_bins"]` controls
 only the default quantile path, not explicit resolution.
 

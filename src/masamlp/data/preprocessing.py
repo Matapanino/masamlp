@@ -124,6 +124,13 @@ def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.n
     return np.array(table, dtype=np.int64)[codes]
 
 
+def _seconds(col: pd.Series) -> np.ndarray:
+    """Dates as seconds since 1970 in UTC, durations as seconds; NaT is NaN."""
+    # Microseconds hold every year that pandas can.
+    ticks = col.to_numpy(dtype=f"{col.dtype.kind}8[us]")
+    return np.where(np.isnat(ticks), np.nan, ticks.astype(np.int64) / 1e6)
+
+
 def _normal_ppf(u: np.ndarray) -> np.ndarray:
     # Inverse normal CDF via torch.erfinv — torch is a hard dependency, scipy
     # is not.
@@ -154,6 +161,8 @@ class TabularPreprocessor:
     fitted_dataframe_ = False
     numeric_missing = "impute"
     cat_missing = "unknown"
+    # Before 0.17, dates were categories, or numbers in the unit of their dtype.
+    times_in_seconds_ = False
     missing_pos_: list[int] = []
     common_idx_: list[int] = []
 
@@ -195,12 +204,17 @@ class TabularPreprocessor:
     def fit(self, X: Any) -> TabularPreprocessor:
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
+        self.times_in_seconds_ = True
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
 
         cat_idx = self._resolve_categorical(df)
         self.categorical_idx_ = sorted(cat_idx)
         self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in cat_idx]
+        if isinstance(self.categorical_features, str):
+            # The dates that "auto" finds go last: options hold positions of the others.
+            kinds = [dtype.kind for dtype in df.dtypes]
+            self.numeric_idx_.sort(key=lambda i: kinds[i] in "mM")
 
         self.categories_: list[list[str]] = []
         for i in self.categorical_idx_:
@@ -396,12 +410,14 @@ class TabularPreprocessor:
         if isinstance(spec, str) and spec == "auto":
             # dtype-API detection, not string matching: pandas 3 renamed the
             # default string dtype to ``str``. Anything non-numeric (object,
-            # str/string, category, datetime) plus bool is categorical.
+            # str/string, category) plus bool is categorical. Dates and
+            # durations (kinds M and m) are numbers.
             types = pd.api.types
             return {
                 i
                 for i, dtype in enumerate(df.dtypes)
-                if types.is_bool_dtype(dtype) or not types.is_numeric_dtype(dtype)
+                if types.is_bool_dtype(dtype)
+                or not (types.is_numeric_dtype(dtype) or dtype.kind in "mM")
             }
         if spec is None:
             return set()
@@ -434,13 +450,26 @@ class TabularPreprocessor:
             raise IndexError(f"categorical_features {beyond} do not exist in {n} columns")
         return {i % n for i in idx}
 
+    def _numbers(self, df: pd.DataFrame) -> np.ndarray:
+        block = df.iloc[:, self.numeric_idx_]
+        times = [j for j, dtype in enumerate(block.dtypes) if dtype.kind in "mM"]
+        if not times:
+            return block.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)
+        if not self.times_in_seconds_:
+            return block.to_numpy(dtype=np.float64, copy=True)
+        out = np.empty(block.shape, dtype=np.float64)
+        rest = [j for j in range(block.shape[1]) if j not in times]
+        out[:, rest] = block.iloc[:, rest].to_numpy(dtype=np.float64, na_value=np.nan)
+        for j in times:
+            out[:, j] = _seconds(block.iloc[:, j])
+        return out
+
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
         """Raw numeric columns, plus the one-hot-encoded categorical columns
         — appended before scaling so the scaler sees them, like RealMLP."""
         parts: list[np.ndarray] = []
         if self.numeric_idx_:
-            numbers = df.iloc[:, self.numeric_idx_]
-            parts.append(numbers.to_numpy(dtype=np.float64, copy=True, na_value=np.nan))
+            parts.append(self._numbers(df))
         if self.onehot_pos_:
             parts.append(self._onehot_block(df))
         if not parts:
@@ -487,6 +516,7 @@ class TabularPreprocessor:
             "common_scale": self.common_scale_ if self.common_idx_ else 1.0,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
+            "times_in_seconds": self.times_in_seconds_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
             "categorical_idx": self.categorical_idx_,
@@ -525,6 +555,7 @@ class TabularPreprocessor:
             "fitted_dataframe",
             pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
         )
+        pre.times_in_seconds_ = meta.get("times_in_seconds", False)
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]
         pre.categorical_idx_ = [int(i) for i in meta["categorical_idx"]]
