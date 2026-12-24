@@ -212,6 +212,33 @@ def test_copies_of_a_row_without_a_ridge(max_centers):
         torch.testing.assert_close(out[:40].double(), average, atol=1e-2, rtol=0)
 
 
+def test_a_kept_matrix_can_change_and_be_solved_again():
+    root = _normal(300, 300)
+    matrix, target = root @ root.T, _normal(300, 2, seed=1)
+    kept = matrix.clone()
+    for ridge in (1.0, 5.0):
+        kept.diagonal().add_(ridge)
+        matrix.diagonal().add_(ridge)
+        torch.testing.assert_close(xrfm.solve_kept(kept, target),
+                                   torch.linalg.solve(matrix, target))
+    # Indefinite by rounding: the ridge that helps does not stay either.
+    singular = torch.ones(300, 300).double()
+    singular.diagonal().sub_(1e-13)
+    diagonal = singular.diagonal().clone()
+    assert torch.isfinite(xrfm.solve_kept(singular, target)).all()
+    torch.testing.assert_close(singular.diagonal(), diagonal, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("max_centers", [2000, 1200])
+def test_a_fit_holds_one_matrix(monkeypatch, max_centers):
+    monkeypatch.setattr(xrfm, "BLOCK", 2**16)
+    x = _normal(1300, 3)
+    model = build_model("xrfm", {**PLAIN, "max_centers": max_centers}, 3, [], 1)
+    data = TabularData(x.float(), torch.zeros(1300, 0, dtype=torch.int64), torch.sin(x[:, :1]))
+    peak = _peak_bytes(lambda: model.solve(data, torch.Generator().manual_seed(0)))
+    assert peak < 1.25 * 8 * len(model.centers) ** 2
+
+
 def test_categories_become_inputs_without_a_copy():
     model = build_model("xrfm", {}, 1, [300, 1, 4], 1)
     codes = torch.stack([torch.arange(900) % size for size in (300, 1, 4)], dim=1)

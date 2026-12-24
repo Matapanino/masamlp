@@ -86,21 +86,59 @@ def gradient_metric(
     return total / top if 0 < top < math.inf else None
 
 
-def solve_spd(system: Callable[[], Tensor], target: Tensor) -> Tensor:
+def _factor(matrix: Tensor) -> bool:
+    """Write the Cholesky factor over a symmetric ``matrix``; whether there is one."""
+    info = torch.empty((), dtype=torch.int32, device=matrix.device)
+    torch.linalg.cholesky_ex(matrix, out=(matrix, info))
+    return int(info) == 0
+
+
+def _factor_below(matrix: Tensor, size: int = 128) -> bool:
+    """:func:`_factor` in blocks that read the matrix above its diagonal and write the
+    factor on and below it. torch.linalg.cholesky_ex clears the other triangle."""
+    for start in range(0, len(matrix), size):
+        stop = start + size
+        done = matrix[start:stop, :start]
+        corner = matrix[start:stop, start:stop]
+        lower, info = torch.linalg.cholesky_ex(torch.addmm(corner.mT, done, done.mT, alpha=-1))
+        if int(info) != 0:
+            return False
+        corner.copy_(corner.triu(1) + lower)
+        rest = torch.addmm(matrix[start:stop, stop:].mT, matrix[stop:, :start], done.mT, alpha=-1)
+        matrix[stop:, start:stop] = torch.linalg.solve_triangular(
+            lower.mT, rest, upper=True, left=False)
+    return True
+
+
+def solve_spd(
+    system: Callable[[], Tensor], target: Tensor, factor: Callable[[Tensor], bool] = _factor
+) -> Tensor:
     """Solve a positive semi-definite system in the memory of its matrix. ``system``
     builds the matrix again when rounding makes it indefinite and it needs a ridge."""
     for jitter in (0.0, 1e-10, 1e-8, 1e-6):
         matrix = system().mT  # symmetric; LAPACK factors columns in place
         matrix.diagonal().add_(jitter * float(matrix.diagonal().mean()))
-        info = torch.empty((), dtype=torch.int32, device=matrix.device)
-        torch.linalg.cholesky_ex(matrix, out=(matrix, info))
-        if int(info) == 0:
+        if factor(matrix):
             # torch.cholesky_solve would copy the matrix.
             half = torch.linalg.solve_triangular(matrix, target, upper=False)
             solution = torch.linalg.solve_triangular(matrix.mT, half, upper=True)
             if torch.isfinite(solution).all():
                 return solution
     raise NonFiniteError("model='xrfm' found no finite solution; try larger ridges")
+
+
+def solve_kept(matrix: Tensor, target: Tensor) -> Tensor:
+    """:func:`solve_spd` for a ``matrix`` that is needed again. Half of it is overwritten,
+    but never read; what is added to the matrix later must be symmetric too."""
+    diagonal = matrix.diagonal().clone()
+
+    def restore() -> Tensor:
+        matrix.diagonal().copy_(diagonal)
+        return matrix
+
+    solution = solve_spd(restore, target, _factor_below)
+    restore()
+    return solution
 
 
 def solve_dense(
@@ -339,7 +377,7 @@ class TabularXRFM(nn.Module):
                 target += gram.T @ (w[:, None] * y_part)
                 gram *= w[:, None].sqrt()
                 normal.addmm_(gram.T, gram)
-            coef = solve_spd(normal.clone, target)
+            coef = solve_kept(normal, target)
         self.centers = z.to(self.centers)
         high = coef.float()
         self.coefficients = torch.stack([high, (coef - high).float()]).to(self.coefficients)
