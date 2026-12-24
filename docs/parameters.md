@@ -334,7 +334,7 @@ Accepted in `model_params` for **every** model; they configure the
 |---|---|---|
 | `d_num_embedding` | `16` | Output dim per numeric feature for `"ple"` and the PLR-family embeddings. This is the shared embedding-width key used by TabM†. Token models ignore it in favor of the token width. |
 | `n_frequencies` | `16` | Number of random frequencies for `"periodic"`/PLR embeddings. |
-| `n_bins` | `48` | Quantile-bin count for `num_embedding="ple"`. Boundaries are fitted on training rows only at `linspace(0, 1, n_bins + 1)`, duplicate quantiles are removed, a constant column gets one bin, and the fitted boundaries are serialized with the estimator. |
+| `n_bins` | `48` | Quantile-bin count for `num_embedding="ple"`. Boundaries are fitted on training rows only at `linspace(0, 1, n_bins + 1)`, duplicate quantiles are removed, a constant column gets one bin, `n` rows get at most `n - 1` bins, and the fitted boundaries are serialized with the estimator. |
 | `sigma` | `0.1` | Scale of the initial frequencies (`c ~ N(0, sigma²)`); the most sensitive periodic-embedding knob in arXiv:2203.05556. |
 | `cat_emb_dim` | `None` | Per-column categorical embedding dim; `None` = auto (`min(32, max(2, round(1.6 · cardinality^0.56)))`). Token models ignore it (tokens are `d_token`/`d_block` wide). |
 | `num_scaling` | `False` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). Defaults to `True` when `model="realmlp"`. |

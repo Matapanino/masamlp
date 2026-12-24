@@ -11,10 +11,15 @@ from masamlp.models.base import compute_quantile_bins
 
 def quantile_ple_bins(x: np.ndarray, n_bins: int) -> list[list[float]]:
     """Quantile edges per column of the fitted numeric block. A constant column has
-    no quantile bins, so it gets a single one that starts at its value."""
+    no quantile bins, so it gets a single one that starts at its value. ``n`` rows
+    support ``n - 1`` bins."""
     bins = [[float(v), float(v) + max(1.0, abs(float(v)))] for v in x[0]]
     varies = np.flatnonzero((x != x[0]).any(axis=0))
-    if len(varies):
+    if len(x) == 2:
+        for column in varies:
+            bins[column] = sorted(x[:, column].tolist())
+    elif len(varies):
+        n_bins = min(n_bins, len(x) - 1)
         edges = compute_quantile_bins(torch.from_numpy(x[:, varies]), n_bins=n_bins)
         for column, values in zip(varies, edges, strict=True):
             bins[column] = values.tolist()
