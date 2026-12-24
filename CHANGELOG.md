@@ -182,6 +182,11 @@
 - Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
   of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
   keeps the official start.
+- An `eval_set` that is the training table no longer shows `tabr`, `modernnca` and `gnn` the
+  label of the row that they score: each row is left out of its own prediction, as in
+  training. `modernnca` could reach an accuracy of 0.99 there on random labels, and early
+  stopping believed it. Such fits may stop at another epoch. `predict` does not know its
+  training rows; `docs/parameters.md` says what to use instead.
 - `modernnca` predicts with `objective="poisson"` and other log links the weighted mean of
   the neighbors' targets. It used to predict the exponential of that mean. Such fits
   change; a saved model still predicts as it did. Objectives with a link or a number of

@@ -468,6 +468,9 @@ class BaseMasaModel(BaseEstimator):
                 The first metric on ``valid_0`` drives early stopping. With
                 soft binary training targets, validation labels must still be
                 hard 0/1 labels; validation metrics remain unweighted.
+                ``tabr``, ``modernnca`` and ``gnn`` find a training row among their
+                training rows, label included. Only the whole training table, in its
+                order, is recognized and scored without that; pass other rows.
                 Without it, ``validation_fraction`` can hold out training rows.
             ple_bins: Optional mapping from every embedded numeric column name
                 to finite, strictly increasing bin edges in raw input coordinates.
@@ -870,6 +873,14 @@ class BaseMasaModel(BaseEstimator):
                     )
                 train = train.slice(torch.from_numpy(cand_idx))
                 y_enc = y_enc[cand_idx]
+            rows = torch.arange(n_rows)
+            if cand_idx is not None:
+                rows = torch.full((n_rows,), -1)
+                rows[cand_idx] = torch.arange(len(cand_idx))
+            whole = torch.from_numpy(x_num), torch.from_numpy(x_cat)
+            for es in eval_sets:
+                if all(map(torch.equal, (es.data.x_num, es.data.x_cat), whole)):
+                    es.rows = rows  # the training table: no row may read its own label
             # Classification labels go in as class indices for the label
             # embedding; regression uses the (standardized) float targets.
             if hasattr(self, "classes_"):

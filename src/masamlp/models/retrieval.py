@@ -4,6 +4,7 @@ Both models keep the training set as a retrieval corpus in registered
 buffers (``cand_x_num``/``cand_x_cat``/``cand_y``), so it moves with
 ``.to(device)`` and is saved/loaded through ``state_dict``, and both use the
 trainer's batch-index protocol (``wants_batch_indices``) for self-exclusion.
+``query_rows`` does the same when the training table itself is scored during a fit.
 Rows with a ``sample_weight`` bring it along (``cand_w``): a weight of 2 counts
 like two copies of the row, and a row without weight does not show its label.
 
@@ -87,6 +88,9 @@ class RetrievalBase(nn.Module):
     # Buffers that never change during fit; the trainer skips them in
     # early-stopping snapshots and restores with strict=False.
     static_state_keys = ("cand_x_num", "cand_x_cat", "cand_y", "cand_w")
+    # Outside training: the corpus row that each query is (-1: none), if the caller knows.
+    # It does not retrieve itself then, as in training. ``predict`` never knows.
+    query_rows: Tensor | None = None
 
     def __init__(self) -> None:
         super().__init__()
@@ -131,6 +135,20 @@ class RetrievalBase(nn.Module):
         if "cand_w" not in self._buffers:
             return None
         return self.cand_w.float().log().clamp_min(_NO_WEIGHT)
+
+    @staticmethod
+    def _hide_rows(values: Tensor, rows: Tensor, start: int, fill: float) -> None:
+        """Write ``fill`` where query ``i`` meets the candidate ``rows[i]``. The columns of
+        ``values`` are the candidates from ``start`` on, which need not include it."""
+        # Scatter into each row's column with static shapes; a nonzero() row
+        # gather has a data-dependent size (recompile per batch on XLA, host
+        # sync for the size on CUDA). Rows whose candidate lies outside this
+        # chunk write their current value back.
+        local = rows - start
+        in_chunk = (local >= 0) & (local < values.shape[1])
+        col = local.clamp(0, values.shape[1] - 1).unsqueeze(1)
+        cur = values.gather(1, col)
+        values.scatter_(1, col, torch.where(in_chunk.unsqueeze(1), fill, cur))
 
     @property
     def has_candidates(self) -> bool:

@@ -23,6 +23,9 @@ The paper's strongest configuration uses PLR-lite numeric embeddings —
 2e-4. Classification outputs are log-probabilities, which plug into the
 standard cross-entropy objectives unchanged. For a log link (``poisson``) the
 output is the log of the weighted mean, so that the prediction is that mean.
+
+A prediction for a training row counts the row itself, at distance zero and with
+its label. Judge the model by other rows (out-of-fold predictions).
 """
 
 from __future__ import annotations
@@ -190,6 +193,8 @@ class ModernNCA(RetrievalBase):
             scores = torch.cdist(z, cand_z[start:stop], p=2).div_(-self.temperature).to(acc)
             if log_weight is not None:
                 scores.add_(log_weight[start:stop])
+            if self.query_rows is not None:  # finite: a chunk may hold no other row
+                self._hide_rows(scores, self.query_rows, start, -1e30)
             new_max = torch.maximum(running_max, scores.amax(dim=1))
             weights = scores.sub_(new_max[:, None]).exp_()
             rescale = torch.exp(running_max - new_max)  # 0 on the first chunk
@@ -234,6 +239,8 @@ class ModernNCA(RetrievalBase):
             if self.training and self.current_batch_indices is not None:
                 rows = torch.arange(z.shape[0], device=z.device)
                 distances[rows, rows] = torch.inf  # batch rows lead `idx`
+            elif self.query_rows is not None:
+                self._hide_rows(distances, self.query_rows, 0, torch.inf)
             weights = F.softmax(-distances, dim=-1, dtype=torch.float32)
             agg = _aggregate_labels(weights, self._label_repr(self.cand_y[idx], torch.float32))
 

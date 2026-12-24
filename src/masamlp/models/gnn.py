@@ -363,6 +363,11 @@ def find_keys(
     }
 
 
+def _own(table: Tensor, rows: Tensor) -> Tensor:
+    """What the rows themselves brought into ``table``: 0 for one outside the corpus (-1)."""
+    return table[rows].masked_fill((rows < 0).view(-1, *[1] * (table.ndim - 1)), 0.0)
+
+
 def _mean_and_slope(raw: Tensor, transform_name: str) -> tuple[Tensor, Tensor]:
     """The prediction and the derivative of the output transform."""
     if transform_name == "sigmoid":
@@ -382,9 +387,10 @@ def _kernel_sums(
 ) -> Tensor:
     """``(heads, B, K)`` sums of ``values`` over the rows at ``other``, weighed
     by a Gaussian kernel of their distance to ``z``. ``mine`` and ``theirs``:
-    numbers of the rows on both sides of a training step; a row is left out of
+    numbers of the rows on both sides if ``z`` are training rows; a row is left out of
     the sums of the rows that have its number."""
-    step = len(values) if mine is not None else max(256, 2**25 // (len(z) * len(z[0]) + 1))
+    whole = mine is not None and torch.is_grad_enabled()
+    step = len(values) if whole else max(256, 2**25 // (len(z) * len(z[0]) + 1))
     total = 0.0
     for start in range(0, len(values), step):
         part = slice(start, start + step)
@@ -719,7 +725,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         total = self.node_counts[nodes]
         counts = total
         if rows is not None:
-            counts = (total - self.counted[rows][:, None]).clamp_min(0.0)
+            counts = (total - _own(self.counted, rows)[:, None]).clamp_min(0.0)
         counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
         if self.id_min_count:
             x_cat = x_cat.clone()
@@ -807,7 +813,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         tables: dict[str, Tensor], embedded: Tensor | None = None,
     ) -> Tensor:  # fmt: skip
         """The shrunken sums over the *other* training rows, weighted and
-        added up. ``rows``: the corpus numbers of a training batch."""
+        added up. ``rows``: the corpus numbers of training rows."""
         weight = F.softplus(self.message_weight)[:, None]
         shrinkage = self.message_shrinkage.exp()[:, None]
         out = weight.new_zeros(len(nodes), self.out_dim)
@@ -816,8 +822,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             r, h = tables["total_r"][nodes], tables["total_h"][nodes]
             if rows is not None:
                 shared = (nodes < self.n_nodes)[:, :, None]
-                r = (r - tables["own_r"][rows][:, None]) * shared
-                h = ((h - tables["own_h"][rows][:, None]) * shared).clamp_min(0.0)
+                r = (r - _own(tables["own_r"], rows)[:, None]) * shared
+                h = ((h - _own(tables["own_h"], rows)[:, None]) * shared).clamp_min(0.0)
             out = out + (weight[:n_used] * self._level(r, h, shrinkage[:n_used])).sum(1)
         if self.near is not None:
             r, h = self._sum_near(self._project(inputs, embedded), rows, tables)
@@ -841,7 +847,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         shrinkage fits both."""
         n = len(self.used)
         size = min(self.neighbor_rows, n)
-        if rows is None:
+        if rows is None or not self.training:
             context = self.context
             cached = self._eval_cache_usable()
             other = tables.get("z") if cached else None
@@ -857,7 +863,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         values = torch.cat([tables["r"][context], tables["h"][context]], dim=1)
         mine = theirs = None
         if rows is not None:
-            mine, theirs = self.equal[rows], self.equal[context]
+            mine = torch.where(rows < 0, -1, self.equal[rows])
+            theirs = self.equal[context]
         sums = _near_sums(z, other, values, mine, theirs) * (size / len(context))
         r, h = sums.chunk(2, dim=-1)
         return r, h
@@ -869,8 +876,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         if not self._corpus_ready:
             with torch.inference_mode(False):
                 self._read_corpus()
-        rows = self.current_batch_indices if self.training else None
-        nodes = self._nodes(x_num, x_cat) if rows is None else self.nodes[rows].long()
+        rows = self.current_batch_indices if self.training else self.query_rows
+        nodes = self.nodes[rows].long() if self.training else self._nodes(x_num, x_cat)
         inputs = self._inputs(x_num, x_cat, nodes, rows)
         out, embedded = self._run_trunk(inputs)
         if self.uses_targets and (self.keys or self.near is not None):

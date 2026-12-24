@@ -20,6 +20,8 @@ Implementation notes vs the original:
   (see models/retrieval.py for the invalidation rules).
 - During training the trainer exposes the batch's candidate indices
   (``wants_batch_indices``) so each row can exclude itself from its context.
+  A prediction for a training row does not: the row is its own nearest neighbor
+  and shows its label. Judge the model by other rows (out-of-fold predictions).
 """
 
 from __future__ import annotations
@@ -160,18 +162,7 @@ class TabR(RetrievalBase):
             if penalty is not None:
                 dists = dists.float() + penalty[start:stop]
             if exclude is not None:
-                # Scatter +inf into each row's excluded column with static
-                # shapes; a nonzero() row gather has a data-dependent size
-                # (recompile per batch on XLA, host sync for the size on
-                # CUDA). Rows whose exclusion lies outside this chunk write
-                # their current value back.
-                local = exclude - start
-                in_chunk = (local >= 0) & (local < stop - start)
-                col = local.clamp(0, stop - start - 1).unsqueeze(1)
-                cur = dists.gather(1, col)
-                dists.scatter_(
-                    1, col, torch.where(in_chunk.unsqueeze(1), torch.inf, cur)
-                )
+                self._hide_rows(dists, exclude, start, torch.inf)
             vals, idx = dists.topk(min(m, stop - start), dim=1, largest=False)
             idx = idx + start
             if best_vals is not None:
@@ -188,8 +179,8 @@ class TabR(RetrievalBase):
         self._require_batch_indices()
         x, k = self._encode(x_num, x_cat)
         n_candidates = self.cand_y.shape[0]
-        excluding_self = self.training and self.current_batch_indices is not None
-        m = min(self.context_size, n_candidates - int(excluding_self))
+        exclude = self.current_batch_indices if self.training else self.query_rows
+        m = min(self.context_size, n_candidates - int(exclude is not None))
         if m < 1:
             raise ValueError("TabR needs at least 2 training rows for retrieval")
 
@@ -206,7 +197,6 @@ class TabR(RetrievalBase):
                     self._eval_cache_set(cand_k)
             else:
                 cand_k = self._candidate_keys()
-            exclude = self.current_batch_indices if excluding_self else None
             context_idx = self._search_topk(k, cand_k, m, exclude)  # (B, m)
 
         batch_size = k.shape[0]
