@@ -58,6 +58,7 @@ from masamlp.core.trainer import (
     _may_have_zero_weight_batch,
     _prediction_inputs,
     _resolve_batch_size,
+    batch_generator,
     ema_decay_at,
     eval_rows,
     forward_in_chunks,
@@ -408,9 +409,7 @@ def fit_vectorized(
             "that supports member-indexed inputs"
         )
     inner_k = int(getattr(base, "k", 1))
-    gen = torch.Generator()
-    if config.random_state is not None:
-        gen.manual_seed(config.random_state)
+    gen = batch_generator(config.random_state)
     # drop_last (pytabkit's default) makes every step a full batch; with
     # fewer rows than one batch there is nothing to drop.
     drop_last = bool(config.drop_last) and not full_batch and n >= batch_size

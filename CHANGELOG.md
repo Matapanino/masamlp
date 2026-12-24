@@ -43,6 +43,8 @@
   numbered in `evals_result_`: `f`, `f_2`.
 - Per-step schedules also advance on batches in which every `sample_weight` is zero.
   They used to fall behind and end the training before they reached their last value.
+- With `random_state=None`, every ensemble member and every fit shuffles its minibatches
+  differently. They all used the same order.
 
 ## 0.16.1 (2026-12-23)
 

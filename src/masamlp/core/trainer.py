@@ -582,6 +582,14 @@ def _resolve_batch_size(config: TrainerConfig, n_rows: int) -> int:
     raise ValueError(f"Invalid batch_size {bs!r}. Expected 'auto', None, or a positive int")
 
 
+def batch_generator(seed: int | None) -> torch.Generator:
+    """Draws the row permutations, on the CPU so that runs are reproducible across
+    devices. Without a seed, the process-wide generator gives another one every time."""
+    if seed is None:
+        seed = int(torch.randint(2**63 - 1, ()))
+    return torch.Generator().manual_seed(seed)
+
+
 def transform_batch(
     transform: Callable[[TabularData], TabularData], batch: TabularData, *, whole: bool
 ) -> TabularData:
@@ -761,10 +769,7 @@ class Trainer:
                 "that supports member-indexed inputs"
             )
         n_batch_members = int(getattr(model, "k", 1))
-        # Permutations are drawn on CPU so runs are reproducible across devices.
-        gen = torch.Generator()
-        if config.random_state is not None:
-            gen.manual_seed(config.random_state)
+        gen = batch_generator(config.random_state)
 
         metric_names = history_names(metrics)
         result = TrainResult(
