@@ -80,9 +80,12 @@ def test_copies_are_found_among_repeated_measurements(n_copied, copies):
     assert search(x, None, np.column_stack([y, -y]), IDENTITY)["copies"] == copies
 
 
-def test_the_target_of_a_copied_row_does_not_reach_its_message():
+@pytest.mark.parametrize("zeros", [False, True])
+def test_the_target_of_a_copied_row_does_not_reach_its_message(zeros):
     """Nothing explains these targets, so nothing may agree with them."""
     x, y = measured_twice(300, 300)
+    if zeros:
+        y = np.where(np.tile(np.random.default_rng(1).random(600) < 0.3, 2), 0.0, y)
     settings = {**SMALL, "learning_rate": 1e-9, "model_params": {"neighbor_rows": 1200}}
     net = MasaRegressor(**settings).fit(x, y).models_[0].train()
     net.current_batch_indices = rows = torch.arange(1200)
@@ -91,6 +94,40 @@ def test_the_target_of_a_copied_row_does_not_reach_its_message():
         message = net._messages(inputs, net.nodes.long(), rows, net._tables())[:, 0].numpy()
     copied = np.arange(1200) % 600 < 300
     assert np.corrcoef(message[copied], y[copied])[0, 1] < 0.1
+
+
+def measured(kind, seed=0):
+    """400 inputs, each measured three times: 800 or 1200 different rows."""
+    rng = np.random.default_rng(seed)
+    x = np.tile(rng.normal(size=(400, 3)), (3, 1))
+    y = np.tile(rng.normal(size=400), 3) + 0.5 * rng.normal(size=1200)
+    if "zeros" in kind:
+        y[rng.random(1200) < 0.3] = 0.0
+    if "rounded" in kind:
+        y = y.round(1)
+    if "copied" in kind:  # every row a second time
+        x, y = np.tile(x, (2, 1)), np.tile(y, 2)
+    return x, y
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("kind", ["", "zeros", "rounded", "zeros rounded"])
+def test_copies_of_repeated_measurements(kind, seed):
+    """Equal rows with several targets, or with a target that many rows share, or
+    with rounded ones that agree by chance: they are copies only if copied."""
+    assert not search(measured(kind, seed)[0], None, measured(kind, seed)[1], IDENTITY)["copies"]
+    x, y = measured(kind + " copied", seed)
+    assert search(x, None, y, IDENTITY)["copies"]
+
+
+def test_rounded_measurements_of_an_id_are_no_copies():
+    """The groups are large and narrow, so many of their rows agree."""
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        ids = np.repeat(np.arange(1, 81), 12)[:, None]
+        noise = 0.3 * (rng.laplace(size=960) if seed % 2 else rng.normal(size=960))
+        y = (rng.normal(size=81)[ids[:, 0]] + noise).round(1)
+        assert not search(None, ids, y, IDENTITY)["copies"]
 
 
 def test_predictable_classes_are_no_copies():
@@ -116,7 +153,7 @@ def test_a_table_without_equal_rows_does_not_ask_for_copies(monkeypatch):
     settings = {**SMALL, "model_params": {"neighbor_rows": 64}}
     out = []
     for limit in (-2.0, 2.0):  # equal rows would always or never be copies
-        for name in ("_COPIES", "_MEASURED_COPIES"):
+        for name in ("_COPIES", "_COPIED_SHARE"):
             monkeypatch.setattr(gnn, name, limit)
         out.append([est(**settings).fit(X, t).predict(X)
                     for est, t in ((MasaRegressor, y), (MasaClassifier, y > 2))])  # fmt: skip
