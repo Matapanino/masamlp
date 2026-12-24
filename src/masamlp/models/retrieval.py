@@ -59,6 +59,23 @@ def _drop_eval_cache(module: RetrievalBase, incompatible_keys: object) -> None:
     module.invalidate_eval_cache()  # a named function, so that a model can be pickled
 
 
+def move_corpus(members: list[nn.Module], device: torch.device) -> None:
+    """Move the training rows of an ensemble to ``device``. Members with the same rows share
+    one copy there; ``model.to(device)`` alone would give each its own."""
+    first = members[0]
+    if not getattr(first, "has_candidates", False):
+        return
+    for name in first.static_state_keys:
+        if name not in first._buffers:
+            continue
+        rows = first._buffers[name]
+        moved = rows.to(device)
+        for model in members:
+            own = model._buffers.get(name)
+            if own is not None and torch.equal(own.to(rows.device), rows):
+                model._buffers[name] = moved
+
+
 class RetrievalBase(nn.Module):
     wants_batch_indices = True
     # KI-010 is a CUDA finding: autocast around the cdist/topk search is

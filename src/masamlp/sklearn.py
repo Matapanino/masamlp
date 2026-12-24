@@ -103,6 +103,7 @@ from masamlp.models import (
     reads_tokens,
     wraps_trunk,
 )
+from masamlp.models.retrieval import move_corpus
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
@@ -845,6 +846,15 @@ class BaseMasaModel(BaseEstimator):
 
             check_vectorizable(members[0], self.model)
 
+        plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
+        if plan is not None and objective.torch_modules():
+            warnings.warn(
+                "objectives with torch modules share state across members and "
+                "cannot train sharded; training sequentially on one device",
+                stacklevel=3,
+            )
+            plan = None
+
         if hasattr(members[0], "set_candidates"):
             # Retrieval models (TabR/ModernNCA) keep the training set as their
             # retrieval corpus. ``candidate_budget`` bounds that corpus with a
@@ -866,6 +876,9 @@ class BaseMasaModel(BaseEstimator):
                 cand_y = torch.from_numpy(np.asarray(y_enc, dtype=np.int64))
             else:
                 cand_y = objective.prepare_target(y_enc)
+            if plan is None:  # one copy on the device, for all members and for the batches
+                device = resolve_device(self.device)
+                train, cand_y = train.to(device), cand_y.to(device)
             for model in members:
                 model.set_candidates(train.x_num, train.x_cat, cand_y, train.weight)
 
@@ -948,14 +961,6 @@ class BaseMasaModel(BaseEstimator):
             ]
         results: list[Any] = [None] * self.n_ens
         groups = [[member] for member in range(self.n_ens)]
-        plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
-        if plan is not None and objective.torch_modules():
-            warnings.warn(
-                "objectives with torch modules share state across members and "
-                "cannot train sharded; training sequentially on one device",
-                stacklevel=3,
-            )
-            plan = None
         if vectorized:
             from masamlp.core.ensemble import fit_vectorized
 
@@ -1375,6 +1380,8 @@ class BaseMasaModel(BaseEstimator):
             device = torch.device("mps", 0)
         autocast_dtype = resolve_predict_amp(self.amp_predict, device)
         preds = []
+        if any(module_device(model) != device for model in members):
+            move_corpus(members, device)
         with preserve_threads(self.n_threads if device.type == "cpu" else None):
             for model in members:
                 if module_device(model) != device:

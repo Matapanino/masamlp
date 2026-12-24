@@ -1138,12 +1138,14 @@ def fit_member(
     stop: threading.Event | None = None,
 ) -> TrainResult:
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
-    puts the initial weights back instead of raising."""
+    puts the initial weights back instead of raising. Training changes no static buffer
+    (the rows of a retrieval model), so the backup does without them."""
     if not tolerate_divergence:
         return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
-    initial = copy.deepcopy(model.state_dict())
+    static = getattr(model, "static_state_keys", ())
+    initial = copy.deepcopy({k: v for k, v in model.state_dict().items() if k not in static})
     try:
         return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
     except NonFiniteError:
-        model.load_state_dict(initial)
+        model.load_state_dict(initial, strict=not static)
         return TrainResult(diverged=True)
