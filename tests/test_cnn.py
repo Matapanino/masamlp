@@ -509,6 +509,8 @@ def test_training_goes_on_with_the_same_windows():
         ({"trunk": "tabr"}, "trunk"),
         ({"trunk": "cnn"}, "trunk"),
         ({"trunk_params": {"tower_groups": [[0]]}}, "tower_groups"),
+        ({"trunk": "tabm", "trunk_params": {"variant": "full", "mixture_alpha": 0.5}}, "loss"),
+        ({"trunk": "tabm", "trunk_params": {"variant": "full", "brier_coefficient": 1.0}}, "loss"),
         ({"windows": ("near",)}, "windows"),
         ({"windows": ()}, "windows"),
         ({"windows": "related"}, "windows"),

@@ -335,7 +335,10 @@ def build_trunk(
         if params.get(option) is not None:
             raise ValueError(f"trunk_params cannot hold {option}: the trunk has inputs of its own")
     _check_model_params(name, builder, params)
-    return builder(embedding=embedding, out_dim=out_dim, **params)
+    trunk = builder(embedding=embedding, out_dim=out_dim, **params)
+    if hasattr(trunk, "training_terms"):  # an option may add them to the instance
+        raise ValueError(f"trunk={name!r} does not work here: it brings a loss of its own")
+    return trunk
 
 
 __all__ = [
