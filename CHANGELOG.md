@@ -83,6 +83,9 @@
   its former number of threads back. A fit used to change it for everything that followed.
 - The target of a row with weight zero can be any number with every objective, with
   `target_standardize=False` and as a soft label. A placeholder there used to stop the fit.
+- `resnet`, `danet` and other models with batch normalization no longer fail when one row
+  is left for the last batch of an epoch (4,097 rows with the default batch size). It
+  joins the batch before it.
 
 ## 0.16.1 (2026-12-23)
 

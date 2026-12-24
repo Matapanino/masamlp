@@ -27,6 +27,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.nn.modules.batchnorm import _BatchNorm
 
 from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
@@ -632,8 +633,10 @@ def _make_epoch_batches(
     drop_last: bool,
     n_members: int,
     share_training_batches: bool,
+    join_last: bool = False,
 ) -> list[Tensor | None]:
-    """Build one epoch's shared or member-indexed static row batches."""
+    """Build one epoch's shared or member-indexed static row batches. ``join_last``
+    adds the final short batch to the one before it."""
     full_batch = batch_size >= n_rows
     if share_training_batches and full_batch:
         return [None]
@@ -644,16 +647,17 @@ def _make_epoch_batches(
             [torch.randperm(n_rows, generator=generator) for _ in range(n_members)],
             dim=1,
         )
-    cpu_chunks = list(order.split(batch_size, dim=0))
-    if drop_last and len(cpu_chunks[-1]) < batch_size:
-        cpu_chunks = cpu_chunks[:-1]
+    if device.type != "xla":
+        order = order.to(device)
+    chunks = list(order.split(batch_size, dim=0))
+    if len(chunks[-1]) < batch_size:
+        if drop_last:
+            chunks = chunks[:-1]
+        elif join_last:
+            chunks[-2:] = [order[(len(chunks) - 2) * batch_size :]]
     if device.type == "xla":
         # Separate transfers avoid tuple-typed split-view IR on XLA.
-        return [chunk.to(device) for chunk in cpu_chunks]
-    resident = order.to(device)
-    chunks = list(resident.split(batch_size, dim=0))
-    if drop_last and len(chunks[-1]) < batch_size:
-        chunks = chunks[:-1]
+        return [chunk.to(device) for chunk in chunks]
     return chunks
 
 
@@ -875,8 +879,17 @@ class Trainer:
         # drop_last (pytabkit's default) makes every step a full batch; with
         # fewer rows than one batch there is nothing to drop.
         drop_last = bool(config.drop_last) and not full_batch and n >= batch_size
-        steps_per_epoch = (
-            1 if full_batch else int(n // batch_size if drop_last else np.ceil(n / batch_size))
+        # Batch normalization cannot train on one row.
+        join_last = False
+        if any(isinstance(module, _BatchNorm) for module in model.modules()):
+            if batch_size == 1:
+                raise ValueError(
+                    "batch normalization needs at least two rows in every training batch, got "
+                    f"{n} training row(s) and batch_size={config.batch_size!r}"
+                )
+            join_last = n % batch_size == 1 and not drop_last
+        steps_per_epoch = 1 if full_batch else int(
+            n // batch_size if drop_last or join_last else np.ceil(n / batch_size)
         )
         total_steps = max(1, config.n_epochs * steps_per_epoch)
         global_step = updates = overflows = 0
@@ -935,6 +948,7 @@ class Trainer:
                 drop_last=drop_last,
                 n_members=n_batch_members,
                 share_training_batches=config.share_training_batches,
+                join_last=join_last,
             )
             for idx in batches:
                 batch = train if idx is None else train.slice(idx)
