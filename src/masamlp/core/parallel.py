@@ -62,7 +62,7 @@ def _run_per_device(
         # lazy init from worker threads is historically fragile.
         torch.cuda.init()
 
-    def run(device: torch.device, member_ids: list[int]) -> None:
+    def run(device: torch.device, member_ids: list[int], finished: threading.Event) -> None:
         # Pin the thread's current CUDA device so device-implicit
         # allocations in user code (objectives, custom layers) land on the
         # worker's GPU rather than cuda:0.
@@ -78,22 +78,29 @@ def _run_per_device(
             with errors_lock:
                 errors.append((exc.member, exc.cause))
             stop.set()
+        finally:
+            finished.set()
 
+    # Wait for events, not in join(): Ctrl-C there makes Python 3.10 believe that a
+    # running thread has stopped.
+    ends = [threading.Event() for _ in groups]
     threads = [
-        threading.Thread(target=run, args=(device, ids), name=f"masamlp-{label}-{device}")
-        for device, ids in groups.items()
+        threading.Thread(target=run, args=(device, ids, end), name=f"masamlp-{label}-{device}")
+        for (device, ids), end in zip(groups.items(), ends, strict=True)
     ]
     try:
         for thread in threads:
             thread.start()
-        for thread in threads:
-            thread.join()
+        for end in ends:
+            end.wait()
     except BaseException:  # Ctrl-C only reaches the main thread
         stop.set()
-        for thread in threads:
-            if thread.is_alive():
-                thread.join()
+        for thread, end in zip(threads, ends, strict=True):
+            if thread.ident is not None:  # started
+                end.wait()
         raise
+    for thread in threads:
+        thread.join()
     if errors:
         raise min(errors, key=lambda item: item[0])[1]
 

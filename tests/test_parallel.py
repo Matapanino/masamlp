@@ -155,7 +155,10 @@ def test_a_failure_or_ctrl_c_stops_every_device_after_its_epoch(
             est.fit(X, y, callbacks=[interrupted], checkpoint_dir=tmp_path)
     finally:
         signal.signal(signal.SIGINT, before)
-    assert not _other_threads()
+    # Not by asking the threads: in Python 3.10 an interrupted join() calls them stopped.
+    finished = len(epochs)
+    time.sleep(0.5)
+    assert len(epochs) == finished
     assert epochs.count((0,)) < 4  # of 8
     # What stopped was saved as unfinished, also for a call with callbacks.
     est.fit(X, y, callbacks=[lambda info: None], checkpoint_dir=tmp_path)
