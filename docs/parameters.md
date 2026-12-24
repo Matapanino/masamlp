@@ -40,12 +40,17 @@ floating 1-D `y` containing fractional values is instead a **soft binary
 target**: every value must be finite and in `[0, 1]`, `classes_` is `[0, 1]`,
 and the default objective is BCE-with-logits against those probabilities.
 Hard `{0, 1}` targets keep the pre-0.10.0 label-encoding and training path
-byte-for-byte. Multiclass probability matrices are not supported, and
-`class_weight` is not defined for soft targets; use `sample_weight` for
-per-row weighting.
+byte-for-byte. A floating `(n, n_classes)` matrix whose rows sum to 1 holds one
+**probability per class**, such as the predictions of another model. Its columns
+are the classes `0, 1, ...` in `classes_`, and the default objective is the
+cross-entropy against those probabilities. Two columns are the same as the
+second one alone, and a one-hot matrix is the same as hard labels.
+`class_weight` and the retrieval models (`tabr`, `modernnca`, `gnn`) do not
+support soft targets; use `sample_weight` for per-row weighting.
 
 Every `eval_set` remains an unweighted `(X, y)` pair. In particular, a soft
-binary training target still requires **hard 0/1 validation labels**. Thus
+training target still requires **hard validation labels** (0/1, or the column
+numbers of a matrix). Thus
 the configured validation metric (`auc`, `logloss`, and so on), best-epoch
 selection, and early stopping have exactly their hard-label semantics.
 
@@ -309,7 +314,7 @@ not bind.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft binary targets. |
+| `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft targets. |
 | `label_smoothing` | `0.0` | Label smoothing for the built-in logistic/softmax objectives. |
 
 ### MasaRegressor only

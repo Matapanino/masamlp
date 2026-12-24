@@ -90,6 +90,8 @@
   of rows.
 - `class_weight={0: 1.0, 1: 5.0}` survives `save_model` and `load_model`. The labels came
   back as strings, which the next fit or `refit` rejected.
+- `MasaClassifier.fit` accepts class probabilities as targets, an `(n, n_classes)` matrix
+  such as the predictions of another model. A one-hot matrix equals hard labels.
 
 ## 0.16.1 (2026-12-23)
 

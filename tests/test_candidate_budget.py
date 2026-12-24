@@ -28,7 +28,7 @@ def test_retrieval_classifier_rejects_soft_targets(model, candidate_budget, clf_
     with pytest.raises(
         ValueError,
         match=(
-            "soft binary targets are not supported for retrieval models "
+            "soft targets are not supported for retrieval models "
             r"\(tabr, modernnca, gnn\)"
         ),
     ):

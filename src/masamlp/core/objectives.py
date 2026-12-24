@@ -223,7 +223,8 @@ class BinaryLogistic(BaseObjective):
 
 
 class MulticlassSoftmax(BaseObjective):
-    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode."""
+    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode,
+    or on an ``(n, K)`` matrix of class probabilities."""
 
     name = "multiclass_softmax"
     transform_name = "softmax"
@@ -238,7 +239,7 @@ class MulticlassSoftmax(BaseObjective):
         return self.n_classes if self.n_classes is not None else int(np.max(y)) + 1
 
     def prepare_target(self, y: np.ndarray) -> Tensor:
-        return torch.from_numpy(np.asarray(y, dtype=np.int64))
+        return torch.from_numpy(np.asarray(y, dtype=np.float32 if y.ndim == 2 else np.int64))
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
         return F.cross_entropy(
@@ -246,9 +247,11 @@ class MulticlassSoftmax(BaseObjective):
         )
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        k = self.out_dim(y)
-        onehot = np.eye(k, dtype=np.float64)[np.asarray(y, dtype=np.int64)]
-        priors = np.clip(_weighted_mean(onehot, weight), 1e-12, None)
+        if y.ndim == 2:
+            shares = y.astype(np.float64)
+        else:
+            shares = np.eye(self.out_dim(y), dtype=np.float64)[np.asarray(y, dtype=np.int64)]
+        priors = np.clip(_weighted_mean(shares, weight), 1e-12, None)
         return np.log(priors).astype(np.float32)
 
 

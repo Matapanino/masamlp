@@ -442,7 +442,8 @@ class BaseMasaModel(BaseEstimator):
             y: Target vector (regression also accepts an (n, k) matrix).
                 For binary classification, a floating 1-D vector with
                 fractional values is treated as soft probabilities in
-                ``[0, 1]`` and trained without hard label encoding.
+                ``[0, 1]`` and trained without hard label encoding. A
+                floating (n, n_classes) matrix holds class probabilities.
             sample_weight: Optional per-row weights. Non-negative and finite;
                 every objective — including customs — sees the weighted
                 reduction ``(loss * w).sum() / w.sum()``. The classifier
@@ -581,7 +582,7 @@ class BaseMasaModel(BaseEstimator):
             self, "_uses_soft_targets_", False
         ):
             raise ValueError(
-                "soft binary targets are not supported for retrieval models (tabr, modernnca, gnn)"
+                "soft targets are not supported for retrieval models (tabr, modernnca, gnn)"
             )
         if reads_tokens(self.model):
             self._check_generative(objective)
