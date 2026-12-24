@@ -167,13 +167,23 @@ def _member_optimizer(
         and c.weight_decay == config.weight_decay
         for f, c in zip(factors, configs, strict=True)
     )
-    adam = config.optimizer in ("adam", "adamw")
-    if adam and not same:
+    if not same:
+        # Below, torch checks the settings of the first member at most.
+        for model, c in zip(models, configs, strict=True):
+            group = {"params": [torch.zeros(1)],
+                     "pytabkit_decay": getattr(model, "pytabkit_decay", False)}
+            _make_optimizer(c.optimizer, [group], c.learning_rate, c.weight_decay, c.betas,
+                            c.weight_decay_mode)
+    if config.optimizer in ("adam", "adamw") and not same:
+        if config.optimizer_fused:
+            warnings.warn(
+                "optimizer_fused has no effect on vectorized members with different learning "
+                "rates or weight decays; they share an optimizer without a fused kernel",
+                stacklevel=2,
+            )
         coupled = config.weight_decay_mode == "coupled" or (
             config.weight_decay_mode == "auto" and config.optimizer == "adam"
         )
-        if coupled and any(getattr(m, "pytabkit_decay", False) for m in models):
-            raise ValueError("pytabkit_decay requires decoupled Adam/AdamW")
 
         def column(name: str, values: list[float]) -> Tensor:
             p = params[name]

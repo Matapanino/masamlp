@@ -107,7 +107,7 @@ Built-in metrics (string values):
 | `learning_rate` | `1e-3` | Optimizer learning rate. Models may scale it per parameter group (RealMLP does). |
 | `weight_decay` | `0.0` | Decoupled weight decay (AdamW-style). |
 | `optimizer` | `"adamw"` | `"adamw"`, `"adam"`, `"sgd"`, or opt-in `"schedulefree_adamw"` / `"muon"`. Schedule-free requires the optional `optimizers` extra, `lr_scheduler="none"`, and no EMA; Muon requires native `torch.optim.Muon` and uses AdamW for non-hidden-matrix parameters. Both reject coupled decay. See [optional optimizers](optimizers.md). |
-| `optimizer_fused` | `False` | Opt into fused Adam/AdamW on CUDA (including vectorized ensembles). A CPU always uses it; XLA, MPS and SGD keep their original path. Weight-decay mode, betas and parameter-group factors are preserved; floating-point rounding may differ. |
+| `optimizer_fused` | `False` | Opt into fused Adam/AdamW on CUDA (including vectorized ensembles, unless `member_params` gives their members other learning rates or weight decays: those share an optimizer without a fused kernel, with a warning). Otherwise a CPU always uses it; XLA, MPS and SGD keep their original path. Weight-decay mode, betas and parameter-group factors are preserved; floating-point rounding may differ. |
 | `optimizer_betas` | `None` | `(beta1, beta2)` for adam/adamw (`None` = torch defaults). The RealMLP recipe uses `(0.9, 0.95)`. |
 | `lr_scheduler` | `"none"` | `"none"`, `"cosine"` (per-epoch cosine annealing), or any [shared per-step schedule](#shared-per-step-schedules). |
 | `weight_decay_schedule` | `"none"` | `"none"` or any [shared per-step schedule](#shared-per-step-schedules). Parameter groups retain their weight-decay factors, including zero for opted-out groups. |
