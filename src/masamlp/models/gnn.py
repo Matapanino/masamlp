@@ -44,6 +44,7 @@ import warnings
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.autograd.function import once_differentiable
 
 from masamlp.models.base import FeatureEmbedding, TrunkWrapper
 from masamlp.models.retrieval import RetrievalBase
@@ -62,6 +63,7 @@ _COPIES = 0.9  # agreement of equal rows' targets beyond chance from which they 
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
+_BLOCK = 2**18  # kernel entries that stay in the cache of a CPU core (1 MB)
 
 
 class _Key(nn.Module):
@@ -319,6 +321,104 @@ def _mean_and_slope(raw: Tensor, transform_name: str) -> tuple[Tensor, Tensor]:
         p = raw.clamp(max=30.0).exp()
         return p, p
     return raw, torch.ones_like(raw)
+
+
+def _kernel_sums(
+    z: Tensor, other: Tensor, values: Tensor, mine: Tensor | None, theirs: Tensor | None
+) -> Tensor:
+    """``(heads, B, K)`` sums of ``values`` over the rows at ``other``, weighed
+    by a Gaussian kernel of their distance to ``z``. ``mine`` and ``theirs``:
+    numbers of the rows on both sides of a training step; a row is left out of
+    the sums of the rows that have its number."""
+    step = len(values) if mine is not None else max(256, 2**25 // (len(z) * len(z[0]) + 1))
+    total = 0.0
+    for start in range(0, len(values), step):
+        part = slice(start, start + step)
+        there = other[:, part]
+        squared = torch.baddbmm(
+            (z * z).sum(-1)[:, :, None] + (there * there).sum(-1)[:, None],
+            z, there.transpose(1, 2), alpha=-2.0,
+        )  # fmt: skip
+        if torch.is_grad_enabled():
+            kernel = torch.exp(-0.5 * squared.clamp_min(0.0))
+        else:
+            kernel = squared.clamp_min_(0.0).mul_(-0.5).exp_()
+        if mine is not None:
+            kernel = kernel.masked_fill(mine[:, None] == theirs[part], 0.0)
+        total = total + kernel @ values[part]
+    return total
+
+
+def _equal_pairs(mine: Tensor, theirs: Tensor) -> tuple[Tensor, Tensor]:
+    """``(mine[:, None] == theirs).nonzero()`` without the matrix, which costs
+    as much as a third of the kernel; in the order of ``theirs``."""
+    ordered, order = mine.sort()
+    first = torch.searchsorted(ordered, theirs)
+    count = torch.searchsorted(ordered, theirs, right=True) - first
+    column = torch.arange(len(theirs)).repeat_interleave(count)
+    before = (count.cumsum(0) - count)[column]
+    return order[first[column] + torch.arange(len(column)) - before], column
+
+
+def _block_sums(
+    z: Tensor, other: Tensor, values: Tensor, mine: Tensor | None, theirs: Tensor | None
+) -> Tensor:
+    """:func:`_kernel_sums` on a CPU."""
+    none = torch.empty(0, dtype=torch.int64)
+    own = (none, none) if mine is None else _equal_pairs(mine, theirs)
+    return _BlockSums.apply(z, other, values, *own)
+
+
+class _BlockSums(torch.autograd.Function):
+    """Autograd passes over a dozen arrays as large as the kernel. The
+    derivative needs only the kernel itself, and in blocks that stay in the
+    cache most of the time that is left goes to the exponentials."""
+
+    @staticmethod
+    def forward(ctx, z, other, values, row, column):
+        # -|z - other|^2 / 2 as one product: z other - |z|^2 / 2 - |other|^2 / 2.
+        half_z, half_other = (-0.5 * (x * x).sum(-1, keepdim=True) for x in (z, other))
+        here = torch.cat([z, half_z, torch.ones_like(half_z)], dim=-1)
+        there = torch.cat([other, torch.ones_like(half_other), half_other], dim=-1)
+        # Several threads share a block, and each brings a cache.
+        step = max(32, _BLOCK * torch.get_num_threads() // max(z[..., 0].numel(), 1))
+        own = torch.bincount(column // step, minlength=-(-len(values) // step)).tolist()
+        total, kernels = z.new_zeros(*z.shape[:2], values.shape[1]), []
+        for there_, values_, row_, column_ in zip(
+            there.split(step, dim=1), values.split(step), row.split(own),
+            (column % step).split(own), strict=True,
+        ):  # fmt: skip
+            kernel = torch.bmm(here, there_.transpose(1, 2)).clamp_(max=0.0).exp_()
+            kernel[:, row_, column_] = 0.0
+            total += kernel @ values_
+            if any(ctx.needs_input_grad):
+                kernels.append(kernel)
+        ctx.save_for_backward(z, other, values, *kernels)
+        return total
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad):
+        """With ``w_ij = k_ij sum_c grad_ic values_jc``, the gradient of ``z_i``
+        is ``sum_j w_ij (other_j - z_i)``, and that of ``other_j`` mirrors it.
+        A column of ones gives the sums of ``w`` along with the products."""
+        z, other, values, *kernels = ctx.saved_tensors
+        here, there = (F.pad(x, (0, 1), value=1.0) for x in (z, other))
+        grad_here, grad_there = torch.zeros_like(here), torch.zeros_like(there)
+        step = kernels[0].shape[2]
+        blocks = zip(
+            kernels, there.split(step, dim=1), values.split(step), grad_there.split(step, dim=1),
+            strict=True,
+        )  # fmt: skip
+        with torch.autocast("cpu", enabled=False):  # backward() may be called inside autocast
+            for kernel, there_, values_, grad_ in blocks:
+                w = (grad @ values_.T).mul_(kernel)
+                grad_here.baddbmm_(w, there_)
+                grad_.baddbmm_(w.transpose(1, 2), here)
+        grad_z, grad_other = (
+            g[..., :-1] - g[..., -1:] * x for g, x in ((grad_here, z), (grad_there, other))
+        )
+        return grad_z, grad_other, None, None, None
 
 
 class TabularGNN(TrunkWrapper, RetrievalBase):
@@ -651,26 +751,13 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 else torch.randint(n, (size,), device=z.device)
             )
             other = self._project(self._corpus_inputs(context))
-        # On a CPU a block that stays in the cache is faster than one large one.
-        entries = 2**20 if z.device.type == "cpu" else 2**25
-        step = len(context) if rows is not None else max(256, entries // (len(z) * len(z[0]) + 1))
-        r = h = 0.0
-        for start in range(0, len(context), step):
-            part, there = context[start : start + step], other[:, start : start + step]
-            squared = torch.baddbmm(
-                (z * z).sum(-1)[:, :, None] + (there * there).sum(-1)[:, None],
-                z, there.transpose(1, 2), alpha=-2.0,
-            )  # fmt: skip
-            if torch.is_grad_enabled():
-                kernel = torch.exp(-0.5 * squared.clamp_min(0.0))
-            else:
-                kernel = squared.clamp_min_(0.0).mul_(-0.5).exp_()
-            if rows is not None:
-                kernel = kernel.masked_fill(self.equal[rows][:, None] == self.equal[part], 0.0)
-            r = r + kernel @ tables["r"][part]
-            h = h + kernel @ tables["h"][part]
-        scale = size / len(context)
-        return r * scale, h * scale
+        values = torch.cat([tables["r"][context], tables["h"][context]], dim=1)
+        mine = theirs = None
+        if rows is not None:
+            mine, theirs = self.equal[rows], self.equal[context]
+        sums = _block_sums if z.device.type == "cpu" else _kernel_sums
+        r, h = (sums(z, other, values, mine, theirs) * (size / len(context))).chunk(2, dim=-1)
+        return r, h
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         if not self.has_candidates:

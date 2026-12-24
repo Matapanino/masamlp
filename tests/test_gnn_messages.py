@@ -321,3 +321,80 @@ def test_a_schedule_free_optimizer_starts_every_epoch_with_current_tables(monkey
     model = MasaRegressor(**settings, model_params={"trunk_params": {"dropout": 0.0}})
     model.fit(X, level, eval_set=[(X, level)])
     assert len(differences) == 4 and max(differences) < 1e-6
+
+
+def plain_kernel_sums(z, other, values, mine=None, theirs=None):
+    """The formula itself, for autograd to differentiate."""
+    kernel = torch.exp(-0.5 * (z[:, :, None] - other[:, None]).square().sum(-1))
+    if mine is not None:
+        kernel = kernel * (mine[:, None] != theirs)
+    return kernel @ values
+
+
+@pytest.mark.parametrize("batch", [None, "rows", "copies"])
+@pytest.mark.parametrize("sums", [gnn._block_sums, gnn._kernel_sums])
+def test_kernel_sums_and_their_gradients(monkeypatch, sums, batch):
+    """On a CPU (in blocks, with a backward of its own) and on a device."""
+    monkeypatch.setattr(gnn, "_BLOCK", 3 * 40 * 32)  # 4 blocks, the last one smaller
+    rng = torch.Generator().manual_seed(0)
+    z, other = (torch.randn(3, n, 2, dtype=torch.float64, generator=rng) for n in (40, 100))
+    values = torch.randn(100, 4, dtype=torch.float64, generator=rng)
+    mine = theirs = None
+    if batch:  # 13 numbers: each names several rows on both sides
+        mine = torch.randperm(200, generator=rng)[:40] if batch == "rows" else torch.arange(40) % 13
+        theirs = torch.randint(200, (100,), generator=rng)
+        assert (mine[:, None] == theirs).any()
+    results = []
+    for f in (sums, plain_kernel_sums):
+        leaves = [x.clone().requires_grad_() for x in (z, other)]
+        out = f(*leaves, values, mine, theirs)
+        (out * torch.linspace(-1, 1, out.numel(), dtype=out.dtype).view_as(out)).sum().backward()
+        results.append([out.detach(), *(x.grad for x in leaves)])
+    for a, b in zip(*results, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-10, atol=1e-12)
+    with torch.inference_mode():
+        torch.testing.assert_close(sums(z, other, values, mine, theirs), results[1][0])
+
+
+def test_the_backward_of_the_kernel_sums(monkeypatch):
+    monkeypatch.setattr(gnn, "_BLOCK", 0)  # 32 rows a block
+    rng = torch.Generator().manual_seed(0)
+    z, other = (
+        torch.randn(2, n, 3, dtype=torch.float64, generator=rng).requires_grad_() for n in (5, 40)
+    )
+    values = torch.randn(40, 2, dtype=torch.float64, generator=rng)
+    mine, theirs = torch.arange(5) % 4, torch.arange(40) % 7
+    assert torch.autograd.gradcheck(
+        lambda z, other: gnn._block_sums(z, other, values, mine, theirs), (z, other)
+    )
+
+
+def test_a_kernel_sum_never_sees_the_own_value():
+    """Set to zero, not subtracted: a value of 1e12 would leave its rounding behind."""
+    z = torch.randn(1, 6, 2)
+    values = torch.ones(6, 1)
+    values[2] = 1e12
+    own = torch.arange(6)
+    for sums in (gnn._block_sums, gnn._kernel_sums):
+        assert sums(z, z, values, own, own)[0, 2] <= 5.0
+
+
+def test_pairs_of_equal_rows():
+    mine, theirs = torch.tensor([4, 1, 4, 0, 9]), torch.tensor([1, 4, 7, 4, 1, 0, 0])
+    row, column = gnn._equal_pairs(mine, theirs)
+    assert column.tolist() == sorted(column.tolist())
+    expected = (mine[:, None] == theirs).nonzero().tolist()
+    assert sorted(zip(row.tolist(), column.tolist(), strict=True)) == [tuple(e) for e in expected]
+    assert len(gnn._equal_pairs(mine, theirs + 10)[0]) == 0
+
+
+def test_kernel_sums_of_no_rows_and_under_autocast():
+    z, other = torch.randn(2, 5, 3, requires_grad=True), torch.randn(2, 20, 3)
+    values = torch.ones(20, 1)
+    assert gnn._block_sums(z[:, :0], other, values, None, None).shape == (2, 0, 1)
+    grads = []
+    for enabled in (False, True):
+        sums = gnn._block_sums(z, other, values, None, None).square().sum()
+        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=enabled):
+            grads.append(torch.autograd.grad(sums, z)[0])
+    torch.testing.assert_close(*grads)
