@@ -869,7 +869,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         """The shrunken sums over the *other* training rows, weighted and
         added up. ``rows``: the corpus numbers of training rows."""
         weight = F.softplus(self.message_weight)[:, None]
-        shrinkage = self.message_shrinkage.exp()[:, None]
+        shrinkage = self._shrinkage()[:, None]
         out = weight.new_zeros(len(nodes), self.out_dim)
         n_used = nodes.shape[1]
         if n_used:
@@ -884,6 +884,12 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             head = slice(len(self.key_columns), None)
             out = out + (weight[head, None] * self._level(r, h, shrinkage[head, None])).sum(0)
         return out
+
+    def _shrinkage(self) -> Tensor:
+        """Beyond these ends a message is off, or hardly shrunk at all. A fast
+        rate can still carry the logarithm to where ``exp`` is infinite or zero,
+        and the gradient of the quotient is NaN."""
+        return self.message_shrinkage.clamp(-10.0, 20.0).exp()
 
     def _level(self, r: Tensor, h: Tensor, shrinkage: Tensor) -> Tensor:
         """What the sums say about the group, on the scale of the raw output.
@@ -954,7 +960,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         ``columns`` (``None`` for a learned neighborhood), the ``weight``
         that training gave the message and its ``shrinkage``."""
         weight = F.softplus(self.message_weight).tolist()
-        shrinkage = self.message_shrinkage.exp().tolist()
+        shrinkage = self._shrinkage().tolist()
         names = self.column_names or range(self.n_num + self.cand_x_cat.shape[1])
         columns = [tuple(names[j] for j in key) for key in self.key_columns]
         return [
