@@ -70,7 +70,8 @@ def test_members_move_to_another_device_with_one_copy(name, loaded, monkeypatch,
         model = MasaRegressor.load_model(tmp_path / "m")
     other = ensemble(name).fit(X[::-1], y[::-1])  # an ensemble put together by hand
     model.models_ = [*model.models_, other.models_[0]]
-    monkeypatch.setattr(sklearn_mod, "predict_transformed", lambda *_, **__: np.zeros(len(X)))
+    # A prediction and the member's k per row; the meta device holds no numbers.
+    monkeypatch.setattr(sklearn_mod, "predict_transformed", lambda *_, **__: np.ones((len(X), 2)))
     model.set_params(device=META).predict(X)
     for key in ("cand_x_num", "cand_y"):
         first, *same, last = (storages([getattr(net, key)]) for net in model.models_)
