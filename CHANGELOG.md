@@ -9,6 +9,12 @@
 - `model="cnn"` convolves over windows of related columns, whatever their order in the
   table, and shows an inner network how far a row departs from their usual relation, on
   average and at most.
+- `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
+  solved in closed form instead of trained, chooses its bandwidth, ridge and number of
+  rounds on held-out training rows, and turns its least squares fit of classes into
+  probabilities. `xrfm_params()` sets the preprocessing it needs.
+- A registered model may set `solved = True` and implement `solve(train, generator)`, which
+  then takes the place of gradient training.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
 - Add `param_factors`, which scales the learning rate and weight decay of parameters
