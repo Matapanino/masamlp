@@ -335,7 +335,7 @@ def _level(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
         digits = np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"])
         # Beyond the fitted range, digits stand together that no training row had so.
         # (A model of 0.16 has no limits.)
-        return np.clip(digits, *spec.get("limits", (None, None))).astype(np.int64)
+        return np.clip(digits, *spec.get("limits", (-np.inf, np.inf))).astype(np.int64)
     edges = np.asarray(spec["edges"])
     return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
 
