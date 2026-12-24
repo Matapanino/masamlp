@@ -199,6 +199,9 @@
   member had its own there, and the fit kept one more.
 - `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
   the fit used to change the predictions.
+- The data-driven start (`init_mode="std+he5"` or `"std+negud2"`) reads only rows with a
+  positive weight. The inputs of a row with weight zero used to set the scale of the first
+  weights. Such fits give other results than before.
 
 ## 0.16.1 (2026-12-23)
 

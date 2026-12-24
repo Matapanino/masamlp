@@ -822,9 +822,12 @@ class BaseMasaModel(BaseEstimator):
                 # does not consumes no RNG here and stays byte-identical to
                 # pre-0.9.0. A capped random subsample keeps the extra
                 # forward pass cheap: it only feeds per-unit std estimates
-                # and the he+5 row draws.
-                take = min(n_rows, DATA_INIT_ROWS)
-                rows = torch.randperm(n_rows)[:take].numpy() if take < n_rows else slice(None)
+                # and the he+5 row draws. Rows without weight do not count.
+                used = np.arange(n_rows) if weight is None else np.flatnonzero(weight > 0)
+                if len(used) > DATA_INIT_ROWS:
+                    rows = used[torch.randperm(len(used))[:DATA_INIT_ROWS].numpy()]
+                else:
+                    rows = used if 0 < len(used) < n_rows else slice(None)
                 model.data_init(torch.from_numpy(x_num[rows]), torch.from_numpy(x_cat[rows]))
             if (
                 hasattr(model, "output_layer")
