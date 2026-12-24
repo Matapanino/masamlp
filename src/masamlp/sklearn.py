@@ -1038,6 +1038,8 @@ class BaseMasaModel(BaseEstimator):
         if self.batch_size == "auto":
             full = len(train) <= TrainerConfig.full_batch_threshold
             self.batch_size_ = None if full else TrainerConfig.default_batch_size
+        elif self.batch_size is not None and self.batch_size >= len(train):
+            self.batch_size_ = None  # refit makes one step per epoch too, on more rows
         self.ens_groups_ = groups
         self._member_results = results
         self.member_evals_results_ = [result.evals_result for result in results]
@@ -1065,7 +1067,8 @@ class BaseMasaModel(BaseEstimator):
         For the usual last step: choose the epoch on validation rows, then train
         on all of them. The copy keeps every setting, seed and schedule and needs
         no ``eval_set``. ``batch_size="auto"`` keeps the size it chose in the original
-        fit. More rows still mean more optimizer steps per epoch.
+        fit, and a fit that made one step per epoch, all rows in one batch, is refit
+        that way. Otherwise more rows mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "models_")
         best = getattr(self, "best_iterations_", None)

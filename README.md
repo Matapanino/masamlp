@@ -139,7 +139,8 @@ final = search.refit(X_all, y_all)
 `refit` trains a copy on all rows and stops it at the epoch that validated best,
 member by member for an ensemble. The learning-rate schedule keeps its original
 length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
-100-epoch schedule. With more rows, each epoch has more optimizer steps.
+100-epoch schedule. With more rows, each epoch has more optimizer steps, unless
+all rows were one batch in the original fit: then they are in `refit` too.
 `batch_size="auto"` keeps the size it chose for the original fit.
 
 ### Start from a fitted model
