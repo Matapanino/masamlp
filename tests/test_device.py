@@ -209,9 +209,9 @@ def test_predict_moves_one_block_at_a_time(device, model, reg_data, monkeypatch)
     np.testing.assert_array_equal(got, m._inverse_target()(np.mean(want, axis=0)))
     assert max(len(block) for block in blocks) == 7
     assert {block.device.type for block in blocks} == {device}
-    np.testing.assert_array_equal(
-        predict_members_grouped(m.models_, host, lambda raw: raw, 7), want
-    )
+    # In a thread of its own, a matrix product may round its last bit another way.
+    grouped = predict_members_grouped(m.models_, host, lambda raw: raw, 7)
+    np.testing.assert_allclose(grouped, want, rtol=1e-5, atol=1e-6)
 
 
 def test_n_threads_holds_for_fit_and_predict_and_for_nothing_else(tmp_path, reg_data):
