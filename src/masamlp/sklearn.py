@@ -687,7 +687,7 @@ class BaseMasaModel(BaseEstimator):
             if out_dim > 1:
                 raise ValueError(f"model={self.model!r} takes one target, got {out_dim}")
             start = None
-            if init_model is not None:  # they belong to the network
+            if init_model is not None:  # the bins belong to its network
                 start = init_model.resolved_model_params_["label_bins"]
             label_bins = find_label_bins(train.y, train.weight, start)
 

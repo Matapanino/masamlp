@@ -115,7 +115,7 @@ class FieldTokenizer(TabularPreprocessor):
         if len(distinct) <= limit:
             spec.update(kind="values", values=distinct.tolist(), bases=[],
                         parts=[list(range(len(distinct)))])
-            if self.exact_numbers and len(distinct) > 2:
+            if self.exact_numbers and len(distinct) > 2:  # two tokens need no numbers
                 spec["scale"] = _scale(seen)
                 spec["centers"] = _scaled(spec, distinct).tolist()
             return spec
