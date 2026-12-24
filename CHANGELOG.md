@@ -182,6 +182,8 @@
 - Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
   of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
   keeps the official start.
+- `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
+  the fit used to change the predictions.
 
 ## 0.16.1 (2026-12-23)
 
