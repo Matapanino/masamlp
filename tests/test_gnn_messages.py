@@ -223,6 +223,20 @@ def test_outliers_do_not_hide_a_level_from_a_robust_loss():
     assert np.corrcoef(model.fit(X, y).predict(X), level)[0, 1] > 0.8
 
 
+@pytest.mark.parametrize("log_shrinkage", [-200.0, 200.0])
+def test_an_extreme_shrinkage_keeps_the_gradients_finite(log_shrinkage):
+    """Its logarithm learns 30 times as fast as the trunk: at the rate of the TD preset for
+    regression 15 steps in one direction were enough for infinity over infinity."""
+    net = network("identity").train()
+    with torch.no_grad():
+        net.message_shrinkage.fill_(log_shrinkage)
+    rows = torch.arange(20)
+    net.current_batch_indices = rows
+    net(net.cand_x_num[rows], net.cand_x_cat[rows]).square().sum().backward()
+    for name, p in net.named_parameters():
+        assert p.grad is None or p.grad.isfinite().all(), name
+
+
 def test_no_row_with_weight_is_an_error():
     net = network()
     with pytest.raises(ValueError, match="weight"):
