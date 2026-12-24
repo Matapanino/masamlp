@@ -137,6 +137,7 @@ _FREE_PARAMS = frozenset(
         "found_windows",
         "n_keys",
         "pair_keys",
+        "key_columns",
         "found_keys",
     }
 )

@@ -613,6 +613,7 @@ uses the full corpus (bound it with `candidate_budget`).
 | `trunk_params` | `None` | Its own `model_params`. The options of the shared embedding (`cat_emb_dim`, `num_scaling`, ...) may be given here or in `model_params`. |
 | `n_keys` | `16` | Columns and pairs of columns whose equal values connect rows, at most. `0`: none. |
 | `pair_keys` | `True` | Whether pairs may connect rows. |
+| `key_columns` | `None` | Columns that must or must not connect rows, by name: `{"force": ["store", ["store", "item"]], "forbid": ["week"]}`. A forced key (a column or a pair) needs no evidence and is never cut by `n_keys`, but counts towards it: with `n_keys=0` only the forced ones connect rows. A forbidden column joins no pair either. `None`: the training rows decide. |
 | `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
 | `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
@@ -635,7 +636,9 @@ the number of columns, and it is higher for pairs. One-hot columns have two valu
 connect nothing: use `cat_encoding="embedding"` or `"hybrid"`. That includes
 `realmlp_params()`, which sets `"onehot"`. In a pair, a number with many values is first cut
 into 16 quantile bins, so a pair can also be an interaction of two continuous columns. If
-nothing passes, only the neighborhoods are left.
+nothing passes, only the neighborhoods are left. `key_columns` overrules the choice, for an
+id whose effect is too weak to be found, or a column whose groups will not come back, such
+as a date; the inner network and the neighborhoods still read a forbidden column.
 Values are compared after preprocessing: a missing number counts as the value it was
 imputed with, and the default scaler moves numbers beyond the training range onto its ends.
 

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Collection
 
 import torch
 import torch.nn.functional as F
@@ -196,8 +197,9 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
 
 
 def choose_keys(
-    x_num: Tensor, x_cat: Tensor, r: Tensor, n_keys: int, pair_keys: bool
-) -> list[tuple[tuple[int, ...], float]]:
+    x_num: Tensor, x_cat: Tensor, r: Tensor, n_keys: int, pair_keys: bool,
+    forbidden: Collection[int] = (),
+) -> list[tuple[tuple[int, ...], float]]:  # fmt: skip
     """The columns and pairs whose equal values connect rows, with the
     variance between their groups, strongest evidence first.
 
@@ -212,12 +214,12 @@ def choose_keys(
         rows = torch.randperm(n, generator=torch.Generator().manual_seed(0))[:_SELECTION_ROWS]
         x_num, x_cat, r, n = x_num[rows], x_cat[rows], r[rows], _SELECTION_ROWS
     r = r.double()
-    n_columns = n_num + x_cat.shape[1]
-    needed = 1.0 + math.sqrt(2.0 * math.log(max(n_columns, 1)))
+    columns = [c for c in range(n_num + x_cat.shape[1]) if c not in forbidden]
+    needed = 1.0 + math.sqrt(2.0 * math.log(max(len(columns), 1)))
     found: list[tuple[float, tuple[int, ...], float]] = []
     coarse: list[tuple[float, int, Tensor, int]] = []
     held: dict[int, Tensor | None] = {}  # rows with a category, where some have none
-    for column in range(n_columns):
+    for column in columns:
         x = x_num[:, column] if column < n_num else x_cat[:, column - n_num]
         values, codes, counts = x.unique(return_inverse=True, return_counts=True)
         if len(values) < 2:
@@ -284,6 +286,38 @@ def _check_int(name: str, value: object, low: int) -> None:
         raise ValueError(f"{name} must be an int of at least {low}, got {value!r}")
 
 
+def _requested_keys(wanted: object, names: list[str]) -> tuple[list[tuple[int, ...]], set[int]]:
+    """The option ``key_columns`` as positions: keys to have, columns to leave out."""
+    wanted = {} if wanted is None else wanted
+    if not isinstance(wanted, dict) or wanted.keys() - {"force", "forbid"}:
+        raise ValueError(
+            f"key_columns must be a dict with the lists 'force' and 'forbid', got {wanted!r}"
+        )
+    force, forbid = (wanted.get(option, []) for option in ("force", "forbid"))
+    if not isinstance(force, list | tuple) or not isinstance(forbid, list | tuple):
+        raise ValueError(f"key_columns needs a list of column names, got {wanted!r}")
+
+    def positions(name: object) -> list[int]:
+        found = [j for j, other in enumerate(names) if other == str(name)]
+        if not found:
+            raise ValueError(f"key_columns names {name!r}, which is no column of the table")
+        return found
+
+    forbidden = {j for name in forbid for j in positions(name)}
+    forced: list[tuple[int, ...]] = []
+    for item in force:
+        inputs = [positions(name) for name in (item if isinstance(item, list | tuple) else [item])]
+        if any(len(found) > 1 for found in inputs):
+            raise ValueError(f"key_columns cannot force {item!r}: the network reads it one-hot")
+        key = tuple(sorted({found[0] for found in inputs}))
+        if len(key) != len(inputs) or len(key) not in (1, 2):
+            raise ValueError(f"key_columns forces a column or a pair of columns, got {item!r}")
+        if forbidden & set(key):
+            raise ValueError(f"key_columns both forces and forbids {item!r}")
+        forced.append(key)
+    return list(dict.fromkeys(forced)), forbidden
+
+
 @torch.no_grad()
 def find_keys(
     x_num: Tensor, x_cat: Tensor, y: Tensor, weight: Tensor | None, params: dict
@@ -293,6 +327,8 @@ def find_keys(
     from the answer, so a table without such values trains the plain trunk."""
     n_keys = params.get("n_keys", _N_KEYS)
     _check_int("n_keys", n_keys, 0)
+    names = params.get("column_names") or range(x_num.shape[1] + x_cat.shape[1])
+    forced, forbidden = _requested_keys(params.get("key_columns"), list(map(str, names)))
     name = params["transform_name"]
     if weight is not None and bool((weight > 0).any()):
         used = weight.reshape(-1) > 0
@@ -306,7 +342,15 @@ def find_keys(
         first = _first_rows(equal)
         x_num, x_cat, r = x_num[first], x_cat[first], r[first]
     r = r - r.mean(0)
-    keys = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True)) if n_keys else []
+    keys = []
+    for columns in forced:
+        key = _Key(columns, x_num, x_cat)
+        codes = key(x_num, x_cat)
+        tau2 = _group_statistics(codes, key.n_values, r.double(), codes < key.n_values)[0]
+        keys.append((columns, tau2))
+    if n_keys > len(forced):
+        found = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True), forbidden)
+        keys = (keys + [key for key in found if key[0] not in forced])[:n_keys]
     slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
     slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))
     variance = max(float(r.var(0, correction=0).sum()), 1e-12)
@@ -447,7 +491,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     ``trunk`` is any registered model that reads one vector per row
     (``"realmlp"``, ``"tabm"``, ``"resnet"``, ...), with ``trunk_params``.
     ``n_keys`` bounds the columns and pairs whose shared values become edges
-    (0: none), ``pair_keys`` admits pairs. A category with at most
+    (0: none), ``pair_keys`` admits pairs, and ``key_columns`` names columns
+    that must or must not be among them. A category with at most
     ``id_min_count`` rows reads as unknown in the trunk when its column
     is an edge: an embedding fitted on a handful of rows absorbs their
     level, and then no residual is left to pass on. ``neighbor_heads`` (0:
@@ -469,6 +514,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         trunk_params: dict | None = None,
         n_keys: int = _N_KEYS,
         pair_keys: bool = True,
+        key_columns: dict | None = None,  # find_keys has read it: found_keys is the answer
         id_min_count: int = 20,
         neighbor_heads: int = 4,
         neighbor_dim: int = 4,
