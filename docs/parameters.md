@@ -775,7 +775,9 @@ The shared embedding keys do not apply.
 `masamlp.realmlp_params(task)`, `masamlp.realmlp_td_params(task)` and
 `masamlp.realm_td_params(task, k=...)` return plain kwargs dicts for the
 RealMLP-TD-S / RealMLP-TD / RealM-TD recipes, and `masamlp.gpt_params()` one for
-`model="gpt"` — spread and override them freely:
+`model="gpt"`; `masamlp.aoarm_params(n_rows)` sets that model up as an any-order
+autoregressive model of the row and its label, sized for the table — spread and
+override them freely:
 
 ```python
 from masamlp import MasaClassifier, realmlp_params

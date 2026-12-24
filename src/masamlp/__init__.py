@@ -20,6 +20,7 @@ from masamlp.core.objectives import (
 )
 from masamlp.models import register_model
 from masamlp.presets import (
+    aoarm_params,
     gpt_params,
     modernnca_params,
     realm_td_params,
@@ -54,6 +55,7 @@ __all__ = [
     "realm_td_params",
     "modernnca_params",
     "gpt_params",
+    "aoarm_params",
     "tabm_params",
     "realpack_search_space",
     "__version__",

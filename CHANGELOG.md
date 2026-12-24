@@ -41,6 +41,7 @@
   hardly repeat as one quantile bin and the number itself.
 - `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
   distribution over quantile bins of the label and returns its mean.
+- Add the `aoarm_params(n_rows)` preset: `gpt` with both options, sized for the table.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 

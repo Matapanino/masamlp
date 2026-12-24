@@ -10,6 +10,7 @@ Presets return plain kwargs dicts so they stay transparent and overridable:
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -214,3 +215,24 @@ def gpt_params() -> dict[str, Any]:
         "lr_scheduler": "onecycle",
         "grad_clip": 1.0,
     }
+
+
+def aoarm_params(n_rows: int | None = None) -> dict[str, Any]:
+    """Starting recipe for ``model="gpt"`` as an any-order autoregressive model of the row
+    and its label, for both estimators: ``label_position="any"`` and ``exact_numbers``.
+
+    ``n_rows``, the number of training rows, sets the size of the network, the batch size
+    and the epochs, so that a small table too gets about a thousand updates (at most 60
+    epochs). Without it, the size and schedule of :func:`gpt_params`.
+    """
+    params = gpt_params()
+    params["model_params"].update(label_position="any", exact_numbers=True)
+    if n_rows is None or n_rows >= 200_000:
+        return params
+    if n_rows >= 20_000:
+        size, batch = {"d_model": 128, "n_layers": 4, "n_heads": 8}, 256
+    else:
+        size, batch = {"d_model": 64, "n_layers": 3, "n_heads": 4}, 64 if n_rows >= 2000 else 32
+    params["model_params"].update(size)
+    epochs = min(max(math.ceil(1000 * batch / n_rows), 10), 60)
+    return {**params, "batch_size": batch, "n_epochs": epochs}
