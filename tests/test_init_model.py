@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from copy import deepcopy
 
 import numpy as np
 import pandas as pd
@@ -134,6 +135,22 @@ def test_classes_keep_their_order_and_may_be_missing():
     np.testing.assert_allclose(kept.predict_proba(x), first.predict_proba(x), atol=1e-6)
     with pytest.raises(ValueError, match="classes.*new"):
         MasaClassifier(**base).fit(x, np.where(rows, label, "new"), init_model=first)
+
+
+@pytest.mark.parametrize("cls", [MasaRegressor, MasaClassifier])
+def test_a_model_continues_from_itself_as_from_a_copy(cls):
+    x, y = table(0)
+    y = y if cls is MasaRegressor else np.where(y > 0, "yes", "no")
+    model = cls(**settings("realmlp"), random_state=0).fit(x, y)
+    copy = deepcopy(model)
+    new_x, rows = table(1)[0], slice(10, 90)
+    expected = clone(model).fit(x[rows], y[rows], init_model=copy).predict(new_x)
+    np.testing.assert_array_equal(
+        model.fit(x[rows], y[rows], init_model=model).predict(new_x), expected
+    )
+    if cls is MasaClassifier:
+        with pytest.raises(ValueError, match="classes.*other"):
+            model.fit(x, np.where(y == "no", "other", y), init_model=model)
 
 
 def test_what_does_not_fit_together_is_an_error():

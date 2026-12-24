@@ -163,6 +163,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         init_model: BaseMasaModel | None = None,
         weight: np.ndarray | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
+        # Before self.classes_ changes: a model may continue from itself.
+        fitted = None if init_model is None else init_model.classes_
         is_float = np.issubdtype(y.dtype, np.floating)
         matrix = y.ndim == 2
         if matrix:
@@ -191,9 +193,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                     "sample_weight for per-row weighting"
                 )
             self.classes_ = np.arange(n_classes, dtype=np.int64)
-            if init_model is not None and (
-                init_model.classes_.tolist() != self.classes_.tolist()
-            ):
+            if fitted is not None and fitted.tolist() != self.classes_.tolist():
                 raise ValueError(
                     f"soft targets need an init_model trained on the classes 0 to {n_classes - 1}"
                 )
@@ -203,14 +203,14 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                 self.classes_, y_enc = np.arange(y.shape[1]), y.argmax(axis=1)
             else:
                 self.classes_, y_enc = np.unique(y, return_inverse=True)
-            if init_model is not None:
-                unknown = np.setdiff1d(self.classes_, init_model.classes_)
+            if fitted is not None:
+                unknown = np.setdiff1d(self.classes_, fitted)
                 if len(unknown):
                     raise ValueError(
                         f"init_model was not trained on the classes {unknown.tolist()}"
                     )
-                y_enc = np.searchsorted(init_model.classes_, self.classes_)[y_enc]
-                self.classes_ = init_model.classes_
+                y_enc = np.searchsorted(fitted, self.classes_)[y_enc]
+                self.classes_ = fitted
             n_classes = len(self.classes_)
             if n_classes < 2:
                 if is_float and y[0] in (0.0, 1.0):
