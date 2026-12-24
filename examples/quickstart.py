@@ -20,7 +20,7 @@ rng = np.random.default_rng(0)
 # Classification: custom metric + sample_weight + early stopping
 # --------------------------------------------------------------------- #
 def f1_score(y_true: np.ndarray, y_proba: np.ndarray) -> float:
-    pred = y_proba >= 0.5
+    pred = y_proba > 0.5
     tp = float(np.sum(pred & (y_true == 1)))
     if tp == 0:
         return 0.0
