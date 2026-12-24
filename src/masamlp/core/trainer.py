@@ -430,7 +430,7 @@ def predict_transformed(
     def forward(start: int, stop: int) -> Tensor:
         x_num, x_cat = (x.to(device) for x in _prediction_inputs(data, start, stop))
         if rows is not None:
-            network.query_rows = rows[start:stop]
+            network.query_rows = rows[start:stop].to(device)
         try:
             with torch.autocast(
                 device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None

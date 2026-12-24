@@ -78,9 +78,9 @@ class _Key(nn.Module):
 
     ``forward`` returns the value's number, or ``n_values`` for a value the
     corpus does not hold. A missing or unknown category has no number: such
-    rows have nothing in common. ``edges``: what :func:`_intervals` found in
-    the rows that chose the key, or exact values of 200 rows would stand for
-    the intervals of 3000.
+    rows have nothing in common. ``edges``: per column what :func:`_intervals`
+    found in the rows that chose the key, or exact values of 200 rows would
+    stand for the intervals of 3000.
     """
 
     def __init__(
@@ -136,17 +136,12 @@ def _bin_edges(x: Tensor) -> Tensor:
     return ordered[cuts].unique()
 
 
-def _intervals(columns: Sequence[int], x_num: Tensor) -> list[list[float] | None]:
-    """For each column of a key the edges of the intervals that stand for its
-    values: a number with many of them inside a pair. ``None``: exact values."""
-    if len(columns) == 1:
-        return [None]
-    return [
-        _bin_edges(x_num[:, c]).tolist()
-        if c < x_num.shape[1] and len(x_num[:, c].unique()) > _MAX_LEVELS
-        else None
-        for c in columns
-    ]
+def _intervals(x_num: Tensor, column: int) -> Tensor | None:
+    """The edges of the intervals that stand for the values of a number with many
+    of them inside a pair. ``None``: the pair reads its exact values."""
+    if column >= x_num.shape[1] or len(x_num[:, column].unique()) <= _MAX_LEVELS:
+        return None
+    return _bin_edges(x_num[:, column])
 
 
 def _center(r: Tensor, weight: Tensor) -> Tensor:
@@ -155,11 +150,11 @@ def _center(r: Tensor, weight: Tensor) -> Tensor:
 
 def _spread(r: Tensor, weight: Tensor) -> float:
     """The outputs of a row are not independent (those of a one-hot target sum to
-    one): the standard deviation of the product of two rows, as a share of the
-    product of their lengths."""
+    one): the standard deviation of the product of two weighted rows, as a share
+    of the product of their lengths."""
     if r.shape[1] == 1:
         return 1.0
-    products = (weight[:, None] * r).T @ r
+    products = (weight.square()[:, None] * r).T @ r
     return float(products.square().sum().sqrt() / products.trace().clamp_min(1e-300))
 
 
@@ -358,8 +353,9 @@ def choose_keys(
             repeats = float(counts[counts > 1].sum() / counts.sum())
             if column >= n_num or repeats >= _MIN_PEERS:
                 found.append((evidence, (column,), tau2))
-        if column < n_num and len(values) > _MAX_LEVELS:
-            codes = torch.searchsorted(_bin_edges(x), x.contiguous(), right=True)
+        edges = _intervals(whole, column)
+        if edges is not None:
+            codes = torch.searchsorted(edges, x.contiguous(), right=True)
             tau2, error, _ = _group_statistics(codes, _N_BINS + 1, r, weight, None, spread)
             evidence = tau2 / error if error > 0 else 0.0
         coarse.append((evidence, column, codes, int(codes.max()) + 1))
@@ -475,14 +471,20 @@ def find_keys(
     copies = _are_copies(equal, y)
     y = _as_targets(y, name, params.get("n_label_classes"))
     mean = (weight[:, None] * y).sum(0) / weight.sum()
-    r, whole = _without_outliers(y) if params["robust"] else y, x_num
+    r = _without_outliers(y) if params["robust"] else y
     if copies:  # they say nothing about what connects different rows
         first = _first_rows(equal)
-        x_num, x_cat, r, weight = x_num[first], x_cat[first], r[first], weight[first]
+        weight = torch.zeros(len(first)).double().scatter_reduce_(0, equal, weight, "amax")
+        x_num, x_cat, r = x_num[first], x_cat[first], r[first]
     r = _center(r.double(), weight)
+
+    def edges(columns: Sequence[int]) -> list[list[float] | None]:
+        cuts = [_intervals(x_num, c) if len(columns) == 2 else None for c in columns]
+        return [None if cut is None else cut.tolist() for cut in cuts]
+
     keys = []
     for columns in forced:
-        key = _Key(columns, x_num, x_cat, _intervals(columns, whole))
+        key = _Key(columns, x_num, x_cat, edges(columns))
         codes = key(x_num, x_cat)
         tau2 = _group_statistics(codes, key.n_values, r, weight, codes < key.n_values)[0]
         keys.append((columns, tau2))
@@ -503,7 +505,7 @@ def find_keys(
     # rows' worth for the neighborhoods, whose groups are not known yet.
     return {
         "keys": [
-            [list(c), digits(slope * variance / max(tau2, 0.01 * variance)), _intervals(c, whole)]
+            [list(c), digits(slope * variance / max(tau2, 0.01 * variance)), edges(c)]
             for c, tau2 in keys
         ],
         "shrinkage": digits(10.0 * slope),
