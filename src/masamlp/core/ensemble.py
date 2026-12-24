@@ -538,6 +538,7 @@ def fit_vectorized(
         base.train()
         optimizer_train(optimizer)
         epoch_losses = torch.zeros(k, device=device)
+        used_rows = 0
         batches = _make_epoch_batches(
             n_rows=n,
             batch_size=batch_size,
@@ -608,10 +609,12 @@ def fit_vectorized(
                 ema_updates += 1
                 _ema_step(params, ema_params, ema_decay_at(config, ema_updates))
             epoch_losses += losses.detach() * (n_batch / n)
+            used_rows += n_batch
 
         # One host sync per epoch keeps the GPU pipeline full.
-        epoch_values = epoch_losses.cpu().numpy()
-        drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
+        epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
+        if used_rows:
+            drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
         if not training:
             break
         if scheduler is not None:

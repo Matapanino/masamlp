@@ -51,6 +51,8 @@
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.
+- The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the rows that
+  trained. Batches left out by `drop_last` or for having no weight counted as loss zero.
 
 ## 0.16.1 (2026-12-23)
 

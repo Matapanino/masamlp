@@ -16,6 +16,8 @@ class EpochInfo:
     # The members this epoch trained: one in loop mode, all members that train
     # together in vectorized mode.
     members: tuple[int, ...]
+    # Mean over the rows that trained: without batches that ``drop_last`` or a total
+    # weight of zero left out. NaN if there were none.
     train_loss: dict[int, float]
     # Same layout as ``evals_result_``, up to and including this epoch.
     evals_result: dict[int, dict[str, dict[str, list[float]]]]

@@ -876,6 +876,7 @@ class Trainer:
             if hasattr(optimizer, "train") and hasattr(model, "invalidate_eval_cache"):
                 model.invalidate_eval_cache()  # a schedule-free optimizer swaps the weights
             epoch_loss = torch.zeros((), device=device)
+            used_rows = 0
             unflushed_steps = 0
             batches = _make_epoch_batches(
                 n_rows=n,
@@ -941,6 +942,7 @@ class Trainer:
                     ema_updates += 1
                     _update_ema(model, ema_params, ema_decay_at(config, ema_updates))
                 epoch_loss += loss * (n_batch / n)
+                used_rows += n_batch
                 unflushed_steps += 1
                 if step_barrier is not None and unflushed_steps >= fuse_steps:
                     step_barrier()
@@ -948,8 +950,8 @@ class Trainer:
             if step_barrier is not None and unflushed_steps:
                 step_barrier()
             # One host sync per epoch keeps the GPU pipeline full.
-            epoch_loss_val = float(epoch_loss)
-            if not np.isfinite(epoch_loss_val):
+            epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
+            if used_rows and not np.isfinite(epoch_loss_val):
                 raise NonFiniteError(
                     f"Training loss became non-finite at epoch {epoch}; "
                     "try a lower learning_rate or grad_clip"
