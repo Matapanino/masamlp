@@ -384,8 +384,10 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     y = (2 * x[:, :1] + _normal(400, 1, seed=1)).sigmoid()  # every row has its own target
     seen, calibrate = [], xrfm.calibrate
     monkeypatch.setattr(xrfm, "calibrate", lambda *a: seen.append(a) or calibrate(*a))
+    # Without landmarks a learned metric would be another one here: see the next test.
+    rounds = 0 if max_centers == 1000 else 2
     model = _module(x, y, transform="sigmoid", max_centers=max_centers,
-                    selection_rows=selection_rows, **SMALL)
+                    selection_rows=selection_rows, **{**SMALL, "n_rounds": rounds})
     share, truth, _ = seen[-1]
     ridge = float(model.search[model.search[:, 3].argmin(), 2])
     held = (y - truth.T).abs().argmin(0)
@@ -403,6 +405,32 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     new = _normal(20, 3, seed=2)
     logits = xrfm.soft_logits(gram(new, centers) @ coef + offset, model.calibration.double())
     torch.testing.assert_close(_raw(model, new).double(), logits, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("max_centers", [1000, 330, 80])
+def test_what_calibrates_has_not_seen_the_held_out_rows(monkeypatch, max_centers):
+    """Their targets reach neither the coefficients nor the metric that predict them."""
+    x = _normal(400, 3)
+    y = (2 * x[:, :1] * x[:, 1:2] + _normal(400, 1, seed=1)).sigmoid()
+    seen, picked, calibrate, select = [], [], xrfm.calibrate, xrfm.TabularXRFM._select
+
+    def first_choice(self, *args):  # and the same random numbers in every fit
+        picked.append(select(self, *args))
+        return picked[0]
+
+    monkeypatch.setattr(xrfm, "calibrate", lambda *a: seen.append(a) or calibrate(*a))
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", first_choice)
+    held = None
+    for _ in range(2):
+        _module(x, y, transform="sigmoid", max_centers=max_centers, selection_rows=50, n_rounds=2,
+                bandwidths=[1.5], ridges=[1e-2])
+        if held is None:
+            path, held = picked[0][1], picked[0][4]
+            assert len(path) > 0 and len(held) == 80
+            y = y.index_copy(0, held, y[held.flip(0)])
+    (before, truth, _), (after, other, _) = seen
+    assert (truth - other).abs().max() > 0.1
+    torch.testing.assert_close(before, after, atol=1e-6, rtol=0)  # the metric is float32
 
 
 @pytest.mark.parametrize("max_centers", [1000, 80])

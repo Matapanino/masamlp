@@ -357,13 +357,23 @@ class TabularXRFM(nn.Module):
         if (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
                 1, 1, 0, "identity"):  # nothing to choose and nothing to calibrate
             factor, path, ridge = self.bandwidths[0], [], self.ridges[0]
-            held, guess = torch.arange(0), None
+            clean, held, guess = None, torch.arange(0), None
         else:
-            factor, path, ridge, held, guess = self._select(x, y, weight, generator)
+            factor, path, ridge, clean, held, guess = self._select(x, y, weight, generator)
+
+        # More rows shrink the predictions less. Where the selection left some out, the
+        # held-out rows are predicted again, by coefficients of the final size without them.
+        ridges = self.ridges if _RIDGE_AT_FULL_SIZE else (ridge,)
+        again = len(x) - len(held) > self.selection_rows and (
+            self.transform_name != "identity" or len(ridges) > 1)
+        rest = torch.ones(len(x), dtype=torch.bool, device=x.device)
+        rest[held] = not again
 
         z, y_z, w_z = x, y, weight
-        if len(x) > self.max_centers:
-            rows = _thin(self._spread(y, generator), self.max_centers).to(x.device)
+        if len(x) > self.max_centers:  # the metric learns from these rows: only from the rest
+            rows = rest.nonzero()[:, 0]
+            order = self._spread(y[rows], generator).to(x.device)
+            rows = _thin(rows[order], self.max_centers)
             z, y_z, w_z = x[rows], y[rows], weight[rows]
         z = z.double()
         metric = self._identity(x.device)
@@ -381,22 +391,18 @@ class TabularXRFM(nn.Module):
         self.bandwidth = torch.full_like(self.bandwidth, bandwidth)
         setting = (metric, float(self.bandwidth), self.exponent)
 
-        # More rows shrink the predictions less. Where the selection left some out, the
-        # held-out rows are predicted again, by coefficients of the final size without them.
-        ridges = self.ridges if _RIDGE_AT_FULL_SIZE else (ridge,)
-        again = len(x) - len(held) > self.selection_rows and (
-            self.transform_name != "identity" or len(ridges) > 1)
-        rest = torch.ones(len(x), dtype=torch.bool, device=x.device)
-        rest[held] = not again
-
-        def score(centers: Tensor, fit: Callable[[float], Tensor]) -> tuple[float, Tensor]:
+        def score(
+            centers: Tensor, fit: Callable[[float], Tensor], setting: tuple[Tensor, float, float]
+        ) -> tuple[float, Tensor]:
             found = [(r, evaluate(x[held], centers, fit(r), *setting)) for r in ridges]
             return min(found, key=lambda pair: squared_error(pair[1], y[held], weight[held]))
 
         if len(z) == len(x):
-            if again:
+            if again:  # the final metric has seen the held-out rows, the selected one has not
+                width = factor * self._scale(z, w_z, clean, generator)
+                unseen = (clean, width, self.exponent)
                 ridge, guess = score(z[rest], lambda r: solve_dense(
-                    z[rest], y[rest], r / weight[rest], *setting))
+                    z[rest], y[rest], r / weight[rest], *unseen), unseen)
             coef = solve_dense(z, y, ridge / weight, *setting)
         else:  # least squares over all rows with the landmarks as centers
             normal = kernel(distances(z, z, metric), *setting[1:]).mul_(ridge)
@@ -420,7 +426,7 @@ class TabularXRFM(nn.Module):
             add(rest.nonzero()[:, 0])
             best = ridge
             if again:
-                best, guess = score(z, fit)
+                best, guess = score(z, fit, setting)
                 add(held)
             coef = fit(best)
         if self.transform_name != "identity":
@@ -441,9 +447,10 @@ class TabularXRFM(nn.Module):
 
     def _select(
         self, x: Tensor, y: Tensor, weight: Tensor, generator: torch.Generator
-    ) -> tuple[float, list[float], float, Tensor, Tensor]:
+    ) -> tuple[float, list[float], float, Tensor, Tensor, Tensor]:
         """Bandwidth factor, the ridge of each metric update and the final ridge with the
-        least squared error on held-out rows, these rows, and what was predicted for them."""
+        least squared error on held-out rows, the metric that was reached there, these
+        rows, and what was predicted for them."""
         order = self._spread(y, generator)
         held = torch.arange(len(order)) % 5 == 2
         test = _thin(order[held], _SCORED_ROWS).to(x.device)
@@ -467,7 +474,7 @@ class TabularXRFM(nn.Module):
                     if error < least:  # the gradients of this fit make the next metric
                         least, leader, path_ridge = error, coef, ridge
                     if error < best[0]:
-                        best, best_guess = (error, factor, path.copy(), ridge), guess
+                        best, best_guess = (error, factor, path.copy(), ridge, metric), guess
                 path.append(path_ridge)
                 if step < self.n_rounds:
                     metric = gradient_metric(z, z, leader, w_z, metric, bandwidth, self.exponent)

@@ -879,7 +879,8 @@ person or device, the choice favors settings that recognize them.
 **Probabilities.** The least squares fit of 0/1 classes leaves the range from 0 to 1. The
 held-out rows also fit the scale, the floor and the class shifts that turn it into
 probabilities. When `selection_rows` left out part of the table, they are first predicted
-again by a fit of the final size that leaves them out, which costs one more factorization.
+again by a fit of the final size that leaves them out, with a metric that has not seen them
+either. That costs one more factorization.
 
 **Weights.** Only the ratios of `sample_weight` count. A row with weight 2 acts like two
 copies of it in every solution, with the ridge relative to the mean weight. The whole fit
