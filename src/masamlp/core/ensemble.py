@@ -34,7 +34,7 @@ from torch.nn.modules.batchnorm import _BatchNorm
 from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
-from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
+from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
 from masamlp.core.objectives import _OBJECTIVE_REGISTRY, BaseObjective
 from masamlp.core.optimizers import (
     StackedAdamW,
@@ -420,8 +420,9 @@ def fit_vectorized(
     total_steps = max(1, config.n_epochs * steps_per_epoch)
     global_step = ema_updates = 0
 
+    metric_names = history_names(metrics)
     results = [
-        TrainResult(evals_result={es.name: {m.name: [] for m in metrics} for es in eval_sets})
+        TrainResult(evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets})
         for _ in range(k)
     ]
     tracking = config.early_stopping_rounds is not None and bool(eval_sets)
@@ -617,8 +618,8 @@ def fit_vectorized(
                 shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
             for j in training:
                 pred = to_target(preds[j])
-                for metric in metrics:
-                    results[j].evals_result[es.name][metric.name].append(
+                for name, metric in zip(metric_names, metrics, strict=True):
+                    results[j].evals_result[es.name][name].append(
                         evaluate_metric(metric, es.y_metric, pred)
                     )
 

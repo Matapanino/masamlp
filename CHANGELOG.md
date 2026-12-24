@@ -38,6 +38,9 @@
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when
   `y_valid` was a one-column table instead of a vector. Such fits select other members now.
+- Several metrics with the same name (two `functools.partial`s, say) no longer share one
+  history, and the first of them selects the epoch instead of the last. The others are
+  numbered in `evals_result_`: `f`, `f_2`.
 
 ## 0.16.1 (2026-12-23)
 

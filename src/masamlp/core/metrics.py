@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
@@ -169,6 +169,20 @@ def evaluate_metric(metric: BaseMetric, y_true: np.ndarray, y_pred: np.ndarray) 
     if not np.isfinite(y_pred).all():
         raise NonFiniteError("Evaluation predictions must be finite; try a lower learning_rate")
     return metric(y_true, y_pred)
+
+
+def history_names(metrics: Sequence[BaseMetric]) -> list[str]:
+    """The key of each metric in ``evals_result_``: its name, numbered from the second
+    metric of that name on, because each history belongs to one metric."""
+    given = {metric.name for metric in metrics}
+    names: list[str] = []
+    for metric in metrics:
+        name, number = metric.name, 1
+        while name in names or (number > 1 and name in given):
+            number += 1
+            name = f"{metric.name}_{number}"
+        names.append(name)
+    return names
 
 
 def make_metric(

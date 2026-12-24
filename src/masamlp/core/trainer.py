@@ -38,7 +38,7 @@ from masamlp.core.device import (
     xla_seed,
     xla_sync_fn,
 )
-from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
+from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
 from masamlp.core.objectives import BaseObjective, BinaryLogistic
 from masamlp.core.schedules import coslog4, resolve_epoch_count, resolve_schedule
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
@@ -766,8 +766,9 @@ class Trainer:
         if config.random_state is not None:
             gen.manual_seed(config.random_state)
 
+        metric_names = history_names(metrics)
         result = TrainResult(
-            evals_result={es.name: {m.name: [] for m in metrics} for es in eval_sets}
+            evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets}
         )
         tracking = config.early_stopping_rounds is not None and bool(eval_sets)
         stopper = (
@@ -966,18 +967,17 @@ class Trainer:
                 )
                 if inverse_target is not None:
                     pred = inverse_target(pred)
-                for metric in metrics:
-                    result.evals_result[es.name][metric.name].append(
+                for name, metric in zip(metric_names, metrics, strict=True):
+                    result.evals_result[es.name][name].append(
                         evaluate_metric(metric, es.y_metric, pred)
                     )
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
                 for es in eval_sets:
-                    for metric in metrics:
+                    for name in metric_names:
                         parts.append(
-                            f"{es.name}-{metric.name}: "
-                            f"{result.evals_result[es.name][metric.name][-1]:.5f}"
+                            f"{es.name}-{name}: {result.evals_result[es.name][name][-1]:.5f}"
                         )
                 print("  ".join(parts))
 
