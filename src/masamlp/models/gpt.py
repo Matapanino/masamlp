@@ -10,7 +10,8 @@ and their reverses. Its mistakes differ from those of models trained on
 With ``label_position="any"`` the label is one more column, read at any position:
 an any-order autoregressive model of the row and its label. One network then learns
 ``p(y | x)``, ``p(x | y)`` and everything between, and predicts with the first. A numeric
-label is read as a quantile bin, and predicted as the average of the bins' means.
+label is read as a quantile bin, and predicted as the mean of a distribution over one
+point per bin; its target is the two points around it, weighted so that they average to it.
 
 Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`. With
 ``exact_numbers`` a slot can also hold the number that its code rounds: the number is
@@ -36,19 +37,25 @@ _LABEL_BINS = 64
 
 
 def find_label_bins(y: Tensor, weight: Tensor | None) -> list[list[float]]:
-    """Quantile bins of a numeric label ``(n, 1)``: the lowest value of every bin but the
-    first, and the weighted mean of each. No bin is empty."""
+    """Quantile bins of a numeric label ``(n, 1)``, a weight of 2 being the row twice: the
+    lowest value of every bin but the first, and a point for each, its weighted mean. The
+    outer two points are the smallest and the largest label. No bin is empty."""
     w = np.ones(len(y)) if weight is None else weight.double().numpy()
     y, w = y.numpy()[w > 0, 0], w[w > 0]
     n_bins = int(np.clip(np.sqrt(len(y)), 16, _LABEL_BINS))
-    edges, distinct = np.quantile(y, np.linspace(0, 1, n_bins + 1), method="lower"), np.unique(y)
+    distinct, order = np.unique(y), np.argsort(y)
+    rows = np.cumsum(w[order])
+    first = np.searchsorted(rows, np.linspace(0, 1, n_bins + 1) * rows[-1], side="right")
+    edges = y[order][first.clip(max=len(y) - 1)]
     # A value that fills whole bins (many zeros, a cap) gets one of its own.
     repeated = edges[1:][edges[1:] == edges[:-1]]
     above = np.searchsorted(distinct, repeated, side="right").clip(max=len(distinct) - 1)
     edges = np.unique(np.concatenate([edges[1:-1], distinct[above]]))
     edges = edges[edges > distinct[0]]
     code = np.searchsorted(edges, y, side="right")
-    return [edges.tolist(), (np.bincount(code, w * y) / np.bincount(code, w)).tolist()]
+    points = np.bincount(code, w * y) / np.bincount(code, w)
+    points[0], points[-1] = distinct[0], distinct[-1]
+    return [edges.tolist(), points.tolist()]
 
 
 def _mean(score: Callable[[Tensor], Tensor], orders: Tensor) -> Tensor:
@@ -184,10 +191,10 @@ class TabularGPT(nn.Module):
                     "model='gpt' is a classifier unless label_position='any' and read='last': "
                     "a numeric label needs both"
                 )
-            edges, means = (torch.tensor(part, dtype=torch.float32) for part in label_bins)
+            edges, points = (torch.tensor(part, dtype=torch.float32) for part in label_bins)
             self.register_buffer("bin_edges", edges, persistent=False)
-            self.register_buffer("bin_means", means, persistent=False)
-            self.n_classes = len(means)
+            self.register_buffer("label_points", points, persistent=False)
+            self.n_classes = len(points)
         widest, n_columns = max(slot_sizes), len(slot_sizes)
         if self.any_order:  # the label's codes: 0 for unknown, then the classes
             slot_sizes = [*slot_sizes, self.n_classes + 1]
@@ -268,14 +275,15 @@ class TabularGPT(nn.Module):
         w = torch.ones(len(train)) if train.weight is None else train.weight
         w = w.double()  # float32 stops counting at 16.7 million rows
         with torch.no_grad():
-            y = self._classes(train.y)
-            prior = w.new_zeros(self.n_classes).index_add_(0, y, w)
+            index, share = self._label_target(train.y)
+            share = (share * w.unsqueeze(1)).flatten()
+            prior = w.new_zeros(self.n_classes).index_add_(0, index.flatten(), share)
+            if self.any_order:
+                counts = prior * len(w) / w.sum() + 0.5
+                self.label_head.bias.copy_(torch.log(counts / counts.sum()))
             # Half a row for a class without weight; the others keep their shares.
             prior = torch.where(prior > 0, prior, 0.5 * w.sum() / len(w))
             self.log_prior.copy_(torch.log(prior / prior.sum()))
-            if self.any_order:
-                counts = w.new_zeros(self.n_classes).index_add_(0, y, w * len(w) / w.sum()) + 0.5
-                self.label_head.bias.copy_(torch.log(counts / counts.sum()))
             for slot in range(len(self.head_bias)):
                 counts = w.new_zeros(self.head_bias.shape[1])
                 counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
@@ -306,9 +314,23 @@ class TabularGPT(nn.Module):
         return torch.cat([self.eval_orders, others])
 
     def _classes(self, y: Tensor) -> Tensor:
+        """What the columns read of the label."""
         if not self.numeric_label:
             return y.long()
         return torch.bucketize(y[:, 0].contiguous(), self.bin_edges, right=True)
+
+    def _label_target(self, y: Tensor) -> tuple[Tensor, Tensor]:
+        """What the label is predicted as: classes and their shares, ``(n, 1)`` each. For a
+        numeric label ``(n, 2)``: the points around it, which average to it."""
+        if not self.numeric_label:
+            y = self._classes(y).unsqueeze(1)
+            return y.clamp(min=0), (y >= 0).float()
+        points = self.label_points
+        low = (torch.bucketize(y.contiguous(), points) - 1).clamp(min=0)
+        high = (low + 1).clamp(max=len(points) - 1)
+        gap = (points[high] - points[low]).clamp(min=torch.finfo(points.dtype).tiny)
+        share = ((y - points[low]) / gap).clamp(0, 1)
+        return torch.cat([low, high], 1), torch.cat([1 - share, share], 1)
 
     def _with_label(self, x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
         """The slots to read, and the index of the token before them. An unknown label
@@ -354,16 +376,18 @@ class TabularGPT(nn.Module):
     ) -> Tensor:
         """``log p(slot | y, slots before it in order)``, ``(n, n_slots)`` in
         slot order. Unseen codes contribute zero. With ``label_position="any"``
-        the last slot is the label, and only the slots after it are given ``y``.
+        the last slot is the label, and only the slots after it are given ``y``. The term of
+        a numeric label ``(n, 1)`` is a cross-entropy, see :meth:`_label_target`.
         ``z`` holds the numbers of the slots that have one."""
-        label = y
-        x, y = self._with_label(x, y)
+        if self.any_order:
+            index, share = self._label_target(y)
+        x, y = self._with_label(x, self._classes(y))
         order = order.expand(len(x), -1)
         h = self._hidden(x, y, order, z)
         h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
         if self.any_order:
             own = self.label_head(h[:, -1]).float().log_softmax(-1)
-            own = own.gather(1, label.clamp(min=0).unsqueeze(1)) * (label >= 0).unsqueeze(1)
+            own = (own.gather(1, index) * share).sum(1, keepdim=True)
             x, h = x[:, :-1], h[:, :-1]
         logits = torch.einsum("nsd,scd->nsc", h, self._output_weights()) + self.head_bias
         logp = logits.float().masked_fill(self.invalid_code, -torch.inf).log_softmax(-1)
@@ -403,7 +427,7 @@ class TabularGPT(nn.Module):
                 u, last = torch.rand_like(keys[:, 0]), self.p_label_last
                 keys[:, -1].masked_fill_(u < last + self.p_label_first, -1.0)
                 keys[:, -1].masked_fill_(u < last, 2.0)
-            terms = -self.log_likelihood(x_cat, self._classes(y), self._slot_order(keys), x_num)
+            terms = -self.log_likelihood(x_cat, y, self._slot_order(keys), x_num)
             if self.any_order:
                 columns = terms[:, :-1].sum(1) / (self.n_fields - 1)
                 return terms[:, -1] + self.gen_weight * columns
@@ -414,7 +438,7 @@ class TabularGPT(nn.Module):
             direct = self.label_log_posterior(x_cat, x_num)
             joint = direct if self.read == "last" else (direct + joint.log_softmax(-1)) / 2
         if self.numeric_label:
-            return joint.softmax(-1) @ self.bin_means.unsqueeze(-1)
+            return joint.softmax(-1) @ self.label_points.unsqueeze(-1)
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
     def _given_first(self, given: Tensor, generator: torch.Generator) -> Tensor:

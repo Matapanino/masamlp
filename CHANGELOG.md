@@ -42,7 +42,7 @@
 - `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
   hardly repeat as one quantile bin and the number itself.
 - `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
-  distribution over quantile bins of the label and returns its mean.
+  distribution over about 64 points of the label and returns its mean.
 - Add the `aoarm_params(n_rows)` preset: `gpt` with both options, sized for the table.
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.

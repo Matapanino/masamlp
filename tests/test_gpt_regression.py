@@ -1,4 +1,4 @@
-"""MasaRegressor(model="gpt"): a numeric label is read as a quantile bin."""
+"""MasaRegressor(model="gpt"): a numeric label becomes a distribution over points."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import torch
 
 from masamlp import MasaRegressor
 from masamlp.generative import sample
-from masamlp.models.gpt import find_label_bins
+from masamlp.models.gpt import TabularGPT, find_label_bins
 
 _ANY = {
     "d_model": 32, "n_layers": 2, "n_heads": 4, "dropout": 0.0, "n_orders": 4,
@@ -34,18 +34,60 @@ def _bins(y, weight=None):
 
 def test_bins_of_the_label():
     y = np.random.default_rng(0).normal(size=5000).astype(np.float32)
-    edges, means = _bins(y)
-    assert len(means) == 64 == len(edges) + 1
+    edges, points = _bins(y)
+    assert len(points) == 64 == len(edges) + 1
     code = np.searchsorted(np.float32(edges), y, side="right")
     assert np.bincount(code).min() >= 5000 // 64 - 1
-    np.testing.assert_allclose(means, pd.Series(y).groupby(code).mean(), atol=1e-6)
+    np.testing.assert_allclose(points[1:-1], pd.Series(y).groupby(code).mean()[1:-1], atol=1e-6)
+    assert [points[0], points[-1]] == [y.min(), y.max()]
     assert len(_bins(y[:900])[1]) == 30  # a small table supports fewer
     # Weighted means; rows without weight are not looked at.
-    edges, means = _bins([0, 0, 1, 1, 99], [1, 1, 1, 3, 0])
-    assert (edges, means) == ([1.0], [0.0, 1.0])
-    edges, means = _bins(np.r_[np.zeros(500), 4, 6], np.r_[np.ones(500), 1, 3])
-    assert (edges, means) == ([4.0], [0.0, 5.5])  # the zeros keep a bin to themselves
+    edges, points = _bins([0, 0, 1, 1, 99], [1, 1, 1, 3, 0])
+    assert (edges, points) == ([1.0], [0.0, 1.0])
+    weight = np.r_[np.ones(501), 3, np.ones(500)]
+    edges, points = _bins(np.r_[np.zeros(500), 4, 6, np.full(500, 9)], weight)
+    assert (edges, points) == ([4.0, 9.0], [0.0, 5.5, 9.0])  # the zeros keep a bin to themselves
     assert _bins(np.full(10, 2.5)) == [[], [2.5]]
+
+
+def test_a_weight_counts_as_that_many_rows():
+    rng = np.random.default_rng(0)
+    y, weight = rng.lognormal(size=5000), rng.integers(1, 4, 5000)
+    (edges, points), (edges2, points2) = _bins(y, weight), _bins(np.repeat(y, weight))
+    assert edges == edges2 and len(points) == 64
+    np.testing.assert_allclose(points, points2, rtol=1e-12)
+
+
+@pytest.mark.parametrize("draw", ["normal", "lognormal", "exponential"])
+def test_the_target_of_a_label_averages_to_the_label(draw):
+    """The best a network can do is to predict its targets, and that loses nothing."""
+    y = np.float32(getattr(np.random.default_rng(0), draw)(size=300))
+    bins = _bins(y)
+    params = {**_ANY, "exact_numbers": False, "p_label_last": 1.0, "p_label_first": 0.0,
+              "gen_weight": 0.0}
+    net = TabularGPT([3], [1], 1, **params, label_bins=bins)
+    x = torch.ones(300, 1, dtype=torch.int64)
+    loss, target = net(torch.empty(300, 0), x, torch.tensor(y)[:, None]), []
+    p = net.label_log_posterior(x[:1]).exp()[0].detach()
+    for row in range(0, 300, 5):  # the slope of a cross-entropy is prediction - target
+        slope, = torch.autograd.grad(loss[row], net.label_head.bias, retain_graph=True)
+        target.append((p - slope).numpy())
+    target = np.array(target)
+    assert target.min() > -1e-5 and ((target > 1e-4).sum(1) <= 2).all()
+    np.testing.assert_allclose(target @ bins[1], y[::5], atol=1e-4)
+
+
+def test_the_first_prediction_is_the_mean_of_the_label():
+    y = np.random.default_rng(0).lognormal(0, 1.5, 1000)
+    X = pd.DataFrame({"a": np.resize(["x", "y"], 1000)})
+    model = MasaRegressor(**{**_KW, "n_epochs": 0}).fit(X, y)
+    np.testing.assert_allclose(model.predict(X), y.mean(), atol=0.1 * y.std())
+
+
+def test_one_value_of_the_label():
+    X, _ = _table(60)
+    model = MasaRegressor(**{**_KW, "n_epochs": 1}).fit(X, np.full(60, 2.5))
+    np.testing.assert_allclose(model.predict(X), 2.5)
 
 
 def test_predicts_on_the_scale_of_the_label(tmp_path):

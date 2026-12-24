@@ -80,10 +80,11 @@ label is read last: one pass per order, whatever the number of classes. `"first"
 Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
 `field_log_likelihood` always read the label first.
 
-`MasaRegressor` cuts the label into about 64 quantile bins, fewer for a small table,
-and trains on the bin like on a class. It predicts the average of the bins' mean labels,
-weighted by `p(bin | x)`. That needs `read="last"`; `sample` and `field_log_likelihood`
-are for classifiers.
+`MasaRegressor` learns a distribution over about 64 points of the label, fewer for a small
+table, and predicts its mean. The points are the smallest and the largest label and the
+means of the quantile bins between them. A label counts as the two points around it,
+weighted so that they average to it. That needs `read="last"`; `sample` and
+`field_log_likelihood` are for classifiers.
 
 ## Exact numbers
 
