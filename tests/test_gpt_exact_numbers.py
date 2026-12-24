@@ -153,3 +153,26 @@ def test_a_table_without_such_numbers():
     model = MasaClassifier(**{**_KW, "n_epochs": 1}).fit(X, y)
     assert model.predict_proba(X).shape == (200, 2) and not model.model_.has_numbers
     assert copy.deepcopy(model).predict(X).shape == (200,)
+
+
+def test_more_classes_than_values_in_every_column():
+    """The label's codes do not index the numbers of the columns."""
+    X = pd.DataFrame({"q": np.resize([1.0, 2.0, 3.0], 400)})
+    est = MasaClassifier(model="gpt", n_epochs=1, device="cpu", random_state=0,
+                         model_params={"label_position": "any", "exact_numbers": True,
+                                       "d_model": 8, "n_layers": 1, "n_heads": 1})  # fmt: skip
+    est.fit(X, np.resize(np.arange(7), 400))
+    assert set(sample(est, 50, label=6, random_state=0)["q"]) <= {1.0, 2.0, 3.0}
+
+
+def test_autocast_does_not_round_the_numbers():
+    net = _net()
+    net.blocks = torch.nn.ModuleList()  # leaves the embedding of the tokens
+    x, order = torch.tensor([[1, 1, 1, 1, 1]] * 2), torch.arange(5)[None].expand(2, -1)
+    z = torch.tensor([[1.5, 1.5], [1.503, 1.503]])
+    with torch.no_grad():
+        exact = net._output_weights(), net._hidden(x, torch.zeros(2).long(), order, z)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            rounded = net._output_weights(), net._hidden(x, torch.zeros(2).long(), order, z)
+    for a, b in zip(exact, rounded, strict=True):
+        torch.testing.assert_close(a, b)

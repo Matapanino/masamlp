@@ -390,11 +390,16 @@ class TabularGPT(nn.Module):
         z = z.unsqueeze(-1)
         return torch.cat([z, torch.cos(2 * math.pi * self.frequency * z + self.phase)], -1)
 
+    def _smooth(self, z: Tensor, weights: Tensor, rule: str) -> Tensor:
+        """``einsum(rule)`` of the waves of ``z``. Autocast would round the numbers to 8 bits."""
+        with torch.autocast(z.device.type, enabled=False):
+            return torch.einsum(rule, self._waves(z.float()), weights.float())
+
     def _output_weights(self) -> Tensor:
         """The weights that turn a state into the logits of every column slot's codes."""
         if not self.has_numbers:
             return self.head
-        smooth = torch.einsum("scw,swd->scd", self._waves(self.centers), self.number_out)
+        smooth = self._smooth(self.centers, self.number_out, "scw,swd->scd")
         smooth = smooth * self.is_number.unsqueeze(-1)
         return self.head.index_add(0, self.number_slots, smooth.to(self.head.dtype))
 
@@ -410,7 +415,7 @@ class TabularGPT(nn.Module):
         value = self.value(code + self.offsets[before]) * (code > 0).unsqueeze(-1)
         if self.has_numbers:
             known = self.is_number.T.gather(0, x[:, self.number_slots]).unsqueeze(-1)
-            number = torch.einsum("nsw,swd->nsd", self._waves(z), self.number_in) * known
+            number = self._smooth(z, self.number_in, "nsw,swd->nsd") * known
             by_slot = number.new_zeros(*x.shape, number.shape[-1])
             by_slot = by_slot.index_copy(1, self.number_slots, number)
             value = value + by_slot.gather(1, before.unsqueeze(-1).expand_as(value))
@@ -460,14 +465,17 @@ class TabularGPT(nn.Module):
 
     def label_log_posterior(self, x: Tensor, z: Tensor | None = None) -> Tensor:
         """``log p(y | all columns)``, ``(n, n_classes)``: the label read last, averaged
-        over the evaluation orders."""
+        over the evaluation orders. For a numeric label the probabilities are averaged, so
+        that the mean of the label is the mean over the orders."""
         x, start = self._with_label(x, x.new_full((len(x),), -1))
 
         def score(order: Tensor) -> Tensor:
             h = self._hidden(x, start, order.expand(len(x), -1), z, last=True)[:, -1]
-            return self.label_head(h).float().log_softmax(-1)
+            logits = self.label_head(h).float()
+            return logits.softmax(-1) if self.numeric_label else logits.log_softmax(-1)
 
-        return _mean(score, self._orders())
+        mean = _mean(score, self._orders())
+        return mean.log() if self.numeric_label else mean
 
     def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:
         if y is not None:
@@ -573,8 +581,9 @@ class TabularGPT(nn.Module):
             read = self.value(code + self.offsets[slots]) * (code > 0).unsqueeze(-1)
             if self.has_numbers:
                 j = row_of[slots]
-                known = (j >= 0) & self.is_number[j, code]
-                waves = self._waves(z.gather(1, j.clamp(min=0).unsqueeze(1))[:, 0])
-                number = torch.einsum("nw,nwd->nd", waves, self.number_in[j])
+                # A label may have more codes than any column with numbers.
+                known = (j >= 0) & self.is_number[j, code.clamp(max=self.is_number.shape[1] - 1)]
+                own = z.gather(1, j.clamp(min=0).unsqueeze(1))[:, 0]
+                number = self._smooth(own, self.number_in[j], "nw,nwd->nd")
                 read = read + number * known.unsqueeze(-1)
         return x[:, :n_slots]

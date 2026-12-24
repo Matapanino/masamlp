@@ -162,3 +162,20 @@ def test_one_label_only():
     X, y = _table(60)
     with pytest.raises(ValueError, match="one target"):
         MasaRegressor(**_KW).fit(X, np.stack([y, y], 1))
+
+
+def test_the_prediction_is_the_mean_over_the_orders():
+    """Not the mean of a product of their distributions, which leans to the sharper one."""
+    torch.manual_seed(0)
+    net = TabularGPT([3, 3], [1, 1], 1, d_model=8, n_layers=1, n_heads=1, n_orders=2,
+                     label_position="any", label_bins=[[1.0, 5.0], [0.0, 2.0, 10.0]])  # fmt: skip
+    net.eval()
+    torch.nn.init.normal_(net.label_head.weight, std=2.0)
+    x, none = torch.tensor([[1, 2], [2, 1], [3, 3]]), torch.empty(3, 0)
+    orders, by_order = net._orders(), []
+    for order in orders:
+        net._orders = lambda order=order: order[None]
+        by_order.append(net(none, x))
+    net._orders = lambda: orders
+    assert (by_order[0] - by_order[1]).abs().max() > 0.1
+    torch.testing.assert_close(net(none, x), torch.stack(by_order).mean(0))

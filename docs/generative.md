@@ -88,7 +88,9 @@ label, and with `p_label_first=1` the label never follows the columns.
 table, and predicts its mean. The points are the smallest and the largest label and the
 means of the quantile bins between them. A label counts as the two points around it,
 weighted so that they average to it. That needs `read="last"`; `sample` and
-`field_log_likelihood` are for classifiers.
+`field_log_likelihood` are for classifiers. With `init_model`, labels beyond the points of
+the fitted model move its outer point out to them, so an outlier among the new labels
+changes the predictions that the fit starts from.
 
 ## Exact numbers
 
