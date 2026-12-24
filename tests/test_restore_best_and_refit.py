@@ -164,6 +164,17 @@ def test_refit_batch_size_counts_the_rows_that_were_trained(data, monkeypatch):
     assert len(x) > 60 and est.batch_size_ is None  # 40 rows were one full batch
 
 
+def test_refit_keeps_one_batch_that_the_last_row_had_joined(data):
+    x, y, xv, yv = data
+    est = MasaClassifier(model="resnet", model_params={"d": 8, "n_blocks": 1}, n_epochs=2,
+                         device="cpu", restore_best=True, batch_size=len(x) - 1, random_state=0)
+    assert est.fit(x, y, eval_set=[(xv, yv)]).batch_size_ is None
+    est.set_params(batch_size=len(x) - 2)
+    assert est.fit(x, y, eval_set=[(xv, yv)]).batch_size_ == len(x) - 2
+    est.set_params(batch_size=len(x) - 1, drop_last=True)  # one batch, but not of all rows
+    assert est.fit(x, y, eval_set=[(xv, yv)]).batch_size_ == len(x) - 1
+
+
 @pytest.mark.parametrize("size", [0, -1])
 def test_a_batch_size_without_rows_is_an_error(data, size):
     x, y, *_ = data

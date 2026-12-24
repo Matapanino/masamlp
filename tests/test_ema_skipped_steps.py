@@ -88,3 +88,25 @@ def test_a_fit_without_any_optimizer_step_is_reported(monkeypatch, tmp_path, dat
     for _ in range(2):  # the second call finds the finished fit
         with pytest.raises(NonFiniteError, match="every optimizer step"):
             MasaClassifier(**_KW, **ens).fit(*data, checkpoint_dir=tmp_path)
+
+
+@pytest.mark.parametrize("kw", [{}, {"ema_decay": .5}])
+def test_an_overflow_leaves_the_statistics_of_batch_normalization_alone(monkeypatch, data, kw):
+    _scale_on_cpu(monkeypatch)
+    est = MasaClassifier(**{**_KW, **kw, "model": "resnet",
+                            "model_params": {"d": 8, "n_blocks": 1}}, batch_size=4,
+                         batch_transform=_infinite_batches(lambda step: step == 2))
+    assert np.isfinite(est.fit(*data).predict_proba(data[0])).all()
+
+
+@pytest.mark.parametrize("ens", _ENS)
+def test_a_scaled_fit_waits_for_the_device_once_per_epoch(monkeypatch, data, ens):
+    """Reading the scale after every step would stall a GPU."""
+    _scale_on_cpu(monkeypatch)
+
+    def read(self):
+        raise AssertionError("a host synchronization")
+
+    monkeypatch.setattr(torch.amp.GradScaler, "get_scale", read)
+    est = MasaClassifier(**_KW, **ens, batch_size=4)
+    assert np.isfinite(est.fit(*data).predict_proba(data[0])).all()

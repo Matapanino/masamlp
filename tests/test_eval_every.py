@@ -121,6 +121,22 @@ def test_an_interrupted_fit_continues_to_the_same_result(data, mode, tmp_path):
     np.testing.assert_array_equal(whole.predict_members(data[2]), est.predict_members(data[2]))
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_a_fit_that_goes_on_after_a_stop_forgets_the_score_of_the_stop(data, mode, tmp_path):
+    settings = dict(n_epochs=12, eval_every=5, restore_best=True)
+    whole = _fit(data, mode, **settings)
+
+    def halt(info):
+        if info.epoch == 7:
+            info.stop()
+
+    halted = _fit(data, mode, [halt], tmp_path, **settings)
+    assert [len(history) for history in _histories(halted)] == [3, 3]  # epochs 0, 5 and 7
+    est = _fit(data, mode, [lambda info: None], tmp_path, **settings)
+    assert _histories(est) == _histories(whole)
+    np.testing.assert_array_equal(whole.predict_members(data[2]), est.predict_members(data[2]))
+
+
 @pytest.mark.parametrize("value", [0, -1, 2.5, None])
 def test_eval_every_must_be_a_positive_int(data, value):
     with pytest.raises(ValueError, match="eval_every must be a positive int"):

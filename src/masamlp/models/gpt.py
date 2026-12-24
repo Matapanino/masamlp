@@ -122,6 +122,8 @@ class TabularGPT(nn.Module):
         valid = (codes > 0) & (codes < sizes[:, None])
         self.register_buffer("invalid_code", ~valid, persistent=False)
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
+        # A class without weight has a prior, but nothing taught its rows: none are drawn.
+        self.register_buffer("has_weight", torch.ones(self.n_classes, dtype=torch.bool))
         self.register_buffer("eval_orders", self._random_orders(n_orders))
 
         self.label = nn.Embedding(self.n_classes, d_model)
@@ -150,6 +152,17 @@ class TabularGPT(nn.Module):
             for out in (block.proj, block.ff[-1]):
                 nn.init.normal_(out.weight, std=0.02 / math.sqrt(2 * n_layers))
 
+    def _load_from_state_dict(self, state_dict: dict, prefix: str, *args) -> None:
+        # In 0.16 a class without weight had no prior at all.
+        prior = state_dict.get(f"{prefix}log_prior", self.log_prior)
+        state_dict.setdefault(f"{prefix}has_weight", prior.isfinite())
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+    def __setstate__(self, state: dict) -> None:
+        super().__setstate__(state)
+        if "has_weight" not in self._buffers:
+            self.register_buffer("has_weight", self.log_prior.isfinite())
+
     def param_groups(self) -> list[dict]:
         """Weight decay on weight matrices only."""
         decay = [m.weight for m in self.modules() if isinstance(m, nn.Linear)] + [self.head]
@@ -161,14 +174,16 @@ class TabularGPT(nn.Module):
         """Class prior and each slot's marginal distribution, from weighted counts."""
         w = torch.ones(len(train)) if train.weight is None else train.weight
         w = w.double()  # float32 stops counting at 16.7 million rows
+        w = w * (w > 0).sum() / w.sum()  # an average row weighs 1
         with torch.no_grad():
             prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
-            # Half a row for a class without weight; the others keep their shares.
-            prior = torch.where(prior > 0, prior, 0.5 * w.sum() / len(w))
+            self.has_weight.copy_(prior > 0)
+            # At least half a row for each class, also for one without weight.
+            prior = prior.clamp(min=0.5)
             self.log_prior.copy_(torch.log(prior / prior.sum()))
             for slot in range(len(self.offsets)):
                 counts = w.new_zeros(self.head_bias.shape[1])
-                counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
+                counts.index_add_(0, train.x_cat[:, slot], w)
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
 
@@ -242,16 +257,21 @@ class TabularGPT(nn.Module):
         return (keys[:, self.slot_field] - (given >= 0).float()).argsort(dim=1, stable=True)
 
     @torch.no_grad()
-    def sample_labels(self, given: Tensor, generator: torch.Generator) -> Tensor:
-        """One label per row, drawn from ``p(y | given columns)`` (see :meth:`sample`)."""
+    def sample_labels(self, given: Tensor, generator: torch.Generator) -> tuple[Tensor, Tensor]:
+        """One label per row, drawn from ``p(y | given columns)``, and the order of the
+        columns that gave them. :meth:`sample` draws the rest from the same distribution
+        if it gets this order."""
         # Columns that are not given come last, and count nothing as code 0.
         x, order = given.clamp(min=0), self._given_first(given, generator)
         by_class = [
             self.log_likelihood(x, x.new_full((len(x),), k), order).sum(1)
             for k in range(self.n_classes)
         ]
-        p = (torch.stack(by_class, dim=1) + self.log_prior).softmax(-1).cpu()
-        return torch.multinomial(p, 1, generator=generator)[:, 0].to(given.device)
+        joint = (torch.stack(by_class, dim=1) + self.log_prior).masked_fill(
+            ~self.has_weight, -torch.inf
+        )
+        p = joint.softmax(-1).cpu()
+        return torch.multinomial(p, 1, generator=generator)[:, 0].to(given.device), order
 
     @torch.no_grad()
     def sample(
@@ -260,16 +280,19 @@ class TabularGPT(nn.Module):
         generator: torch.Generator,
         temperature: float = 1.0,
         given: Tensor | None = None,
+        order: Tensor | None = None,
     ) -> Tensor:
         """Codes of one generated row per label. The rows of one call share a
-        column order, but each reads its ``given`` columns first.
+        column order, but each reads its ``given`` columns first. ``order``: the one
+        that :meth:`sample_labels` used for the same ``given``.
 
         ``given``: codes ``(n, n_slots)`` to keep. A negative entry is drawn, and
         does not become the code ``-1 - entry`` (-1: any code, as 0 is never drawn)."""
         device = self.head.device
         if given is None:
             given = torch.full((len(y), len(self.offsets)), -1, device=device)
-        order = self._given_first(given, generator)
+        if order is None:
+            order = self._given_first(given, generator)
         x = given.clamp(min=0)
         read = self.label(y)
         past: list[list[Tensor]] = [[] for _ in self.blocks]

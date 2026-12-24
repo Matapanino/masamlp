@@ -245,7 +245,8 @@ class MulticlassSoftmax(BaseObjective):
         return self.n_classes if self.n_classes is not None else int(np.max(y)) + 1
 
     def prepare_target(self, y: np.ndarray) -> Tensor:
-        return torch.from_numpy(np.asarray(y, dtype=np.float32 if y.ndim == 2 else np.int64))
+        soft = np.ndim(y) == 2
+        return torch.from_numpy(np.asarray(y, dtype=np.float32 if soft else np.int64))
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
         return F.cross_entropy(
@@ -253,8 +254,8 @@ class MulticlassSoftmax(BaseObjective):
         )
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        if y.ndim == 2:
-            shares = y.astype(np.float64)
+        if np.ndim(y) == 2:
+            shares = np.asarray(y, dtype=np.float64)
         else:
             shares = np.eye(self.out_dim(y), dtype=np.float64)[np.asarray(y, dtype=np.int64)]
         priors = np.clip(_weighted_mean(shares, weight), 1e-12, None)

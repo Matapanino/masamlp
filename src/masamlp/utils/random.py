@@ -20,8 +20,9 @@ def seed_everything(seed: int | None) -> None:
 
 
 @contextmanager
-def preserve_rng(enabled: bool = True) -> Iterator[None]:
-    """Leave every generator that :func:`seed_everything` seeds as it was found."""
+def preserve_rng(enabled: bool = True, move_on: bool = False) -> Iterator[None]:
+    """Leave every generator that :func:`seed_everything` seeds as it was found, or with
+    ``move_on`` at a new state that follows from the one found."""
     if not enabled:
         yield
         return
@@ -41,3 +42,7 @@ def preserve_rng(enabled: bool = True) -> Iterator[None]:
             torch.cuda.manual_seed_all(torch.initial_seed())
         if mps is not None:
             torch.mps.set_rng_state(mps)
+        if move_on:
+            random.seed(random.getrandbits(64))
+            np.random.seed(np.random.randint(2**32, dtype=np.uint32))
+            torch.manual_seed(int(torch.randint(2**62, ())))

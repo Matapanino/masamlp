@@ -116,3 +116,19 @@ def test_predictions_survive_a_missing_cell(tmp_path):
     gap = X.assign(c=X["c"].where(X.index > 0))
     for fitted in (model, MasaClassifier.load_model(str(tmp_path / "m"))):
         np.testing.assert_array_equal(fitted.predict_proba(gap)[1:], model.predict_proba(X)[1:])
+
+
+@pytest.mark.parametrize("new", ["float32", "Float32", "float16", "float64"])
+@pytest.mark.parametrize("fitted", ["float32", "Float32", "float16"])
+def test_equal_fractions_of_any_dtype_are_one_category(fitted, new):
+    column = pd.Series([0.1, 0.25, 7.3], dtype=fitted)  # what 0.1 is in this dtype
+    if np.dtype(new.lower()) < np.dtype(fitted.lower()):
+        pytest.skip("cannot hold the values")
+    assert codes(column, column.astype(new)) == [1, 2, 3]
+
+
+def test_a_list_of_rows_keeps_its_numbers():
+    """NumPy would turn all of its cells into text."""
+    pre = TabularPreprocessor("none").fit([[1.5, "a"], [2.5, "b"], [3.5, "a"]])
+    x_num, x_cat = pre.transform([[2.0, "b"]])
+    assert x_num.tolist() == [[2.0]] and x_cat.tolist() == [[2]]

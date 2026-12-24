@@ -114,3 +114,18 @@ def test_targets_that_cannot_be_split_raise(table):
         est.fit(X, np.full(120, 0.3))
     with pytest.raises(ValueError, match="leaves 1 row.* to train on, .* 3 classes"):
         est.fit(X[:10], np.arange(10) % 3)
+
+
+def test_a_share_outside_0_and_1_raises_also_where_no_rows_are_held_out(table):
+    est = MasaClassifier(**{**KW, "restore_best": False}, validation_fraction=5)
+    with pytest.raises(ValueError, match="validation_fraction must be a number between 0 and 1"):
+        est.fit(*table)
+
+
+def test_a_rare_class_is_held_out_too(table):
+    X, _ = table
+    y = (np.arange(120) < 4).astype(int)
+    est = MasaClassifier(**KW, validation_fraction=0.1, eval_metric="auc")
+    for seed in range(5):  # 10% of 4 rows are less than one
+        est.set_params(random_state=seed).fit(X, y)
+        assert np.isfinite(est.best_score_)

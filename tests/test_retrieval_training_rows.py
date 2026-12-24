@@ -96,3 +96,18 @@ def test_labels_without_a_pattern_look_like_that():
                            random_state=0).fit(X, y, eval_set=[(X, y)])  # fmt: skip
     assert max(model.evals_result_["valid_0"]["accuracy"]) < 0.6
     assert (model.predict(X) == y).mean() > 0.9
+
+
+def test_a_greedy_selection_on_the_training_table_scores_without_the_own_label():
+    from masamlp import RealPackRegressor
+
+    X, y = table(0)
+    base = MasaRegressor(model="modernnca", model_params=PARAMS["modernnca"], n_epochs=1,
+                         device="cpu", random_state=0)
+    # At a tiny temperature every row that finds itself is predicted without an error.
+    space = {"temperature": [1e-3, 1e3]}
+    pack = RealPackRegressor(base, search_space=space, n_members=2, top_k=1, selection="greedy")
+    records = pack.fit(X, y, eval_set=(X, y)).selection_records_
+    scores = [record["score"] for record in records]
+    assert [record["rank"] for record in records].index(1) == int(np.argmin(scores))
+    assert not hasattr(pack.estimator_, "_eval_rows")

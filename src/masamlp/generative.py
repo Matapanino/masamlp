@@ -83,6 +83,7 @@ def sample(
         y = np.full(n, index[0])
     elif given is None:
         prior = members[0].log_prior.cpu().double().exp().numpy()
+        prior = prior * members[0].has_weight.cpu().numpy()
         y = rng.choice(len(prior), size=n, p=prior / prior.sum())
     else:
         y = np.zeros(n, dtype=np.int64)  # drawn below
@@ -91,10 +92,11 @@ def sample(
         for start in range(0, len(share), batch_size):
             rows = share[start : start + batch_size]
             keep = torch.from_numpy(codes[rows]).to(module_device(model))
+            labels, order = torch.from_numpy(y[rows]).to(keep.device), None
             if label is None and given is not None:
-                y[rows] = model.sample_labels(keep, generator).cpu().numpy()
-            labels = torch.from_numpy(y[rows]).to(keep.device)
-            codes[rows] = model.sample(labels, generator, temperature, keep).cpu().numpy()
+                labels, order = model.sample_labels(keep, generator)
+                y[rows] = labels.cpu().numpy()
+            codes[rows] = model.sample(labels, generator, temperature, keep, order).cpu().numpy()
     out = pre.decode(codes, rng)
     if given is not None:
         out.index = given.index

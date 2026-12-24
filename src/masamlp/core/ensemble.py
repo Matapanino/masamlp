@@ -63,6 +63,7 @@ from masamlp.core.trainer import (
     ema_decay_at,
     eval_rows,
     forward_in_chunks,
+    scaled_step,
     transform_batch,
     weighted_loss,
 )
@@ -435,7 +436,10 @@ def fit_vectorized(
 
     metric_names = history_names(metrics)
     results = [
-        TrainResult(evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets})
+        TrainResult(
+            evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets},
+            full_batch=steps_per_epoch == 1 and not drop_last,
+        )
         for _ in range(k)
     ]
     tracking = config.early_stopping_rounds is not None and bool(eval_sets)
@@ -628,23 +632,25 @@ def fit_vectorized(
             if config.grad_clip is not None:
                 scaler.unscale_(optimizer)
                 _clip_member_grads(stacked, config.grad_clip)
-            scale_before = scaler.get_scale()  # a host sync, but only in fp16
-            scaler.step(optimizer)
-            scaler.update()
+            losses = losses.detach()
+            step_succeeded = scaled_step(scaler, optimizer, losses)
             tried = True
-            step_succeeded = scaler.get_scale() >= scale_before
-            if step_succeeded:
-                updates += 1
+            if step_succeeded is not True:
+                # As in Trainer.fit: the infinite loss of a skipped step is no divergence.
+                counted = step_succeeded | torch.isfinite(losses).all()
+                losses = torch.where(counted, losses, 0.0)
+                n_batch = n_batch * counted
+                overflows += ~step_succeeded
                 if ema_params is not None:
-                    _ema_step(params, ema_params, ema_decay_at(config, updates))
-            else:
-                overflows += 1
-            # As in Trainer.fit: the infinite loss of a skipped step is no divergence.
-            if step_succeeded or torch.isfinite(losses).all():
-                epoch_losses += losses.detach() * (n_batch / n)
-                used_rows += n_batch
+                    step_succeeded = bool(step_succeeded)  # a host sync
+            updates += step_succeeded
+            if ema_params is not None and step_succeeded:
+                _ema_step(params, ema_params, ema_decay_at(config, updates))
+            epoch_losses += losses * (n_batch / n)
+            used_rows += n_batch
 
         # One host sync per epoch keeps the GPU pipeline full.
+        used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
         epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
         if tried:
             drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
@@ -676,8 +682,6 @@ def fit_vectorized(
             member_state,
         )
         rest = [j for j in training if j not in due]
-        if halted and eval_sets and rest:
-            evaluate(rest, epoch)  # the callback made it their last epoch
         if stoppers is not None:
             training = [j for j in training if not stoppers[j].should_stop]
         training = [j for j in training if epoch + 1 < stop_epochs[j]]
@@ -702,6 +706,10 @@ def fit_vectorized(
                     "rng": rng_state(device, gen),
                 }
             )
+        if halted and eval_sets and rest:
+            # The callback made it their last epoch. The file above does not hold these
+            # scores: a fit that goes on from there would have had none here.
+            evaluate(rest, epoch)
         if not training or halted:
             break
 

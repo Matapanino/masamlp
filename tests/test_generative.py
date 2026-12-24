@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 
 import numpy as np
 import pandas as pd
@@ -10,6 +11,7 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier
+from masamlp.data.dataset import TabularData
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.generative import sample
 from masamlp.models.gpt import TabularGPT
@@ -200,7 +202,7 @@ def test_labels_are_drawn_from_their_posterior_given_the_columns():
     net.log_prior.copy_(torch.log(torch.tensor([0.3, 0.7])))
     n = 3000
     given = torch.tensor([[2, -1]]).repeat(n, 1)
-    labels = net.sample_labels(given, torch.Generator().manual_seed(0))
+    labels, _ = net.sample_labels(given, torch.Generator().manual_seed(0))
     with torch.no_grad():
         x, order = torch.tensor([[2, 0]] * 2), torch.tensor([[0, 1]])
         joint = net.log_likelihood(x, torch.arange(2), order)[:, 0] + net.log_prior
@@ -218,7 +220,7 @@ def xor():
     X = X.mask(rng.random(X.shape) < 0.15)
     params = {"d_model": 32, "n_layers": 2, "n_heads": 4, "dropout": 0.0, "n_orders": 4}
     est = MasaClassifier(
-        model="gpt", model_params=params, n_epochs=40, batch_size=128, learning_rate=5e-3,
+        model="gpt", model_params=params, n_epochs=80, batch_size=128, learning_rate=5e-3,
         lr_scheduler="onecycle", grad_clip=1.0, device="cpu", n_threads=2, random_state=0,
     ).fit(X, np.array(["no", "yes"])[y])
     return est, X
@@ -285,3 +287,68 @@ def test_wrong_given_columns_are_explained(xor):
         sample(est, 5, given=X.iloc[:4])
     with pytest.raises(ValueError, match="'label'"):
         sample(est, 5, given=X.iloc[:5].assign(label="yes"))
+
+
+@pytest.mark.parametrize("how", ["class_weight", "sample_weight"])
+def test_a_class_without_weight_is_not_generated(how, tmp_path):
+    X = pd.DataFrame({"a": np.arange(90) % 4})
+    y = np.arange(90) % 3
+    kw = {"class_weight": {2: 0.0}} if how == "class_weight" else {}
+    est = MasaClassifier(model="gpt", model_params={"d_model": 8, "n_layers": 1, "n_heads": 1},
+                         n_epochs=1, device="cpu", random_state=0, **kw)
+    est.fit(X, y, sample_weight=np.where(y == 2, 0.0, 1.0) if how == "sample_weight" else None)
+    assert (est.predict_proba(X)[:, 2] > 0).all()
+    est.save_model(tmp_path / "m")
+    for model in (est, MasaClassifier.load_model(tmp_path / "m")):
+        # Its prior is that of half a row, so that some of many draws would hit it.
+        assert set(sample(model, 5000, return_labels=True, random_state=0)[1]) == {0, 1}
+        given = X.iloc[:20].loc[X.index.repeat(200)[:4000] % 20]
+        drawn = sample(model, 4000, given=given, return_labels=True, random_state=0)[1]
+        assert set(drawn) == {0, 1}
+
+
+def test_a_model_of_0_16_generates_the_classes_that_had_a_prior():
+    net = _net([1, 1])
+    state = net.state_dict()
+    del state["has_weight"]
+    state["log_prior"] = torch.tensor([0.0, -torch.inf])
+    net.load_state_dict(state)
+    assert net.has_weight.tolist() == [True, False]
+    vars(net)["_buffers"].pop("has_weight")  # a pickle
+    assert pickle.loads(pickle.dumps(net)).has_weight.tolist() == [True, False]
+
+
+def test_a_class_with_little_weight_is_not_below_one_without():
+    net = _net([1, 1])
+    data = TabularData(torch.zeros(6, 0), torch.ones(6, 2, dtype=torch.int64),
+                       torch.tensor([0, 0, 0, 1, 1, 1]),
+                       torch.tensor([1.0, 1.0, 1.0, 1e-6, 1e-6, 1e-6]))
+    net.fit_init(data)
+    tiny = net.log_prior[1].item()
+    data.weight[3:] = 0
+    net.fit_init(data)
+    # Half a row: half the mean weight of those that have one.
+    assert net.log_prior.exp().tolist() == pytest.approx([3 / 3.5, 0.5 / 3.5])
+    assert tiny == pytest.approx(np.log(0.25 / 3.25), abs=1e-3)
+
+
+def test_rows_without_weight_leave_the_start_alone():
+    net, longer = _net([1, 1]), _net([1, 1])
+    x, y = torch.tensor([[1, 2], [2, 3], [2, 1]]), torch.tensor([0, 1, 1])
+    w = torch.tensor([0.5, 1.0, 2.0])
+    net.fit_init(TabularData(torch.zeros(3, 0), x, y, w))
+    longer.fit_init(TabularData(torch.zeros(9, 0), x.repeat(3, 1), y.repeat(3),
+                                torch.cat([w, torch.zeros(6)])))
+    torch.testing.assert_close(longer.state_dict(), net.state_dict())
+
+
+def test_a_drawn_label_and_its_row_come_from_one_order(monkeypatch):
+    net = _net([1, 1, 1])
+    orders = []
+    given = torch.tensor([[2, -1, -1]]).repeat(5, 1)
+    first = net._given_first
+    monkeypatch.setattr(net, "_given_first",
+                        lambda *a: orders.append(first(*a)) or orders[-1])
+    y, order = net.sample_labels(given, torch.Generator().manual_seed(0))
+    net.sample(y, torch.Generator().manual_seed(1), given=given, order=order)
+    assert len(orders) == 1 and torch.equal(orders[0], order)

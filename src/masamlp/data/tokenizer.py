@@ -173,7 +173,11 @@ class FieldTokenizer(TabularPreprocessor):
                 # In a model of 0.16, new digits can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())
                 values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
-            elif spec["kind"] != "category" and dtype.startswith(("datetime64", "timedelta64")):
+            elif (
+                self.times_in_seconds_
+                and spec["kind"] != "category"
+                and dtype.startswith(("datetime64", "timedelta64"))
+            ):
                 convert = pd.to_datetime if dtype.startswith("datetime") else pd.to_timedelta
                 values = pd.Series(convert(values, unit="s")).dt.round("us")
                 if "," in dtype:  # a time zone
@@ -289,7 +293,10 @@ def _level(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
             return np.zeros(len(values), dtype=np.int64)
         return _nearest(spec["values"], values)
     if spec["kind"] == "digits":
-        return np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"]).astype(np.int64)
+        digits = np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"])
+        # Beyond the fitted range, digits stand together that no training row had so.
+        # (A model of 0.16 has no limits.)
+        return np.clip(digits, *spec.get("limits", (None, None))).astype(np.int64)
     edges = np.asarray(spec["edges"])
     return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
 

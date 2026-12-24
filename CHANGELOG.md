@@ -44,13 +44,16 @@
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.
 - `sample` keeps every number between the smallest and the largest of its column in `fit`.
-  New combinations of digits could give 1099 in a column that ends at 1000. A model saved
-  by 0.16 has to be fitted again for this.
+  New combinations of digits could give 1099 in a column that ends at 1000. Predictions
+  read a number outside this range as the end of it, no longer as such a combination. A
+  model saved by 0.16 has to be fitted again for both.
 - `model="gpt"` splits a column of more than 65,536 categories into three tokens. With two,
   the first one had thousands of values, and every other token paid for its width.
 - `model="gpt"` gives a class without weight in `fit` (absent from the rows of an
-  `init_model` fit, or with `class_weight` 0) the share of half a row. It had probability
-  zero for every row, whatever the columns said.
+  `init_model` fit, or with `class_weight` 0) the share of half an average row. It had
+  probability zero for every row, whatever the columns said. A class with less weight than
+  that gets the same share. `sample` still draws no class without weight.
+- Rows without weight no longer change the values that the bias of `model="gpt"` starts from.
 - `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
   runs the network once per class instead of 8 times, with two twice. Same predictions.
 - The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
@@ -66,8 +69,8 @@
   numbered in `evals_result_`: `f`, `f_2`.
 - Per-step schedules also advance on batches in which every `sample_weight` is zero.
   They used to fall behind and end the training before they reached their last value.
-- With `random_state=None`, every ensemble member and every fit shuffles its minibatches
-  differently. They all used the same order.
+- With `random_state=None`, every fit shuffles its minibatches differently, and so does
+  every ensemble member of `ens_mode="loop"`. They all used the same order.
 - Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
   with different networks) no longer share their dropout masks across them. Such fits give
   other results than before if they use dropout, and so does RealPack with its default
@@ -78,7 +81,8 @@
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the rows that
   trained. Batches left out by `drop_last` or for having no weight counted as loss zero.
 - In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss":
-  its step was skipped and changed nothing. An epoch without any finite loss still raises
+  its step was skipped and changes nothing, also not the statistics of batch
+  normalization, which the forward pass has already touched. An epoch without any finite loss still raises
   an error, and so does a fit whose steps were all skipped, which used to return an
   untrained model.
 - Evaluation and prediction that ran out of GPU memory remember the number of rows that
@@ -94,6 +98,7 @@
   was. It used to keep the old network with the new target scale or class names.
 - A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
   it found them. It used to seed them, so every `np.random` draw after a fit repeated.
+  Seeds in `member_params` no longer reach them either.
 - An `objective` whose number of outputs does not fit the classes is an error, such as
   `"binary_logistic"` with three classes, which never predicted the third one. A
   `MulticlassSoftmax` object given as `objective` is no longer changed by the fit.
@@ -107,7 +112,7 @@
   `target_standardize=False` and as a soft label. A placeholder there used to stop the fit.
 - `resnet`, `danet` and other models with batch normalization no longer fail when one row
   is left for the last batch of an epoch (4,097 rows with the default batch size). It
-  joins the batch before it.
+  joins the batch before it, in registered models with batch normalization too.
 - `candidate_budget` works with a class of one row and with a budget just below the number
   of rows.
 - `class_weight={0: 1.0, 1: 5.0}` survives `save_model` and `load_model`. The labels came
@@ -133,13 +138,15 @@
   A single missing cell turns a column of integers into floats, and every category in it
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers
   that one column holds in several forms (`1` and `1.0`, `0.0` and `-0.0`) now share a
-  category in new fits.
+  category in new fits. The same goes for fractions in a nullable `Float32` column.
 - `categorical_features` accepts a boolean mask, negative positions, arrays and `pd.Index`,
   and rejects positions that do not exist. A mask used to be read as the positions 0 and 1,
-  and `[-1]` made the last column both a category and a number.
-- An object array, such as `df.to_numpy()` of a table with strings, gets one dtype per
-  column. Until now all of its columns, also the numbers, became categories. DataFrames
-  keep their dtypes.
+  and `[-1]` made the last column both a category and a number. One name has to be in a
+  list too: `"c"` alone used to work if it had a single letter.
+- A model with a set of `categorical_features` can be an `init_model` after `save_model`.
+- An object array, such as `df.to_numpy()` of a table with strings, or a list of rows gets
+  one dtype per column. Until now all of its columns, also the numbers, became categories.
+  DataFrames keep their dtypes.
 - A category column with only missing values no longer breaks `tabm` with one-hot
   categories, or groups that name it.
 - Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported

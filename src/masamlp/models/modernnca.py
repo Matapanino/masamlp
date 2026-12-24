@@ -34,6 +34,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from masamlp.core.metrics import NonFiniteError
 from masamlp.models.base import FeatureEmbedding
 from masamlp.models.retrieval import RetrievalBase
 
@@ -136,7 +137,7 @@ class ModernNCA(RetrievalBase):
         keys = torch.rand(n, device=device).index_fill(0, batch_idx, 2.0)
         k = int((n - batch_idx.shape[0]) * self.sample_rate)
         if batch_idx.shape[0] + k < 2:
-            raise ValueError(
+            raise NonFiniteError(  # the loss would be nan
                 f"sample_rate={self.sample_rate} of {n} training row(s) leaves a batch of one row "
                 "nothing to retrieve; raise sample_rate or change batch_size"
             )
