@@ -48,7 +48,8 @@
   differently. They all used the same order.
 - Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
   with different networks) no longer share their dropout masks across them. Such fits give
-  other results than before if they use dropout; a fit with one group does not change.
+  other results than before if they use dropout, and so does RealPack with its default
+  search space, which has several groups. A fit with one group does not change.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.
