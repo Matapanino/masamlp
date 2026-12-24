@@ -763,12 +763,81 @@ The shared embedding keys do not apply.
 | `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. |
 | `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
 
+### `xrfm` — kernel regression with a learned metric
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `metric` | `"auto"` | `"full"` learns a matrix, which can also stretch along combinations of columns; `"diag"` learns one factor per input. `"auto"` is `"full"` up to 256 inputs. |
+| `n_rounds` | `4` | Metric updates that are tried. `0`: kernel regression with the plain distance. |
+| `bandwidths` | `(0.5, 1.5, 5.0)` | Kernel widths that are tried, as multiples of the median distance between two rows. |
+| `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried. |
+| `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
+| `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
+| `max_centers` | `20000` | Most rows that carry a coefficient. |
+
+Start from `masamlp.xrfm_params()`:
+
+```python
+from masamlp import MasaRegressor, xrfm_params
+
+est = MasaRegressor(**xrfm_params()).fit(X, y)
+```
+
+**What it does.** A prediction is a weighted sum over the training rows, and near rows
+count more. After a first fit, the model measures along which directions of the input
+space its predictions change most, stretches the space along them, and fits again. Columns
+that do not matter shrink, so they no longer decide which rows are near. This is the
+recursive feature machine, or [xRFM](attribution.md) with a single leaf.
+
+**When to try it.** On small and medium tables, above all when only some of many columns,
+or a few combinations of them, matter. Every category level becomes one 0/1 input, so
+leave out ids with many levels or replace them by numbers.
+
+**What it costs.** Time grows with the cube of the number of training rows and memory with
+its square: the matrix of 10,000 rows takes 0.8 GB and that of 20,000 rows 3.2 GB. Choosing
+the settings adds one small fit per bandwidth, round and ridge. Beyond `max_centers` rows,
+a balanced sample of that size learns the metric and carries the coefficients, which are
+then fitted to all rows; time grows with rows × `max_centers`². A smaller `max_centers` is
+the first thing to change when a fit takes too long. The model keeps its centers, so it
+contains training rows.
+
+**Solved, not trained.** There are no epochs. `n_epochs`, `batch_size`, `amp` and the options
+of the optimizer have no effect, and `eval_set` is scored once.
+The loss is squared error, also for classes. Other objectives, `label_smoothing`,
+`num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model` and
+`ens_mode="vectorized"` are errors.
+
+**How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,
+balanced over the target. The bandwidth, the number of rounds and the ridge with the least
+squared error on them are used for a fit to all rows; `eval_set` has no part in it.
+`est.model_.search` lists what was tried: bandwidth, round, ridge, held-out error (in units
+of the scaled target). The rows are drawn one by one, so if several rows belong to one
+person or device, the choice favors settings that recognize them.
+
+**Probabilities.** The least squares fit of 0/1 classes leaves the range from 0 to 1. The
+held-out rows also fit the scale, the floor and the class shifts that turn it into
+probabilities.
+
+**Weights.** Only the ratios of `sample_weight` count. A row with weight 2 acts like two
+copies of it, with the ridge relative to the mean weight.
+
+**Ensembles.** Members of `n_ens` hold out different rows. If they choose the same settings,
+they are nearly the same model, so give them something to differ in, for example
+`member_params=[{"model_params": {"metric": "full"}}, {"model_params": {"metric": "diag"}}]`.
+
+**The metric.** `est.model_.metric` holds the learned matrix or factors, first the numeric
+columns, then the levels of each category. Its diagonal shows how much each input counts.
+
+**Devices.** Everything is computed in float64. Apple GPUs and TPUs do not have it, so
+there the CPU computes.
+
 ## Presets
 
 `masamlp.realmlp_params(task)`, `masamlp.realmlp_td_params(task)` and
 `masamlp.realm_td_params(task, k=...)` return plain kwargs dicts for the
-RealMLP-TD-S / RealMLP-TD / RealM-TD recipes, and `masamlp.gpt_params()` one for
-`model="gpt"` — spread and override them freely:
+RealMLP-TD-S / RealMLP-TD / RealM-TD recipes, `masamlp.gpt_params()` one for
+`model="gpt"`, and `masamlp.xrfm_params()` the preprocessing for `model="xrfm"` —
+spread and override them freely:
 
 ```python
 from masamlp import MasaClassifier, realmlp_params

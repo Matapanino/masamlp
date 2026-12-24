@@ -21,7 +21,7 @@ scale. ``tabm`` and ``realm`` are the built-in examples.
 A model with a closed-form fit sets the class attribute ``solved = True`` and implements
 ``solve(train: TabularData, generator: torch.Generator)``, which the trainer calls once,
 on the training device, in place of all epochs. The objective must be squared error or a
-built-in classification one.
+built-in classification one. ``xrfm`` is the built-in example.
 """
 
 from __future__ import annotations
@@ -66,6 +66,7 @@ from masamlp.models.resnet import TabularResNet
 from masamlp.models.tab_transformer import TabTransformer
 from masamlp.models.tabm import EnsembleHead, TabM
 from masamlp.models.tabr import TabR
+from masamlp.models.xrfm import TabularXRFM
 
 _MODEL_REGISTRY: dict[str, Callable[..., nn.Module]] = {}
 
@@ -174,6 +175,7 @@ register_model("tabm")(TabM)
 register_model("gpt")(TabularGPT)
 register_model("gnn")(TabularGNN)
 register_model("cnn")(TabularCNN)
+register_model("xrfm")(TabularXRFM)
 
 
 def graph_key(name: str, params: dict) -> str:
@@ -382,6 +384,7 @@ __all__ = [
     "TabularGPT",
     "TabularCNN",
     "TabularGNN",
+    "TabularXRFM",
     "EnsembleHead",
     "ModernNCA",
     "GandalfNet",

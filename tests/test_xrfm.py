@@ -1,0 +1,531 @@
+"""model="xrfm": kernel regression with a learned metric, solved instead of trained."""
+
+from __future__ import annotations
+
+import copy
+import pickle
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+import torch.nn.functional as F
+from sklearn.metrics import log_loss
+
+import masamlp.core.trainer as trainer_mod
+import masamlp.models.xrfm as xrfm
+import masamlp.sklearn as sklearn_mod
+from masamlp import MasaClassifier, MasaRegressor
+from masamlp.core.device import mps_functional
+from masamlp.core.metrics import NonFiniteError
+from masamlp.data.dataset import TabularData
+from masamlp.models import _MODEL_REGISTRY, build_model, register_model
+from masamlp.presets import xrfm_params
+
+REFERENCE = Path(__file__).parent / "fixtures" / "xrfm_0.4.5.npz"
+# One setting and no metric update: plain kernel regression, nothing to select.
+PLAIN = {"n_rounds": 0, "bandwidths": [1.0], "ridges": [0.01]}
+SMALL = {"n_rounds": 2, "bandwidths": [1.0, 3.0], "ridges": [1e-3, 1e-1]}
+
+
+def _normal(*shape, seed=0):
+    return torch.from_numpy(np.random.default_rng(seed).normal(size=shape))
+
+
+def _module(x, y, weight=None, *, transform="identity", out_dim=None, seed=0, cat=None,
+            sizes=(), **params):
+    """A solved module without the estimator around it."""
+    cat = torch.zeros(len(x), 0, dtype=torch.int64) if cat is None else cat
+    model = build_model("xrfm", {"transform_name": transform, **params}, n_num=x.shape[1],
+                        cat_cardinalities=list(sizes), out_dim=out_dim or y.shape[1])
+    model.solve(TabularData(x.float(), cat, y, weight), torch.Generator().manual_seed(seed))
+    return model
+
+
+def _raw(model, x):
+    return model(x.float(), torch.zeros(len(x), 0, dtype=torch.int64))
+
+
+def _est(cls=MasaRegressor, params=SMALL, **kwargs):
+    return cls(**{**xrfm_params(), "model_params": params, "device": "cpu", "random_state": 0,
+                  **kwargs})
+
+
+@pytest.fixture
+def table():
+    """Two of 20 columns matter."""
+    x = np.random.default_rng(1).normal(size=(700, 20)).astype("float32")
+    y = x[:, 0] * x[:, 1]
+    return x[:500], y[:500], x[500:], y[500:]
+
+
+# --------------------------------------------------------------------- the mathematics
+
+
+def test_the_solution_is_the_closed_form():
+    x, y, w = _normal(30, 3), _normal(30, 2, seed=1), torch.linspace(0.5, 2, 30).double()
+    distances = torch.cdist(x, x)
+    gram = torch.exp(-distances / 1.7)
+    expected = torch.linalg.inv(gram + torch.diag(0.1 / w)) @ y
+
+    ours = xrfm.kernel(xrfm.distances(x, x, torch.eye(3).double()), 1.7, 1.0)
+    torch.testing.assert_close(ours, gram, atol=1e-7, rtol=0)
+    solution = xrfm.solve_spd(lambda: ours + torch.diag(0.1 / w), y)
+    torch.testing.assert_close(solution, expected, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("full", [True, False])
+@pytest.mark.parametrize("exponent", [0.7, 1.0, 1.6, 2.0])
+def test_the_metric_is_the_average_gradient_outer_product(full, exponent):
+    z, x, coef = _normal(12, 4), _normal(7, 4, seed=1), _normal(12, 3, seed=2)
+    w = torch.arange(1, 8)
+    root = _normal(4, 4, seed=3)
+    metric = root @ root.T if full else root[0] ** 2
+    matrix = metric if full else torch.diag(metric)
+
+    def fit(row):
+        difference = row - z
+        distance = ((difference @ matrix) * difference).sum(1).sqrt()
+        return torch.exp(-((distance / 2.0) ** exponent)) @ coef
+
+    gradients = torch.stack([torch.autograd.functional.jacobian(fit, row) for row in x])
+    expected = torch.einsum("n,nlj,nlk->jk", w.double(), gradients, gradients)
+    expected = expected if full else expected.diagonal()
+    found = xrfm.gradient_metric(x, z, coef, w.double(), metric, 2.0, exponent)
+    torch.testing.assert_close(found, expected / expected.max(), atol=1e-10, rtol=1e-8)
+
+
+@pytest.mark.parametrize("name, exponent", [("full", 1.0), ("full_p", 1.3), ("diag", 1.0)])
+def test_it_repeats_the_official_package(name, exponent):
+    """Two metric updates and the final solve of xrfm 0.4.5 with one dense leaf."""
+    ref = {k: torch.from_numpy(v) for k, v in np.load(REFERENCE).items()}
+    x, y, bandwidth = ref["x"], ref["y"], float(ref["bandwidth"])
+    metric = torch.ones(4).double() if name == "diag" else torch.eye(4).double()
+
+    def solve():
+        gram = xrfm.kernel(xrfm.distances(x, x, metric), bandwidth, exponent)
+        return xrfm.solve_spd(lambda: gram + float(ref["ridge"]) * torch.eye(len(x)), y)
+
+    for step in (1, 2):
+        metric = xrfm.gradient_metric(x, x, solve(), torch.ones(len(x)).double(), metric,
+                                      bandwidth, exponent)
+        torch.testing.assert_close(metric, ref[f"{name}_metric{step}"], atol=1e-6, rtol=0)
+    new = xrfm.kernel(xrfm.distances(ref["new"], x, metric), bandwidth, exponent) @ solve()
+    torch.testing.assert_close(new, ref[f"{name}_prediction"], atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("weighted", [True, False])
+def test_the_typical_distance_is_a_weighted_median(weighted):
+    x = _normal(41, 2)
+    counts = torch.randint(1, 4, (41,)) if weighted else torch.ones(41, dtype=torch.int64)
+    copies = x.repeat_interleave(counts, 0)
+    expected = torch.cdist(copies, copies).flatten().sort().values[(len(copies) ** 2 - 1) // 2]
+    found = xrfm.typical_distance(torch.cdist(x, x), counts.double())
+    assert found == pytest.approx(float(expected), abs=1e-6)
+    # Most rows alike: the mean distance, not zero.
+    alike = torch.cat([torch.zeros(9, 2), torch.ones(1, 2)]).double()
+    assert xrfm.typical_distance(torch.cdist(alike, alike), torch.ones(10).double()) > 0
+    assert xrfm.typical_distance(torch.zeros(3, 3).double(), torch.ones(3).double()) == 1.0
+
+
+def test_landmarks_approach_the_dense_solution():
+    x = _normal(400, 2)
+    y = torch.sin(x[:, :1]) + x[:, 1:]
+    dense = _raw(_module(x, y, **PLAIN), x)
+    same = _raw(_module(x, y, max_centers=400, **PLAIN), x)
+    torch.testing.assert_close(dense, same)
+    errors = []
+    for count in (40, 200, 399):
+        model = _module(x, y, max_centers=count, **PLAIN)
+        assert len(model.centers) == count
+        errors.append(float((_raw(model, x) - dense).abs().mean()))
+    assert errors[0] > errors[1] > errors[2]
+    assert errors[1] < 0.03 and errors[2] < 0.003
+
+
+def test_landmarks_use_the_weights_of_all_rows():
+    x, w = _normal(300, 2), torch.rand(300, generator=torch.Generator().manual_seed(0))
+    y = torch.sin(x[:, :1])
+    dense = _raw(_module(x, y, w, **PLAIN), x)
+    weighted, unweighted = (_raw(_module(x, y, weight, max_centers=299, **PLAIN), x)
+                            for weight in (w, None))
+    assert (weighted - dense).abs().mean() < 1e-4 < 3e-4 < (unweighted - dense).abs().mean()
+
+
+@pytest.mark.parametrize("max_centers", [1000, 60])
+def test_copies_of_a_row_without_a_ridge(max_centers):
+    """A singular kernel; contradicting copies get their average."""
+    x = _normal(40, 2).repeat(2, 1)
+    y = torch.cat([_normal(40, 1, seed=1), _normal(40, 1, seed=2)])
+    model = _module(x, y, max_centers=max_centers, **{**PLAIN, "ridges": [0.0]})
+    out = _raw(model, x)
+    assert torch.isfinite(out).all()
+    if max_centers == 1000:
+        average = (y[:40] + y[40:]) / 2
+        torch.testing.assert_close(out[:40].double(), average, atol=1e-2, rtol=0)
+
+
+def test_a_solution_that_is_not_finite_is_an_error():
+    with pytest.raises(NonFiniteError, match="ridges"):
+        xrfm.solve_spd(lambda: -torch.eye(3).double(), torch.ones(3, 1).double())
+
+
+# --------------------------------------------------------------------- the model
+
+
+def test_the_learned_metric_finds_the_columns_that_matter(table):
+    x, y, x_new, y_new = table
+    learned = _est().fit(x, y)
+    plain = _est(params={**SMALL, "n_rounds": 0}).fit(x, y)
+    metric = learned.model_.metric
+    assert metric.shape == (20, 20)
+    assert set(metric.diagonal().topk(2).indices.tolist()) == {0, 1}
+    assert metric.diagonal()[2:].max() < 0.1 * metric.diagonal()[:2].min()
+
+    def error(est):
+        return float(np.mean((est.predict(x_new) - y_new) ** 2))
+
+    assert error(learned) < 0.5 * error(plain)
+    search = learned.model_.search  # factor, round, ridge, held-out squared error
+    assert search.shape == (2 * 3 * 2, 4)
+    best = search[search[:, 3].argmin()]
+    assert best[1] > 0
+    assert best[3] < 0.5 * search[search[:, 1] == 0][:, 3].min()
+
+
+def test_a_diagonal_metric_and_the_width_rule(table):
+    x, y, x_new, y_new = table
+    est = _est(params={**SMALL, "metric": "diag"}).fit(x, y)
+    assert est.model_.metric.shape == (20,)
+    assert set(est.model_.metric.topk(2).indices.tolist()) == {0, 1}
+    assert np.mean((est.predict(x_new) - y_new) ** 2) < 0.5 * np.var(y_new)
+    for width, dims in ((xrfm.FULL_METRIC_WIDTH, 2), (xrfm.FULL_METRIC_WIDTH + 1, 1)):
+        assert build_model("xrfm", {}, width, [], 1).metric.ndim == dims
+
+
+def test_several_targets(table):
+    x, y, x_new, y_new = table
+    both, both_new = np.stack([y, 10 * x[:, 2] + 5], 1), np.stack([y_new, 10 * x_new[:, 2] + 5], 1)
+    pred = _est().fit(x, both).predict(x_new)
+    assert pred.shape == both_new.shape
+    assert (((pred - both_new) ** 2).mean(0) < 0.4 * both_new.var(0)).all()
+
+
+@pytest.mark.parametrize("n_classes", [2, 3])
+def test_classes(table, n_classes):
+    x, y, x_new, y_new = table
+    edges = np.quantile(y, np.linspace(0, 1, n_classes + 1)[1:-1])
+    names = np.array(["a", "b", "c"])
+    label, label_new = names[np.digitize(y, edges)], names[np.digitize(y_new, edges)]
+    est = _est(MasaClassifier).fit(x, label, eval_set=[(x_new, label_new)])
+    p = est.predict_proba(x_new)
+    assert p.shape == (200, n_classes)
+    np.testing.assert_allclose(p.sum(1), 1, atol=1e-6)
+    assert log_loss(label_new, p) < 0.8 * np.log(n_classes)
+    assert (est.predict(x_new) == label_new).mean() > 0.7
+    (scores,) = est.evals_result_["valid_0"].values()
+    assert scores == [pytest.approx(log_loss(label_new, p), rel=1e-5)]
+
+
+def test_probabilities_follow_the_noise():
+    """Least squares outputs leave [0, 1]; the logits still answer with fair probabilities."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(900, 2)).astype("float32")
+    truth = 1 / (1 + np.exp(-3 * x[:, 0]))
+    y = (rng.random(900) < truth).astype(int)
+    p = _est(MasaClassifier).fit(x[:600], y[:600]).predict_proba(x[600:])[:, 1]
+    assert log_loss(y[600:], p) < log_loss(y[600:], truth[600:]) + 0.05
+    assert 0 < p.min() < 0.1 and 0.9 < p.max() < 1
+
+
+def test_calibration_keeps_the_order_and_beats_clipping():
+    raw = torch.linspace(-0.3, 1.3, 400)[:, None].double()
+    y = (torch.rand(400, 1, generator=torch.Generator().manual_seed(0)) < raw.sigmoid()).double()
+    logits = xrfm.soft_logits(raw, xrfm.calibrate(raw, y, torch.ones(400).double()))
+    assert (logits.diff(dim=0) > 0).all()  # no ties where clipping would make them
+    ours = F.binary_cross_entropy_with_logits(logits, y)
+    assert ours < F.binary_cross_entropy(raw.clamp(1e-3, 1 - 1e-3), y)
+
+
+def test_soft_binary_targets(table):
+    x, y, x_new, y_new = table
+    soft, soft_new = 1 / (1 + np.exp(-3 * y)), 1 / (1 + np.exp(-3 * y_new))
+    p = _est(MasaClassifier).fit(x, soft).predict_proba(x_new)[:, 1]
+    assert np.mean((p - soft_new) ** 2) < 0.5 * np.var(soft_new)
+
+
+def test_a_class_with_very_few_rows():
+    x = _normal(60, 2).numpy().astype("float32")
+    y = np.array([0] * 40 + [1] * 19 + [2])
+    p = _est(MasaClassifier).fit(x, y).predict_proba(x)
+    assert p.shape == (60, 3) and np.isfinite(p).all()
+
+
+# --------------------------------------------------------------------- weights
+
+
+def test_weights_are_repeated_rows():
+    x, y, counts = _normal(50, 3), _normal(50, 1, seed=1), torch.randint(1, 4, (50,))
+    mean = float(counts.double().mean())
+    # Only the ratios of weights count, so the ridge is relative to the mean weight.
+    weighted = _module(x, y, counts.float(), **{**PLAIN, "ridges": [0.1]})
+    copies = _module(x.repeat_interleave(counts, 0), y.repeat_interleave(counts, 0),
+                     **{**PLAIN, "ridges": [0.1 * mean]})
+    new = _normal(20, 3, seed=2)
+    torch.testing.assert_close(_raw(weighted, new), _raw(copies, new), atol=1e-5, rtol=1e-5)
+
+    gram = xrfm.distances(x, x, torch.eye(3).double())
+    coef = xrfm.solve_spd(lambda: xrfm.kernel(gram.clone(), 1.0, 1.0) + torch.eye(50), y)
+    grown = coef.repeat_interleave(counts, 0) / counts.repeat_interleave(counts)[:, None]
+    one = torch.ones(int(counts.sum())).double()
+    torch.testing.assert_close(
+        xrfm.gradient_metric(x, x, coef, counts.double(), torch.eye(3).double(), 1.0, 1.0),
+        xrfm.gradient_metric(x.repeat_interleave(counts, 0), x.repeat_interleave(counts, 0),
+                             grown, one, torch.eye(3).double(), 1.0, 1.0),
+    )
+
+
+@pytest.mark.parametrize("cls", [MasaRegressor, MasaClassifier])
+def test_the_size_of_the_weights_and_rows_without_weight(table, cls):
+    x, y, x_new, _ = table
+    y = y if cls is MasaRegressor else (y > 0).astype(int)
+    w = np.random.default_rng(0).integers(0, 3, len(y)).astype("float64")
+    est = _est(cls, numeric_scaler="none")
+    first = est.fit(x, y, sample_weight=w)
+    reference = first._predict_transformed(x_new)
+    scaled = copy.deepcopy(est).fit(x, y, sample_weight=1000 * w)._predict_transformed(x_new)
+    np.testing.assert_allclose(scaled, reference, atol=1e-4)
+    kept = w > 0
+    without = copy.deepcopy(est).fit(x[kept], y[kept], sample_weight=w[kept])
+    np.testing.assert_allclose(without._predict_transformed(x_new), reference, atol=1e-4)
+    assert len(first.model_.centers) == kept.sum()
+
+
+# --------------------------------------------------------------------- inputs
+
+
+@pytest.fixture
+def mixed():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"a": rng.normal(size=300), "b": rng.normal(size=300),
+                       "c": rng.choice(["x", "y", "z"], 300)})
+    y = df["a"].to_numpy() + 2.0 * (df["c"] == "x").to_numpy()
+    df.loc[::7, "a"] = np.nan
+    df.loc[::11, "c"] = None
+    return df, y
+
+
+def test_missing_values_and_unseen_categories(mixed):
+    df, y = mixed
+    est = _est().fit(df, y)
+    assert est.model_.centers.shape == (300, 2 + 3)  # one input per level
+    assert set(est.model_.centers[:, 2:].unique().tolist()) == {0.0, 1.0}
+    new = df.head(20).assign(c="never seen")
+    unseen = est.predict(new)
+    assert np.isfinite(unseen).all()
+    np.testing.assert_array_equal(unseen, est.predict(new.assign(c=None)))
+    assert np.mean((est.predict(df) - y) ** 2) < 0.3 * np.var(y)
+
+
+def test_very_many_categories_are_a_warning(monkeypatch):
+    monkeypatch.setattr(sklearn_mod, "WIDE_INPUT", 29)
+    df = pd.DataFrame({"id": [f"n{i}" for i in range(30)]})
+    with pytest.warns(UserWarning, match="30 inputs, all held in memory"):
+        _est(params=PLAIN).fit(df, np.arange(30.0))
+
+
+def test_only_categories_and_repeated_rows():
+    df = pd.DataFrame({"c": list("abcd") * 30, "d": list("xy") * 60})
+    y = np.tile([0.0, 1.0, 2.0, 5.0], 30)
+    np.testing.assert_allclose(_est().fit(df, y).predict(df), y, atol=0.05)
+
+
+def test_a_constant_target_and_a_constant_table():
+    x = _normal(40, 3).numpy()
+    np.testing.assert_allclose(_est().fit(x, np.full(40, 7.0)).predict(x), 7, atol=1e-4)
+    y = np.arange(40.0)
+    np.testing.assert_allclose(_est().fit(np.ones((40, 2)), y).predict(np.ones((3, 2))),
+                               y.mean(), rtol=0.05)
+
+
+# --------------------------------------------------------------------- an ordinary model
+
+
+@pytest.mark.parametrize("task", ["regression", "binary", "multiclass", "ensemble", "mixed"])
+def test_save_load_pickle_and_copy(tmp_path, mixed, task):
+    df, y = mixed
+    cls = MasaClassifier if task in ("binary", "multiclass") else MasaRegressor
+    options = {"ensemble": {"n_ens": 2}, "mixed": {"n_ens": 2, "member_params": [
+        {"model_params": {"metric": metric}} for metric in ("full", "diag")]}}.get(task, {})
+    target = {"binary": (y > 1).astype(int), "multiclass": np.digitize(y, [0, 2])}.get(task, y)
+    est = _est(cls, **options).fit(df, target)
+    expected = est._predict_transformed(df)
+    est.save_model(tmp_path / "model")
+    for other in (cls.load_model(tmp_path / "model"), pickle.loads(pickle.dumps(est)),
+                  copy.deepcopy(est)):
+        np.testing.assert_array_equal(other._predict_transformed(df), expected)
+        torch.testing.assert_close(other.model_.search, est.model_.search, rtol=0, atol=0)
+
+
+def test_ensemble_members_draw_their_own_held_out_rows(table):
+    x, y, x_new, _ = table
+    member_params = [{}, {"model_params": {"exponent": 1.5}}]
+    est = _est(n_ens=2, member_params=member_params).fit(x, y)
+    single = [_est(random_state=seed, params={**SMALL, "exponent": exponent}).fit(x, y)
+              for seed, exponent in ((0, 1.0), (1, 1.5))]
+    single = [other.predict(x_new) for other in single]
+    assert np.abs(single[0] - single[1]).max() > 1e-3
+    np.testing.assert_allclose(est.predict(x_new), np.mean(single, 0), atol=1e-6)
+
+    est = _est(n_ens=2).fit(x, y)
+    held_out = [model.search[:, 3] for model in est.models_]
+    assert (held_out[0] - held_out[1]).abs().max() > 1e-3
+    np.testing.assert_array_equal(est.predict(x_new), _est(n_ens=2).fit(x, y).predict(x_new))
+
+
+def test_members_on_several_devices(monkeypatch, table):
+    x, y, x_new, y_new = table
+    fits = []
+    for plan in (None, [torch.device("cpu")] * 2):
+        monkeypatch.setattr(sklearn_mod, "resolve_device_plan", lambda *_, plan=plan: plan)
+        fits.append(_est(n_ens=2).fit(x, y, eval_set=[(x_new, y_new)]))
+    np.testing.assert_array_equal(fits[0].predict(x_new), fits[1].predict(x_new))
+    assert fits[0].member_evals_results_ == fits[1].member_evals_results_
+
+
+@pytest.mark.parametrize("device", ["cuda", "mps"])
+def test_every_device_gives_the_fit_of_the_cpu(mixed, device):
+    if not (torch.cuda.is_available() if device == "cuda" else mps_functional()):
+        pytest.skip(f"requires {device}")
+    df, y = mixed
+    for cls, target in ((MasaRegressor, y), (MasaClassifier, np.digitize(y, [0, 2]))):
+        weight = np.random.default_rng(0).random(len(y))
+        cpu, other = (_est(cls, device=name).fit(df, target, weight, eval_set=[(df, target)])
+                      for name in ("cpu", device))
+        assert other.model_.centers.device.type == device
+        np.testing.assert_allclose(other._predict_transformed(df), cpu._predict_transformed(df),
+                                   atol=1e-5)
+        np.testing.assert_allclose(other.best_score_ or 0, cpu.best_score_ or 0, atol=1e-5)
+
+
+def test_no_gradient_step_and_one_evaluation(monkeypatch, table, capsys):
+    x, y, x_new, y_new = table
+
+    def fail(*_, **__):
+        raise AssertionError("a solved model needs no optimizer")
+
+    monkeypatch.setattr(trainer_mod, "_make_optimizer", fail)
+    infos = []
+    est = _est(n_epochs=50, early_stopping_rounds=3, verbose=1).fit(
+        x, y, eval_set=[(x_new, y_new)], callbacks=[infos.append])
+    rmse = float(np.sqrt(np.mean((est.predict(x_new) - y_new) ** 2)))
+    assert est.evals_result_ == {"valid_0": {"rmse": [pytest.approx(rmse, rel=1e-5)]}}
+    assert (est.best_iteration_, est.best_score_) == (0, pytest.approx(rmse, rel=1e-5))
+    assert [info.epoch for info in infos] == [0]
+    assert infos[0].train_loss[0] < 0.2  # of the standardized target
+    assert set(infos[0].state_dict(0)) == set(est.model_.state_dict())
+    assert "valid_0-rmse" in capsys.readouterr().out
+    assert _est().fit(x, y).best_iteration_ is None
+    assert np.isfinite(est.refit(x, y).predict(x_new)).all()
+
+
+def test_a_checkpoint_holds_the_solution(monkeypatch, tmp_path, table):
+    x, y, x_new, y_new = table
+    fit = {"eval_set": [(x_new, y_new)], "checkpoint_dir": tmp_path}
+    first = _est(n_ens=2, restore_best=True).fit(x, y, **fit)
+
+    def fail(*_):
+        raise AssertionError("solved again")
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "solve", fail)
+    again = _est(n_ens=2, restore_best=True).fit(x, y, **fit)
+    np.testing.assert_array_equal(first.predict(x_new), again.predict(x_new))
+    assert first.member_evals_results_ == again.member_evals_results_
+    assert first.best_scores_ == again.best_scores_
+
+
+def test_a_registered_model_can_be_solved_too(tmp_path, table):
+    class LeastSquares(torch.nn.Module):
+        solved = True
+
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.linear = torch.nn.Linear(embedding.d_out, out_dim, bias=False)
+
+        def solve(self, train, generator):
+            solution = torch.linalg.lstsq(train.x_num, train.y).solution
+            self.linear.weight.data = solution.T
+
+        def forward(self, x_num, x_cat):
+            return self.linear(x_num)
+
+    x, _, x_new, _ = table
+    truth = np.arange(20.0)
+    register_model("least_squares")(LeastSquares)
+    try:
+        options = {"model": "least_squares", "model_params": {}, "n_ens": 2}
+        est = _est(**options).fit(x, x @ truth, eval_set=[(x_new, x_new @ truth)])
+        np.testing.assert_allclose(est.predict(x_new), x_new @ truth, atol=1e-2)
+        assert est.evals_result_["valid_0"]["rmse"] == [pytest.approx(0, abs=1e-2)]
+        with pytest.raises(ValueError, match="ens_mode='loop'"):
+            _est(**options, ens_mode="vectorized").fit(x, x @ truth)
+    finally:
+        del _MODEL_REGISTRY["least_squares"]
+
+
+def test_prediction_works_in_blocks(monkeypatch, table):
+    x, y, x_new, _ = table
+    est = _est().fit(x, y)
+    expected = est.predict(x_new)
+    monkeypatch.setattr(xrfm, "BLOCK", 7 * 500)
+    np.testing.assert_allclose(est.predict(x_new), expected, rtol=1e-6)
+
+
+def test_half_precision_does_not_reach_the_solution(table):
+    x, y, x_new, _ = table
+    est = _est().fit(x, y)
+    expected = est.predict(x_new)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        np.testing.assert_array_equal(est.predict(x_new), expected)
+
+
+@pytest.mark.parametrize("cls, options, message", [
+    (MasaRegressor, {"objective": "mae"}, "squared_error"),
+    (MasaRegressor, {"objective": lambda t, r: ((r - t) ** 2)[:, 0]}, "squared_error"),
+    (MasaClassifier, {"label_smoothing": 0.1}, "label_smoothing"),
+    (MasaClassifier, {"member_params": [{"label_smoothing": 0.1}]}, "label_smoothing"),
+    (MasaRegressor, {"batch_transform": lambda *a: a}, "batch_transform"),
+    (MasaRegressor, {"param_factors": {"*": {"lr_factor": 2}}}, "param_factors"),
+    (MasaRegressor, {"n_ens": 2, "ens_mode": "vectorized"}, "ens_mode='loop'"),
+    (MasaRegressor, {"num_embedding": "plr"}, "num_embedding"),
+    (MasaRegressor, {"model_params": {"cat_emb_dim": 4}}, "cat_emb_dim"),
+    (MasaRegressor, {"model_params": {"metric": "none"}}, "metric"),
+    (MasaRegressor, {"model_params": {"ridges": []}}, "ridges"),
+    (MasaRegressor, {"model_params": {"ridges": [-1.0]}}, "ridges"),
+    (MasaRegressor, {"model_params": {"bandwidths": [0.0]}}, "bandwidths"),
+    (MasaRegressor, {"model_params": {"exponent": 2.5}}, "exponent"),
+    (MasaRegressor, {"model_params": {"n_rounds": -1}}, "n_rounds"),
+    (MasaRegressor, {"model_params": {"max_centers": 0}}, "max_centers"),
+])
+def test_what_does_not_apply_is_an_error(table, cls, options, message):
+    x, y, _, _ = table
+    y = y if cls is MasaRegressor else (y > 0).astype(int)
+    with pytest.raises(ValueError, match=message):
+        _est(cls, **options).fit(x, y)
+
+
+def test_init_model_and_tiny_tables_are_errors(table):
+    x, y, _, _ = table
+    with pytest.raises(ValueError, match="init_model"):
+        _est().fit(x, y, init_model=_est().fit(x, y))
+    with pytest.raises(ValueError, match="10 rows"):
+        _est().fit(x[:9], y[:9])
+
+
+def test_the_preset_is_a_copy_and_fits_by_itself(table):
+    x, y, x_new, y_new = table
+    params = xrfm_params()
+    assert (params["model"], params["numeric_scaler"]) == ("xrfm", "standard")
+    est = MasaRegressor(**params, device="cpu", random_state=0).fit(x, y)
+    assert np.mean((est.predict(x_new) - y_new) ** 2) < 0.3 * np.var(y_new)

@@ -1,0 +1,369 @@
+"""Kernel regression with a learned metric: one dense leaf of xRFM.
+
+The recursive feature machine (Radhakrishnan et al. 2022, arXiv:2212.13881) and xRFM
+(Beaglehole et al. 2025, arXiv:2508.10053) alternate two steps: solve a kernel
+regression, then stretch the input space along the directions in which the solution
+changes most (the average outer product of its gradients). Nothing here is trained by
+gradient steps: ``solved = True`` makes the trainer call :meth:`TabularXRFM.solve` once.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from masamlp.core.metrics import NonFiniteError
+from masamlp.data.dataset import TabularData
+
+# metric="auto" learns the full matrix up to this many inputs, one number per input beyond.
+FULL_METRIC_WIDTH = 256
+# Entries of a kernel matrix held at once by a prediction or the normal equations (float64).
+BLOCK = 2**24
+# Rows that suffice for the median distance and for scoring a setting.
+_DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
+
+
+def distances(x: Tensor, z: Tensor, metric: Tensor) -> Tensor:
+    """``sqrt((x - z)' M (x - z))`` for all pairs; a 1-D ``metric`` is a diagonal one."""
+
+    def stretch(rows: Tensor) -> Tensor:
+        return rows * metric if metric.ndim == 1 else rows @ metric
+
+    stretched = stretch(z)
+    squared = (x @ stretched.T).mul_(-2)
+    squared.add_((stretch(x) * x).sum(1, keepdim=True)).add_((stretched * z).sum(1))
+    return squared.clamp_min_(0).sqrt_()
+
+
+def kernel(distance: Tensor, bandwidth: float, exponent: float) -> Tensor:
+    """``exp(-(distance / bandwidth) ** exponent)``, written over ``distance``."""
+    distance.div_(bandwidth)
+    if exponent != 1:
+        distance.pow_(exponent)
+    return distance.neg_().exp_()
+
+
+def typical_distance(distance: Tensor, weight: Tensor) -> float:
+    """Weighted median over all pairs of rows, or the mean where most rows are alike."""
+    pairs = torch.outer(weight, weight).flatten()
+    values, order = distance.flatten().sort()
+    pairs = pairs[order]
+    total = pairs.cumsum(0)
+    median = float(values[torch.searchsorted(total, total[-1] / 2)])
+    mean = float(values @ pairs / total[-1])
+    typical = median if median > 1e-6 * mean else mean
+    return typical if typical > 1e-6 else 1.0
+
+
+def gradient_metric(
+    x: Tensor, z: Tensor, coef: Tensor, weight: Tensor, metric: Tensor, bandwidth: float,
+    exponent: float,
+) -> Tensor | None:
+    """Weighted sum over the rows ``x`` of the outer products of the gradients of
+    ``kernel(x, z) @ coef`` (of their squares for a diagonal metric), divided by its
+    largest entry. ``None`` for a constant fit."""
+    total = torch.zeros_like(metric)
+    size = max(1, BLOCK // len(z))
+    for rows, w in zip(x.split(size), weight.split(size), strict=True):
+        distance = distances(rows, z, metric)
+        alike = distance < 1e-6 * bandwidth  # no direction, and its slope may be infinite
+        slope = distance.pow(exponent - 2).mul_(kernel(distance, bandwidth, exponent))
+        slope[alike] = 0
+        for column in coef.T:
+            gradient = (slope @ column)[:, None] * rows - slope @ (column[:, None] * z)
+            if metric.ndim == 1:
+                total += w @ (gradient * metric).square()
+            else:
+                gradient = gradient @ metric
+                total += gradient.T @ (w[:, None] * gradient)
+    top = float(total.max())
+    return total / top if 0 < top < math.inf else None
+
+
+def solve_spd(system: Callable[[], Tensor], target: Tensor) -> Tensor:
+    """Solve a positive semi-definite system in the memory of its matrix. ``system``
+    builds the matrix again when rounding makes it indefinite and it needs a ridge."""
+    for jitter in (0.0, 1e-10, 1e-8, 1e-6):
+        matrix = system().mT  # symmetric; LAPACK factors columns in place
+        matrix.diagonal().add_(jitter * float(matrix.diagonal().mean()))
+        info = torch.empty((), dtype=torch.int32, device=matrix.device)
+        torch.linalg.cholesky_ex(matrix, out=(matrix, info))
+        if int(info) == 0:
+            # torch.cholesky_solve would copy the matrix.
+            half = torch.linalg.solve_triangular(matrix, target, upper=False)
+            solution = torch.linalg.solve_triangular(matrix.mT, half, upper=True)
+            if torch.isfinite(solution).all():
+                return solution
+    raise NonFiniteError("model='xrfm' found no finite solution; try larger ridges")
+
+
+def solve_dense(
+    z: Tensor, y: Tensor, ridge: Tensor, metric: Tensor, bandwidth: float, exponent: float
+) -> Tensor:
+    """Coefficients of the kernel regression with one ``ridge`` per row."""
+
+    def system() -> Tensor:
+        gram = kernel(distances(z, z, metric), bandwidth, exponent)
+        gram.diagonal().add_(ridge)
+        return gram
+
+    return solve_spd(system, y)
+
+
+def soft_logits(share: Tensor, theta: Tensor) -> Tensor:
+    """Least squares class shares, which leave [0, 1], as logits:
+    ``scale * log(softplus(share / width)) + shift``. The logarithm makes a perfect share
+    its own probability; the soft floor keeps the order of the negative ones. One column
+    is the share of the second of two classes. ``theta``: log scale, log width, shifts."""
+    if share.shape[1] == 1:
+        out = soft_logits(torch.cat([1 - share, share], dim=1), theta)
+        return out[:, 1:] - out[:, :1]
+    share = share / theta[1].exp()
+    # log(softplus(t)) is t for very negative t, where softplus underflows.
+    logs = torch.where(share < -30, share, F.softplus(share.clamp_min(-30)).log())
+    return theta[0].exp() * logs + theta[2:]
+
+
+def calibrate(share: Tensor, y: Tensor, weight: Tensor) -> Tensor:
+    """The ``theta`` of :func:`soft_logits` with the least log loss; one row's worth of
+    pull towards unchanged shares decides where the rows do not."""
+    start = share.new_zeros(2 + max(2, share.shape[1]))
+    start[1] = math.log(0.05)
+    theta = nn.Parameter(start.clone())
+    optimizer = torch.optim.LBFGS([theta], max_iter=200, line_search_fn="strong_wolfe")
+
+    def loss() -> Tensor:
+        optimizer.zero_grad()
+        out = soft_logits(share, theta)
+        if out.shape[1] == 1:
+            rows = F.binary_cross_entropy_with_logits(out, y, reduction="none")[:, 0]
+        else:
+            rows = -(y * out.log_softmax(1)).sum(1)
+        value = (weight @ rows + (theta - start).square().sum() / 2) / len(rows)
+        value.backward()
+        return value
+
+    with torch.enable_grad():
+        optimizer.step(loss)
+    return theta.detach()
+
+
+def _thin(rows: Tensor, size: int) -> Tensor:
+    """``size`` of the rows, evenly spaced."""
+    return rows if len(rows) <= size else rows[torch.arange(size) * len(rows) // size]
+
+
+class TabularXRFM(nn.Module):
+    """``f(x) = offset + sum_i coef_i exp(-(|x - z_i|_M / L)^p)``, one-hot categories.
+
+    One path of ``n_rounds`` metric updates is followed per bandwidth on at most
+    ``selection_rows`` rows. Held-out training rows choose the bandwidth, the round and
+    the ridge, with which the path is then repeated on all rows. Classes are fitted as
+    0/1 targets, and the same held-out rows fit the map from there to logits.
+    """
+
+    embedding_kind = "tokens"  # the raw codes; no trainable embedding is built
+    solved = True
+
+    def __init__(
+        self,
+        embedding_config: dict,
+        out_dim: int,
+        transform_name: str = "identity",
+        *,
+        metric: str = "auto",
+        n_rounds: int = 4,
+        bandwidths: Sequence[float] = (0.5, 1.5, 5.0),
+        ridges: Sequence[float] = (1e-3, 1e-2, 1e-1, 1.0),
+        exponent: float = 1.0,
+        selection_rows: int = 4000,
+        max_centers: int = 20_000,
+    ) -> None:
+        super().__init__()
+        n_num, self.sizes = embedding_config["n_num"], embedding_config["cat_cardinalities"]
+        unused = sorted(key for key, value in embedding_config.items()
+                        if value is not None and key not in ("n_num", "cat_cardinalities"))
+        if unused:
+            raise ValueError(f"model='xrfm' embeds no columns; {unused} do not apply")
+        if metric not in ("auto", "full", "diag"):
+            raise ValueError(f"metric must be 'auto', 'full' or 'diag', got {metric!r}")
+        if not bandwidths or min(bandwidths) <= 0:
+            raise ValueError(f"bandwidths must be positive numbers, got {bandwidths!r}")
+        if not ridges or min(ridges) < 0:
+            raise ValueError(f"ridges must be numbers of at least 0, got {ridges!r}")
+        if not 0 < exponent <= 2:
+            raise ValueError(f"exponent must be in (0, 2], got {exponent!r}")
+        for name, value, least in (("n_rounds", n_rounds, 0), ("max_centers", max_centers, 1),
+                                   ("selection_rows", selection_rows, 10)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < least:
+                raise ValueError(f"{name} must be an int of at least {least}, got {value!r}")
+        self.out_dim, self.transform_name = out_dim, transform_name
+        self.n_rounds, self.bandwidths, self.ridges = n_rounds, bandwidths, ridges
+        self.exponent, self.selection_rows = float(exponent), selection_rows
+        self.max_centers = max_centers
+        # Code 0 stands for unknown and missing categories: zeros in every column.
+        width = n_num + sum(size - 1 for size in self.sizes)
+        full = metric == "full" or (metric == "auto" and width <= FULL_METRIC_WIDTH)
+        self.register_buffer("metric", torch.eye(width) if full else torch.ones(width))
+        self.register_buffer("bandwidth", torch.ones(()))
+        self.register_buffer("centers", torch.zeros(0, width))
+        # A float64 as the sum of two float32: MPS cannot hold the former, and with a
+        # tiny ridge the coefficients of similar rows are huge and cancel.
+        self.register_buffer("coefficients", torch.zeros(2, 0, out_dim))
+        self.register_buffer("offset", torch.zeros(out_dim))
+        # See soft_logits.
+        self.register_buffer("calibration", torch.zeros(2 + max(2, out_dim)))
+        # What was tried: bandwidth factor, round, ridge, held-out squared error.
+        self.register_buffer("search", torch.zeros(0, 4))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args) -> None:
+        for name, buffer in self._buffers.items():  # their sizes depend on the training rows
+            if prefix + name in state_dict:
+                self._buffers[name] = buffer.new_empty(state_dict[prefix + name].shape)
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+    def _inputs(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
+        """float32 inputs, on the device that computes with them in float64."""
+        if x_num.device.type not in ("cpu", "cuda"):
+            x_num, x_cat = x_num.cpu(), x_cat.cpu()
+        levels = [F.one_hot(codes, size)[:, 1:].float()
+                  for codes, size in zip(x_cat.unbind(1), self.sizes, strict=True)]
+        return torch.cat([x_num.float(), *levels], dim=1)
+
+    def _identity(self, device: torch.device) -> Tensor:
+        ones = torch.ones(len(self.metric), dtype=torch.float64, device=device)
+        return ones if self.metric.ndim == 1 else torch.diag(ones)
+
+    def _scale(
+        self, z: Tensor, weight: Tensor, metric: Tensor, generator: torch.Generator
+    ) -> float:
+        rows = torch.randperm(len(z), generator=generator)[:_DISTANCE_ROWS].to(z.device)
+        return typical_distance(distances(z[rows], z[rows], metric), weight[rows])
+
+    def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
+        x = self._inputs(x_num, x_cat)
+        # In two steps: torch 2.14 copies MPS float32 to CPU float64 wrongly in one.
+        z, metric = self.centers.to(x.device).double(), self.metric.to(x.device).double()
+        coef = self.coefficients.to(x.device).double().sum(0)
+        out = torch.cat([
+            kernel(distances(rows.double(), z, metric), float(self.bandwidth), self.exponent) @ coef
+            for rows in x.split(max(1, BLOCK // max(1, len(z))))
+        ])
+        out += self.offset.to(x.device)
+        if self.transform_name != "identity":
+            out = soft_logits(out, self.calibration.to(x.device).double())
+        return out.float().to(x_num.device)
+
+    # ------------------------------------------------------------------ the fit
+
+    @torch.no_grad()
+    def solve(self, train: TabularData, generator: torch.Generator) -> None:
+        """Fit to the encoded targets in ``train.y``; rows without weight do not exist."""
+        kept = slice(None) if train.weight is None else train.weight > 0
+        x = self._inputs(train.x_num[kept], train.x_cat[kept])
+        if len(x) < 10:
+            raise ValueError("model='xrfm' needs at least 10 rows with a positive weight")
+        y = train.y[kept].to(x.device)
+        y = (F.one_hot(y, self.out_dim) if self.transform_name == "softmax" else y).double()
+        y = y.reshape(len(x), self.out_dim)
+        # Only the ratios of weights count, as in the loss of the trained models.
+        weight = (torch.ones(len(x), dtype=torch.float64, device=x.device)
+                  if train.weight is None else train.weight[kept].to(x.device).double())
+        weight = weight / weight.mean()
+        offset = weight @ y / len(x)
+        self.offset = offset.to(self.offset)
+        y = y - offset
+
+        if (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
+                1, 1, 0, "identity"):  # nothing to choose and nothing to calibrate
+            factor, rounds, ridge = self.bandwidths[0], 0, self.ridges[0]
+        else:
+            factor, rounds, ridge = self._select(x, y, weight, offset, generator)
+
+        z, y_z, w_z = x, y, weight
+        if len(x) > self.max_centers:
+            rows = _thin(self._spread(y, generator), self.max_centers).to(x.device)
+            z, y_z, w_z = x[rows], y[rows], weight[rows]
+        z = z.double()
+        metric = self._identity(x.device)
+        for _ in range(rounds):
+            bandwidth = factor * self._scale(z, w_z, metric, generator)
+            coef = solve_dense(z, y_z, ridge / w_z, metric, bandwidth, self.exponent)
+            found = gradient_metric(z, z, coef, w_z, metric, bandwidth, self.exponent)
+            if found is None:
+                break
+            metric = found
+        # Rounded to what a prediction will read, before the coefficients depend on them.
+        self.metric = metric.to(self.metric)
+        metric = self.metric.to(x.device).double()
+        bandwidth = factor * self._scale(z, w_z, metric, generator)
+        self.bandwidth = torch.full_like(self.bandwidth, bandwidth)
+        setting = (metric, float(self.bandwidth), self.exponent)
+        if len(z) == len(x):
+            coef = solve_dense(z, y, ridge / weight, *setting)
+        else:  # least squares over all rows with the landmarks as centers
+            normal = kernel(distances(z, z, metric), *setting[1:]).mul_(ridge)
+            target = torch.zeros_like(y_z)
+            size = max(1, BLOCK // len(z))
+            for part, y_part, w in zip(x.split(size), y.split(size), weight.split(size),
+                                       strict=True):
+                gram = kernel(distances(part.double(), z, metric), *setting[1:])
+                target += gram.T @ (w[:, None] * y_part)
+                gram *= w[:, None].sqrt()
+                normal.addmm_(gram.T, gram)
+            coef = solve_spd(normal.clone, target)
+        self.centers = z.to(self.centers)
+        high = coef.float()
+        self.coefficients = torch.stack([high, (coef - high).float()]).to(self.coefficients)
+
+    def _spread(self, y: Tensor, generator: torch.Generator) -> Tensor:
+        """Random row order that roughly follows the target: every k-th row is a balanced
+        sample, and another one for another seed."""
+        order = torch.randperm(len(y), generator=generator)
+        key = y.argmax(1) if self.transform_name == "softmax" else y[:, 0]
+        order = order[key.cpu()[order].argsort(stable=True)]
+        jitter = 10 * torch.rand(len(y), generator=generator)
+        return order[(torch.arange(len(y)) + jitter).argsort()]
+
+    def _select(
+        self, x: Tensor, y: Tensor, weight: Tensor, offset: Tensor, generator: torch.Generator
+    ) -> tuple[float, int, float]:
+        """Bandwidth factor, number of metric updates and ridge with the least squared
+        error on held-out rows, which then calibrate the probabilities."""
+        order = self._spread(y, generator)
+        held = torch.arange(len(order)) % 5 == 2
+        test = _thin(order[held], _SCORED_ROWS).to(x.device)
+        rows = _thin(order[~held], self.selection_rows).to(x.device)
+        z, y_z, w_z = x[rows].double(), y[rows], weight[rows]
+        x_test, y_test, w_test = x[test].double(), y[test], weight[test]
+
+        tried, best, best_guess = [], (math.inf,), None
+        for factor in self.bandwidths:
+            metric = self._identity(x.device)
+            for step in range(self.n_rounds + 1):
+                bandwidth = factor * self._scale(z, w_z, metric, generator)
+                gram = kernel(distances(z, z, metric), bandwidth, self.exponent)
+                cross = kernel(distances(x_test, z, metric), bandwidth, self.exponent)
+                least = math.inf
+                for ridge in self.ridges:
+                    coef = solve_spd(lambda k=gram, r=ridge: k + torch.diag(r / w_z), y_z)
+                    guess = cross @ coef
+                    error = float(w_test @ (guess - y_test).square().sum(1) / w_test.sum())
+                    tried.append([factor, step, ridge, error])
+                    if error < least:  # the gradients of this fit make the next metric
+                        least, leader = error, coef
+                    if error < best[0]:
+                        best, best_guess = (error, factor, step, ridge), guess
+                if step < self.n_rounds:
+                    metric = gradient_metric(z, z, leader, w_z, metric, bandwidth, self.exponent)
+                    if metric is None:  # a constant fit has no direction to learn
+                        break
+        self.search = torch.tensor(tried).to(self.search)
+        if self.transform_name != "identity":
+            theta = calibrate(best_guess + offset, y_test + offset, w_test)
+            self.calibration = theta.to(self.calibration)
+        return best[1:]

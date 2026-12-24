@@ -214,3 +214,12 @@ def gpt_params() -> dict[str, Any]:
         "lr_scheduler": "onecycle",
         "grad_clip": 1.0,
     }
+
+
+def xrfm_params() -> dict[str, Any]:
+    """Preprocessing for ``model="xrfm"``, whose kernel measures distances. On
+    standardized columns, two rows are on average as far apart as two different
+    categories in the 0/1 columns that the model makes itself. The default quantile
+    scaler would put a 0/1 column at -5.2 and 5.2, and ``cat_encoding="onehot"`` scales
+    the categories too."""
+    return {"model": "xrfm", "numeric_scaler": "standard", "cat_encoding": "embedding"}
