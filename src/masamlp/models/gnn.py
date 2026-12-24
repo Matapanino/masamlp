@@ -47,7 +47,7 @@ from torch import Tensor, nn
 from torch.autograd.function import once_differentiable
 
 from masamlp.models.base import FeatureEmbedding, TrunkWrapper
-from masamlp.models.retrieval import RetrievalBase
+from masamlp.models.retrieval import RetrievalBase, _ambient_autocast_dtype
 
 _N_KEYS = 16
 _MIN_VALUES = 16  # shared values below which an embedding does the job
@@ -693,14 +693,32 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 tables[f"own_{name}"] = sums.index_add_(0, self.equal, tables[name])[self.equal]
         return tables
 
-    def _project(self, inputs: tuple[Tensor, Tensor]) -> Tensor:
+    def _run_trunk(self, inputs: tuple[Tensor, Tensor]) -> tuple[Tensor, Tensor | None]:
+        """The trunk's output, and the embedding it computed on the way if the
+        neighborhoods can read the same one: under autocast theirs is fp32."""
+        if self.near is None or _ambient_autocast_dtype(inputs[0].device.type) is not None:
+            return self.trunk(*inputs), None
+        embedded = []
+
+        def keep(module: nn.Module, args: tuple, out: Tensor) -> None:
+            if len(args) == 2 and args[0] is inputs[0] and args[1] is inputs[1]:
+                embedded.append(out)
+
+        hook = self.trunk.embedding.register_forward_hook(keep)
+        try:
+            out = self.trunk(*inputs)
+        finally:
+            hook.remove()
+        return out, embedded[0] if embedded else None
+
+    def _project(self, inputs: tuple[Tensor, Tensor], embedded: Tensor | None = None) -> Tensor:
         """``(heads, B, neighbor_dim)``"""
-        z = self.near(self.trunk.embedding(*inputs)).float()
+        z = self.near(self.trunk.embedding(*inputs) if embedded is None else embedded).float()
         return z.view(len(z), self.neighbor_heads, self.neighbor_dim).transpose(0, 1)
 
     def _messages(
         self, inputs: tuple[Tensor, Tensor], nodes: Tensor, rows: Tensor | None,
-        tables: dict[str, Tensor],
+        tables: dict[str, Tensor], embedded: Tensor | None = None,
     ) -> Tensor:  # fmt: skip
         """The shrunken sums over the *other* training rows, weighted and
         added up. ``rows``: the corpus numbers of a training batch."""
@@ -716,7 +734,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 h = ((h - tables["own_h"][rows][:, None]) * shared).clamp_min(0.0)
             out = out + (weight[:n_used] * self._level(r, h, shrinkage[:n_used])).sum(1)
         if self.near is not None:
-            r, h = self._sum_near(self._project(inputs), rows, tables)
+            r, h = self._sum_near(self._project(inputs, embedded), rows, tables)
             head = slice(len(self.key_columns), None)
             out = out + (weight[head, None] * self._level(r, h, shrinkage[head, None])).sum(0)
         return out
@@ -769,11 +787,11 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         rows = self.current_batch_indices if self.training else None
         nodes = self._nodes(x_num, x_cat) if rows is None else self.nodes[rows].long()
         inputs = self._inputs(x_num, x_cat, nodes, rows)
-        out = self.trunk(*inputs)
+        out, embedded = self._run_trunk(inputs)
         if self.uses_targets and (self.keys or self.near is not None):
             tables = self._tables()
             with torch.autocast(x_num.device.type, enabled=False):
-                sums = self._messages(inputs, nodes, rows, tables)
+                sums = self._messages(inputs, nodes, rows, tables, embedded)
             out = out.float() + (sums[:, None] if out.ndim == 3 else sums)
         self._stale = self._stale or self.training
         return out

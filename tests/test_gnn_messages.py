@@ -398,3 +398,33 @@ def test_kernel_sums_of_no_rows_and_under_autocast():
         with torch.autocast("cpu", dtype=torch.bfloat16, enabled=enabled):
             grads.append(torch.autograd.grad(sums, z)[0])
     torch.testing.assert_close(*grads)
+
+
+@pytest.mark.parametrize("trunk", ["realmlp", "tabm"])
+@pytest.mark.parametrize("training", [True, False])
+def test_the_embedding_of_a_batch_is_computed_once(monkeypatch, trunk, training):
+    net = network(trunk=trunk).train(training)
+    rows = torch.arange(20)
+    net.current_batch_indices = rows if training else None
+    x = net.cand_x_num[rows], net.cand_x_cat[rows]
+    calls, project = [], gnn.TabularGNN._project
+    hooks = net.trunk.embedding._forward_hooks
+    net.trunk.embedding.register_forward_hook(lambda module, args, out: calls.append(len(out)))
+
+    def results(**autocast):
+        net._tables()
+        calls.clear()
+        torch.manual_seed(3)  # the rows drawn for the neighborhoods
+        with torch.autocast("cpu", dtype=torch.bfloat16, **autocast):
+            out = net(*x)
+        return out.detach(), *torch.autograd.grad(out.sum(), list(net.parameters()))
+
+    shared = results(enabled=False)
+    assert sorted(calls) == [20, 60]  # the batch and the rows it looks at
+    results(enabled=True)
+    assert sorted(calls) == [20, 20, 60]  # the neighborhoods read fp32
+    monkeypatch.setattr(gnn.TabularGNN, "_project",
+                        lambda self, inputs, embedded=None: project(self, inputs))
+    for a, b in zip(shared, results(enabled=False), strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-6)
+    assert len(hooks) == 1  # the one of this test
