@@ -37,6 +37,8 @@
 - `label_position="any"` in the `model_params` of `gpt` trains the label as one more
   column, read at any position. The model then predicts `p(y | x)` directly, with Bayes'
   rule, or with both (`read`).
+- `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
+  hardly repeat as one quantile bin and the number itself.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 

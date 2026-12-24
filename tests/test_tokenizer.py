@@ -156,3 +156,50 @@ def test_generated_values_of_integer_types_numpy_does_not_know():
     tokens = FieldTokenizer().fit(frame)
     out = tokens.decode(tokens.transform(frame)[1], np.random.default_rng(0))["a"]
     np.testing.assert_allclose(out.astype(float), values)
+
+
+def test_exact_numbers_one_slot_where_values_do_not_repeat():
+    df = _frame().assign(age=np.resize(np.arange(18, 98), 4000), spike=lambda d: d["real"])
+    df.loc[:2499, "spike"] = 0.0  # most rows share one value, the others are all different
+    df.loc[::50, "real"] = np.nan
+    today, tok = FieldTokenizer().fit(df), FieldTokenizer(exact_numbers=True).fit(df)
+    slots = dict(zip(df.columns, tok.field_slots_, strict=True))
+    exact = ["tenths", "money", "real", "spike"]
+    assert all(slots[c] == 1 for c in exact)
+    # 80 ages have 50 rows each: as before, and without a second copy of the value.
+    kept = [c for c in df if c not in exact]
+    assert [slots[c] for c in kept] == [
+        s for c, s in zip(df.columns, today.field_slots_, strict=True) if c in kept
+    ]
+    assert slots["age"] > 1
+    z, codes = tok.transform(df)
+    assert z.shape == (4000, 4) and z.dtype == np.float32
+    assert tok.transform_width() == (4, sum(tok.field_slots_))
+    assert today.transform(df)[0].shape == (4000, 0)
+    for j, name in enumerate(exact):
+        seen = df[name].notna().to_numpy()
+        ranks = df[name][seen].rank(method="dense")
+        assert np.corrcoef(ranks, pd.Series(z[seen, j]).rank(method="dense"))[0, 1] > 0.9999
+        assert np.abs(z[:, j]).max() < 3 and (z[~seen, j] == 0).all()
+        slot = sum(tok.field_slots_[: list(df.columns).index(name)])
+        centers = np.asarray(tok.slot_centers_[slot])
+        for code in np.unique(codes[seen, slot]):
+            assert centers[code - 1] == pytest.approx(z[seen & (codes[:, slot] == code), j].mean(),
+                                                      abs=1e-4)
+    assert sum(c is not None for c in tok.slot_centers_) == 4
+    assert np.isfinite([c for centers in tok.slot_centers_ if centers for c in centers]).all()
+    # The state is JSON, and a value drawn from a bin lies in it (rounding moves whole numbers).
+    again = FieldTokenizer.from_state(json.loads(json.dumps(tok.get_state()[0])), {})
+    np.testing.assert_array_equal(again.transform(df)[0], z)
+    back = again.decode(codes, np.random.default_rng(0))
+    money = sum(tok.field_slots_[: list(df.columns).index("money")])
+    kept = np.arange(codes.shape[1]) != money
+    np.testing.assert_array_equal(tok.transform(back)[1][:, kept], codes[:, kept])
+
+
+def test_exact_numbers_outside_the_fitted_range():
+    df = pd.DataFrame({"x": np.random.default_rng(0).normal(size=500)})
+    tok = FieldTokenizer(exact_numbers=True).fit(df)
+    z, codes = tok.transform(pd.DataFrame({"x": [-1e300, -5.0, 0.0, 5.0, 1e300, np.nan, np.inf]}))
+    assert np.isfinite(z).all() and (np.diff(z[:5, 0]) > 0).all() and (z[5:] == 0).all()
+    assert codes[:, 0].tolist() == [1, 1, codes[2, 0], 22, 22, 0, 0]

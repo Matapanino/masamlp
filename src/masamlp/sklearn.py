@@ -510,7 +510,8 @@ class BaseMasaModel(BaseEstimator):
         if init_model is not None:
             pre: TabularPreprocessor = init_model.preprocessor_
         elif reads_tokens(self.model):
-            pre = FieldTokenizer(self.categorical_features)
+            exact = bool((self.model_params or {}).get("exact_numbers", False))
+            pre = FieldTokenizer(self.categorical_features, exact_numbers=exact)
         else:
             pre = TabularPreprocessor(
                 self.numeric_scaler,
@@ -707,6 +708,13 @@ class BaseMasaModel(BaseEstimator):
                     params[option] = self._name_groups(params[option], pre, params)
             if isinstance(pre, FieldTokenizer):
                 params["_field_slots"] = pre.field_slots_
+                if bool(params.get("exact_numbers", False)) != pre.exact_numbers:
+                    raise ValueError(
+                        "exact_numbers decides how the columns are read: it goes into "
+                        "model_params, the same for every member and for init_model"
+                    )
+                if pre.exact_numbers:
+                    params["slot_centers"] = pre.slot_centers_
             return params
 
         resolved_params = resolve_params({})

@@ -72,7 +72,7 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     for a second-stage model.
     """
     members = _members(est)
-    _, codes = est.preprocessor_.transform(X)
+    numbers, codes = (torch.from_numpy(a) for a in est.preprocessor_.transform(X))
     slots = est.preprocessor_.field_slots_
     starts = np.cumsum([0, *slots[:-1]])
     total = 0.0
@@ -81,7 +81,9 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
         device = module_device(model)
         with torch.inference_mode():
             parts = [
-                model.class_log_likelihood(torch.from_numpy(codes[i : i + batch_size]).to(device))
+                model.class_log_likelihood(
+                    codes[i : i + batch_size].to(device), numbers[i : i + batch_size].to(device)
+                )
                 .cpu()
                 .numpy()
                 for i in range(0, max(1, len(codes)), batch_size)

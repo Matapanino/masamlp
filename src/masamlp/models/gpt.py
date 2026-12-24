@@ -11,7 +11,10 @@ With ``label_position="any"`` the label is one more column, read at any position
 an any-order autoregressive model of the row and its label. One network then learns
 ``p(y | x)``, ``p(x | y)`` and everything between, and predicts with the first.
 
-Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`.
+Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`. With
+``exact_numbers`` a slot can also hold the number that its code rounds: the number is
+read next to the code, and the code is predicted with weights that change smoothly
+from bin to bin.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from masamlp.data.dataset import TabularData
+
+_N_WAVES = 16  # cosines of a number, for exact_numbers
 
 
 class _Block(nn.Module):
@@ -73,10 +78,16 @@ class TabularGPT(nn.Module):
         read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
             the label is read last, ``"first"`` Bayes' rule, ``"both"`` the average of
             the two log posteriors.
+        exact_numbers: Numeric columns whose values hardly repeat are one slot plus the
+            number itself (the estimator prepares both).
+        slot_centers: With ``exact_numbers``: per slot, the scaled number that each code
+            stands for, or ``None`` for a slot without a number.
     """
 
     #: The estimator feeds token slots instead of scaled numerics + categories.
     embedding_kind = "fields"
+    #: Models pickled by 0.16 do not hold these.
+    any_order, has_numbers, read = False, False, "first"
     #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
     computes_loss = True
     # Counted from the training rows before the first step, then constant.
@@ -100,6 +111,8 @@ class TabularGPT(nn.Module):
         p_label_first: float = 0.25,
         gen_weight: float = 1.0,
         read: str | None = None,
+        exact_numbers: bool = False,
+        slot_centers: list[list[float] | None] | None = None,
     ) -> None:
         super().__init__()
         if d_model % n_heads:
@@ -160,6 +173,22 @@ class TabularGPT(nn.Module):
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Parameter(torch.empty(n_slots, widest, d_model))
         self.head_bias = nn.Parameter(torch.zeros(n_slots, widest))
+        numbers = {s: c for s, c in enumerate(slot_centers or []) if c and exact_numbers}
+        self.has_numbers = bool(numbers)
+        if numbers:
+            centers = torch.zeros(len(numbers), widest)
+            for row, known in zip(centers, numbers.values(), strict=True):
+                row[1 : len(known) + 1] = torch.tensor(known)
+            n_known = torch.tensor([len(known) for known in numbers.values()])
+            self.register_buffer("number_slots", torch.tensor(list(numbers)), persistent=False)
+            self.register_buffer("centers", centers, persistent=False)
+            # Neither unseen nor missing, the codes without a number.
+            is_number = (codes > 0) & (codes <= n_known[:, None])
+            self.register_buffer("is_number", is_number, persistent=False)
+            self.frequency = nn.Parameter(0.3 * torch.randn(_N_WAVES))
+            self.phase = nn.Parameter(2 * math.pi * torch.rand(_N_WAVES))
+            self.number_in = nn.Parameter(torch.empty(len(numbers), _N_WAVES + 1, d_model))
+            self.number_out = nn.Parameter(torch.empty(len(numbers), _N_WAVES + 1, d_model))
         self._init_weights(n_layers)
 
     def _init_weights(self, n_layers: int) -> None:
@@ -171,6 +200,9 @@ class TabularGPT(nn.Module):
                 nn.init.normal_(module.weight, std=0.02)
         nn.init.normal_(self.position, std=0.02)
         nn.init.normal_(self.head, std=0.02)
+        if self.has_numbers:
+            nn.init.normal_(self.number_in, std=0.02)
+            nn.init.normal_(self.number_out, std=0.02)
         for block in self.blocks:
             for out in (block.proj, block.ff[-1]):
                 nn.init.normal_(out.weight, std=0.02 / math.sqrt(2 * n_layers))
@@ -178,6 +210,8 @@ class TabularGPT(nn.Module):
     def param_groups(self) -> list[dict]:
         """Weight decay on weight matrices only."""
         decay = [m.weight for m in self.modules() if isinstance(m, nn.Linear)] + [self.head]
+        if self.has_numbers:
+            decay.append(self.number_out)
         ids = {id(p) for p in decay}
         rest = [p for p in self.parameters() if id(p) not in ids]
         return [{"params": decay}, {"params": rest, "wd_factor": 0.0}]
@@ -211,34 +245,56 @@ class TabularGPT(nn.Module):
             return x, y
         return torch.cat([x, y.unsqueeze(1) + 1], dim=1), torch.zeros_like(y)
 
-    def _hidden(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
+    def _waves(self, z: Tensor) -> Tensor:
+        """Smooth functions of a number: itself and cosines, ``(..., _N_WAVES + 1)``."""
+        z = z.unsqueeze(-1)
+        return torch.cat([z, torch.cos(2 * math.pi * self.frequency * z + self.phase)], -1)
+
+    def _output_weights(self) -> Tensor:
+        """The weights that turn a state into the logits of every slot's codes."""
+        if not self.has_numbers:
+            return self.head
+        smooth = torch.einsum("scw,swd->scd", self._waves(self.centers), self.number_out)
+        smooth = smooth * self.is_number.unsqueeze(-1)
+        return self.head.index_add(0, self.number_slots, smooth.to(self.head.dtype))
+
+    def _hidden(self, x: Tensor, y: Tensor, order: Tensor, z: Tensor | None = None) -> Tensor:
         """States that predict ``order``'s slots, each from the token before the row
         (``y``) and the slots before it. ``order`` may be a prefix of the slots."""
         length = order.shape[1]
         before = order[:, : length - 1]
         code = x.gather(1, before)
         value = self.value(code + self.offsets[before]) * (code > 0).unsqueeze(-1)
+        if self.has_numbers:
+            known = self.is_number.T.gather(0, x[:, self.number_slots]).unsqueeze(-1)
+            number = torch.einsum("nsw,swd->nsd", self._waves(z), self.number_in) * known
+            by_slot = number.new_zeros(*x.shape, number.shape[-1])
+            by_slot = by_slot.index_copy(1, self.number_slots, number)
+            value = value + by_slot.gather(1, before.unsqueeze(-1).expand_as(value))
         h = torch.cat([self.label(y).unsqueeze(1), value], dim=1)
         h = h + self.target_slot(order) + self.position[:length]
         for block in self.blocks:
             h = block(h)
         return self.norm(h)
 
-    def log_likelihood(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
+    def log_likelihood(
+        self, x: Tensor, y: Tensor, order: Tensor, z: Tensor | None = None
+    ) -> Tensor:
         """``log p(slot | y, slots before it in order)``, ``(n, n_slots)`` in
         slot order. Unseen codes contribute zero. With ``label_position="any"``
-        the last slot is the label, and only the slots after it are given ``y``."""
+        the last slot is the label, and only the slots after it are given ``y``.
+        ``z`` holds the numbers of the slots that have one."""
         x, y = self._with_label(x, y)
         order = order.expand(len(x), -1)
-        h = self._hidden(x, y, order)
+        h = self._hidden(x, y, order, z)
         h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
-        logits = torch.einsum("nsd,scd->nsc", h, self.head) + self.head_bias
+        logits = torch.einsum("nsd,scd->nsc", h, self._output_weights()) + self.head_bias
         logp = logits.float().masked_fill(self.invalid_code, -torch.inf).log_softmax(-1)
         seen = x > 0
         picked = logp.gather(-1, x.clamp(min=1).unsqueeze(-1)).squeeze(-1)
         return torch.where(seen, picked, 0.0)
 
-    def class_log_likelihood(self, x: Tensor) -> Tensor:
+    def class_log_likelihood(self, x: Tensor, z: Tensor | None = None) -> Tensor:
         """``log p(slot | y, slots before it)`` for every class, ``(n, n_slots, n_classes)``
         without the label's slot, averaged over the evaluation orders."""
         orders, n_slots = self._orders(), x.shape[1]
@@ -247,17 +303,17 @@ class TabularGPT(nn.Module):
         by_class = []
         for k in range(self.n_classes):
             y = x.new_full((len(x),), k)
-            by_class.append(sum(self.log_likelihood(x, y, o) for o in orders) / len(orders))
+            by_class.append(sum(self.log_likelihood(x, y, o, z) for o in orders) / len(orders))
         return torch.stack(by_class, dim=-1)[:, :n_slots]
 
-    def label_log_posterior(self, x: Tensor) -> Tensor:
+    def label_log_posterior(self, x: Tensor, z: Tensor | None = None) -> Tensor:
         """``log p(y | all columns)``, ``(n, n_classes)``: the label read last, averaged
         over the evaluation orders."""
         x, start = self._with_label(x, x.new_full((len(x),), -1))
         codes = slice(1, self.n_classes + 1)
         total = 0.0
         for order in self._orders():
-            h = self._hidden(x, start, order.expand(len(x), -1))[:, -1]
+            h = self._hidden(x, start, order.expand(len(x), -1), z)[:, -1]
             logits = h @ self.head[-1, codes].T + self.head_bias[-1, codes]
             total = total + logits.float().log_softmax(-1)
         return total / len(self._orders())
@@ -269,15 +325,15 @@ class TabularGPT(nn.Module):
                 u, last = torch.rand_like(keys[:, 0]), self.p_label_last
                 keys[:, -1].masked_fill_(u < last + self.p_label_first, -1.0)
                 keys[:, -1].masked_fill_(u < last, 2.0)
-            terms = -self.log_likelihood(x_cat, y.long(), self._slot_order(keys))
+            terms = -self.log_likelihood(x_cat, y.long(), self._slot_order(keys), x_num)
             if self.any_order:
                 columns = terms[:, :-1].sum(1) / (self.n_fields - 1)
                 return terms[:, -1] + self.gen_weight * columns
             return terms.sum(1)
         if self.read != "last":
-            joint = self.class_log_likelihood(x_cat).sum(1) + self.log_prior
+            joint = self.class_log_likelihood(x_cat, x_num).sum(1) + self.log_prior
         if self.read != "first":
-            direct = self.label_log_posterior(x_cat)
+            direct = self.label_log_posterior(x_cat, x_num)
             joint = direct if self.read == "last" else (direct + joint.log_softmax(-1)) / 2
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
@@ -293,6 +349,8 @@ class TabularGPT(nn.Module):
         x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
         read = self.label(torch.zeros_like(y) if self.any_order else y)
         past: list[list[Tensor]] = [[] for _ in self.blocks]
+        weights = self._output_weights()
+        numbers = self.number_slots.tolist() if self.has_numbers else []
         for i, slot in enumerate(order[0].tolist()):
             h = (read + self.target_slot.weight[slot] + self.position[i]).unsqueeze(1)
             for block, seen in zip(self.blocks, past, strict=True):
@@ -301,8 +359,12 @@ class TabularGPT(nn.Module):
                 x[:, slot] = y + 1
             else:
                 h = self.norm(h)[:, 0]
-                logits = (h @ self.head[slot].T + self.head_bias[slot]).float() / temperature
+                logits = (h @ weights[slot].T + self.head_bias[slot]).float() / temperature
                 p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
                 x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
             read = self.value(x[:, slot] + self.offsets[slot])
+            if slot in numbers:  # as if the number were its bin's centre
+                j, code = numbers.index(slot), x[:, slot]
+                number = self._waves(self.centers[j, code]) @ self.number_in[j]
+                read = read + number * self.is_number[j, code].unsqueeze(-1)
         return x[:, :-1] if self.any_order else x

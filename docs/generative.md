@@ -55,6 +55,17 @@ label is read last: one pass per order, whatever the number of classes. `"first"
 Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
 `field_log_likelihood` always read the label first.
 
+## Exact numbers
+
+`exact_numbers=True` in `model_params` changes how a numeric column with fewer than 20
+rows per distinct value is read. It becomes one token, one of at most 64 quantile bins,
+and the network also sees smooth functions of the number itself. The bin is predicted
+with weights that change smoothly from bin to bin, so neighbouring bins learn from each
+other. Categories and numbers that repeat keep their tokens.
+
+`sample` then draws such a number anywhere inside its bin, without the short decimal
+form the column may have had.
+
 ## Rows and evidence
 
 ```python

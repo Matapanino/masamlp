@@ -10,6 +10,10 @@ significant first, so a model can predict a value coarse-to-fine:
 
 Missing is a value of its own when the fitting rows contain it. Code 0 means
 "never seen in fitting" and carries no information.
+
+With ``exact_numbers``, a numeric column whose values hardly repeat is one slot of
+quantile bins, and the float block holds the number itself. A column with several
+slots never does: the number would give away the next slot.
 """
 
 from __future__ import annotations
@@ -30,17 +34,26 @@ from masamlp.data.preprocessing import (
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
 _FINE_BINS = 16
+_ROWS_PER_VALUE = 20  # with fewer, a column's values do not repeat enough to be tokens
 _INTEGER = re.compile(r"u?int\d+", re.IGNORECASE)  # not Sparse[int64] or int64[pyarrow]
 
 
 class FieldTokenizer(TabularPreprocessor):
-    """``transform`` returns ``(empty (n, 0) float block, (n, n_slots) codes)``."""
+    """``transform`` returns ``(float block, (n, n_slots) codes)``. The block has one
+    column per entry of ``slot_centers_`` that is not ``None``, none without
+    ``exact_numbers``."""
+
+    exact_numbers = False  # absent from pickles of 0.16
 
     def __init__(
-        self, categorical_features: str | list[int] | list[str] = "auto", max_tokens: int = 256
+        self,
+        categorical_features: str | list[int] | list[str] = "auto",
+        max_tokens: int = 256,
+        exact_numbers: bool = False,
     ) -> None:
         super().__init__("none", categorical_features)
         self.max_tokens = max_tokens
+        self.exact_numbers = exact_numbers
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -72,6 +85,10 @@ class FieldTokenizer(TabularPreprocessor):
         self.cat_cardinalities_ = [
             len(part) + int(col["missing"]) + 1 for col in self.columns_ for part in col["parts"]
         ]
+        # Slots with an exact number: the scaled number that each code stands for.
+        self.slot_centers_ = [
+            col.get("centers") for col in self.columns_ for _ in col["parts"]
+        ]
 
     def _fit_categorical(self, col: pd.Series) -> dict[str, Any]:
         codes, keys = _factorize_keys(col)
@@ -97,22 +114,34 @@ class FieldTokenizer(TabularPreprocessor):
         if len(distinct) <= limit:
             return {**spec, "kind": "values", "values": distinct.tolist(), "bases": [],
                     "parts": [list(range(len(distinct)))]}
-        decimals = _decimals(distinct)
+        exact = self.exact_numbers and len(seen) < _ROWS_PER_VALUE * len(distinct)
+        decimals = None if exact else _decimals(distinct)
         if decimals is not None:
             digits = np.round(distinct * 10.0**decimals).astype(np.int64)
             bases = _digit_bases(digits, limit)
             return {**spec, "kind": "digits", "decimals": decimals, "bases": bases,
                     "parts": [np.unique(p).tolist() for p in _split(digits, bases)]}
         coarse = min(_COARSE_BINS, limit)
-        fine = int(np.clip(len(seen) // (_FINE_BINS * coarse), 1, _FINE_BINS))
+        fine = 1 if exact else int(np.clip(len(seen) // (_FINE_BINS * coarse), 1, _FINE_BINS))
         edges = np.quantile(seen, np.linspace(0, 1, coarse * fine + 1))
         # A value that fills whole bins (many zeros, a cap) gets a cell of its own.
         repeated = edges[1:][edges[1:] == edges[:-1]]
         edges = np.unique(np.concatenate([edges, np.nextafter(repeated, np.inf)]))
         cells = np.arange(len(edges) - 1)
         bases = [fine] if fine > 1 else []
-        return {**spec, "kind": "cells", "edges": edges.tolist(), "bases": bases,
-                "parts": [np.unique(p).tolist() for p in _split(cells, bases)]}
+        spec.update(kind="cells", edges=edges.tolist(), bases=bases,
+                    parts=[np.unique(p).tolist() for p in _split(cells, bases)])
+        if exact:
+            low, middle, high = np.quantile(seen, (0.25, 0.5, 0.75))
+            width = high - low if high > low else 0.5 * (distinct[-1] - distinct[0])
+            spec["scale"] = [float(middle), float(width)]
+            level = _level(spec, seen)
+            counts = np.bincount(level, minlength=len(cells))
+            total = np.bincount(level, _scaled(spec, seen), minlength=len(cells))
+            empty = _scaled(spec, 0.5 * edges[:-1] + 0.5 * edges[1:])
+            centers = np.where(counts > 0, total / np.maximum(counts, 1), empty)
+            spec["centers"] = centers.tolist()
+        return spec
 
     # ------------------------------------------------------------------ #
     # Encoding and decoding
@@ -120,7 +149,7 @@ class FieldTokenizer(TabularPreprocessor):
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
         self._check_columns(X, df)
-        slots = []
+        slots, numbers = [], []
         for i, spec in enumerate(self.columns_):
             if spec["kind"] == "category":
                 present = df.iloc[:, i].notna().to_numpy()
@@ -131,6 +160,9 @@ class FieldTokenizer(TabularPreprocessor):
                 values = self._numeric(df, i)
                 present = known = np.isfinite(values)
                 level = _level(spec, np.where(present, values, 0.0))
+                if "centers" in spec:
+                    values = np.where(present, values, spec["scale"][0])
+                    numbers.append(_scaled(spec, values))
             for base, observed in zip([*spec["bases"], 1], spec["parts"], strict=True):
                 part, level = level // base, level % base
                 code = np.zeros_like(part)
@@ -145,7 +177,8 @@ class FieldTokenizer(TabularPreprocessor):
                 slots.append(np.where(present, np.where(known, code, 0), missing))
         n = df.shape[0]
         codes = np.stack(slots, axis=1) if slots else np.zeros((n, 0))
-        return np.zeros((n, 0), dtype=np.float32), codes.astype(np.int64)
+        block = np.stack(numbers, axis=1) if numbers else np.zeros((n, 0))
+        return block.astype(np.float32), codes.astype(np.int64)
 
     def decode(self, codes: np.ndarray, rng: np.random.Generator) -> pd.DataFrame:
         """Rows with the given codes; ``rng`` places values inside quantile bins."""
@@ -191,7 +224,7 @@ class FieldTokenizer(TabularPreprocessor):
         return values
 
     def transform_width(self) -> tuple[int, int]:
-        return 0, len(self.cat_cardinalities_)
+        return sum("centers" in col for col in self.columns_), len(self.cat_cardinalities_)
 
     # ------------------------------------------------------------------ #
     # Persistence
@@ -202,6 +235,7 @@ class FieldTokenizer(TabularPreprocessor):
             "tokenizer": True,
             "categorical_features": spec if isinstance(spec, str) or spec is None else list(spec),
             "max_tokens": self.max_tokens,
+            "exact_numbers": self.exact_numbers,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "columns": self.columns_,
@@ -211,7 +245,8 @@ class FieldTokenizer(TabularPreprocessor):
 
     @classmethod
     def from_state(cls, meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> FieldTokenizer:
-        self = cls(meta["categorical_features"], meta["max_tokens"])
+        self = cls(meta["categorical_features"], meta["max_tokens"],
+                   meta.get("exact_numbers", False))
         self.feature_names_in_ = list(meta["feature_names_in"])
         self.fitted_dataframe_ = meta["fitted_dataframe"]
         self.n_features_in_ = len(self.feature_names_in_)
@@ -279,6 +314,14 @@ def _level(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
         return np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"]).astype(np.int64)
     edges = np.asarray(spec["edges"])
     return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
+
+
+def _scaled(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
+    """Numbers between -3 and 3, as ``numeric_scaler="rssc"`` makes them."""
+    middle, width = spec["scale"]
+    with np.errstate(over="ignore"):
+        z = np.clip((values - middle) / width, -1e100, 1e100)  # is squared
+    return z / np.sqrt(1.0 + (z / 3.0) ** 2)
 
 
 def _value(
