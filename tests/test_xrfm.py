@@ -208,6 +208,27 @@ def test_the_learned_metric_finds_the_columns_that_matter(table):
     assert best[3] < 0.5 * search[search[:, 1] == 0][:, 3].min()
 
 
+def test_the_final_fit_repeats_the_path_that_was_scored(monkeypatch, table):
+    """Each metric update takes the ridge that was best in its round, not the final one."""
+    x, y, _, _ = table
+    noisy = torch.from_numpy(y).double()[:, None] + _normal(500, 1, seed=3)
+    used, solve = [], xrfm.solve_dense
+
+    def record(z, y, ridge, *setting):
+        used.append(float(ridge[0]))
+        return solve(z, y, ridge, *setting)
+
+    monkeypatch.setattr(xrfm, "solve_dense", record)
+    model = _module(torch.from_numpy(x), noisy, bandwidths=[3.0], ridges=[1e-2, 1e-1, 1.0, 10.0],
+                    n_rounds=3)
+    tried = model.search.view(-1, 4, 4)  # round, ridge, column
+    best = tried[torch.arange(len(tried)), tried[:, :, 3].argmin(1)]
+    chosen = best[best[:, 3].argmin()]
+    expected = [*best[:int(chosen[1]), 2].tolist(), float(chosen[2])]
+    assert len(set(expected)) > 1  # otherwise the test shows nothing
+    assert used == pytest.approx(expected)
+
+
 def test_a_diagonal_metric_and_the_width_rule(table):
     x, y, x_new, y_new = table
     est = _est(params={**SMALL, "metric": "diag"}).fit(x, y)

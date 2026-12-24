@@ -168,8 +168,8 @@ class TabularXRFM(nn.Module):
 
     One path of ``n_rounds`` metric updates is followed per bandwidth on at most
     ``selection_rows`` rows. Held-out training rows choose the bandwidth, the round and
-    the ridge, with which the path is then repeated on all rows. Classes are fitted as
-    0/1 targets, and the same held-out rows fit the map from there to logits.
+    the ridge, and the path up to there is then repeated on all rows. Classes are fitted
+    as 0/1 targets, and the same held-out rows fit the map from there to logits.
     """
 
     embedding_kind = "tokens"  # the raw codes; no trainable embedding is built
@@ -286,9 +286,9 @@ class TabularXRFM(nn.Module):
 
         if (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
                 1, 1, 0, "identity"):  # nothing to choose and nothing to calibrate
-            factor, rounds, ridge = self.bandwidths[0], 0, self.ridges[0]
+            factor, path, ridge = self.bandwidths[0], [], self.ridges[0]
         else:
-            factor, rounds, ridge = self._select(x, y, weight, offset, generator)
+            factor, path, ridge = self._select(x, y, weight, offset, generator)
 
         z, y_z, w_z = x, y, weight
         if len(x) > self.max_centers:
@@ -296,9 +296,9 @@ class TabularXRFM(nn.Module):
             z, y_z, w_z = x[rows], y[rows], weight[rows]
         z = z.double()
         metric = self._identity(x.device)
-        for _ in range(rounds):
+        for path_ridge in path:
             bandwidth = factor * self._scale(z, w_z, metric, generator)
-            coef = solve_dense(z, y_z, ridge / w_z, metric, bandwidth, self.exponent)
+            coef = solve_dense(z, y_z, path_ridge / w_z, metric, bandwidth, self.exponent)
             found = gradient_metric(z, z, coef, w_z, metric, bandwidth, self.exponent)
             if found is None:
                 break
@@ -337,9 +337,9 @@ class TabularXRFM(nn.Module):
 
     def _select(
         self, x: Tensor, y: Tensor, weight: Tensor, offset: Tensor, generator: torch.Generator
-    ) -> tuple[float, int, float]:
-        """Bandwidth factor, number of metric updates and ridge with the least squared
-        error on held-out rows, which then calibrate the probabilities."""
+    ) -> tuple[float, list[float], float]:
+        """Bandwidth factor, the ridge of each metric update and the final ridge with the
+        least squared error on held-out rows, which then calibrate the probabilities."""
         order = self._spread(y, generator)
         held = torch.arange(len(order)) % 5 == 2
         test = _thin(order[held], _SCORED_ROWS).to(x.device)
@@ -349,7 +349,7 @@ class TabularXRFM(nn.Module):
 
         tried, best, best_guess = [], (math.inf,), None
         for factor in self.bandwidths:
-            metric = self._identity(x.device)
+            metric, path = self._identity(x.device), []
             for step in range(self.n_rounds + 1):
                 bandwidth = factor * self._scale(z, w_z, metric, generator)
                 gram = kernel(distances(z, z, metric), bandwidth, self.exponent)
@@ -361,9 +361,10 @@ class TabularXRFM(nn.Module):
                     error = float(w_test @ (guess - y_test).square().sum(1) / w_test.sum())
                     tried.append([factor, step, ridge, error])
                     if error < least:  # the gradients of this fit make the next metric
-                        least, leader = error, coef
+                        least, leader, path_ridge = error, coef, ridge
                     if error < best[0]:
-                        best, best_guess = (error, factor, step, ridge), guess
+                        best, best_guess = (error, factor, path.copy(), ridge), guess
+                path.append(path_ridge)
                 if step < self.n_rounds:
                     metric = gradient_metric(z, z, leader, w_z, metric, bandwidth, self.exponent)
                     if metric is None:  # a constant fit has no direction to learn
