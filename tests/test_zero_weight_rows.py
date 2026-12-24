@@ -24,7 +24,7 @@ def table(n=240):
 
 
 @pytest.mark.parametrize("placeholder", [-999.0, 1e30])
-@pytest.mark.parametrize("model", ["realmlp", "resnet", "tabm", "cnn", "gnn", "tabr", "modernnca"])
+@pytest.mark.parametrize("model", ["realmlp", "resnet", "tabm", "gnn", "tabr", "modernnca"])
 def test_regression(model, placeholder):
     X, y, weight = table()
     a = MasaRegressor(model=model, **KW).fit(X, y, sample_weight=weight)
@@ -54,7 +54,7 @@ def test_regression_settings(params):
     {"target_standardize": False, "clip_predictions": True},
     {"objective": make_objective(lambda t, raw: (raw[:, 0] - t).abs(), transform="exp",
                                  target_dtype="int64")},
-    {"model": "tabr", "target_standardize": False}, {"model": "cnn", "objective": "poisson"},
+    {"model": "tabr", "target_standardize": False}, {"model": "gnn", "objective": "poisson"},
 ])  # fmt: skip
 def test_targets_that_are_not_standardized(params, placeholder):
     X, y, weight = table()
@@ -66,7 +66,7 @@ def test_targets_that_are_not_standardized(params, placeholder):
     np.testing.assert_array_equal(*out)
 
 
-@pytest.mark.parametrize("model", ["resnet", "cnn"])
+@pytest.mark.parametrize("model", ["resnet", "tabm"])
 def test_soft_labels(model):
     X, y, weight = table()
     y = np.where(y > 50, 0.9, 0.2)
@@ -131,12 +131,12 @@ def test_schedules_do_not_wait_for_a_batch_without_weight(monkeypatch, ens):
 
 
 @pytest.mark.parametrize("limit", [65536, 100])
-@pytest.mark.parametrize("model", ["realmlp", "realm", "auxiliary_ordinal", "cnn", "gnn"])
+@pytest.mark.parametrize("model", ["realmlp", "realm", "auxiliary_ordinal", "gnn"])
 def test_the_data_driven_start_reads_only_the_rows_that_count(monkeypatch, model, limit):
     monkeypatch.setattr(estimators, "DATA_INIT_ROWS", limit)
     start = {"init_mode": "std+he5", "zero_init_output": False}
     params = {
-        "cnn": {"trunk_params": start}, "gnn": {"trunk_params": start},
+        "gnn": {"trunk_params": start},
         "auxiliary_ordinal": dict(
             parent_num_idx=[0], parent_cat_idx=[], excluded_num_idx=[1, 2], excluded_cat_idx=[0],
             auxiliary_target_cat_idx=0, auxiliary_class_order=list(range(1, 13)),

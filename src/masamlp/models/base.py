@@ -765,10 +765,6 @@ class TrunkWrapper:
         return getattr(self.trunk, "pytabkit_decay", False)
 
     @property
-    def supports_vectorized(self) -> bool:
-        return getattr(self.trunk, "supports_vectorized", True)
-
-    @property
     def amp_auto(self) -> bool | str | dict:
         return getattr(self.trunk, "amp_auto", True)
 

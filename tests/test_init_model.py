@@ -196,8 +196,8 @@ GROUPS = {"hidden_sizes": [16], "tower_hidden_sizes": [16]}
     ("tower_groups", {"model_params": {**GROUPS, "tower_groups": [["a"], ["b", "c", "d", "e"]]}},
      {"model_params": {**GROUPS, "tower_groups": [["b"], ["a", "c", "d", "e"]]}}),
     ("activation", {"model_params": {"activation": "relu"}}, {}),
-    ("trunk_params", {"model": "cnn", "model_params": {"trunk_params": {"activation": "relu"}}},
-     {"model": "cnn"}),
+    ("trunk_params", {"model": "gnn", "model_params": {"trunk_params": {"activation": "relu"}}},
+     {"model": "gnn"}),
 ])
 def test_weights_of_the_same_shape_that_mean_something_else(name, ours, theirs):
     x, y = table(0)
@@ -227,14 +227,14 @@ def test_what_only_steers_the_training_may_change(tmp_path):
     ("realmlp", {}),
     ("realmlp", {"tower_groups": [["a"], ["b", "c"]], "tower_remainder": True}),
     ("realm", {"k": 2}),
-    ("cnn", {}),
+    ("gnn", {}),
 ])
 def test_dropout_may_be_switched_on_and_off(tmp_path, model, extra):
     x, y = table(0)
 
     def with_rate(rate, **more):
         own = {"hidden_sizes": [16, 16, 8], "dropout": rate, **extra}
-        own = {"trunk_params": own} if model == "cnn" else own
+        own = {"trunk_params": own} if model == "gnn" else own
         return MasaRegressor(**{**SETTINGS, "model": model, "model_params": own, **more})
 
     for before, after in ((0.0, 0.2), (0.2, 0.0)):

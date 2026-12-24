@@ -472,3 +472,31 @@ def test_mistakes_are_reported():
             MasaClassifier(**SMALL, model_params=params).fit(X, y)
     with pytest.raises(ValueError, match="vectorized"):
         MasaClassifier(**SMALL, n_ens=2, ens_mode="vectorized").fit(X, y)
+
+
+def test_the_flags_of_a_registered_trunk_count():
+    from masamlp.core.device import resolve_amp
+    from masamlp.models import _MODEL_REGISTRY, build_model, register_model
+
+    class Flagged(torch.nn.Module):
+        amp_auto = False
+
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding = embedding
+            self.output_layer = torch.nn.Linear(embedding.d_out, out_dim)
+
+        def forward(self, x_num, x_cat):
+            return self.output_layer(self.embedding(x_num, x_cat))
+
+    register_model("flagged")(Flagged)
+    try:
+        net = build_model("gnn", {"trunk": "flagged"}, 3, [], 1, None)
+        assert resolve_amp("auto", torch.device("xla"), net) == (False, None)
+        Flagged.computes_loss = True
+        with pytest.raises(ValueError, match="loss of its own"):
+            build_model("gnn", {"trunk": "flagged"}, 3, [], 1, None)
+    finally:
+        del _MODEL_REGISTRY["flagged"]
+    plain = build_model("gnn", {}, 3, [], 1, None)
+    assert resolve_amp("auto", torch.device("xla"), plain) == (True, torch.bfloat16)

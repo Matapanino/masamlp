@@ -390,7 +390,7 @@ Accepted in `model_params` for **every** model; they configure the
 | `n_bins` | `48` | Quantile-bin count for `num_embedding="ple"`. Boundaries are fitted on training rows only at `linspace(0, 1, n_bins + 1)`, duplicate quantiles are removed, a constant column gets one bin, `n` rows get at most `n - 1` bins, and the fitted boundaries are serialized with the estimator. |
 | `sigma` | `0.1` | Scale of the initial frequencies (`c ~ N(0, sigma²)`); the most sensitive periodic-embedding knob in arXiv:2203.05556. |
 | `cat_emb_dim` | `None` | Per-column categorical embedding dim; `None` = auto (`min(32, max(2, round(1.6 · cardinality^0.56)))`). Token models ignore it (tokens are `d_token`/`d_block` wide). |
-| `num_scaling` | `None` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). `None` = none there; `False` also leaves out the one of `scale_position="first_layer"`. Defaults to `True` when `model` (or the `trunk` of `gnn` and `cnn`) is `"realmlp"` or `"realm"`. |
+| `num_scaling` | `None` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). `None` = none there; `False` also leaves out the one of `scale_position="first_layer"`. Defaults to `True` when `model` (or the `trunk` of `gnn`) is `"realmlp"` or `"realm"`. |
 | `num_embedding_idx` | `None` | Positional form of the estimator's `num_embedding_cols`: a list of positions in the numeric block the embedding applies to; the rest bypass it. Output layout becomes `[embedded | bypassing | categorical]`, each block in ascending column order. Rejected for `tab_transformer` (numerics never become tokens there) unless `num_embedding="ple"`; accepted on `ft_transformer` (0.9.4), where the rest become linear tokens instead of bypassing — see [Input routing](#preprocessing-and-numeric-embeddings). |
 | `n_mixtures` | `2` | Number of weighted averages built from `estimate_cols`. |
 | `mixture_hidden` | `32` | Width of the network that chooses their weights. |
@@ -693,16 +693,16 @@ Classification needs `"softmax"` outputs, or one `"sigmoid"` output for two clas
 | `candidate_chunk_size` | `8192` | Training rows per forward pass when what they pass on is computed (memory knob, as in `tabr`). |
 
 **What it adds.** Each training row passes on its target minus the mean and minus half of
-the trunk's prediction: partly what its own columns do not explain, partly the target itself,
-because the trunk has seen that row and explains it too well. A row receives the shrunken
-sum from the rows that share a value with it and from those near it. Use it for ids and other categories with few rows each,
-for numbers that repeat exactly, and for entities that only two columns together
-identify. The number of rows that share a value is an input of its own. For a log link
-(`objective="poisson"`) the level is multiplicative, and robust objectives (`"mae"`,
-`"huber"`, `"quantile"`) limit what a row passes on to five robust standard deviations. The
-weights of the messages learn at 30 times the `learning_rate`, since a short fit must
-settle them, but at most at 0.03; `param_factors={"message_*": {"lr_factor": 0.1}}` slows
-them down further.
+the trunk's prediction: partly what its own columns do not explain, partly the target
+itself, because the trunk has seen that row and explains it too well. A row receives the
+shrunken sum from the rows that share a value with it and from those near it. Use it for ids
+and other categories with few rows each, for numbers that repeat exactly, and for entities
+that only two columns together identify. The number of rows that share a value is an input
+of its own. For a log link (`objective="poisson"`) the level is multiplicative, and robust
+objectives (`"mae"`, `"huber"`, `"quantile"`) limit what a row passes on to five robust
+standard deviations. The weights of the messages learn at 30 times the `learning_rate`,
+since a short fit must settle them, but at most at 0.03; `param_factors={"message_*":
+{"lr_factor": 0.1}}` slows them down further.
 
 **What connects rows.** At least 16 values of a column must occur in two rows or more, and
 its groups must differ on the training rows by more than luck explains; the bar rises with
@@ -744,44 +744,6 @@ with grouped folds in that case.
 
 **Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred
 rows. Pass an `eval_set` and stop early, or set `neighbor_heads=0`.
-
-### `cnn` — convolution over windows of related columns
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `windows` | `("related", "target")` | Kinds of windows. `"related"`: each column with the columns most correlated with it. `"target"`: each column with those whose product with it explains the target. `"random"`: a control. |
-| `kernel_size` | `3` | Columns per window: the column itself and its partners. `1`: no partners, a control. |
-| `channels` | `32` | Width of the convolution. `0`: no convolution; the trunk reads the difference of every pair as a plain input. |
-| `trunk` | `"realmlp"` | The network that reads the result next to its ordinary inputs, as for `gnn`. |
-| `trunk_params` | `None` | Its own `model_params`. |
-
-**What it adds.** Contrasts of columns that belong together: how far a row departs from
-the usual relation between two of them. Think of two measurements of the same thing, a
-total and its parts, a value and what is usual for its category. The model maps every
-number to normal scores, divides each difference by its standard deviation, and
-reads all windows with one kernel. The trunk gets the mean and the maximum over the
-windows, so one pair that is far off counts, whichever it is. A column that is related to
-no other gets no window, and a table without windows trains exactly its trunk.
-
-**What the windows are.** They are chosen once per fit on at most 50,000 training rows,
-by `sample_weight`; `"target"` uses the training labels, as any supervised feature
-selection does, and looks at no more than 32 classes or outputs. A pair must be related
-by more than the luckiest of that many pairs of noise. A column and its exact copy have no
-contrast and are not paired. There are at most 128 windows of each kind, for the columns
-with the strongest relations. `est.model_.window_list()` names their columns. The bar
-takes rows for independent: repeated rows, or rows in order of time with slow trends, can
-pass it with columns that have nothing to do with each other.
-
-**When it does not help.** If the target does not depend on such contrasts, the extra
-inputs let the trunk overfit sooner. That can cost a few percent where all columns are
-related to each other. Stop early with an `eval_set`, or try a lower `learning_rate` than
-the trunk alone needs.
-
-**Use it with** `numeric_missing="indicator"`: the model then ignores contrasts with
-imputed values. A column that was complete in training has no indicator, so its first
-missing value at prediction time counts as the imputed number. Keep
-`cat_encoding="embedding"`, or categories lose their mean. It works with
-`ens_mode="vectorized"` if its `trunk` does.
 
 ### `gandalf` — GANDALF
 

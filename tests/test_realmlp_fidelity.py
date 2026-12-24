@@ -289,7 +289,6 @@ FIRST_LAYER = {"scale_position": "first_layer", "hidden_sizes": [8]}
 WITH_FRONT_SCALE = {
     "realmlp": FIRST_LAYER,
     "realm": {**FIRST_LAYER, "k": 2},
-    "cnn": {"trunk_params": FIRST_LAYER},
     "gnn": {"trunk_params": FIRST_LAYER},
     "hierarchical_realmlp": {
         "hierarchies": [{"feature": 0, "levels": [{"values": [0.0, 1.0], "counts": [2, 3]}]}],
