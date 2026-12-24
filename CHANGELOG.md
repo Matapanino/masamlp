@@ -32,8 +32,8 @@
 - The `mish` activation of `realmlp` and `realm` takes one exponential on a CPU instead
   of three functions: on the same machine a training step of a `realmlp` regression takes
   17% less time, and 7 to 9% less with a TD-style network. This too is a change by
-  rounding, but a long training can amplify rounding into visible differences between
-  single predictions.
+  rounding, in the last bits of values and gradients, but a long training can amplify
+  rounding into visible differences between single predictions.
 - `model="gpt"` draws new rows several times faster.
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.
