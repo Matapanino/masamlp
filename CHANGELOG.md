@@ -204,9 +204,7 @@
   weights. Such fits give other results than before.
 - `num_scaling=False` leaves the learnable scale out with `scale_position="first_layer"`
   too, in `realmlp`, `realm` and the `backbone_params` of `hierarchical_realmlp` and
-  `auxiliary_ordinal`. It was built and trained all the same. The last two models do not
-  scale by default: set `num_scaling=True` to keep the layer there. Saved models load
-  unchanged.
+  `auxiliary_ordinal`. It was built and trained all the same. Saved models load unchanged.
 - `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
   `auxiliary_ordinal` take effect. They were accepted and ignored.
 - With `tower_remainder=True` and `zero_init_output=False` the bias of the whole network

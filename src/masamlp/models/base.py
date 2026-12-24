@@ -359,7 +359,7 @@ class FeatureEmbedding(nn.Module):
         n_frequencies: int = 16,
         sigma: float = 0.1,
         cat_emb_dim: int | None = None,
-        num_scaling: bool = False,
+        num_scaling: bool | None = None,
         num_embedding_idx: list[int] | None = None,
         ple_bins: list[list[float]] | list[Tensor] | None = None,
         num_input_chunks: list[int] | None = None,
@@ -394,7 +394,8 @@ class FeatureEmbedding(nn.Module):
                 "num_embedding_idx routes a subset of the numeric columns through the "
                 "numeric embedding, so it needs num_embedding to be set"
             )
-        self.num_scaling = num_scaling  # also asks for a scale that sits elsewhere
+        # None: no scale here, but one that sits elsewhere is not refused.
+        self.num_scaling = num_scaling is None or bool(num_scaling)
         self.scaling = ScalingLayer(n_num) if num_scaling and n_num > 0 else None
         self.num_embedding: nn.Module | None = None
         # Selection runs through fixed int64 buffers: no data-dependent

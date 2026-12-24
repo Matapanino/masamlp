@@ -310,7 +310,8 @@ def test_without_num_scaling_there_is_no_scale_layer_anywhere(name, num_scaling)
     model = build_model(name, {**WITH_FRONT_SCALE[name], **given}, 3, [3], 1, "pbld")
     layers = [n for n, _ in model.named_parameters()
               if n.endswith(".scale") and not n.startswith("auxiliary.")]
-    assert len(layers) == bool(num_scaling) and all("front_scale" in n for n in layers)
+    # Not given, the layer that scale_position asks for is there, as it always was.
+    assert len(layers) == (num_scaling is not False) and all("front_scale" in n for n in layers)
 
 
 @pytest.mark.parametrize("name", ["realmlp", "realm"])

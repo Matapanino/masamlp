@@ -184,8 +184,10 @@ def load_model_dir(path: str, cls: type) -> Any:
             # The automatic depth was another one before 0.17 for a table without numbers.
             blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
             params = {**(params or {}), "n_blocks": len(blocks)}
-        if any(key.endswith("front_scale.scale") for key in member_state):
-            params["num_scaling"] = True  # before 0.17 it could be False with this layer
+        if (params or {}).get("num_scaling") is False and any(
+            key.endswith("front_scale.scale") for key in member_state
+        ):
+            params["num_scaling"] = True  # before 0.17 False did not stop this layer
         inner = (params or {}).get("backbone_params") or params or {}
         if inner.get("tower_hidden_sizes") is not None and not any(
             "towers." in key for key in member_state
