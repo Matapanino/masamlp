@@ -396,6 +396,7 @@ defaults.
 | `n_blocks` | automatic | Plain `Linear → ReLU → Dropout` depth. Mini stays at 3. Full defaults to 3 with raw numerics and 2 when a numeric embedding is configured, matching `TabM.make`. A table without numeric columns has nothing to embed and gets 3. |
 | `dropout` | `0.1` | Dropout after every backbone activation. |
 | `adapter_std` | `0.5` | Mini-only std of its legacy input adapter `N(1, adapter_std)`. Full uses the official initialization: chunk-shared first `r` is random ±1 for raw input (and a table without numeric columns) or `N(0,1)` with a numeric embedding; every later `r` and every `s` starts at one. |
+| `preserve_output_bias_init` | automatic | Keep the biases the head was built with instead of starting it at the optimum of the target (class log odds, or the log mean for `"poisson"`). Automatic is `True` for full, whose official start has independent random biases near zero, and `False` for mini. Set it to `False` for full if the target is not standardized and far from zero, as with `"poisson"` and large counts: the head has to learn that offset otherwise. |
 | `first_layer_groups` | `None` | Full-only integer group ID per `embedding.feature_chunk_sizes` entry; `-1` is shared across groups. Hidden units cycle through sorted nonnegative groups, with all other first-layer connections fixed to zero. Initial active weights are rescaled for their effective fan-in. |
 | `member_feature_mask` | `None` | Full-only `k` lists of booleans, one per embedding feature chunk. False removes that entire chunk from the member in training and prediction. Each member must retain at least one chunk. Fixed masks are saved with the model. |
 | `brier_coefficient` | `0.0` | Full-only nonnegative auxiliary squared probability error for **binary classification**, added to the primary objective through trainer-weighted per-row terms. Requires one logit; use only with binary targets in `[0,1]`. Soft targets and independent member weights are supported. Zero creates no term tensors. |
@@ -438,7 +439,8 @@ state-dict tensors, and never affects `predict_proba` or `predict_proba_members`
 
 Full layers initialize shared weights and initially equal member biases from
 `U(-1/sqrt(fan_in), 1/sqrt(fan_in))`; the independent head initializes both
-member weights and biases from the same fan-in bounds. PLE-vB uses the fixed
+member weights and biases from the same fan-in bounds, unless
+`preserve_output_bias_init=False` sets the biases. PLE-vB uses the fixed
 `[1, …, 1, fraction-in-current-bin, 0, …, 0]` encoding, a zero-initialized
 per-feature PLE projection, and a linear residual embedding with no
 activation. Thus `model="tabm"`, `model_params={"variant": "full"}` plus
@@ -945,7 +947,7 @@ All are off by default and leave existing fits unchanged.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `preserve_output_bias_init` | `False` | RealMLP/RealM `model_params`: retain the model-initialized head bias instead of replacing it with class priors. Use with `init_mode="std+he5"`, `zero_init_output=False` to preserve the PyTabKit he+5 rule. |
+| `preserve_output_bias_init` | `False` | RealMLP/RealM `model_params` (TabM has [its own default](#tabm--tabm-parameter-efficient-deep-ensemble)): retain the model-initialized head bias instead of replacing it with class priors. Use with `init_mode="std+he5"`, `zero_init_output=False` to preserve the PyTabKit he+5 rule. |
 
 For numeric-only PBLD on hybrid data, use the existing estimator option
 `num_embedding_cols=[...original numeric column names...]`. One-hot columns

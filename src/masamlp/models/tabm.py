@@ -164,6 +164,7 @@ class TabM(nn.Module):
         official_adapter_init: bool = False,
         linear_skip_idx: list[int] | None = None,
         linear_skip_lr_factor: float = 1.0,
+        preserve_output_bias_init: bool | None = None,
     ) -> None:
         super().__init__()
         if variant not in ("mini", "full"):
@@ -222,9 +223,11 @@ class TabM(nn.Module):
             )
             self.dropout = nn.Dropout(dropout)
             self.output_layer = FullEnsembleHead(d, out_dim, k)
-            # The official head begins with independent uniform biases rather
-            # than the estimator's optional target-prior bias initialization.
-            self.preserve_output_bias_init = True
+        # The official full head begins with independent uniform biases rather
+        # than the estimator's optional target-prior bias initialization.
+        self.preserve_output_bias_init = (
+            variant == "full" if preserve_output_bias_init is None else preserve_output_bias_init
+        )
 
         # Opt-in restrictions are applied after the ordinary initialization:
         # omitted options preserve the exact original RNG and state-dict paths.

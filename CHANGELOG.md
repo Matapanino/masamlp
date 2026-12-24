@@ -179,6 +179,9 @@
   activations of its layers. It held `k` copies of up to 65,536 rows, about 10 GiB with
   `k=32` and layers of 256 units. Above that limit (there more than 2,048 rows) the start
   uses a random part of the rows, so such fits give other results than before.
+- Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
+  of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
+  keeps the official start.
 
 ## 0.16.1 (2026-12-23)
 
