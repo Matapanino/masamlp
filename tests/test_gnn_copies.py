@@ -165,6 +165,16 @@ def test_a_missing_category_is_no_evidence_for_its_column():
     assert [k for k, _ in search(x, ids[:, None], y + level, IDENTITY)["keys"]] == [[1]]
 
 
+def test_the_search_for_keys_does_not_see_rows_without_weight():
+    rng = np.random.default_rng(1)
+    x, ids = rng.normal(size=(800, 1)), rng.integers(1, 41, size=(800, 1))
+    y = rng.normal(size=41)[ids[:, 0]] + rng.normal(size=800)
+    used = rng.random(800) < 0.5
+    given = search(x, ids, y, IDENTITY, torch.from_numpy(used).float())
+    alone = search(x[used], ids[used], y[used], IDENTITY)
+    assert given == alone and [k for k, _ in alone["keys"]] == [[1]]
+
+
 def test_the_target_of_a_row_without_weight_does_not_limit_the_others():
     """A robust loss limits residuals by their median, of rows that count."""
     X = pd.DataFrame({"id": [f"v{i}" for i in np.random.default_rng(0).integers(30, size=600)]})

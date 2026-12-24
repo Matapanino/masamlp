@@ -585,22 +585,25 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         a loaded model rebuilds it instead of carrying it in its file."""
         x_num, x_cat, device = self.cand_x_num.cpu(), self.cand_x_cat.cpu(), self.cand_y.device
         self.uses_targets = self._targets().shape[1] == self.out_dim
-        self.keys = nn.ModuleList([_Key(key, x_num, x_cat) for key in self.key_columns])
+        used = (self.cand_w > 0).nonzero().flatten().cpu()  # a row without weight counts nowhere
+        self.keys = nn.ModuleList([_Key(k, x_num[used], x_cat[used]) for k in self.key_columns])
         self.n_nodes = sum(key.n_values for key in self.keys)
         nodes = self._nodes(x_num, x_cat)
         equal = _number_equal_rows(x_num, x_cat) if self.copies else torch.arange(len(x_num))
+        self.n_distinct = int(equal.max()) + 1
         # Copies count once: how often a row was copied may well be its target.
-        once = nodes[_first_rows(equal)]
-        counts = torch.bincount(once.flatten(), minlength=self.n_nodes + 1).float()
+        once = used[_first_rows(equal[used].unique(return_inverse=True)[1])]
+        counts = torch.bincount(nodes[once].flatten(), minlength=self.n_nodes + 1).float()
         counts[self.n_nodes] = 0.0  # the rows without a value have nothing in common
-        rows = torch.arange(len(x_num))
-        if len(rows) > _EVAL_CONTEXTS * self.neighbor_rows:
+        counted = torch.zeros(self.n_distinct).index_fill_(0, equal[once], 1.0)[equal]
+        context = used
+        if len(used) > _EVAL_CONTEXTS * self.neighbor_rows:
             draw = torch.Generator().manual_seed(0)
-            rows = torch.randperm(len(rows), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
-        self.n_distinct = len(once)
+            drawn = torch.randperm(len(used), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
+            context = used[drawn]
         for name, value in (
-            ("nodes", nodes.int()), ("node_counts", counts), ("context", rows),
-            ("equal", equal),
+            ("nodes", nodes.int()), ("node_counts", counts), ("counted", counted),
+            ("used", used), ("context", context), ("equal", equal),
         ):  # fmt: skip
             self.register_buffer(name, value.to(device), persistent=False)
         self.keys.to(device)
@@ -643,7 +646,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         total = self.node_counts[nodes]
         counts = total
         if rows is not None:
-            counts = (total - 1.0).clamp_min(0.0)
+            counts = (total - self.counted[rows][:, None]).clamp_min(0.0)
         counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
         if self.id_min_count:
             x_cat = x_cat.clone()
@@ -763,7 +766,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         """``(heads, B, K)`` kernel sums. Training draws ``neighbor_rows``
         rows; prediction reads more and scales down to as many, so that one
         shrinkage fits both."""
-        n = len(self.cand_y)
+        n = len(self.used)
         size = min(self.neighbor_rows, n)
         if rows is None:
             context = self.context
@@ -774,10 +777,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 if cached:
                     tables["z"] = other
         else:
-            context = (
-                torch.arange(n, device=z.device) if size == n
-                else torch.randint(n, (size,), device=z.device)
-            )
+            context = self.used
+            if size < n:
+                context = context[torch.randint(n, (size,), device=z.device)]
             other = self._project(self._corpus_inputs(context))
         values = torch.cat([tables["r"][context], tables["h"][context]], dim=1)
         mine = theirs = None

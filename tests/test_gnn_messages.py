@@ -229,6 +229,35 @@ def test_no_row_with_weight_is_an_error():
         net.set_candidates(net.cand_x_num, net.cand_x_cat, net.cand_y, torch.zeros(60))
 
 
+@pytest.mark.parametrize("copies", [False, True])
+@pytest.mark.parametrize("neighbor_rows", [5, 1024])  # drawn or all
+def test_rows_without_weight_count_nowhere(monkeypatch, copies, neighbor_rows):
+    """A corpus that holds them and one that does not give the same answers."""
+    monkeypatch.setattr(gnn, "_MAX_LEVELS", 4)  # the pair cuts its number into bins
+    net = network(neighbor_rows=neighbor_rows, id_min_count=5)
+    net.copies = copies
+    x_num, x_cat, y, weight = (net.cand_x_num, net.cand_x_cat, net.cand_y, net.cand_w)
+    x_num[50:], x_cat[50:] = x_num[:10], x_cat[:10]  # equal rows
+    weight[::3] = 0.0
+    x_num[:30:3, 1], x_cat[:30:3] = 99.0, 5  # a value of their own, and a common one
+    used = weight.nonzero().flatten()
+    part = copy.deepcopy(net)
+    net.set_candidates(x_num, x_cat, y, weight)
+    part.set_candidates(x_num[used], x_cat[used], y[used], weight[used])
+    new = torch.tensor([[0.3, 2.0], [0.1, 99.0], [0.2, 5.0]]), torch.tensor([[5], [5], [1]])
+    with torch.no_grad():
+        torch.testing.assert_close(net.eval()(*new), part.eval()(*new))
+        assert (weight[net.context] > 0).all()
+        out = []
+        for member, rows in ((net.train(), used), (part.train(), torch.arange(len(used)))):
+            member.current_batch_indices = rows
+            torch.manual_seed(0)
+            out.append(member(member.cand_x_num[rows], member.cand_x_cat[rows]))
+        torch.testing.assert_close(*out)
+        net.current_batch_indices = torch.arange(60)
+        assert torch.isfinite(net(x_num, x_cat)).all()
+
+
 def test_the_rows_keep_their_weights_when_they_move_to_a_device():
     net = network()
     weight = net.cand_w.clone()
