@@ -177,10 +177,13 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
         return_inverse=True, return_counts=True
     )
     same = rows[cell] - 1  # equal rows that agree in every output, as copies do
-    shares = [_copied_share(equal, output, same) for output in y.unbind(1)]
-    shares = [share for share in shares if share is not None]
+    found = [_copied_pairs(equal, output, same) for output in y.unbind(1)]
+    found = [pairs for pairs in found if pairs is not None]
+    if not found:
+        return _groups_agree(equal, target)
     # Agreement in every output by chance is no more frequent than in any one.
-    return max(shares) > _COPIED_SHARE if shares else _groups_agree(equal, target)
+    copied, of = (max(pairs) for pairs in zip(*found, strict=True))
+    return copied > _COPIED_SHARE * of
 
 
 def _groups_agree(equal: Tensor, y: Tensor) -> bool:
@@ -202,14 +205,15 @@ def _groups_agree(equal: Tensor, y: Tensor) -> bool:
     return agree(y) - chance > _COPIES * (1.0 - chance)
 
 
-def _copied_share(equal: Tensor, y: Tensor, same: Tensor) -> float | None:
-    """Which part of the mean over the rows equal to a row is its own target,
-    copied; ``None`` where ``y``, one output, cannot tell. ``same``: how many of
-    these rows are like copies of the row. Values that many groups hold, such as
-    the zeros of an amount, say nothing and are not counted. Of a rounded target,
-    two measurements also agree by chance. How often follows from the distance
-    that most equal rows are apart, and from the pairs at twice this distance:
-    the logarithm of a normal density is a parabola."""
+def _copied_pairs(equal: Tensor, y: Tensor, same: Tensor) -> tuple[float, float] | None:
+    """How many pairs of equal rows are copies, and of how many; ``None`` where
+    ``y``, one output, cannot tell. All pairs of a row together count as one
+    half. ``same``: the equal rows that agree with a row in every output. Values
+    that many groups hold, such as the zeros of an amount, say nothing and are
+    not counted. Of a rounded target, two measurements also agree by chance. How
+    often follows from the distance that most equal rows are apart, and from the
+    pairs at twice this distance: the logarithm of a normal density is a
+    parabola."""
     if not y.is_floating_point():
         return None
 
@@ -232,7 +236,8 @@ def _copied_share(equal: Tensor, y: Tensor, same: Tensor) -> float | None:
     group, value, rows, groups, _ = cells(equal, y)
     if float((groups - 1).double().mean()) >= _COMMON_VALUE * (len(group) - 1):
         return None
-    others = (torch.bincount(equal) - 1).double()  # every row counts once in all its pairs
+    others = (torch.bincount(equal) - 1).double()
+    agree = float((same / others[equal]).sum()) / 2
 
     def apart(steps: int) -> tuple[Tensor, Tensor, Tensor]:
         """Of the values so many places apart in one group: their distance, how
@@ -244,6 +249,8 @@ def _copied_share(equal: Tensor, y: Tensor, same: Tensor) -> float | None:
 
     distance, error, pairs = apart(1)
     gap, order = distance[pairs > 0].sort()
+    if len(gap) == 0 and agree < (1.0 - 1e-9) * len(equal) / 2:
+        return None  # equal rows share this output, but are no copies
     chance = 0.0  # as without rounding, where hardly two distances are the same
     if len(gap) > 1:
         new = F.pad((gap.diff() > error[pairs > 0][order][1:]).long(), (1, 0)).cumsum(0)
@@ -260,8 +267,7 @@ def _copied_share(equal: Tensor, y: Tensor, same: Tensor) -> float | None:
                 return None  # measurements much finer than the unit agree nearly always
             # Half of the pairs that are one unit apart are so in one direction.
             chance = (near[0] / 2) ** (4 / 3) / max(near[1] / 2, 0.5) ** (1 / 3)
-    agree = float((same / others[equal]).sum()) / 2
-    return (agree - chance - 3.0 * math.sqrt(chance)) / (len(equal) / 2)
+    return agree - chance - 3.0 * math.sqrt(chance), len(equal) / 2
 
 
 def choose_keys(
@@ -631,6 +637,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         first = [_KEY_WEIGHT] * len(found["keys"]) + [1.0 / max(len(start), 1)] * neighbor_heads
         self.message_weight = nn.Parameter(torch.tensor([math.log(math.expm1(w)) for w in first]))
         self.message_shrinkage = nn.Parameter(torch.tensor(start).log())
+        self._log_row = math.log(found["shrinkage"] / 10.0)  # what a row adds to the sums
         self.keys = nn.ModuleList()
         self.uses_targets = True
         self._stale = False  # a training step has passed since the tables were built
@@ -898,10 +905,13 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         return out
 
     def _shrinkage(self) -> Tensor:
-        """Beyond these ends a message is off, or hardly shrunk at all. A fast
-        rate can still carry the logarithm to where ``exp`` is infinite or zero,
-        and the gradient of the quotient is NaN."""
-        return self.message_shrinkage.clamp(-10.0, 20.0).exp()
+        """From ``exp(-10)`` rows, hardly any, to ``exp(20)``, which switch a
+        message off. A fast rate can carry the logarithm to where ``exp`` is
+        infinite or zero, and the gradient of the quotient is NaN. The gradient
+        ignores the ends, so that a value beyond them finds the way back."""
+        log = self.message_shrinkage
+        ends = log.detach().clamp(self._log_row - 10.0, self._log_row + 20.0)
+        return (log + (ends - log.detach())).exp()
 
     def _level(self, r: Tensor, h: Tensor, shrinkage: Tensor) -> Tensor:
         """What the sums say about the group, on the scale of the raw output.
