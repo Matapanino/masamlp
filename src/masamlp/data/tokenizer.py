@@ -165,7 +165,7 @@ class FieldTokenizer(TabularPreprocessor):
                     level += np.asarray(observed)[np.clip(part - 1, 0, len(observed) - 1)] * scale
             values = _value(spec, level, missing, rng)
             if not missing.any() and dtype == "bool":
-                values = values == "True"
+                values = values == "True" if spec["kind"] == "category" else values != 0
             elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
                 # New digit combinations can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())

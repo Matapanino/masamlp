@@ -35,6 +35,8 @@
   rounding, but a long training can amplify rounding into visible differences between
   single predictions.
 - `model="gpt"` draws new rows several times faster.
+- `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
+  as it was, not as `False` in every row.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when
