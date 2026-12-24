@@ -60,6 +60,8 @@ _MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit m
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
 _COPIES = 0.9  # agreement of equal rows' targets beyond chance from which they are copies
+_MEASURED_COPIES = 0.1  # the same where two random rows share a target less often than
+_RARE_MATCH = 0.05  # this: measurements do not agree unless they were copied
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
@@ -165,8 +167,11 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
     """Whether equal rows also hold the same target, more often than rows
     drawn at random would: copies do, separate observations of a table with
     few columns do not. Groups count alike, so a few rows that contradict each
-    other decide nothing. One decision for the table: leaving out the rows
-    that agree would show a row its target."""
+    other decide nothing. Classes also agree where the inputs predict them, so
+    nearly all groups must; of measurements a few are enough, since a table can
+    hold copies next to repeated measurements. One decision for the table:
+    leaving out the rows that agree would show a row its target."""
+    is_class = not y.is_floating_point()
     y = y.reshape(len(y), -1).float()
     n = torch.bincount(equal)
     if not bool((n > 1).any()):
@@ -181,8 +186,13 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
         return float((low == high).all(1)[n > 1].double().mean())
 
     draw = torch.Generator().manual_seed(0)
-    chance = sum(agree(y[torch.randperm(len(y), generator=draw)]) for _ in range(4)) / 4
-    return agree(y) - chance > _COPIES * (1.0 - chance)
+    chance = matches = 0.0  # of a whole group, whatever its size, and of two rows
+    for _ in range(4):
+        shuffled = y[torch.randperm(len(y), generator=draw)]
+        chance += agree(shuffled) / 4
+        matches += float((shuffled == shuffled.roll(1, 0)).all(1).double().mean()) / 4
+    needed = _COPIES if is_class or matches >= _RARE_MATCH else _MEASURED_COPIES
+    return agree(y) - chance > needed * (1.0 - chance)
 
 
 def choose_keys(

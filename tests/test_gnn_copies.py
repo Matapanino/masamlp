@@ -64,6 +64,66 @@ def test_rows_without_any_value_do_not_hide_the_copies():
     assert search(x, None, y, IDENTITY)["copies"]
 
 
+def measured_twice(n_copied, n_repeated, seed=0):
+    """Every input twice: ``n_copied`` rows with their target, and ``n_repeated``
+    inputs with two measurements of their own."""
+    rng = np.random.default_rng(seed)
+    x, copied = rng.normal(size=(n_copied + n_repeated, 3)), rng.normal(size=n_copied)
+    y = [np.concatenate([copied, rng.normal(size=n_repeated)]) for _ in range(2)]
+    return np.tile(x, (2, 1)), np.concatenate(y)
+
+
+@pytest.mark.parametrize(("n_copied", "copies"), [(1000, True), (200, True), (0, False)])
+def test_copies_are_found_among_repeated_measurements(n_copied, copies):
+    x, y = measured_twice(n_copied, 1000)
+    assert search(x, None, y, IDENTITY)["copies"] == copies
+    assert search(x, None, np.column_stack([y, -y]), IDENTITY)["copies"] == copies
+
+
+def test_the_target_of_a_copied_row_does_not_reach_its_message():
+    """Nothing explains these targets, so nothing may agree with them."""
+    x, y = measured_twice(300, 300)
+    settings = {**SMALL, "learning_rate": 1e-9, "model_params": {"neighbor_rows": 1200}}
+    net = MasaRegressor(**settings).fit(x, y).models_[0].train()
+    net.current_batch_indices = rows = torch.arange(1200)
+    inputs = net._corpus_inputs(rows)
+    with torch.no_grad():
+        message = net._messages(inputs, net.nodes.long(), rows, net._tables())[:, 0].numpy()
+    copied = np.arange(1200) % 600 < 300
+    assert np.corrcoef(message[copied], y[copied])[0, 1] < 0.1
+
+
+def test_predictable_classes_are_no_copies():
+    """In large groups all rows agree by chance almost never, but classes that follow
+    the group often do, and one of many classes rarely equals that of another row."""
+    rng = np.random.default_rng(0)
+    ids = np.repeat(np.arange(1, 41), 15)[:, None]
+    level = rng.choice([-4.0, 4.0], size=41)[ids[:, 0]]
+    y = level + rng.logistic(size=600) > 0
+    agree = pd.Series(y).groupby(ids[:, 0]).nunique().eq(1).mean()
+    assert 0.3 < agree < 0.9 and not search(None, ids, y.astype(np.float32), SIGMOID)["copies"]
+    pairs = np.repeat(np.arange(1, 601), 2)[:, None]
+    y = np.where(rng.random(1200) < 0.8, pairs[:, 0] % 50, rng.integers(50, size=1200))
+    softmax = {**IDENTITY, "transform_name": "softmax", "n_label_classes": 50}
+    assert not search(None, pairs, y, softmax)["copies"]
+
+
+def test_a_table_without_equal_rows_does_not_ask_for_copies(monkeypatch):
+    rng = np.random.default_rng(0)
+    ids = rng.integers(40, size=600)
+    X = pd.DataFrame({"a": rng.normal(size=600), "id": [f"v{i}" for i in ids]})
+    y = ids / 10 + rng.normal(size=600)
+    settings = {**SMALL, "model_params": {"neighbor_rows": 64}}
+    out = []
+    for limit in (-2.0, 2.0):  # equal rows would always or never be copies
+        for name in ("_COPIES", "_MEASURED_COPIES"):
+            monkeypatch.setattr(gnn, name, limit)
+        out.append([est(**settings).fit(X, t).predict(X)
+                    for est, t in ((MasaRegressor, y), (MasaClassifier, y > 2))])  # fmt: skip
+    np.testing.assert_array_equal(out[0][0], out[1][0])
+    np.testing.assert_array_equal(out[0][1], out[1][1])
+
+
 def test_rows_of_one_level_with_little_noise_are_no_copies():
     rng = np.random.default_rng(0)
     ids = np.repeat(np.arange(1, 41), 15)[:, None]
