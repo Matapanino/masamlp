@@ -158,6 +158,28 @@ def test_an_auc_that_scores_one_class_selects_epochs():
         MasaRegressor(**KW, eval_metric="auc").fit(X, Y, eval_set=[(X, 2.0 * (Y > 0))])
 
 
+def test_a_subclass_of_auc_gets_only_predictions():
+    class Column(AUC):
+        def __call__(self, y_true, y_pred):
+            y_pred = y_pred[:, 1] if y_pred.ndim == 2 else y_pred
+            if len(np.unique(y_true)) == 1:
+                return 0.5
+            return super().__call__(y_true, np.log(y_pred / (1 - y_pred)))
+
+    labels, one = (Y > 0).astype(int), Y > 0
+    for two_logits in (False, True):
+        est = MasaClassifier(**KW, eval_metric=Column(), binary_two_logits=two_logits)
+        est.fit(X, labels, eval_set=[(X, labels), (X[one], labels[one])])
+        assert est.evals_result_["valid_1"]["auc"] == [0.5]
+
+    class First(AUC):  # of several targets
+        def __call__(self, y_true, y_pred):
+            return super().__call__(y_true[:, 0], y_pred[:, 0])
+
+    targets = np.stack([labels, Y], axis=1)
+    MasaRegressor(**KW, eval_metric=First()).fit(X, targets, eval_set=[(X, targets)])
+
+
 @pytest.mark.parametrize("predicted", [np.ones(3), np.full((3, 3), 1 / 3)])
 def test_auc_of_one_class_called_by_hand_is_an_error(predicted):
     with pytest.raises(ValueError, match="AUC is undefined"):

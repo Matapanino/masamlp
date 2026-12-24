@@ -1542,10 +1542,15 @@ def _check_auc_is_defined(
     """Warn about every eval set that holds a single class, and raise if its AUC is
     needed to select the epoch."""
     for es in eval_sets:
-        flat = np.zeros((len(es.y_metric), out_dim))  # the labels alone decide it
+        if len(np.unique(es.y_metric if out_dim > 2 else es.y_metric == 1)) > 1:
+            continue
+        # A subclass may score a single class: it is asked with even predictions, in the
+        # shape that the trainer gives them.
+        rows = len(es.y_metric)
+        even = np.full((rows, out_dim) if out_dim > 1 else rows, 1 / max(out_dim, 2), np.float32)
         undefined = [
             metric for metric in metrics
-            if isinstance(metric, AUC) and np.isnan(evaluate_metric(metric, es.y_metric, flat))
+            if isinstance(metric, AUC) and np.isnan(evaluate_metric(metric, es.y_metric, even))
         ]
         if not undefined:
             continue
