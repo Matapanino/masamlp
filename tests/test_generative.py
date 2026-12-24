@@ -332,6 +332,16 @@ def test_a_class_with_little_weight_is_not_below_one_without():
     assert tiny == pytest.approx(np.log(0.25 / 3.25), abs=1e-3)
 
 
+def test_rows_without_weight_leave_the_start_alone():
+    net, longer = _net([1, 1]), _net([1, 1])
+    x, y = torch.tensor([[1, 2], [2, 3], [2, 1]]), torch.tensor([0, 1, 1])
+    w = torch.tensor([0.5, 1.0, 2.0])
+    net.fit_init(TabularData(torch.zeros(3, 0), x, y, w))
+    longer.fit_init(TabularData(torch.zeros(9, 0), x.repeat(3, 1), y.repeat(3),
+                                torch.cat([w, torch.zeros(6)])))
+    torch.testing.assert_close(longer.state_dict(), net.state_dict())
+
+
 def test_a_drawn_label_and_its_row_come_from_one_order(monkeypatch):
     net = _net([1, 1, 1])
     orders = []
