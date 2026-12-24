@@ -96,6 +96,7 @@ from masamlp.models import (
     model_accepts,
     network_params,
     reads_tokens,
+    wraps_trunk,
 )
 from masamlp.utils.random import seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
@@ -292,7 +293,7 @@ class BaseMasaModel(BaseEstimator):
         """``given`` over the defaults of the model and, where it wraps
         another one, of its trunk."""
         defaults = self._model_param_defaults(self.model)
-        if not model_accepts(self.model, "trunk"):
+        if not wraps_trunk(self.model):
             return {**defaults, **given}
         trunk = self._model_param_defaults(given.get("trunk", "realmlp"))
         own = given.get("trunk_params") or {}

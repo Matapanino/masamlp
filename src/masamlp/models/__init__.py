@@ -35,6 +35,7 @@ from masamlp.models.base import (
     PiecewiseLinearEmbedding,
     PLREmbedding,
     TokenEmbedding,
+    TrunkWrapper,
     compute_quantile_bins,
 )
 from masamlp.models.cnn import TabularCNN
@@ -237,6 +238,12 @@ def model_accepts(name: str, param: str) -> bool:
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()):
         return True
     return param in signature
+
+
+def wraps_trunk(name: str) -> bool:
+    """Whether the model is built around another registered one."""
+    builder = _MODEL_REGISTRY.get(name)
+    return isinstance(builder, type) and issubclass(builder, TrunkWrapper)
 
 
 def build_model(

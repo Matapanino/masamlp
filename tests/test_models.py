@@ -150,3 +150,30 @@ def test_model_without_output_layer_is_allowed():
     m = MasaRegressor(model="no_head", n_epochs=2, device="cpu")
     m.fit(X, X[:, 0])
     assert np.isfinite(m.predict(X)).all()
+
+
+def test_a_registered_model_with_free_keywords_gets_only_what_it_was_given():
+    from masamlp.models import _MODEL_REGISTRY
+    from masamlp.regressor import MasaRegressor
+
+    seen = []
+
+    class Free(torch.nn.Module):
+        def __init__(self, embedding, out_dim, **kwargs):
+            super().__init__()
+            seen.append((kwargs, embedding.scaling))
+            self.embedding = embedding
+            self.output_layer = torch.nn.Linear(embedding.d_out, out_dim)
+
+        def forward(self, x_num, x_cat):
+            return self.output_layer(self.embedding(x_num, x_cat))
+
+    register_model("free_keywords")(Free)
+    try:
+        X = np.random.default_rng(0).normal(size=(60, 3))
+        MasaRegressor(
+            model="free_keywords", model_params={"width": 3}, n_epochs=1, device="cpu"
+        ).fit(X, X[:, 0])
+    finally:
+        del _MODEL_REGISTRY["free_keywords"]
+    assert seen == [({"width": 3}, None)]
