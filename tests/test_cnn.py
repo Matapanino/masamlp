@@ -530,3 +530,41 @@ def test_neither_wrapper_accepts_the_other_as_its_trunk():
     X, y = twins(100)
     with pytest.raises(ValueError, match="trunk"):
         MasaRegressor(**{**SMALL, "model": "gnn"}, model_params={"trunk": "cnn"}).fit(X, y)
+
+
+def test_a_trunk_that_cannot_train_vectorized_says_so():
+    X, y = twins(100)
+    params = {**FEW, "trunk": "realm", "trunk_params": {"k": 2}}
+    settings = {**SMALL, "model_params": params, "n_epochs": 1, "n_ens": 2}
+    assert len(MasaRegressor(**settings).fit(X, y).models_) == 2
+    with pytest.raises(ValueError, match="opts out of ens_mode='vectorized'"):
+        MasaRegressor(**settings, ens_mode="vectorized").fit(X, y)
+
+
+@pytest.mark.parametrize("name", ["cnn", "gnn"])
+def test_the_flags_of_a_registered_trunk_count(name):
+    from masamlp.core.device import resolve_amp
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Flagged(torch.nn.Module):
+        amp_auto = False
+
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding = embedding
+            self.output_layer = torch.nn.Linear(embedding.d_out, out_dim)
+
+        def forward(self, x_num, x_cat):
+            return self.output_layer(self.embedding(x_num, x_cat))
+
+    register_model("flagged")(Flagged)
+    try:
+        net = build_model(name, {"trunk": "flagged"}, 3, [], 1, None)
+        assert resolve_amp("auto", torch.device("xla"), net) == (False, None)
+        Flagged.computes_loss = True
+        with pytest.raises(ValueError, match="loss of its own"):
+            build_model(name, {"trunk": "flagged"}, 3, [], 1, None)
+    finally:
+        del _MODEL_REGISTRY["flagged"]
+    plain = build_model(name, {}, 3, [], 1, None)
+    assert resolve_amp("auto", torch.device("xla"), plain) == (True, torch.bfloat16)

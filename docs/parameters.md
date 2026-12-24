@@ -774,7 +774,7 @@ the trunk alone needs.
 imputed values. A column that was complete in training has no indicator, so its first
 missing value at prediction time counts as the imputed number. Keep
 `cat_encoding="embedding"`, or categories lose their mean. It works with
-`ens_mode="vectorized"`.
+`ens_mode="vectorized"` if its `trunk` does.
 
 ### `gandalf` — GANDALF
 

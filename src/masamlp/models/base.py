@@ -763,6 +763,14 @@ class TrunkWrapper:
     def pytabkit_decay(self) -> bool:
         return getattr(self.trunk, "pytabkit_decay", False)
 
+    @property
+    def supports_vectorized(self) -> bool:
+        return getattr(self.trunk, "supports_vectorized", True)
+
+    @property
+    def amp_auto(self) -> bool | str | dict:
+        return getattr(self.trunk, "amp_auto", True)
+
     def set_schedule_t(self, t: float) -> None:
         if hasattr(self.trunk, "set_schedule_t"):
             self.trunk.set_schedule_t(t)

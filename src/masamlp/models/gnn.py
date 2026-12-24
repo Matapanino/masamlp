@@ -506,8 +506,6 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     ``neighbor_rows`` training rows are drawn for them at each step.
     """
 
-    amp_auto = True  # an ordinary network; the messages run in fp32 anyway
-
     def __init__(
         self,
         embedding: FeatureEmbedding,
