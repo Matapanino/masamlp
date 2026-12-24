@@ -795,7 +795,7 @@ The shared embedding keys do not apply.
 | `n_heads` | `8` | Attention heads. |
 | `ff_factor` | `4.0` | Feed-forward width relative to `d_model`. |
 | `dropout` | `0.1` | Dropout on attention weights and both residual branches. |
-| `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. |
+| `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. Can change [after the fit](generative.md#how-it-reads-a-row). |
 | `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
 
 ## Presets

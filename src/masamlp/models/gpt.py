@@ -79,6 +79,9 @@ class TabularGPT(nn.Module):
     embedding_kind = "fields"
     #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
     computes_loss = True
+    #: Set it on a fitted model to predict with another number of column orders. Fewer
+    #: are the first of its own, more are its own and then always the same others.
+    n_orders: int | None = None
     # Counted from the training rows before the first step, then constant.
     static_state_keys = ("log_prior",)
     supports_vectorized = False
@@ -119,9 +122,7 @@ class TabularGPT(nn.Module):
         valid = (codes > 0) & (codes < sizes[:, None])
         self.register_buffer("invalid_code", ~valid, persistent=False)
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
-        keys = torch.rand(max(1, n_orders // 2), len(field_slots))
-        both = torch.stack([keys, -keys], 1).flatten(0, 1)[:n_orders]
-        self.register_buffer("eval_orders", self._slot_order(both))
+        self.register_buffer("eval_orders", self._random_orders(n_orders))
 
         self.label = nn.Embedding(self.n_classes, d_model)
         self.value = nn.Embedding(int(sizes.sum()), d_model)
@@ -176,6 +177,22 @@ class TabularGPT(nn.Module):
         """Columns sorted by key; the slots of one column stay together."""
         return field_keys[:, self.slot_field].argsort(dim=1, stable=True)
 
+    def _random_orders(self, n: int, generator: torch.Generator | None = None) -> Tensor:
+        """``n`` random orders of the slots, each next to its reverse."""
+        keys = torch.rand((n + 1) // 2, self.n_fields, generator=generator)
+        both = torch.stack([keys, -keys], 1).flatten(0, 1)[:n]
+        return self._slot_order(both.to(self.slot_field.device))
+
+    def _orders(self) -> Tensor:
+        """The orders that a prediction averages over."""
+        if self.fitting:
+            return self.eval_orders[: self.n_fit_orders]
+        more = (self.n_orders or 0) - len(self.eval_orders)
+        if more <= 0:
+            return self.eval_orders[: self.n_orders]
+        others = self._random_orders(more, torch.Generator().manual_seed(0))
+        return torch.cat([self.eval_orders, others])
+
     def _hidden(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
         """States that predict ``order``'s slots, each from the label and the
         slots before it. ``order`` may be a prefix of the slots."""
@@ -203,7 +220,7 @@ class TabularGPT(nn.Module):
 
     def class_log_likelihood(self, x: Tensor) -> Tensor:
         """``(n, n_slots, n_classes)``, averaged over the evaluation orders."""
-        orders = self.eval_orders[: self.n_fit_orders if self.fitting else None]
+        orders = self._orders()
         by_class = []
         for k in range(self.n_classes):
             y = x.new_full((len(x),), k)

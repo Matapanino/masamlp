@@ -47,6 +47,8 @@
   zero for every row, whatever the columns said.
 - `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
   runs the network once per class instead of 8 times, with two twice. Same predictions.
+- The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
+  or more column orders than in `fit`.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when

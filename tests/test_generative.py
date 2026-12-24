@@ -138,3 +138,34 @@ def test_equal_column_orders_are_computed_once(fields, distinct, monkeypatch):
     n_orders = len({tuple(o) for o in net.eval_orders.tolist()})
     assert distinct in (n_orders, None) and n_orders < 8
     assert len(calls) == 2 * n_orders
+
+
+def test_the_number_of_orders_can_change_after_the_fit(tmp_path):
+    X, y = _table()
+    X["c"], X["d"] = X["a"] * X["b"], X["b"] % 2  # enough columns for many orders
+    est = MasaClassifier(**_TINY, n_ens=2).fit(X, y)
+    est.save_model(str(tmp_path / "m"))
+
+    def predict(model, n_orders):
+        for net in model.models_:
+            net.n_orders = n_orders
+        return model.predict_proba(X)
+
+    fitted = est.predict_proba(X)
+    for n_orders in (2, 32, 8, 2, 32):
+        p = predict(est, n_orders)
+        again = predict(MasaClassifier.load_model(str(tmp_path / "m")), n_orders)
+        np.testing.assert_array_equal(p, again)  # the same number, the same output
+        assert np.array_equal(p, fitted) == (n_orders == 8)
+    net = est.models_[0]
+    orders = net._orders()
+    assert orders.shape == (32, 4) and torch.equal(orders[:8], net.eval_orders)
+    for order, reverse in zip(orders[::2].tolist(), orders[1::2].tolist(), strict=True):
+        assert order == reverse[::-1]
+
+
+def test_a_single_order_at_prediction_is_the_first_one_in_fit():
+    """Two orders score ``eval_set`` by default, but one is all this model has."""
+    net = _net([1, 1, 1, 1], n_orders=1)
+    net.fitting = True
+    assert torch.equal(net._orders(), net.eval_orders)
