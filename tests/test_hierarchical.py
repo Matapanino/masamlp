@@ -7,7 +7,7 @@ import torch
 
 from masamlp.core.objectives import SquaredError
 from masamlp.core.trainer import weighted_loss
-from masamlp.models import build_model
+from masamlp.models import _MODEL_REGISTRY, HierarchicalRealMLPNet, build_model
 
 HIERARCHIES = [{"feature": 0, "levels": [
     {"boundaries": [0.5], "counts": [4, 1]},
@@ -127,11 +127,16 @@ def test_directory_save_load_restores_learned_tables_and_backoff(tmp_path):
         torch.testing.assert_close(v, loaded.model_.state_dict()[k], rtol=0, atol=0)
 
 
-def test_the_factor_of_a_linear_skip_reaches_the_inner_network():
+@pytest.mark.parametrize("name", ["hierarchical_realmlp", "registered"])
+def test_the_factor_of_a_linear_skip_reaches_the_inner_network(monkeypatch, name):
     from masamlp import MasaRegressor
 
+    class Registered(HierarchicalRealMLPNet):
+        pass
+
+    monkeypatch.setitem(_MODEL_REGISTRY, "registered", Registered)
     x = np.tile([[0., 2.], [1., 3.]], (32, 1)).astype(np.float32)
-    est = MasaRegressor(model="hierarchical_realmlp", num_embedding="pbld", numeric_scaler="none",
+    est = MasaRegressor(model=name, num_embedding="pbld", numeric_scaler="none",
                         n_epochs=2, device="cpu", linear_skip_lr_factor=0.0,
                         model_params={"hierarchies": HIERARCHIES, "backbone_params": {
                             "hidden_sizes": [8], "linear_skip_idx": [1]}}).fit(x, x[:, 0])

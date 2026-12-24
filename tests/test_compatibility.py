@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from sklearn.base import clone
 from torch import nn
 
 from masamlp import MasaClassifier, MasaRegressor
@@ -140,9 +141,13 @@ def test_a_registered_model_keeps_its_own_arguments(tmp_path):
         est = MasaRegressor(**KW, model="widths", model_params={**own, "linear_skip_idx": [1]})
         est.fit(X, Y).save_model(tmp_path)
         assert est.model_.given == ([16, 16], own["backbone_params"], {"linear_skip_idx": [1]})
-        listed = {"backbone_params": [4]}
-        est.set_params(model_params=listed).fit(X, Y).save_model(tmp_path)
-        MasaRegressor.load_model(tmp_path)
+        for listed in ({"backbone_params": [4]}, {"trunk_params": [16, 16]}):
+            est.set_params(model_params=listed).fit(X, Y).save_model(tmp_path)
+            loaded = MasaRegressor.load_model(tmp_path)
+            clone(est).fit(X, Y, init_model=loaded)
+            other = clone(est).set_params(model_params={name: [5] for name in listed})
+            with pytest.raises(ValueError, match="other values of"):
+                other.fit(X, Y, init_model=loaded)
     finally:
         del _MODEL_REGISTRY["widths"]
 

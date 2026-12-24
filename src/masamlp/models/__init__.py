@@ -178,9 +178,9 @@ def network_params(name: str, params: dict) -> dict:
         signature = inspect.signature(builder).parameters if builder is not None else {}
         full.update({k: p.default for k, p in signature.items() if p.default is not p.empty})
     full.update(params)
-    for key, inner in (("trunk_params", full.get("trunk")), ("backbone_params", "realmlp")):
-        if key in full:
-            full[key] = network_params(inner, full[key] or {})
+    key, inner = inner_network(name, full)
+    if key in full:
+        full[key] = network_params(inner, full[key] or {})
     fixed = {
         key: value for key, value in full.items()
         if key not in _FREE_PARAMS and "dropout" not in key and not key.endswith("lr_factor")
@@ -237,6 +237,20 @@ def wraps_trunk(name: str) -> bool:
     """Whether the model is built around another registered one."""
     builder = _MODEL_REGISTRY.get(name)
     return isinstance(builder, type) and issubclass(builder, TrunkWrapper)
+
+
+def inner_network(name: str, params: dict) -> tuple[str | None, str | None]:
+    """Which of ``params`` holds the ``model_params`` of a network inside the model
+    ``name``, and the name of that network. Any other registered model may use the same
+    key for an argument of its own."""
+    if wraps_trunk(name):
+        return "trunk_params", params.get("trunk", "realmlp")
+    builder = _MODEL_REGISTRY.get(name)
+    if isinstance(builder, type) and issubclass(
+        builder, HierarchicalRealMLPNet | AuxiliaryOrdinalNet
+    ):
+        return "backbone_params", "realmlp"
+    return None, None
 
 
 def build_model(

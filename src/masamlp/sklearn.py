@@ -106,6 +106,7 @@ from masamlp.models import (
     build_model,
     embedding_kind,
     graph_key,
+    inner_network,
     model_accepts,
     network_params,
     reads_tokens,
@@ -741,12 +742,9 @@ class BaseMasaModel(BaseEstimator):
                 **routing,  # what model_params says about the same option wins
                 **self._with_model_defaults(member_model_params),
             }
-            nets, inner = [(self.model, params)], None
-            if wraps_trunk(self.model):
-                inner, name = "trunk_params", params.get("trunk", "realmlp")
-            elif self.model == "hierarchical_realmlp":
-                inner, name = "backbone_params", "realmlp"
-            if inner and params.get(inner):
+            nets = [(self.model, params)]
+            inner, name = inner_network(self.model, params)
+            if params.get(inner):
                 params[inner] = dict(params[inner])  # a copy: it may be the caller's
                 nets.append((name, params[inner]))
             for name, net in nets:
