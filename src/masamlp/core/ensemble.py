@@ -475,7 +475,7 @@ def fit_vectorized(
 
         with torch.inference_mode():
             rows = eval_rows(base, config.eval_batch_size, device)
-            chunks = list(forward_in_chunks(forward, len(data), rows, device))
+            chunks = list(forward_in_chunks(forward, len(data), rows, base))
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:

@@ -312,12 +312,16 @@ def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor
 
 
 def forward_in_chunks(
-    forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int, device: torch.device
+    forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int, model: nn.Module
 ) -> Iterator[Tensor]:
     """``forward(start, stop)`` over all rows, with half the rows per call
-    whenever the GPU runs out of memory."""
+    whenever the GPU runs out of memory. ``model`` remembers the size that fitted for
+    the next call with the same ``batch_size``."""
     if batch_size < 1:
         raise ValueError(f"eval_batch_size must be at least 1, got {batch_size!r}")
+    requested = batch_size
+    if getattr(model, "_rows_that_fit", (None,))[0] == requested:
+        batch_size = model._rows_that_fit[1]
     start = 0
     while start < n_rows:
         stop = min(start + batch_size, n_rows)
@@ -329,6 +333,7 @@ def forward_in_chunks(
                 raise
         if out is None:  # outside ``except``: the traceback keeps tensors alive
             batch_size = (stop - start + 1) // 2
+            model._rows_that_fit = (requested, batch_size)
             torch.cuda.empty_cache()
             warnings.warn(
                 f"evaluation ran out of GPU memory; continuing with {batch_size} rows at a "
@@ -386,7 +391,7 @@ def predict_transformed(
 
     with no_autograd:
         for chunk, out in enumerate(
-            forward_in_chunks(forward, len(data), batch_size, device), start=1
+            forward_in_chunks(forward, len(data), batch_size, model), start=1
         ):
             outs.append(out)
             if barrier is not None and chunk % sync_chunks == 0:

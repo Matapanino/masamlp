@@ -57,6 +57,9 @@
   its step was skipped and changed nothing. An epoch without any finite loss still raises
   an error, and so does a fit whose steps were all skipped, which used to return an
   untrained model.
+- Evaluation and prediction that ran out of GPU memory remember the number of rows that
+  fitted, instead of failing again in every epoch and every `predict`. Setting another
+  `eval_batch_size` starts over.
 
 ## 0.16.1 (2026-12-23)
 
