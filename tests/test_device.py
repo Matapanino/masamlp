@@ -10,6 +10,9 @@ from masamlp.core.device import (
     resolve_device,
     resolve_predict_amp,
 )
+from masamlp.core.parallel import predict_members_grouped
+from masamlp.core.trainer import predict_transformed
+from masamlp.data.dataset import TabularData
 from masamlp.regressor import MasaRegressor
 
 _KW = dict(n_epochs=10, random_state=0, model_params={"d": 32, "n_blocks": 1})
@@ -143,6 +146,28 @@ def test_n_threads_runs(reg_data):
     X, y, _, _ = reg_data
     m = MasaRegressor(device="cpu", n_threads=1, **_KW).fit(X, y)
     assert np.isfinite(m.predict(X)).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.skipif(
+    not mps_available, reason="MPS not available"))])  # fmt: skip
+@pytest.mark.parametrize("model", ["resnet", "modernnca"])
+def test_predict_moves_one_block_at_a_time(device, model, reg_data, monkeypatch):
+    X, y, X_test, _ = reg_data
+    m = MasaRegressor(model=model, device=device, n_ens=2, n_epochs=1, batch_size=64).fit(X, y)
+    x_num, x_cat = m.preprocessor_.transform(X_test)
+    host = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
+    resident = host.to(torch.device(device))
+    want = [predict_transformed(net, resident, lambda raw: raw, 7) for net in m.models_]
+    blocks = []
+    m.model_.register_forward_pre_hook(lambda _, args: blocks.append(args[0]))
+    monkeypatch.setattr(TabularData, "to", lambda *_: pytest.fail("the whole table was moved"))
+    got = m.set_params(eval_batch_size=7).predict(X_test)
+    np.testing.assert_array_equal(got, m._inverse_target()(np.mean(want, axis=0)))
+    assert max(len(block) for block in blocks) == 7
+    assert {block.device.type for block in blocks} == {device}
+    np.testing.assert_array_equal(
+        predict_members_grouped(m.models_, host, lambda raw: raw, 7), want
+    )
 
 
 def test_n_threads_holds_for_fit_and_predict_and_for_nothing_else(tmp_path, reg_data):

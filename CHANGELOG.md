@@ -98,6 +98,7 @@
 - `refit` keeps one optimizer step per epoch where the fit had one because `batch_size`
   was at least the number of rows. The added validation rows used to make a second batch
   and so double the updates up to the chosen epoch. Results of such a `refit` change.
+- `predict` moves `eval_batch_size` rows at a time to the GPU instead of the whole table.
 
 ## 0.16.1 (2026-12-23)
 

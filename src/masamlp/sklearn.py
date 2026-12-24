@@ -1356,7 +1356,6 @@ class BaseMasaModel(BaseEstimator):
             device = torch.device("cuda", torch.cuda.current_device())
         elif device.index is None and device.type == "mps":
             device = torch.device("mps", 0)
-        data = data.to(device)
         autocast_dtype = resolve_predict_amp(self.amp_predict, device)
         preds = []
         with preserve_threads(self.n_threads if device.type == "cpu" else None):

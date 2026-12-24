@@ -187,7 +187,7 @@ def predict_members_grouped(
     amp_predict: str | bool = False,
 ) -> list[np.ndarray]:
     """Batched inference for members resident on several devices: one worker
-    thread and one data copy per device, member order preserved.
+    thread per device, member order preserved. ``data`` moves chunk by chunk.
     ``amp_predict`` is resolved per device (sharded members are all CUDA, but
     bf16 support can differ across heterogeneous boards)."""
     from masamlp.core.device import module_device, resolve_predict_amp
@@ -197,7 +197,6 @@ def predict_members_grouped(
 
     def worker(device: torch.device, member_ids: list[int], stop: threading.Event) -> None:
         try:
-            data_d = data.to(device)
             autocast_dtype = resolve_predict_amp(amp_predict, device)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
             raise _MemberError(member_ids[0], exc) from exc
@@ -206,7 +205,7 @@ def predict_members_grouped(
                 return
             try:
                 preds[i] = predict_transformed(
-                    members[i], data_d, transform, batch_size, autocast_dtype=autocast_dtype
+                    members[i], data, transform, batch_size, autocast_dtype=autocast_dtype
                 )
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc

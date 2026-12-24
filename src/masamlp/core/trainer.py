@@ -33,6 +33,7 @@ from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import (
     maybe_compile,
+    module_device,
     resolve_amp,
     resolve_device,
     resolve_predict_amp,
@@ -371,7 +372,8 @@ def predict_transformed(
     autocast_dtype: torch.dtype | None = None,
 ) -> np.ndarray:
     """Batched inference -> prediction-scale NumPy array; ``(n,)`` when the
-    output has a single column. Chunk outputs stay on the device and move to
+    output has a single column. ``data`` can stay on the host: its chunks move to
+    the model's device one by one. Chunk outputs stay on the device and move to
     the host once at the end. On XLA a graph barrier runs every
     ``xla_eval_sync_chunks`` chunks (a model policy attribute, default 1):
     without any barrier every chunk's forward fuses into one program whose
@@ -383,7 +385,7 @@ def predict_transformed(
     prediction, opt-in via ``amp_predict``); outputs are always fp32."""
     model.eval()
     outs: list[Tensor] = []
-    device = data.x_num.device
+    device = module_device(model)
     barrier = xla_sync_fn() if device.type == "xla" else None
     sync_chunks = max(1, int(getattr(model, "xla_eval_sync_chunks", 1)))
     batch_size = eval_rows(model, batch_size, device)
@@ -393,7 +395,7 @@ def predict_transformed(
     no_autograd = torch.no_grad() if device.type == "xla" else torch.inference_mode()
 
     def forward(start: int, stop: int) -> Tensor:
-        x_num, x_cat = _prediction_inputs(data, start, stop)
+        x_num, x_cat = (x.to(device) for x in _prediction_inputs(data, start, stop))
         with torch.autocast(device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
             return transform(model(x_num, x_cat)).float()
 
