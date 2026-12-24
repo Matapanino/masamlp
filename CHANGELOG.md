@@ -107,6 +107,9 @@
 - `categorical_features` accepts a boolean mask, negative positions, arrays and `pd.Index`,
   and rejects positions that do not exist. A mask used to be read as the positions 0 and 1,
   and `[-1]` made the last column both a category and a number.
+- An object array, such as `df.to_numpy()` of a table with strings, gets one dtype per
+  column. Until now all of its columns, also the numbers, became categories. DataFrames
+  keep their dtypes.
 
 ## 0.16.1 (2026-12-23)
 

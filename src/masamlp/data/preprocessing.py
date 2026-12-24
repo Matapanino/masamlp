@@ -364,6 +364,10 @@ class TabularPreprocessor:
         arr = np.asarray(X)
         if arr.ndim != 2:
             raise ValueError(f"X must be 2-D, got shape {arr.shape}")
+        if arr.dtype == object:
+            # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
+            # pd.NA among numbers would prevent that.
+            return pd.DataFrame(np.where(pd.isna(arr), None, arr)).infer_objects()
         return pd.DataFrame(arr)
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
