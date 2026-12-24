@@ -209,7 +209,8 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         return "rmse"
 
     def _default_metric(self, objective: BaseObjective) -> BaseMetric:
-        if isinstance(objective, Quantile):
+        own = type(self)._default_metric_name is not MasaRegressor._default_metric_name
+        if isinstance(objective, Quantile) and not own:  # a subclass knows better
             return Pinball(objective.alpha)
         return super()._default_metric(objective)
 
