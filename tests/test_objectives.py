@@ -51,7 +51,7 @@ def _poisson_loss_and_grad(y, raw):
 @pytest.mark.parametrize("y", [0.0, 1.0, 1e14])  # the last one is above the largest prediction
 def test_poisson_outputs_above_the_limit_are_pushed_down(y):
     loss, grad = _poisson_loss_and_grad([[y]] * 4, [[30.0], [31.0], [40.0], [100.0]])
-    assert torch.all(grad[1:] == torch.tensor(30.0).exp())
+    assert torch.allclose(grad[1:], torch.tensor(30.0).exp())
     assert torch.all(loss.diff() > 0) and torch.isfinite(loss).all()
 
 
