@@ -164,8 +164,9 @@ enough. Design record: ADR 0002/0003/0004; survey:
 
 ## CPU
 
-- `n_threads` sets `torch.set_num_threads`. `amp=True` opts into bf16
-  autocast on CPUs that benefit; default is float32.
+- `n_threads` sets `torch.set_num_threads` for the duration of a `fit` or a
+  `predict`. `amp=True` opts into bf16 autocast on CPUs that benefit; default
+  is float32.
 
 ## Reproducibility
 

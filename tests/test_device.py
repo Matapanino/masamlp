@@ -145,6 +145,35 @@ def test_n_threads_runs(reg_data):
     assert np.isfinite(m.predict(X)).all()
 
 
+def test_n_threads_holds_for_fit_and_predict_and_for_nothing_else(tmp_path, reg_data):
+    X, y, _, _ = reg_data
+    used = []
+
+    class Watched(torch.nn.Identity):
+        def forward(self, x):
+            used.append(torch.get_num_threads())
+            return x
+
+    before = torch.get_num_threads()
+    try:
+        torch.set_num_threads(3)
+        m = MasaRegressor(device="cpu", n_threads=2, model_params={"d": 8}, n_epochs=1).fit(
+            X, y, callbacks=[lambda info: used.append(torch.get_num_threads())]
+        )
+        assert used == [2] and torch.get_num_threads() == 3
+        m.save_model(tmp_path / "m")
+        for est in (m, MasaRegressor.load_model(tmp_path / "m")):
+            est.model_.head_norm = torch.nn.Sequential(est.model_.head_norm, Watched())
+            used.clear()
+            est.predict(X)
+            assert used == [2] and torch.get_num_threads() == 3
+        with pytest.raises(ValueError, match="eval_set"):
+            m.set_params(restore_best=True).fit(X, y)
+        assert torch.get_num_threads() == 3
+    finally:
+        torch.set_num_threads(before)
+
+
 def test_compile_flag_smoke(reg_data):
     X, y, _, _ = reg_data
     m = MasaRegressor(device="cpu", compile=True, n_epochs=3, random_state=0,

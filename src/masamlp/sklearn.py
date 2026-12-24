@@ -67,6 +67,7 @@ from masamlp.core.callbacks import EpochInfo, epoch_hook
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 from masamlp.core.device import (
     module_device,
+    preserve_threads,
     resolve_device,
     resolve_device_plan,
     resolve_predict_amp,
@@ -500,7 +501,7 @@ class BaseMasaModel(BaseEstimator):
         """
         before = dict(vars(self))
         try:
-            with preserve_rng(self.random_state is not None):
+            with preserve_rng(self.random_state is not None), preserve_threads():
                 return self._fit(
                     X, y, sample_weight, eval_set, ple_bins, init_model,
                     checkpoint_dir, checkpoint_ignore, callbacks,
@@ -1293,21 +1294,22 @@ class BaseMasaModel(BaseEstimator):
         data = data.to(device)
         autocast_dtype = resolve_predict_amp(self.amp_predict, device)
         preds = []
-        for model in members:
-            if module_device(model) != device:
-                # Skipping the no-op move keeps the retrieval models'
-                # eval cache alive across predict calls (.to() always
-                # runs _apply, which invalidates it).
-                model.to(device)
-            preds.append(
-                predict_transformed(
-                    model,
-                    data,
-                    transform,
-                    self.eval_batch_size,
-                    autocast_dtype=autocast_dtype,
+        with preserve_threads(self.n_threads if device.type == "cpu" else None):
+            for model in members:
+                if module_device(model) != device:
+                    # Skipping the no-op move keeps the retrieval models'
+                    # eval cache alive across predict calls (.to() always
+                    # runs _apply, which invalidates it).
+                    model.to(device)
+                preds.append(
+                    predict_transformed(
+                        model,
+                        data,
+                        transform,
+                        self.eval_batch_size,
+                        autocast_dtype=autocast_dtype,
+                    )
                 )
-            )
         return preds
 
     def _predict_transformed(self, X: Any) -> np.ndarray:

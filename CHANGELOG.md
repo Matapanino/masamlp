@@ -79,6 +79,8 @@
   `model_params`, which trained at factor 1.0 whatever was asked. Where `model_params` or
   `member_params` set an input routing option themselves, they now win over the
   estimator's own argument, which used to replace them silently.
+- `n_threads` holds for `predict` too, also after loading a model, and the process gets
+  its former number of threads back. A fit used to change it for everything that followed.
 
 ## 0.16.1 (2026-12-23)
 
