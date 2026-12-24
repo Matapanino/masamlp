@@ -114,6 +114,12 @@ def solve_dense(
     return solve_spd(system, y)
 
 
+def _with_ridge(gram: Tensor, ridge: Tensor) -> Tensor:
+    out = gram.clone()
+    out.diagonal().add_(ridge)
+    return out
+
+
 def soft_logits(share: Tensor, theta: Tensor) -> Tensor:
     """Least squares class shares, which leave [0, 1], as logits:
     ``scale * log(softplus(share / width)) + shift``. The logarithm makes a perfect share
@@ -350,7 +356,7 @@ class TabularXRFM(nn.Module):
                 cross = kernel(distances(x_test, z, metric), bandwidth, self.exponent)
                 least = math.inf
                 for ridge in self.ridges:
-                    coef = solve_spd(lambda k=gram, r=ridge: k + torch.diag(r / w_z), y_z)
+                    coef = solve_spd(lambda k=gram, r=ridge / w_z: _with_ridge(k, r), y_z)
                     guess = cross @ coef
                     error = float(w_test @ (guess - y_test).square().sum(1) / w_test.sum())
                     tried.append([factor, step, ridge, error])
