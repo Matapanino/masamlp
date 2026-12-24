@@ -92,6 +92,9 @@
   back as strings, which the next fit or `refit` rejected.
 - `MasaClassifier.fit` accepts class probabilities as targets, an `(n, n_classes)` matrix
   such as the predictions of another model. A one-hot matrix equals hard labels.
+- Add `validation_fraction`, which holds out a share of the training rows for early
+  stopping and `restore_best` when `fit` gets no `eval_set`, so that `cross_val_score` and
+  `GridSearchCV` work with them.
 
 ## 0.16.1 (2026-12-23)
 

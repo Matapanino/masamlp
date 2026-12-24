@@ -54,12 +54,14 @@ import inspect
 import os
 import warnings
 from collections.abc import Callable, Iterator, Sequence
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import torch
-from sklearn.base import BaseEstimator, clone
+from sklearn.base import BaseEstimator, clone, is_classifier
 from sklearn.exceptions import NotFittedError
 from sklearn.utils import check_random_state
 from sklearn.utils.validation import check_is_fitted
@@ -159,6 +161,7 @@ class BaseMasaModel(BaseEstimator):
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
+        validation_fraction: float | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
         n_epochs: int = 256,
@@ -212,6 +215,7 @@ class BaseMasaModel(BaseEstimator):
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
         self.restore_best = restore_best
+        self.validation_fraction = validation_fraction
         self.epoch_selection = epoch_selection
         self.eval_every = eval_every
         self.n_epochs = n_epochs
@@ -455,6 +459,7 @@ class BaseMasaModel(BaseEstimator):
                 The first metric on ``valid_0`` drives early stopping. With
                 soft binary training targets, validation labels must still be
                 hard 0/1 labels; validation metrics remain unweighted.
+                Without it, ``validation_fraction`` can hold out training rows.
             ple_bins: Optional mapping from every embedded numeric column name
                 to finite, strictly increasing bin edges in raw input coordinates.
                 Requires num_embedding="ple". Converted through the train-fitted
@@ -534,6 +539,14 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         y_arr = as_target(y)
+        selects_epoch = self.early_stopping_rounds is not None or self.restore_best
+        if selects_epoch and not eval_set and self.validation_fraction is not None:
+            if checkpoint_dir is not None and self.random_state is None:
+                raise ValueError(
+                    "checkpoint_dir with validation_fraction needs a random_state: without "
+                    "one, every fit holds out other rows"
+                )
+            X, y_arr, sample_weight, eval_set = self._hold_out(X, y_arr, sample_weight)
 
         if init_model is not None:
             pre: TabularPreprocessor = init_model.preprocessor_
@@ -590,12 +603,14 @@ class BaseMasaModel(BaseEstimator):
         out_dim = objective.out_dim(y_enc)
         metrics = self._resolve_metrics()
 
-        if self.early_stopping_rounds is not None and not eval_set:
-            raise ValueError(
-                "early_stopping_rounds requires eval_set; pass eval_set=[(X_val, y_val)]"
+        if selects_epoch and not eval_set:
+            option = "restore_best" if self.early_stopping_rounds is None else (
+                "early_stopping_rounds"
             )
-        if self.restore_best and not eval_set:
-            raise ValueError("restore_best requires eval_set; pass eval_set=[(X_val, y_val)]")
+            raise ValueError(
+                f"{option} requires eval_set; pass eval_set=[(X_val, y_val)], or set "
+                "validation_fraction to hold out a share of the training rows"
+            )
         patience = self.early_stopping_rounds
         if patience is None and self.restore_best:
             patience = max(1, self.n_epochs)  # tracks the best epoch, never stops
@@ -1221,6 +1236,44 @@ class BaseMasaModel(BaseEstimator):
                     f"eval_metric entries must be str/BaseMetric/callable, got {item!r}"
                 )
         return metrics
+
+    def _hold_out(
+        self, X: Any, y: np.ndarray, sample_weight: Any
+    ) -> tuple[Any, np.ndarray, np.ndarray | None, list[tuple[Any, np.ndarray]]]:
+        """The training rows and an ``eval_set`` of ``validation_fraction`` of them."""
+        fraction = self.validation_fraction
+        if not isinstance(fraction, Real) or not 0 < fraction < 1:
+            raise ValueError(
+                f"validation_fraction must be a number between 0 and 1, got {fraction!r}"
+            )
+        check_consistent_length(len(X), y)
+        weight = as_sample_weight(sample_weight, len(y))
+        # A row without weight has no say in the choice of the epoch either.
+        rows = np.arange(len(y)) if weight is None else np.flatnonzero(weight > 0)
+        labels = np.zeros(len(rows))
+        if is_classifier(self):
+            labels = y[rows]
+            if labels.ndim != 1 or (
+                np.issubdtype(y.dtype, np.floating) and np.any(labels != np.floor(labels))
+            ):
+                raise ValueError(
+                    "validation_fraction needs a vector of hard class labels; pass "
+                    "eval_set=[(X_val, y_val)] with soft targets"
+                )
+        n_train, n_classes = len(rows) - int(np.ceil(fraction * len(rows))), len(np.unique(labels))
+        if n_train < n_classes:
+            raise ValueError(
+                f"validation_fraction={fraction} leaves {n_train} row(s) to train on, which "
+                f"is too few for {n_classes} classes"
+            )
+        kept = _stratified_draw(rows, labels, n_train, self.random_state)
+        held = np.setdiff1d(rows, kept)
+        train = np.setdiff1d(np.arange(len(y)), held)
+        take = X.iloc if isinstance(X, pd.DataFrame) else np.asarray(X)
+        return (
+            take[train], y[train], None if weight is None else weight[train],
+            [(take[held], y[held])],
+        )
 
     def _candidate_corpus_index(
         self, y_enc: np.ndarray, weight: torch.Tensor | None
