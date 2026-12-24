@@ -85,11 +85,17 @@ class Plain(nn.Module):
         return self.output_layer(self.embedding(x_num, x_cat))
 
 
-def test_a_registered_model_gets_no_new_arguments():
+def test_a_registered_model_gets_no_new_arguments(monkeypatch):
     register_model("plain")(Plain)
     try:
         est = MasaRegressor(**KW, model="plain", n_ens=2, model_params={"linear_skip_idx": [0]})
         assert [net.rows for net in est.fit(X, Y).models_] == [60, 60]
+        inner = {"trunk": "plain", "trunk_params": {"linear_skip_idx": [0]}}
+        around = MasaRegressor(**KW, model="gnn", model_params=inner)
+        with pytest.raises(ValueError, match="fit_init"):
+            around.fit(X, Y)
+        monkeypatch.delattr(Plain, "fit_init")
+        around.fit(X, Y)
     finally:
         del _MODEL_REGISTRY["plain"]
 

@@ -317,8 +317,10 @@ def build_trunk(
         problem = "reads one token per column; a trunk reads one vector per row"
     elif hasattr(builder, "set_candidates"):
         problem = "retrieves training rows itself"
-    elif hasattr(builder, "fit_init"):
+    elif wraps_trunk(name):
         problem = "is itself wrapped around a trunk"
+    elif hasattr(builder, "fit_init"):
+        problem = "prepares itself on the training rows (fit_init), which a trunk cannot"
     elif (
         hasattr(builder, "training_terms")
         or getattr(builder, "computes_loss", False)

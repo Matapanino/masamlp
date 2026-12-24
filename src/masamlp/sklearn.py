@@ -687,7 +687,7 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
-        _check_auc_is_defined(metrics, eval_sets, out_dim, selects_epoch)
+        _check_auc_is_defined(metrics, eval_sets, selects_epoch)
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
@@ -731,15 +731,16 @@ class BaseMasaModel(BaseEstimator):
                 **routing,  # what model_params says about the same option wins
                 **self._with_model_defaults(member_model_params),
             }
-            nets = [params]
-            for inner in ("trunk_params", "backbone_params"):  # copies: they may be the caller's
+            nets = [(self.model, params)]
+            trunk = params.get("trunk", "realmlp")
+            for name, inner in ((trunk, "trunk_params"), ("realmlp", "backbone_params")):
                 if params.get(inner):
-                    params[inner] = dict(params[inner])
-                    nets.append(params[inner])
-            if not model_accepts(self.model, "linear_skip_lr_factor"):
-                del nets[0]
-            for net in nets:
-                if net.get("linear_skip_idx") is not None:
+                    params[inner] = dict(params[inner])  # a copy: it may be the caller's
+                    nets.append((name, params[inner]))
+            for name, net in nets:
+                if net.get("linear_skip_idx") is not None and model_accepts(
+                    name, "linear_skip_lr_factor"
+                ):
                     net.setdefault("linear_skip_lr_factor", self.linear_skip_lr_factor)
             if self.model == "gnn":
                 names = [str(name) for name in pre.numeric_sources()]
@@ -1517,7 +1518,7 @@ class BaseMasaModel(BaseEstimator):
 
 
 def _check_auc_is_defined(
-    metrics: list[BaseMetric], eval_sets: list[EvalSet], out_dim: int, selects_epoch: bool
+    metrics: list[BaseMetric], eval_sets: list[EvalSet], selects_epoch: bool
 ) -> None:
     """Warn about every eval set that holds a single class, and raise if its AUC is
     needed to select the epoch."""
