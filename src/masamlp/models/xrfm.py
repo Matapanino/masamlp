@@ -47,8 +47,9 @@ def kernel(distance: Tensor, bandwidth: float, exponent: float) -> Tensor:
     return distance.neg_().exp_()
 
 
-def typical_distance(distance: Tensor, weight: Tensor) -> float:
-    """Weighted median over all pairs of rows, or the mean where most rows are alike."""
+def typical_distance(distance: Tensor, weight: Tensor, length: float) -> float:
+    """Weighted median over all pairs of rows, or the mean where most rows are alike.
+    Where all of them are, up to the rounding of rows of this ``length``, the length."""
     pairs = torch.outer(weight, weight).flatten()
     values, order = distance.flatten().sort()
     pairs = pairs[order]
@@ -56,7 +57,7 @@ def typical_distance(distance: Tensor, weight: Tensor) -> float:
     median = float(values[torch.searchsorted(total, total[-1] / 2)])
     mean = float(values @ pairs / total[-1])
     typical = median if median > 1e-6 * mean else mean
-    return typical if typical > 1e-6 else 1.0
+    return typical if typical > 1e-6 * length else length or 1.0
 
 
 def gradient_metric(
@@ -248,7 +249,9 @@ class TabularXRFM(nn.Module):
         self, z: Tensor, weight: Tensor, metric: Tensor, generator: torch.Generator
     ) -> float:
         rows = torch.randperm(len(z), generator=generator)[:_DISTANCE_ROWS].to(z.device)
-        return typical_distance(distances(z[rows], z[rows], metric), weight[rows])
+        z = z[rows]
+        length = float(distances(z, z.new_zeros(1, z.shape[1]), metric).square().mean().sqrt())
+        return typical_distance(distances(z, z, metric), weight[rows], length)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         x = self._inputs(x_num, x_cat)

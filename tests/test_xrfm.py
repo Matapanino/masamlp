@@ -121,12 +121,33 @@ def test_the_typical_distance_is_a_weighted_median(weighted):
     counts = torch.randint(1, 4, (41,)) if weighted else torch.ones(41, dtype=torch.int64)
     copies = x.repeat_interleave(counts, 0)
     expected = torch.cdist(copies, copies).flatten().sort().values[(len(copies) ** 2 - 1) // 2]
-    found = xrfm.typical_distance(torch.cdist(x, x), counts.double())
+    found = xrfm.typical_distance(torch.cdist(x, x), counts.double(), 1.0)
     assert found == pytest.approx(float(expected), abs=1e-6)
     # Most rows alike: the mean distance, not zero.
     alike = torch.cat([torch.zeros(9, 2), torch.ones(1, 2)]).double()
-    assert xrfm.typical_distance(torch.cdist(alike, alike), torch.ones(10).double()) > 0
-    assert xrfm.typical_distance(torch.zeros(3, 3).double(), torch.ones(3).double()) == 1.0
+    assert xrfm.typical_distance(torch.cdist(alike, alike), torch.ones(10).double(), 1.0) > 0
+    # All alike but for rounding: the length of the rows, or 1 where that is zero too.
+    rounding, w = torch.full((3, 3), 1e-7).double(), torch.ones(3).double()
+    assert xrfm.typical_distance(5e8 * rounding, w, 5e8) == 5e8
+    assert xrfm.typical_distance(0 * rounding, w, 0.0) == 1.0
+
+
+@pytest.mark.parametrize("scale", [1e-8, 1e8])
+@pytest.mark.parametrize("metric", ["full", "diag"])
+def test_the_unit_of_the_inputs_does_not_matter(table, metric, scale):
+    x, y, x_new, y_new = (torch.from_numpy(part).double() for part in table)
+    options = {**SMALL, "metric": metric}
+    expected = _raw(_module(x, y[:, None], **options), x_new)
+    assert ((expected[:, 0] - y_new) ** 2).mean() < 0.5 * y_new.var()
+    scaled = _raw(_module(scale * x, y[:, None], **options), scale * x_new)
+    torch.testing.assert_close(scaled, expected, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("value", [1e-8, 1.0, 1e8])
+def test_a_constant_table_predicts_the_mean(value):
+    x, y = torch.full((40, 3), value), torch.arange(40.0).double()[:, None]
+    torch.testing.assert_close(_raw(_module(x, y), x[:3]), torch.full((3, 1), 19.5),
+                               atol=1.0, rtol=0)
 
 
 def test_landmarks_approach_the_dense_solution():
