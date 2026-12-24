@@ -171,13 +171,13 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
     leaving out only the rows that agree would show a row its target."""
     if not bool((torch.bincount(equal) > 1).any()):
         return False
-    is_class = not y.is_floating_point()
-    # A copy agrees in every output.
-    return all(
-        _groups_agree(equal, output) if is_class or (share := _copied_share(equal, output)) is None
-        else share > _COPIED_SHARE
-        for output in y.reshape(len(y), -1).unbind(1)
-    )  # fmt: skip
+    outputs = y.reshape(len(y), -1).unbind(1)
+    shares = [_copied_share(equal, output) for output in outputs] if y.is_floating_point() else []
+    shares = [share for share in shares if share is not None]
+    # A copy agrees in every output; one that cannot tell has no say.
+    if shares:
+        return min(shares) > _COPIED_SHARE
+    return all(_groups_agree(equal, output) for output in outputs)
 
 
 def _groups_agree(equal: Tensor, y: Tensor) -> bool:
@@ -201,41 +201,55 @@ def _groups_agree(equal: Tensor, y: Tensor) -> bool:
 
 def _copied_share(equal: Tensor, y: Tensor) -> float | None:
     """Which part of the mean over the rows equal to a row is its own target,
-    copied; ``None`` where the target has too few values to tell. Values that
-    many rows hold, such as the zeros of an amount, say nothing and are not
-    counted. Of a rounded target, the agreement that two measurements reach by
-    chance follows from how often they miss each other by one and by two values:
-    the logarithm of a normal density is a parabola."""
+    copied; ``None`` where the target cannot tell. Values that many rows hold,
+    such as the zeros of an amount, say nothing and are not counted. Of a rounded
+    target, two measurements also agree by chance. How often follows from the
+    distance that most equal rows are apart, and from the pairs at twice this
+    distance: the logarithm of a normal density is a parabola."""
 
     def cells(equal: Tensor, y: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        rank, n_values = y.unique(return_inverse=True)[1], int(y.unique().numel())
-        cell, of_row, rows = (equal * (n_values + 2) + rank).unique(
+        values, rank = y.unique(return_inverse=True)
+        cell, of_row, rows = (equal * len(values) + rank).unique(
             return_inverse=True, return_counts=True
         )
-        groups = torch.zeros(n_values, dtype=torch.int64)  # that hold a value
-        groups.index_add_(0, cell % (n_values + 2), torch.ones_like(cell))
-        return cell, of_row, rows, groups[rank]
+        groups = torch.bincount(cell % len(values), minlength=len(values))  # that hold a value
+        return cell // len(values), of_row, rows, groups[rank]
 
-    cell, _, _, groups = cells(equal, y)
-    rare = groups <= max(_COMMON_VALUE * len(cell), 2)
+    group, _, _, groups = cells(equal, y)
+    rare = groups <= max(_COMMON_VALUE * len(group), 2)
     equal, y = equal[rare], y[rare]
     size = torch.bincount(equal)[equal] if len(equal) else equal
-    equal, y, size = equal[size > 1], y[size > 1], size[size > 1]
+    equal, y, size = equal[size > 1], y[size > 1].double(), size[size > 1]
     if len(equal) == 0:
         return None
-    cell, of_row, rows, groups = cells(equal, y)
-    per_cell = torch.zeros(len(cell), dtype=torch.int64).scatter_(0, of_row, groups)
-    if float((per_cell - 1).double().mean()) >= _COMMON_VALUE * (len(cell) - 1):
+    group, of_row, rows, groups = cells(equal, y)
+    per_cell = torch.zeros(len(group), dtype=torch.int64).scatter_(0, of_row, groups)
+    if float((per_cell - 1).double().mean()) >= _COMMON_VALUE * (len(group) - 1):
         return None
     weight = 1.0 / (size - 1).double()  # every row counts once, however large its group
-    pairs = [float((weight * (rows[of_row] - 1)).sum()) / 2]
-    for step in (1, 2):
-        at = torch.searchsorted(cell, cell + step).clamp(max=len(cell) - 1)
-        apart = torch.where(cell[at] == cell + step, rows[at], 0)
-        pairs.append(float((weight * apart[of_row]).sum()))
-    # Half of the pairs that are one value apart are so in one direction.
-    chance = (pairs[1] / 2) ** (4 / 3) / max(pairs[2] / 2, 0.5) ** (1 / 3)
-    return (pairs[0] - chance - 3.0 * math.sqrt(chance)) / (len(equal) / 2)
+    agree = float((weight * (rows[of_row] - 1)).sum()) / 2
+
+    # The values of a group side by side, groups far apart.
+    slack = float(y.abs().median()) * 2.0**-20  # float32 cannot hold exact multiples of a unit
+    y = y - y.min()
+    value = torch.zeros(len(group), dtype=torch.float64).scatter_(0, of_row, y)
+    line = group * (4.0 * float(y.max()) + 1.0) + value
+    gap = line.diff()[group.diff() == 0].sort().values
+    chance = 0.0  # as without rounding, where hardly two distances are the same
+    if len(gap):
+        new = torch.cat([torch.zeros(1, dtype=torch.int64), (gap.diff() > slack).long()]).cumsum(0)
+        same = new == torch.bincount(new).argmax()
+        unit, pairs = float(gap[same].median()), []
+        for step in (unit, 2.0 * unit):
+            at = torch.searchsorted(line, line + step - slack).clamp(max=len(line) - 1)
+            apart = torch.where((line[at] - line - step).abs() <= slack, rows[at], 0)
+            pairs.append(float((weight * apart[of_row]).sum()))
+        if same.sum() > 1:
+            if pairs[1] < 1.0 and pairs[0] > (len(equal) / 2 - agree) / 2:
+                return None  # measurements much finer than the unit agree nearly always
+            # Half of the pairs that are one unit apart are so in one direction.
+            chance = (pairs[0] / 2) ** (4 / 3) / max(pairs[1] / 2, 0.5) ** (1 / 3)
+    return (agree - chance - 3.0 * math.sqrt(chance)) / (len(equal) / 2)
 
 
 def choose_keys(

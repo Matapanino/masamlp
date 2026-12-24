@@ -120,6 +120,51 @@ def test_copies_of_repeated_measurements(kind, seed):
     assert search(x, None, y, IDENTITY)["copies"]
 
 
+def test_nearly_equal_measurements_do_not_pass_for_rounding():
+    """Without rounding, equal rows with equal targets are copies, however little the
+    others differ."""
+    draw = torch.Generator().manual_seed(0)
+    y, equal = torch.randn(40, generator=draw), torch.arange(40).repeat(2)
+    near = torch.where(torch.arange(40) < 20, 0.0, 1e-3 * torch.rand(40, generator=draw))
+    assert gnn._are_copies(equal, torch.cat([y, y + near]))
+    assert not gnn._are_copies(equal, torch.cat([y, y + 1e-3 * torch.rand(40, generator=draw)]))
+
+
+@pytest.mark.parametrize("n", [100, 10_000])
+def test_measurements_finer_than_the_rounding_are_no_copies(n):
+    """Four in five agree, the others are one unit apart."""
+    y, equal = torch.arange(n).float(), torch.arange(n).repeat(2)
+    assert not gnn._are_copies(equal, torch.cat([y, y + (torch.arange(n) % 5 == 0)]))
+
+
+def test_most_people_round_more_than_others():
+    group = torch.arange(100)
+    unit = (group % 20).float()
+    first = torch.where(group < 80, unit, unit + 0.3)
+    second = torch.where(group < 80, unit + (group >= 40), (group + 7) % 20 + 0.7)
+    assert not gnn._are_copies(group.repeat(2), torch.cat([first, second]))
+
+
+def test_an_output_that_cannot_tell_has_no_say():
+    draw = torch.Generator().manual_seed(0)
+    y = torch.randn(100, 1, generator=draw)
+    y = torch.cat([y, torch.zeros(100, 1), (y > 0).float()], 1).repeat(2, 1)
+    y[:40, 0], y[:40, 2] = torch.randn(40, generator=draw), torch.randint(2, (40,), generator=draw)
+    assert gnn._are_copies(torch.arange(100).repeat(2), y)
+    assert not gnn._are_copies(torch.arange(100).repeat(2), y[:, 1:])
+
+
+def test_an_outlier_does_not_hide_the_unit():
+    """Its float32 error is larger than the unit of the other rows."""
+    rng = np.random.default_rng(0)
+    level = 0.5 * np.repeat(rng.normal(size=5000), 2)
+    y = np.exp(4 + level + 0.3 * rng.normal(size=10_000)).round()
+    y[0] = 1e10
+    y = torch.tensor((y - y.mean()) / y.std()).float().repeat(2)
+    equal = torch.arange(5000).repeat_interleave(2).repeat(2)
+    assert gnn._copied_share(equal, y) == pytest.approx(1 / 3, abs=0.02)
+
+
 def test_rounded_measurements_of_an_id_are_no_copies():
     """The groups are large and narrow, so many of their rows agree."""
     for seed in range(5):
