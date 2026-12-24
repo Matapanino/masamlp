@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,7 @@ import torch
 from sklearn.base import clone
 
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp.data.dataset import TabularData
 
 RNG = np.random.default_rng(0)
 X = pd.DataFrame(RNG.normal(size=(240, 4)), columns=list("abcd"))
@@ -158,3 +160,17 @@ def test_clone_keeps_it_and_a_saved_model_asks_for_it(tmp_path):
     with pytest.raises(ValueError, match="batch_transform"):
         loaded.refit(X, Y)
     loaded.set_params(batch_transform=noise).refit(X, Y)
+
+
+def test_the_documented_mixup_leaves_the_shared_generator_alone():
+    """Members on several GPUs train at the same time: each seeds its own device only."""
+    text = (Path(__file__).parents[1] / "docs" / "parameters.md").read_text(encoding="utf-8")
+    code = next(c for c in text.split("```python\n") if "def mixup(" in c)
+    code = code.split("MasaClassifier(")[0]
+    space = {}
+    exec(code, space)
+    batch = TabularData(*(torch.zeros(6, 2, dtype=t, device="meta") for t in (None, torch.int64)),
+                        y=torch.zeros(6, device="meta"))
+    before = torch.get_rng_state()
+    assert len(space["mixup"](batch)) == 12
+    assert torch.equal(torch.get_rng_state(), before)

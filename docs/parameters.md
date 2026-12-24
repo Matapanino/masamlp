@@ -166,7 +166,7 @@ from masamlp import MasaClassifier
 
 def mixup(batch):
     other = torch.randperm(len(batch), device=batch.x_num.device)
-    share = float(torch.rand(()))
+    share = torch.rand((), device=batch.x_num.device)
     x_num = share * batch.x_num + (1 - share) * batch.x_num[other]
     weight = torch.ones_like(x_num[..., 0]) if batch.weight is None else batch.weight
     # Each mixed row appears twice: once per label, weighted by its share.
@@ -185,8 +185,12 @@ Neither is a safe default. With `realmlp` on 25 public classification tables, th
 raised the test log loss on 18 (by 7% on average, 0.6% in the median), and noise on the
 inputs made no difference.
 
-Random numbers drawn with `torch` follow `random_state`, and a resumed fit draws
-the same ones. The number of rows may change, except for `tabr`, `modernnca` and `gnn`.
+Random numbers that `torch` draws on the device of the batch follow `random_state`,
+and a resumed fit draws the same ones. Draw all of them there: with several GPUs, the
+members train at the same time and share the CPU's generator, so which member gets which
+of its numbers changes from fit to fit.
+
+The number of rows may change, except for `tabr`, `modernnca` and `gnn`.
 These three exclude a row from what it retrieves by its position in the batch, so the
 rows must also keep their order: re-drawing or shuffling them inside the batch leaks
 targets. With `gnn`, do not mix the targets of different rows (mixup) either.
