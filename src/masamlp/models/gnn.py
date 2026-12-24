@@ -10,13 +10,16 @@ what the other training rows say about a row, over two kinds of edges:
   a few dimensions, starting from a random subset of the columns, and weighs
   the training rows by a Gaussian kernel of the distance there.
 
-What travels over an edge is the neighbor's *residual* — its target minus the
-trunk's prediction for it — so a message holds what the row's own columns do
-not explain. Both sums are shrunk like a random effect,
+What travels over an edge is halfway between the neighbor's target (less the
+mean) and its *residual*, the target minus the trunk's prediction for it: the
+residual holds what the row's own columns do not explain, and the target what
+the trunk explained by overfitting those very rows. The sums are shrunk like a
+random effect,
 
     D_i = sum_j k_ij w_j r_j / (sum_j k_ij w_j h_j + lambda),
 
-with ``h`` the derivative of the output transform (and ``log(1 + D)`` for a
+with ``h`` the derivative of the output transform, again halfway between that
+of the row and the mean one (and ``log(1 + D)`` for a
 log link, the level a multiplicative group effect has), and are added to the
 trunk's raw output with a weight that is **never negative**. How many rows
 share a value needs no target; it enters the trunk as an ordinary input.
@@ -58,6 +61,7 @@ _MAX_LEVELS = 256  # numeric levels kept apart inside a pair; more are binned
 _N_BINS = 16
 _KEY_WEIGHT = 0.5  # of the messages of a key that was found; a neighborhood starts lower
 _MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit must settle
+_MAX_MESSAGE_LR = 0.03  # logarithms and the like: a step of 1 is a jump, whatever the trunk's rate
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
 _COPIES = 0.9  # agreement of equal rows' classes beyond chance from which they are copies
@@ -679,7 +683,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         if self.near is not None:
             groups.append({"params": [self.near.weight]})
         own = [self.message_weight, self.message_shrinkage]
-        groups.append({"params": own, "lr_factor": _MESSAGE_LR, "wd_factor": 0.0})
+        groups.append({"params": own, "lr_factor": _MESSAGE_LR, "max_lr": _MAX_MESSAGE_LR,
+                       "wd_factor": 0.0})  # fmt: skip
         return groups
 
     @torch.no_grad()
@@ -813,7 +818,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         return self._inputs(self.cand_x_num[rows], self.cand_x_cat[rows], nodes, rows)
 
     def _tables(self) -> dict[str, Tensor]:
-        """Residuals of all training rows and their sums per value, from one
+        """What all training rows pass on, and its sums per value, from one
         pass without gradient. Rebuilt when the weights have moved: at the
         start of an epoch and before evaluation, not at every step."""
         if self._eval_cache is None:
@@ -836,8 +841,11 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                     predictions.append(mean)
                     slopes.append(slope)
                 self.trunk.train(was_training)
-                residual = self._targets() - torch.cat(predictions)
-                self._eval_cache = self._sum_messages(residual, torch.cat(slopes))
+                # Halfway between the target and the residual; _sum_messages centers it.
+                residual = self._targets() - 0.5 * torch.cat(predictions)
+                slope, weight = torch.cat(slopes), self.cand_w[:, None]
+                slope = 0.5 * (slope + (weight * slope).sum(0) / weight.sum())
+                self._eval_cache = self._sum_messages(residual, slope)
         return self._eval_cache
 
     def _sum_messages(self, residual: Tensor, slope: Tensor) -> dict[str, Tensor]:

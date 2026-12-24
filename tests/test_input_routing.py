@@ -497,7 +497,7 @@ def test_the_order_of_num_embedding_idx_does_not_matter(embedding):
 
 
 @pytest.mark.parametrize("model, inside", [
-    ("realmlp", None), ("tabm", None), ("cnn", "trunk_params"), ("gnn", "trunk_params"),
+    ("realmlp", None), ("tabm", None), ("gnn", "trunk_params"),
 ])  # fmt: skip
 @pytest.mark.parametrize("own", [None, 0.5])
 def test_the_factor_reaches_a_skip_given_by_position(model, inside, own):

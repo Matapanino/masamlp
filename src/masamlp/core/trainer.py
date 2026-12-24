@@ -496,9 +496,14 @@ def _build_param_groups(
 ) -> list[dict]:
     """Optimizer param groups. Models may expose ``param_groups()`` returning
     ``[{"params": [...], "lr_factor": f}, ...]`` (RealMLP trains its scaling
-    layer at 6x and biases at 0.1x); schedulers preserve the factors."""
+    layer at 6x and biases at 0.1x); schedulers preserve the factors. A group
+    with a ``"max_lr"`` learns at that rate at most, before ``param_factors``."""
     if hasattr(model, "param_groups"):
         groups = [dict(g) for g in model.param_groups()]
+        for group in groups:
+            limit = group.pop("max_lr", None)
+            if limit is not None and lr * group.get("lr_factor", 1.0) > limit:
+                group["lr_factor"] = limit / lr
     else:
         groups = [{"params": [p for p in model.parameters() if p.requires_grad]}]
     if param_factors:

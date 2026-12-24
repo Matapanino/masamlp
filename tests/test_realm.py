@@ -591,7 +591,7 @@ def _shared_columns(n=400):
     return X, x[:, 0] + 2 * rng.normal(size=40)[ids]
 
 
-@pytest.mark.parametrize("name", ["realm", "gnn", "cnn"])
+@pytest.mark.parametrize("name", ["realm", "gnn"])
 def test_he5_units_start_with_unit_variance_in_forward(monkeypatch, name):
     """The first layer divides by the root of the table's own inputs, without
     those a wrapping model adds, and its start has to divide by the same."""

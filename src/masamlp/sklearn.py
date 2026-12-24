@@ -488,8 +488,8 @@ class BaseMasaModel(BaseEstimator):
             init_model: Optional fitted estimator of the same kind and network
                 whose weights this fit starts from, such as one trained on
                 auxiliary rows. Its preprocessing (scales, categories, PLE bins),
-                class order, target scale and what ``gnn`` and ``cnn`` chose from
-                the data (keys, windows) are kept, whatever ``model_params`` says,
+                class order, target scale and the keys that ``gnn`` found
+                in the data are kept, whatever ``model_params`` says,
                 because the weights depend on them; the optimizer and the schedule
                 start anew. ``model_params`` may change dropout rates, learning-rate
                 factors, initialization and loss terms, but nothing else that the
@@ -703,7 +703,6 @@ class BaseMasaModel(BaseEstimator):
         )
         quantile_bins: dict[Any, Any] = {}
         found_keys: dict[Any, Any] = {}
-        found_windows: dict[str, Any] = {}
         label_bins = None
         if reads_tokens(self.model) and not hasattr(self, "classes_"):
             from masamlp.models.gpt import find_label_bins
@@ -723,27 +722,12 @@ class BaseMasaModel(BaseEstimator):
             for net in [params, params["trunk_params"]] if wraps_trunk(self.model) else [params]:
                 if net.get("linear_skip_idx") is not None:
                     net.setdefault("linear_skip_lr_factor", self.linear_skip_lr_factor)
-            if self.model in ("cnn", "gnn"):
+            if self.model == "gnn":
                 names = [str(name) for name in pre.numeric_sources()]
                 for j in range(len(names) - len(pre.missing_pos_), len(names)):
                     names[j] += " (missing)"
                 embedded = [pre.feature_names_in_[pre.categorical_idx_[j]] for j in pre.embed_pos_]
                 params["column_names"] = [*names, *map(str, embedded)]
-            if self.model == "cnn":
-                params["missing_idx"] = pre.missing_pos_
-                key = repr([params.get(k) for k in ("windows", "kernel_size", "channels")])
-                if init_model is not None:
-                    fitted_params = init_model.resolved_member_model_params_
-                    found = fitted_params[member % len(fitted_params)]["found_windows"]
-                    params["found_windows"] = found
-                else:
-                    if key not in found_windows:
-                        from masamlp.models.cnn import find_windows
-
-                        found_windows[key] = find_windows(
-                            train.x_num, train.x_cat, train.y, train.weight, params
-                        )
-                    params["found_windows"] = found_windows[key]
             if self.model in ("gnn", "modernnca"):
                 params["transform_name"] = objective.transform_name
             if self.model == "gnn":
