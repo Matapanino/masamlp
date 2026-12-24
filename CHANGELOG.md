@@ -148,6 +148,8 @@
   model's row of class 0 predicted as exactly 1 used to cost 27.6, while the same mistake
   on a row of class 1 was scored by its tiny probability. Validation log losses of very
   sure models change, and with them possibly the epoch that early stopping selects.
+- `"accuracy"` and `"balanced_accuracy"` read a binary probability of exactly 0.5 as class
+  0, as `predict` does.
 
 ## 0.16.1 (2026-12-23)
 

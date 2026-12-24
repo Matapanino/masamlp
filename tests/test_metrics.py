@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
+import torch
 
+from masamlp import MasaClassifier
 from masamlp.core.metrics import get_metric, make_metric
 
 
@@ -83,6 +85,27 @@ def test_balanced_accuracy():
     y = np.array([0, 0, 0, 1])
     p = np.array([0.1, 0.1, 0.9, 0.9])
     assert get_metric("balanced_accuracy")(y, p) == pytest.approx((2 / 3 + 1.0) / 2)
+
+
+def test_binary_accuracy_reads_one_half_as_predict_does(clf_data):
+    X, y, X_test, _ = clf_data
+    m = MasaClassifier(model="grn", n_epochs=0, device="cpu").fit(X, y)
+    with torch.no_grad():
+        for p in m.model_.output_layer.parameters():
+            p.zero_()  # the logit of every row is 0
+    p = m.predict_proba(X_test)[:, 1]
+    assert np.all(p == 0.5)
+    for label in (0, 1):
+        true = np.full(len(X_test), label)
+        want = float(np.mean(m.predict(X_test) == true))
+        assert get_metric("accuracy")(true, p) == want
+        assert get_metric("balanced_accuracy")(true, p) == want
+        assert get_metric("accuracy")(true, np.stack([1 - p, p], axis=1)) == want
+
+
+def test_rmse_of_several_targets_pools_them():
+    y, p = np.zeros((2, 2)), np.array([[3.0, 4.0], [3.0, 4.0]])
+    assert get_metric("rmse")(y, p) == pytest.approx(np.sqrt((9 + 16) / 2))
 
 
 def test_make_metric_name_and_direction():

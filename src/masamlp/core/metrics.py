@@ -31,6 +31,9 @@ class BaseMetric(ABC):
 
 
 class RMSE(BaseMetric):
+    """Root mean squared error. Several targets are pooled: one mean over all rows and
+    targets, not the average of an RMSE per target."""
+
     name = "rmse"
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
@@ -79,7 +82,7 @@ class MultiLogLoss(BaseMetric):
 
 
 class Accuracy(BaseMetric):
-    """Accuracy. Binary: y_pred are probabilities, thresholded at 0.5.
+    """Accuracy. Binary: y_pred are probabilities; class 1 above 0.5, as in ``predict``.
     Multiclass: y_pred is an (n_rows, n_classes) probability matrix and
     y_true holds integer class indices (argmax prediction)."""
 
@@ -89,13 +92,13 @@ class Accuracy(BaseMetric):
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         if y_pred.ndim == 2:
             return float(np.mean(np.argmax(y_pred, axis=1) == y_true))
-        return float(np.mean((y_pred >= 0.5) == (y_true == 1)))
+        return float(np.mean((y_pred > 0.5) == (y_true == 1)))
 
 
 class BalancedAccuracy(BaseMetric):
     """Balanced accuracy: the unweighted mean of per-class recall.
 
-    Binary: ``y_pred`` are probabilities, thresholded at 0.5. Multiclass:
+    Binary: ``y_pred`` are probabilities; class 1 above 0.5, as in ``predict``. Multiclass:
     ``y_pred`` is an (n_rows, n_classes) probability matrix and ``y_true``
     holds integer class indices (argmax prediction). Matches
     ``sklearn.metrics.balanced_accuracy_score`` (without the chance
@@ -109,7 +112,7 @@ class BalancedAccuracy(BaseMetric):
             pred = np.argmax(y_pred, axis=1)
             true = y_true.astype(np.int64)
         else:
-            pred = (y_pred >= 0.5).astype(np.int64)
+            pred = (y_pred > 0.5).astype(np.int64)
             true = (y_true == 1).astype(np.int64)
         recalls = []
         for c in np.unique(true):
