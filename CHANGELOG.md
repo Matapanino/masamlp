@@ -77,7 +77,8 @@
 - Per-step schedules also advance on batches in which every `sample_weight` is zero.
   They used to fall behind and end the training before they reached their last value.
 - With `random_state=None`, every fit shuffles its minibatches differently, and so does
-  every ensemble member of `ens_mode="loop"`. They all used the same order.
+  every ensemble member of `ens_mode="loop"`. They all used the same order. A member
+  whose own `random_state` is set no longer fixes the random numbers of the others.
 - Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
   with different networks) no longer share their dropout masks across them. Such fits give
   other results than before if they use dropout, and so does RealPack with its default
