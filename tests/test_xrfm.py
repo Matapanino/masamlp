@@ -153,6 +153,20 @@ def test_landmarks_use_the_weights_of_all_rows():
     assert (weighted - dense).abs().mean() < 1e-4 < 3e-4 < (unweighted - dense).abs().mean()
 
 
+@pytest.mark.parametrize("cls", [MasaRegressor, MasaClassifier])
+def test_a_large_table_learns_its_metric_on_the_landmarks(table, cls):
+    x, y, x_new, y_new = table
+    params = {**SMALL, "selection_rows": 200, "max_centers": 300}
+    if cls is MasaClassifier:
+        y, y_new = (y > 0).astype(int), (y_new > 0).astype(int)
+    est = _est(cls, params, class_weight="balanced") if cls is MasaClassifier else _est(cls, params)
+    est.fit(x, y, sample_weight=np.random.default_rng(0).uniform(0.5, 1.5, len(y)))
+    assert est.model_.centers.shape == (300, 20)
+    assert set(est.model_.metric.diagonal().topk(2).indices.tolist()) == {0, 1}
+    error = np.mean((est._predict_transformed(x_new) - y_new) ** 2) / np.var(y_new)
+    assert error < (0.4 if cls is MasaRegressor else 0.8)  # the sign says less than the value
+
+
 @pytest.mark.parametrize("max_centers", [1000, 60])
 def test_copies_of_a_row_without_a_ridge(max_centers):
     """A singular kernel; contradicting copies get their average."""
