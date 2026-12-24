@@ -646,10 +646,12 @@ class BaseMasaModel(BaseEstimator):
 
                 params["transform_name"] = objective.transform_name
                 params["robust"] = objective.name in ("mae", "huber", "quantile")
-                key = (params.get("n_keys"), params.get("pair_keys"))
+                # A network that exists has its keys; only the copies are looked for.
+                search = params if init_model is None else {**params, "n_keys": 0}
+                key = (search.get("n_keys"), search.get("pair_keys"))
                 if key not in found_keys:
                     found_keys[key] = find_keys(
-                        train.x_num, train.x_cat, train.y, train.weight, params
+                        train.x_num, train.x_cat, train.y, train.weight, search
                     )
                 params["found_keys"] = found_keys[key]
                 if init_model is not None:

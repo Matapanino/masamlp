@@ -58,7 +58,7 @@ _KEY_WEIGHT = 0.5  # of the messages of a key that was found; a neighborhood sta
 _MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit must settle
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
-_COPIES = 0.99  # the correlation of equal rows' targets from which they are copies
+_COPIES = 0.9  # agreement of equal rows' targets beyond chance from which they are copies
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
@@ -119,9 +119,15 @@ def _bin_edges(x: Tensor) -> Tensor:
     return ordered[cuts].unique()
 
 
-def _group_statistics(codes: Tensor, n_codes: int, r: Tensor) -> tuple[float, float, int]:
+def _group_statistics(
+    codes: Tensor, n_codes: int, r: Tensor, present: Tensor | None = None
+) -> tuple[float, float, int]:
     """Mean product of two residuals from one group, its standard error under
-    independence, and the number of groups that hold two rows or more."""
+    independence, and the number of groups that hold two rows or more.
+    ``present``: the rows that belong to a group, if not all do."""
+    if present is not None:
+        codes, r = codes[present], r[present]
+        r = r - r.mean(0)
     n = torch.bincount(codes, minlength=n_codes).double()
     total = torch.zeros(n_codes, r.shape[1], dtype=torch.float64).index_add_(0, codes, r)
     square = (r * r).sum(1)
@@ -142,19 +148,39 @@ def _number_equal_rows(x_num: Tensor, x_cat: Tensor) -> Tensor:
     for column in [*x_num.unbind(1), *x_cat.unbind(1)]:
         if column.is_floating_point():  # its bits; + 0.0 turns -0.0 into 0.0
             column = (column.float() + 0.0).contiguous().view(torch.int32)
-        code += column.long() * (2 * torch.randint(-(2**62), 2**62, (), generator=draw) + 1)
+        code = (code + column) * (2 * torch.randint(-(2**62), 2**62, (), generator=draw) + 1)
+        code ^= code >> 32  # a sum of products would tell columns of -1 and 1 apart by 33 bits
     return code.unique(return_inverse=True)[1]
 
 
-def _are_copies(equal: Tensor, r: Tensor) -> bool:
-    """Whether equal rows also agree on their targets, as copies do and
-    separate observations of a table with few columns do not. One decision for
-    the table: leaving out the rows that agree would show a row its target."""
-    r, n = r.double(), torch.bincount(equal)
-    total = torch.zeros(len(n), r.shape[1], dtype=torch.float64).index_add_(0, equal, r)
-    squares = torch.zeros(len(n), dtype=torch.float64).index_add_(0, equal, (r * r).sum(1))
-    products = float(((total * total).sum(1) - squares).sum())  # over pairs of equal rows
-    return products > _COPIES * float(((n - 1) * squares).sum())
+def _first_rows(equal: Tensor) -> Tensor:
+    """One row of each number."""
+    first = torch.full((int(equal.max()) + 1,), len(equal))
+    return first.scatter_reduce_(0, equal, torch.arange(len(equal)), "amin")
+
+
+def _are_copies(equal: Tensor, y: Tensor) -> bool:
+    """Whether equal rows also hold the same target, more often than rows
+    drawn at random would: copies do, separate observations of a table with
+    few columns do not. Groups count alike, so a few rows that contradict each
+    other decide nothing. One decision for the table: leaving out the rows
+    that agree would show a row its target."""
+    y = y.reshape(len(y), -1).float()
+    n = torch.bincount(equal)
+    if not bool((n > 1).any()):
+        return False
+
+    def agree(y: Tensor) -> float:
+        groups = equal[:, None].expand_as(y)
+        low, high = (
+            torch.zeros(len(n), y.shape[1]).scatter_reduce_(0, groups, y, how, include_self=False)
+            for how in ("amin", "amax")
+        )
+        return float((low == high).all(1)[n > 1].double().mean())
+
+    draw = torch.Generator().manual_seed(0)
+    chance = sum(agree(y[torch.randperm(len(y), generator=draw)]) for _ in range(4)) / 4
+    return agree(y) - chance > _COPIES * (1.0 - chance)
 
 
 def choose_keys(
@@ -178,12 +204,15 @@ def choose_keys(
     needed = 1.0 + math.sqrt(2.0 * math.log(max(n_columns, 1)))
     found: list[tuple[float, tuple[int, ...], float]] = []
     coarse: list[tuple[float, int, Tensor, int]] = []
+    held: dict[int, Tensor | None] = {}  # rows with a category, where some have none
     for column in range(n_columns):
         x = x_num[:, column] if column < n_num else x_cat[:, column - n_num]
         values, codes, counts = x.unique(return_inverse=True, return_counts=True)
         if len(values) < 2:
             continue
-        tau2, error, shared = _group_statistics(codes, len(values), r)
+        # A missing or unknown category (0) connects no rows.
+        present = x > 0 if column >= n_num and values[0] == 0 else None
+        tau2, error, shared = _group_statistics(codes, len(values), r, present)
         evidence = tau2 / error if error > 0 else 0.0
         repeats = float(counts[counts > 1].sum()) / n
         connects = shared >= _MIN_VALUES and (column >= n_num or repeats >= _MIN_PEERS)
@@ -194,6 +223,7 @@ def choose_keys(
             tau2, error, _ = _group_statistics(codes, _N_BINS + 1, r)
             evidence = tau2 / error if error > 0 else 0.0
         coarse.append((evidence, column, codes, int(codes.max()) + 1))
+        held[column] = present
     if pair_keys:
         coarse = sorted(coarse, key=lambda c: -c[0])[:_PAIR_COLUMNS]
         # What single columns explain is not evidence for a pair of them.
@@ -202,14 +232,16 @@ def choose_keys(
             total = torch.zeros(size, r.shape[1], dtype=torch.float64).index_add_(0, codes, rest)
             level = total / (torch.bincount(codes, minlength=size)[:, None] + 10.0)
             rest -= level[codes]
-        alone = [_group_statistics(codes, size, rest)[0] for _, _, codes, size in coarse]
+        alone = [_group_statistics(codes, size, rest, held[c])[0] for _, c, codes, size in coarse]
         for i, (_, a, codes_a, size_a) in enumerate(coarse):
             for j, (_, b, codes_b, size_b) in enumerate(coarse[:i]):
                 joint, size = codes_a * size_b + codes_b, size_a * size_b
                 if size > 4 * n:
                     values, joint = joint.unique(return_inverse=True)
                     size = len(values)
-                tau2, error, shared = _group_statistics(joint, size, rest)
+                both = [held[c] for c in (a, b) if held[c] is not None]
+                present = torch.stack(both).all(0) if both else None
+                tau2, error, shared = _group_statistics(joint, size, rest, present)
                 gain = tau2 - max(alone[i], alone[j], 0.0)
                 if shared >= _MIN_PAIR_VALUES and gain >= _PAIR_EVIDENCE * error > 0:
                     found.append((tau2 / error, (min(a, b), max(a, b)), tau2))
@@ -217,10 +249,12 @@ def choose_keys(
     return [(columns, tau2) for _, columns, tau2 in found[:n_keys]]
 
 
-def _without_outliers(r: Tensor) -> Tensor:
-    """Residuals limited to a few robust standard deviations per output."""
-    center = r.median(0).values
-    limit = _ROBUST_LIMIT * 1.4826 * (r - center).abs().median(0).values
+def _without_outliers(r: Tensor, used: Tensor | None = None) -> Tensor:
+    """Residuals limited to a few robust standard deviations per output.
+    ``used``: the rows that say how large those are."""
+    seen = r if used is None else r[used]
+    center = seen.median(0).values
+    limit = _ROBUST_LIMIT * 1.4826 * (seen - center).abs().median(0).values
     limit = torch.where(limit > 0, limit, torch.inf)
     return torch.minimum(torch.maximum(r, center - limit), center + limit)
 
@@ -248,20 +282,18 @@ def find_keys(
     n_keys = params.get("n_keys", _N_KEYS)
     _check_int("n_keys", n_keys, 0)
     name = params["transform_name"]
-    y = _as_targets(y, name, params.get("n_label_classes"))
     if weight is not None and bool((weight > 0).any()):
         used = weight.reshape(-1) > 0
         x_num, x_cat, y = x_num[used], x_cat[used], y[used]
+    equal = _number_equal_rows(x_num, x_cat)
+    copies = _are_copies(equal, y)
+    y = _as_targets(y, name, params.get("n_label_classes"))
     mean = y.mean(0)
     r = _without_outliers(y) if params["robust"] else y
-    r = r - r.mean(0)
-    equal = _number_equal_rows(x_num, x_cat)
-    copies = _are_copies(equal, r)
     if copies:  # they say nothing about what connects different rows
-        first = torch.full((int(equal.max()) + 1,), len(equal)).scatter_reduce_(
-            0, equal, torch.arange(len(equal)), "amin"
-        )
+        first = _first_rows(equal)
         x_num, x_cat, r = x_num[first], x_cat[first], r[first]
+    r = r - r.mean(0)
     keys = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True)) if n_keys else []
     slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
     slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))
@@ -446,16 +478,19 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         self.keys = nn.ModuleList([_Key(key, x_num, x_cat) for key in self.key_columns])
         self.n_nodes = sum(key.n_values for key in self.keys)
         nodes = self._nodes(x_num, x_cat)
-        counts = torch.bincount(nodes.flatten(), minlength=self.n_nodes + 1).float()
+        equal = _number_equal_rows(x_num, x_cat) if self.copies else torch.arange(len(x_num))
+        # Copies count once: how often a row was copied may well be its target.
+        once = nodes[_first_rows(equal)]
+        counts = torch.bincount(once.flatten(), minlength=self.n_nodes + 1).float()
         counts[self.n_nodes] = 0.0  # the rows without a value have nothing in common
         rows = torch.arange(len(x_num))
         if len(rows) > _EVAL_CONTEXTS * self.neighbor_rows:
             draw = torch.Generator().manual_seed(0)
             rows = torch.randperm(len(rows), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
-        equal = _number_equal_rows(x_num, x_cat) if self.copies else torch.arange(len(x_num))
+        self.n_distinct = len(once)
         for name, value in (
             ("nodes", nodes.int()), ("node_counts", counts), ("context", rows),
-            ("equal", equal), ("n_equal", torch.bincount(equal).float()),
+            ("equal", equal),
         ):  # fmt: skip
             self.register_buffer(name, value.to(device), persistent=False)
         self.keys.to(device)
@@ -498,7 +533,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         total = self.node_counts[nodes]
         counts = total
         if rows is not None:
-            counts = (total - self.n_equal[self.equal[rows]][:, None]).clamp_min(0.0)
+            counts = (total - 1.0).clamp_min(0.0)
         counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
         if self.id_min_count:
             x_cat = x_cat.clone()
@@ -543,7 +578,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     def _sum_messages(self, residual: Tensor, slope: Tensor) -> dict[str, Tensor]:
         weight = self.cand_w[:, None]
         if self.robust:
-            residual = _without_outliers(residual)
+            residual = _without_outliers(residual, self.cand_w > 0)
         residual = residual - (weight * residual).sum(0) / weight.sum()
         tables = {"r": weight * residual, "h": weight * slope}
         for name in ("r", "h"):
@@ -554,7 +589,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             tables[f"total_{name}"] = total
             tables[f"own_{name}"] = tables[name]
             if self.copies:
-                sums = tables[name].new_zeros(len(self.n_equal), self.out_dim)
+                sums = tables[name].new_zeros(self.n_distinct, self.out_dim)
                 tables[f"own_{name}"] = sums.index_add_(0, self.equal, tables[name])[self.equal]
         return tables
 

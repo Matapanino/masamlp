@@ -144,7 +144,7 @@ def test_copies_are_told_from_rows_that_agree():
     equal = torch.tensor([0, 0, 0, 1, 1, 2, 3, 3, 3, 3])
     level = torch.tensor([1.0, 1, 1, -2, -2, 5, 0.5, 0.5, 0.5, 0.5])[:, None]
     assert gnn._are_copies(equal, level)
-    assert not gnn._are_copies(equal, level + 0.3 * torch.randn(10, 1))
+    assert not gnn._are_copies(equal, level + 0.01 * torch.randn(10, 1))
     assert not gnn._are_copies(torch.arange(10), level)  # no equal rows at all
 
 

@@ -634,13 +634,18 @@ nothing passes, only the neighborhoods are left.
 Values are compared after preprocessing: a missing number counts as the value it was
 imputed with, and the default scaler moves numbers beyond the training range onto its ends.
 
-**Leakage.** A row never receives its own residual. The sums are added after the last
+**Leakage.** In training, a row never receives its own residual. The sums are added after the last
 layer with weights that cannot be negative, so the network cannot recover a row's target
 from its group's total. Copies of a row carry its target, so a training row does not
-receive theirs either. Rows with equal inputs count as copies if their targets agree
-throughout the table; otherwise they inform each other like any rows. `est.model_.connections()` lists what connects
-rows and the weight each message got. The weight of a key starts at 0.5, so read it only
-after a fit that has converged.
+receive theirs either, and in the number of rows that share a value copies count once.
+Rows with equal inputs are copies if nearly all of them also hold the same target, beyond
+what chance explains; otherwise they inform each other like any rows. A column that numbers
+the rows (a row number, a saved index, a time stamp) makes every row different and hides
+the copies: drop it. Prediction does not know which rows it was trained on: for a training
+row it includes the row's own residual, so use other rows as `eval_set` and for scores.
+
+`est.model_.connections()` lists what connects rows and the weight each message got. The
+weight of a key starts at 0.5, so read it only after a fit that has converged.
 
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
 epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
