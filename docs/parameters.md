@@ -338,6 +338,28 @@ mean-equality holds only where clipping does not bind.
 | `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft targets. |
 | `label_smoothing` | `0.0` | Label smoothing for the built-in logistic/softmax objectives. |
 
+#### Probabilities for a log loss
+
+With `label_smoothing=s` the training loss is lowest at `(1 - s) * p + s / n_classes`, not at the
+true probability `p`: good for accuracy, but a floor for the log loss where the classes are easy to
+tell apart. `realmlp_td_params("classification")` sets 0.1; pass `label_smoothing=0.0` if the log
+loss counts.
+
+A fitted network is often too sure of itself. scikit-learn 1.8 or newer corrects that with one
+number, a temperature, fitted on rows that were not used for training. The order of the classes
+in a row stays the same:
+
+```python
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.frozen import FrozenEstimator
+
+calibrated = CalibratedClassifierCV(FrozenEstimator(model), method="temperature")
+calibrated.fit(X_valid, y_valid)
+calibrated.predict_proba(X_test)
+```
+
+The mean of several members (`n_ens`) needs it less.
+
 ### MasaRegressor only
 
 | Parameter | Default | Meaning |
