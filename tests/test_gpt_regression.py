@@ -179,3 +179,7 @@ def test_the_prediction_is_the_mean_over_the_orders():
     net._orders = lambda: orders
     assert (by_order[0] - by_order[1]).abs().max() > 0.1
     torch.testing.assert_close(net(none, x), torch.stack(by_order).mean(0))
+    # A point that no order can give leaves the gradient of the prediction finite.
+    net.label_head.bias.data[:2] = torch.tensor([200.0, 0.0])
+    net(none, x).sum().backward()
+    assert net.label_head.bias.grad.isfinite().all()

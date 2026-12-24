@@ -475,7 +475,8 @@ class TabularGPT(nn.Module):
             return logits.softmax(-1) if self.numeric_label else logits.log_softmax(-1)
 
         mean = _mean(score, self._orders())
-        return mean.log() if self.numeric_label else mean
+        # The logarithm of zero has no gradient.
+        return mean.clamp_min(torch.finfo(mean.dtype).tiny).log() if self.numeric_label else mean
 
     def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:
         if y is not None:
