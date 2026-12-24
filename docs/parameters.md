@@ -63,7 +63,8 @@ scale-equivalent gradients. A zero weight means that row contributes no
 training loss. If every row in a minibatch has zero weight, that minibatch is
 skipped; the full vector must still contain at least one positive weight.
 In `tabr`, `modernnca` and `gnn`, which answer from training rows, a weight also scales
-what a row passes on: a weight of 2 counts like two copies of the row. The same holds for
+what a row passes on: a weight of 2 counts like two copies of the row (in `gnn` relative to
+the mean weight, so the unit of the weights does not matter). The same holds for
 `class_weight`. The label of a row with weight zero is never read, so any number can stand
 in its place (as a class label: any that also occurs elsewhere); its features still
 enter the scaling of the inputs.
@@ -76,7 +77,7 @@ thresholds and blends, use **out-of-fold predictions**, for example from
 `sklearn.model_selection.cross_val_predict`. An `eval_set` that is the training table itself,
 in the same order, is recognized, and each row is scored without its own label; scores of
 `predict` on that table are higher. Parts of the table, or the table in another order, are not
-recognized.
+recognized. With `candidate_budget`, a row that is not kept can still meet a copy of itself.
 
 ### Model and objective
 
@@ -707,8 +708,8 @@ since a short fit must settle them, but at most at 0.03; `param_factors={"messag
 **What connects rows.** At least 16 values of a column must occur in two rows or more, and
 its groups must differ on the training rows by more than luck explains; the bar rises with
 the number of columns, and it is higher for pairs. One-hot columns have two values and
-connect nothing: use `cat_encoding="embedding"` or `"hybrid"`. That includes
-`realmlp_params()`, which sets `"onehot"`. In a pair, a number with many values is first cut
+connect nothing alone, only in a pair with another column: use `cat_encoding="embedding"`
+or `"hybrid"`. That includes `realmlp_params()`, which sets `"onehot"`. In a pair, a number with many values is first cut
 into 16 quantile bins, so a pair can also be an interaction of two continuous columns. If
 nothing passes, only the neighborhoods are left. `key_columns` overrules the choice, for an
 id whose effect is too weak to be found, or a column whose groups will not come back, such
@@ -738,12 +739,14 @@ weight of a key starts at 0.5, so read it only after a fit that has converged.
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
 epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
 step and four times that in prediction, which also runs after every epoch if there is an
-`eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there
-for large tables, or score less often with `eval_every`. New rows that bring new ids gain nothing from the old ones; validate
-with grouped folds in that case.
+`eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there for large tables,
+or score less often with `eval_every`. New rows that bring new ids gain nothing from the old
+ones; validate with grouped folds in that case.
 
-**Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred
-rows. Pass an `eval_set` and stop early, or set `neighbor_heads=0`.
+**Small tables.** With a few hundred rows the messages can fit the noise of the labels,
+those of shared values as well as the neighborhoods, and the model can be worse than its
+trunk. Pass an `eval_set` and stop early, and compare it with the trunk alone on validation
+rows.
 
 ### `gandalf` — GANDALF
 

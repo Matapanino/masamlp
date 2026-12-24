@@ -238,7 +238,7 @@ def test_rows_of_one_level_with_little_noise_are_no_copies():
     ids = np.repeat(np.arange(1, 41), 15)[:, None]
     y = rng.normal(size=41)[ids[:, 0]] + 0.05 * rng.normal(size=600)
     found = search(None, ids, y, IDENTITY)
-    assert not found["copies"] and [k for k, _ in found["keys"]] == [[0]]
+    assert not found["copies"] and [k for k, *_ in found["keys"]] == [[0]]
     # Another output on a much larger scale decides nothing.
     both = np.column_stack([y, 1000.0 * ids[:, 0]])
     assert not search(None, ids, both, IDENTITY)["copies"]
@@ -271,7 +271,7 @@ def test_a_missing_category_is_no_evidence_for_its_column():
     columns = np.column_stack([ids, other])
     assert not search(x, columns, y + 1.0 * (other == 2), pairs)["keys"]
     level = rng.normal(size=21)[ids] * (ids > 0)
-    assert [k for k, _ in search(x, ids[:, None], y + level, IDENTITY)["keys"]] == [[1]]
+    assert [k for k, *_ in search(x, ids[:, None], y + level, IDENTITY)["keys"]] == [[1]]
 
 
 def test_the_search_for_keys_does_not_see_rows_without_weight():
@@ -281,7 +281,7 @@ def test_the_search_for_keys_does_not_see_rows_without_weight():
     used = rng.random(800) < 0.5
     given = search(x, ids, y, IDENTITY, torch.from_numpy(used).float())
     alone = search(x[used], ids[used], y[used], IDENTITY)
-    assert given == alone and [k for k, _ in alone["keys"]] == [[1]]
+    assert given == alone and [k for k, *_ in alone["keys"]] == [[1]]
 
 
 def test_the_target_of_a_row_without_weight_does_not_limit_the_others():

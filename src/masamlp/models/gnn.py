@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 
 import torch
 import torch.nn.functional as F
@@ -78,19 +78,27 @@ class _Key(nn.Module):
 
     ``forward`` returns the value's number, or ``n_values`` for a value the
     corpus does not hold. A missing or unknown category has no number: such
-    rows have nothing in common.
+    rows have nothing in common. ``edges``: what :func:`_intervals` found in
+    the rows that chose the key, or exact values of 200 rows would stand for
+    the intervals of 3000.
     """
 
-    def __init__(self, columns: tuple[int, ...], x_num: Tensor, x_cat: Tensor) -> None:
+    def __init__(
+        self,
+        columns: tuple[int, ...],
+        x_num: Tensor,
+        x_cat: Tensor,
+        edges: list[list[float] | None],
+    ) -> None:
         super().__init__()
         self.columns = columns
         self.n_num = x_num.shape[1]
-        self.binned: list[bool] = []  # intervals instead of exact values
-        for side, column in enumerate(columns):
-            levels = x_num[:, column].unique() if column < self.n_num else torch.empty(0)
-            self.binned.append(len(columns) == 2 and len(levels) > _MAX_LEVELS)
-            if self.binned[-1]:
-                levels = _bin_edges(x_num[:, column])
+        self.binned = [cuts is not None for cuts in edges]  # intervals instead of exact values
+        for side, (column, cuts) in enumerate(zip(columns, edges, strict=True)):
+            if cuts is not None:
+                levels = torch.tensor(cuts, dtype=x_num.dtype)
+            else:
+                levels = x_num[:, column].unique() if column < self.n_num else torch.empty(0)
             self.register_buffer(f"levels_{side}", levels, persistent=False)
         joint = self._joint(x_num, x_cat)
         self.register_buffer("values", joint[joint >= 0].unique(), persistent=False)
@@ -128,26 +136,61 @@ def _bin_edges(x: Tensor) -> Tensor:
     return ordered[cuts].unique()
 
 
+def _intervals(columns: Sequence[int], x_num: Tensor) -> list[list[float] | None]:
+    """For each column of a key the edges of the intervals that stand for its
+    values: a number with many of them inside a pair. ``None``: exact values."""
+    if len(columns) == 1:
+        return [None]
+    return [
+        _bin_edges(x_num[:, c]).tolist()
+        if c < x_num.shape[1] and len(x_num[:, c].unique()) > _MAX_LEVELS
+        else None
+        for c in columns
+    ]
+
+
+def _center(r: Tensor, weight: Tensor) -> Tensor:
+    return r - (weight[:, None] * r).sum(0) / weight.sum()
+
+
+def _spread(r: Tensor, weight: Tensor) -> float:
+    """The outputs of a row are not independent (those of a one-hot target sum to
+    one): the standard deviation of the product of two rows, as a share of the
+    product of their lengths."""
+    if r.shape[1] == 1:
+        return 1.0
+    products = (weight[:, None] * r).T @ r
+    return float(products.square().sum().sqrt() / products.trace().clamp_min(1e-300))
+
+
 def _group_statistics(
-    codes: Tensor, n_codes: int, r: Tensor, present: Tensor | None = None
+    codes: Tensor,
+    n_codes: int,
+    r: Tensor,
+    weight: Tensor,
+    present: Tensor | None = None,
+    spread: float = 1.0,
 ) -> tuple[float, float, int]:
     """Mean product of two residuals from one group, its standard error under
     independence, and the number of groups that hold two rows or more.
     ``present``: the rows that belong to a group, if not all do."""
     if present is not None:
-        codes, r = codes[present], r[present]
-        r = r - r.mean(0)
-    n = torch.bincount(codes, minlength=n_codes).double()
-    total = torch.zeros(n_codes, r.shape[1], dtype=torch.float64).index_add_(0, codes, r)
-    square = (r * r).sum(1)
-    squares = torch.zeros(n_codes, dtype=torch.float64).index_add_(0, codes, square)
-    fourth = torch.zeros(n_codes, dtype=torch.float64).index_add_(0, codes, square * square)
-    pairs = float((n * (n - 1)).sum())
-    if pairs == 0:
+        codes, r, weight = codes[present], r[present], weight[present]
+        r = _center(r, weight)
+
+    def per_group(value: Tensor) -> Tensor:
+        table = torch.zeros(n_codes, *value.shape[1:], dtype=torch.float64)
+        return table.index_add_(0, codes, value)
+
+    shared = int((torch.bincount(codes, minlength=n_codes) > 1).sum())
+    pairs = float((per_group(weight).square() - per_group(weight * weight)).sum())
+    if shared == 0 or pairs <= 0:
         return 0.0, math.inf, 0
-    tau2 = float(((total * total).sum(1) - squares).sum()) / pairs
-    error = math.sqrt(2.0 * max(float((squares * squares - fourth).sum()), 0.0)) / pairs
-    return tau2, error, int((n > 1).sum())
+    square = weight * weight * (r * r).sum(1)
+    total, squares = per_group(weight[:, None] * r), per_group(square)
+    tau2 = float((total.square().sum(1) - squares).sum()) / pairs
+    products = max(float((squares.square() - per_group(square * square)).sum()), 0.0)
+    return tau2, spread * math.sqrt(2.0 * products) / pairs, shared
 
 
 def _number_equal_rows(x_num: Tensor, x_cat: Tensor) -> Tensor:
@@ -276,7 +319,7 @@ def _copied_pairs(equal: Tensor, y: Tensor, same: Tensor) -> tuple[float, float]
 
 def choose_keys(
     x_num: Tensor, x_cat: Tensor, r: Tensor, n_keys: int, pair_keys: bool,
-    forbidden: Collection[int] = (),
+    forbidden: Collection[int] = (), weight: Tensor | None = None,
 ) -> list[tuple[tuple[int, ...], float]]:  # fmt: skip
     """The columns and pairs whose equal values connect rows, with the
     variance between their groups, strongest evidence first.
@@ -288,12 +331,15 @@ def choose_keys(
     also needs to show more than either of its columns alone.
     """
     n, n_num = x_num.shape
+    weight, whole = torch.ones(n) if weight is None else weight, x_num
     if n > _SELECTION_ROWS:
         rows = torch.randperm(n, generator=torch.Generator().manual_seed(0))[:_SELECTION_ROWS]
-        x_num, x_cat, r, n = x_num[rows], x_cat[rows], r[rows], _SELECTION_ROWS
-    r = r.double()
+        x_num, x_cat, r, weight = x_num[rows], x_cat[rows], r[rows], weight[rows]
+        n = _SELECTION_ROWS
+    r, weight = r.double(), weight.double()
+    spread = _spread(r, weight)
     columns = [c for c in range(n_num + x_cat.shape[1]) if c not in forbidden]
-    needed = 1.0 + math.sqrt(2.0 * math.log(max(len(columns), 1)))
+    needed = 1.0 + math.sqrt(2.0 * math.log(max(len(columns), 2)))
     found: list[tuple[float, tuple[int, ...], float]] = []
     coarse: list[tuple[float, int, Tensor, int]] = []
     held: dict[int, Tensor | None] = {}  # rows with a category, where some have none
@@ -304,15 +350,17 @@ def choose_keys(
             continue
         # A missing or unknown category (0) connects no rows.
         present = x > 0 if column >= n_num and values[0] == 0 else None
-        tau2, error, shared = _group_statistics(codes, len(values), r, present)
+        tau2, error, shared = _group_statistics(codes, len(values), r, weight, present, spread)
         evidence = tau2 / error if error > 0 else 0.0
-        repeats = float(counts[counts > 1].sum()) / n
-        connects = shared >= _MIN_VALUES and (column >= n_num or repeats >= _MIN_PEERS)
-        if connects and evidence >= needed:
-            found.append((evidence, (column,), tau2))
+        if shared >= _MIN_VALUES and evidence >= needed:
+            if column < n_num and len(whole) > n:  # a sample holds few of a value's rows
+                counts = whole[:, column].unique(return_counts=True)[1]
+            repeats = float(counts[counts > 1].sum() / counts.sum())
+            if column >= n_num or repeats >= _MIN_PEERS:
+                found.append((evidence, (column,), tau2))
         if column < n_num and len(values) > _MAX_LEVELS:
             codes = torch.searchsorted(_bin_edges(x), x.contiguous(), right=True)
-            tau2, error, _ = _group_statistics(codes, _N_BINS + 1, r)
+            tau2, error, _ = _group_statistics(codes, _N_BINS + 1, r, weight, None, spread)
             evidence = tau2 / error if error > 0 else 0.0
         coarse.append((evidence, column, codes, int(codes.max()) + 1))
         held[column] = present
@@ -321,19 +369,28 @@ def choose_keys(
         # What single columns explain is not evidence for a pair of them.
         rest = r.clone()
         for _, _, codes, size in coarse:
-            total = torch.zeros(size, r.shape[1], dtype=torch.float64).index_add_(0, codes, rest)
-            level = total / (torch.bincount(codes, minlength=size)[:, None] + 10.0)
+            total = torch.zeros(size, r.shape[1], dtype=torch.float64)
+            total.index_add_(0, codes, weight[:, None] * rest)
+            level = total / (torch.bincount(codes, weight, minlength=size)[:, None] + 10.0)
             rest -= level[codes]
-        alone = [_group_statistics(codes, size, rest, held[c])[0] for _, c, codes, size in coarse]
+        spread = _spread(rest, weight)
+        alone = [
+            _group_statistics(codes, size, rest, weight, held[c])[0]
+            for _, c, codes, size in coarse
+        ]
         for i, (_, a, codes_a, size_a) in enumerate(coarse):
             for j, (_, b, codes_b, size_b) in enumerate(coarse[:i]):
                 joint, size = codes_a * size_b + codes_b, size_a * size_b
+                if size < _MIN_PAIR_VALUES:
+                    continue
                 if size > 4 * n:
                     values, joint = joint.unique(return_inverse=True)
                     size = len(values)
                 both = [held[c] for c in (a, b) if held[c] is not None]
                 present = torch.stack(both).all(0) if both else None
-                tau2, error, shared = _group_statistics(joint, size, rest, present)
+                tau2, error, shared = _group_statistics(
+                    joint, size, rest, weight, present, spread
+                )
                 gain = tau2 - max(alone[i], alone[j], 0.0)
                 if shared >= _MIN_PAIR_VALUES and gain >= _PAIR_EVIDENCE * error > 0:
                     found.append((tau2 / error, (min(a, b), max(a, b)), tau2))
@@ -382,6 +439,7 @@ def _requested_keys(wanted: object, names: list[str]) -> tuple[list[tuple[int, .
         return found
 
     forbidden = {j for name in forbid for j in positions(name)}
+    forbidden |= {j for j, name in enumerate(names) if name in {f"{c} (missing)" for c in forbid}}
     forced: list[tuple[int, ...]] = []
     for item in force:
         inputs = [positions(name) for name in (item if isinstance(item, list | tuple) else [item])]
@@ -408,35 +466,47 @@ def find_keys(
     names = params.get("column_names") or range(x_num.shape[1] + x_cat.shape[1])
     forced, forbidden = _requested_keys(params.get("key_columns"), list(map(str, names)))
     name = params["transform_name"]
-    if weight is not None and bool((weight > 0).any()):
-        used = weight.reshape(-1) > 0
-        x_num, x_cat, y = x_num[used], x_cat[used], y[used]
+    weight = torch.ones(len(y)) if weight is None else weight.reshape(-1)
+    if bool((weight > 0).any()):
+        used = weight > 0
+        x_num, x_cat, y, weight = x_num[used], x_cat[used], y[used], weight[used]
+    weight = weight.double() / weight.double().mean()  # as the messages count the rows
     equal = _number_equal_rows(x_num, x_cat)
     copies = _are_copies(equal, y)
     y = _as_targets(y, name, params.get("n_label_classes"))
-    mean = y.mean(0)
-    r = _without_outliers(y) if params["robust"] else y
+    mean = (weight[:, None] * y).sum(0) / weight.sum()
+    r, whole = _without_outliers(y) if params["robust"] else y, x_num
     if copies:  # they say nothing about what connects different rows
         first = _first_rows(equal)
-        x_num, x_cat, r = x_num[first], x_cat[first], r[first]
-    r = r - r.mean(0)
+        x_num, x_cat, r, weight = x_num[first], x_cat[first], r[first], weight[first]
+    r = _center(r.double(), weight)
     keys = []
     for columns in forced:
-        key = _Key(columns, x_num, x_cat)
+        key = _Key(columns, x_num, x_cat, _intervals(columns, whole))
         codes = key(x_num, x_cat)
-        tau2 = _group_statistics(codes, key.n_values, r.double(), codes < key.n_values)[0]
+        tau2 = _group_statistics(codes, key.n_values, r, weight, codes < key.n_values)[0]
         keys.append((columns, tau2))
     if n_keys > len(forced):
-        found = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True), forbidden)
+        found = choose_keys(
+            x_num, x_cat, r, n_keys, params.get("pair_keys", True), forbidden, weight
+        )
         keys = (keys + [key for key in found if key[0] not in forced])[:n_keys]
     slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
     slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))
-    variance = max(float(r.var(0, correction=0).sum()), 1e-12)
+    variance = max(float((weight * r.square().sum(1)).sum() / weight.sum()), 1e-12)
+
+    def digits(value: float) -> float:
+        """Without the last ones, which depend on the number of threads."""
+        return float(f"{value:.6g}")
+
     # Noise over between-group variance, the shrinkage of a random effect; 10
     # rows' worth for the neighborhoods, whose groups are not known yet.
     return {
-        "keys": [[list(c), slope * variance / max(tau2, 0.01 * variance)] for c, tau2 in keys],
-        "shrinkage": 10.0 * slope,
+        "keys": [
+            [list(c), digits(slope * variance / max(tau2, 0.01 * variance)), _intervals(c, whole)]
+            for c, tau2 in keys
+        ],
+        "shrinkage": digits(10.0 * slope),
         "copies": copies,
     }
 
@@ -627,7 +697,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         self.neighbor_rows = neighbor_rows
         self.candidate_chunk_size = candidate_chunk_size
         self.column_names = column_names
-        self.key_columns = [tuple(columns) for columns, _ in found["keys"]]
+        self.key_columns = [tuple(columns) for columns, _, _ in found["keys"]]
+        self.key_edges = [edges for _, _, edges in found["keys"]]
         self.copies = found.get("copies", False)  # leave the copies of a row out with it
         self.n_num = n_num
         self.trunk = build_trunk(trunk, trunk_params, embedding, out_dim)
@@ -637,7 +708,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             self._start_on_few_columns(embedding)
         # One weight and one shrinkage per key, then per head. Positive by
         # construction: softplus and exp.
-        start = [value for _, value in found["keys"]] + [found["shrinkage"]] * neighbor_heads
+        start = [value for _, value, _ in found["keys"]] + [found["shrinkage"]] * neighbor_heads
         first = [_KEY_WEIGHT] * len(found["keys"]) + [1.0 / max(len(start), 1)] * neighbor_heads
         self.message_weight = nn.Parameter(torch.tensor([math.log(math.expm1(w)) for w in first]))
         self.message_shrinkage = nn.Parameter(torch.tensor(start).log())
@@ -721,8 +792,6 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     def set_candidates(
         self, x_num: Tensor, x_cat: Tensor, y: Tensor, weight: Tensor | None = None
     ) -> None:
-        if weight is None and "cand_w" in self._buffers and len(self.cand_w) == len(y):
-            weight = self.cand_w  # a second call with the same rows on a device
         super().set_candidates(x_num, x_cat, y)
         if weight is None:
             weight = torch.ones(len(y))
@@ -743,7 +812,10 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         x_num, x_cat, device = self.cand_x_num.cpu(), self.cand_x_cat.cpu(), self.cand_y.device
         self.uses_targets = self._targets().shape[1] == self.out_dim
         used = (self.cand_w > 0).nonzero().flatten().cpu()  # a row without weight counts nowhere
-        self.keys = nn.ModuleList([_Key(k, x_num[used], x_cat[used]) for k in self.key_columns])
+        self.keys = nn.ModuleList([
+            _Key(columns, x_num[used], x_cat[used], edges)
+            for columns, edges in zip(self.key_columns, self.key_edges, strict=True)
+        ])  # fmt: skip
         self.n_nodes = sum(key.n_values for key in self.keys)
         nodes = self._nodes(x_num, x_cat)
         equal = _number_equal_rows(x_num, x_cat) if self.copies else torch.arange(len(x_num))
@@ -832,15 +904,17 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 was_training = self.trunk.training
                 self.trunk.eval()
                 predictions, slopes = [], []
-                for start, stop in self._chunk_bounds(len(self.cand_y)):
-                    rows = torch.arange(start, stop, device=device)
-                    raw = self.trunk(*self._corpus_inputs(rows)).float()
-                    mean, slope = _mean_and_slope(raw, self.transform_name)
-                    if raw.ndim == 3:  # a trunk with inner members
-                        mean, slope = mean.mean(1), slope.mean(1)
-                    predictions.append(mean)
-                    slopes.append(slope)
-                self.trunk.train(was_training)
+                try:
+                    for start, stop in self._chunk_bounds(len(self.cand_y)):
+                        rows = torch.arange(start, stop, device=device)
+                        raw = self.trunk(*self._corpus_inputs(rows)).float()
+                        mean, slope = _mean_and_slope(raw, self.transform_name)
+                        if raw.ndim == 3:  # a trunk with inner members
+                            mean, slope = mean.mean(1), slope.mean(1)
+                        predictions.append(mean)
+                        slopes.append(slope)
+                finally:
+                    self.trunk.train(was_training)
                 # Halfway between the target and the residual; _sum_messages centers it.
                 residual = self._targets() - 0.5 * torch.cat(predictions)
                 slope, weight = torch.cat(slopes), self.cand_w[:, None]

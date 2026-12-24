@@ -370,9 +370,9 @@ def test_a_forbidden_column_joins_no_pair_and_a_forced_level_sets_the_shrinkage(
         params = {"transform_name": "identity", "robust": False, "key_columns": wanted}
         return gnn.find_keys(torch.empty(3000, 0), x_cat, y, None, params)["keys"]
 
-    assert [0, 1] in [k for k, _ in keys()]
-    assert not any(1 in k for k, _ in keys(forbid=["1"]))
-    given = {tuple(k): shrinkage for k, shrinkage in keys(force=[["0", "1"], "2"])}
+    assert [0, 1] in [k for k, *_ in keys()]
+    assert not any(1 in k for k, *_ in keys(forbid=["1"]))
+    given = {tuple(k): shrinkage for k, shrinkage, _ in keys(force=[["0", "1"], "2"])}
     assert list(given)[:2] == [(0, 1), (2,)]
     assert given[0, 1] == pytest.approx(10 / 9, rel=0.3)  # the variance over that of the levels
     assert given[2,] > 20  # noise
