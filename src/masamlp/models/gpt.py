@@ -7,6 +7,10 @@ random order; predictions average the log-likelihood over a fixed set of orders
 and their reverses. Its mistakes differ from those of models trained on
 ``p(y | x)``, which is what it is for: a member of a blend.
 
+With ``label_position="any"`` the label is one more column, read at any position:
+an any-order autoregressive model of the row and its label. One network then learns
+``p(y | x)``, ``p(x | y)`` and everything between, and predicts with the first.
+
 Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`.
 """
 
@@ -60,6 +64,15 @@ class TabularGPT(nn.Module):
         n_orders: Column orders averaged at prediction (even: each order is
             paired with its reverse).
         n_fit_orders: Orders used for ``eval_set`` scores during ``fit``.
+        label_position: ``"first"``: the label is given before the columns and never
+            predicted. ``"any"``: it is a column of its own, which a training row reads
+            last with probability ``p_label_last``, first with ``p_label_first`` and
+            else at a random position.
+        gen_weight: Weight of the mean negative log-likelihood of the columns, next to
+            that of the label (``"any"`` only).
+        read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
+            the label is read last, ``"first"`` Bayes' rule, ``"both"`` the average of
+            the two log posteriors.
     """
 
     #: The estimator feeds token slots instead of scaled numerics + categories.
@@ -82,6 +95,11 @@ class TabularGPT(nn.Module):
         dropout: float = 0.1,
         n_orders: int = 8,
         n_fit_orders: int = 2,
+        label_position: str = "first",
+        p_label_last: float = 0.5,
+        p_label_first: float = 0.25,
+        gen_weight: float = 1.0,
+        read: str | None = None,
     ) -> None:
         super().__init__()
         if d_model % n_heads:
@@ -91,8 +109,26 @@ class TabularGPT(nn.Module):
                 raise ValueError(f"{name} must be 1 or an even number, got {value}")
         if not slot_sizes:
             raise ValueError("model='gpt' needs at least one column")
+        if label_position not in ("first", "any"):
+            raise ValueError(f"label_position must be 'first' or 'any', got {label_position!r}")
+        self.any_order = label_position == "any"
+        self.read = read or ("last" if self.any_order else "first")
+        if self.read not in (("last", "first", "both") if self.any_order else ("first",)):
+            raise ValueError(
+                f"read must be 'last', 'first' or 'both', the first and the last with "
+                f"label_position='any' only; got {read!r}"
+            )
+        if min(p_label_last, p_label_first) < 0 or p_label_last + p_label_first > 1:
+            raise ValueError("p_label_last and p_label_first must be shares of the rows")
+        if gen_weight < 0:
+            raise ValueError(f"gen_weight must be >= 0, got {gen_weight}")
+        self.p_label_last, self.p_label_first = p_label_last, p_label_first
+        self.gen_weight = gen_weight
         self.out_dim = out_dim
         self.n_classes = 2 if out_dim == 1 else out_dim
+        if self.any_order:  # the label's codes: 0 for unknown, then the classes
+            slot_sizes = [*slot_sizes, self.n_classes + 1]
+            field_slots = [*field_slots, 1]
         self.n_fields = len(field_slots)
         self.n_fit_orders = n_fit_orders
         self.fitting = False
@@ -108,9 +144,12 @@ class TabularGPT(nn.Module):
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
         keys = torch.rand(max(1, n_orders // 2), len(field_slots))
         both = torch.stack([keys, -keys], 1).flatten(0, 1)[:n_orders]
+        if self.any_order:
+            both[:, -1] = 2.0  # the label last
         self.register_buffer("eval_orders", self._slot_order(both))
 
-        self.label = nn.Embedding(self.n_classes, d_model)
+        # What stands before the first column: the label, or one token for every row.
+        self.label = nn.Embedding(1 if self.any_order else self.n_classes, d_model)
         self.value = nn.Embedding(int(sizes.sum()), d_model)
         self.target_slot = nn.Embedding(n_slots, d_model)
         self.position = nn.Parameter(torch.empty(n_slots, d_model))
@@ -150,20 +189,31 @@ class TabularGPT(nn.Module):
         with torch.no_grad():
             prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
             self.log_prior.copy_(torch.log(prior / prior.sum()))
+            codes, _ = self._with_label(train.x_cat, train.y.long())
             for slot in range(len(self.offsets)):
                 counts = w.new_zeros(self.head_bias.shape[1])
-                counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
+                counts.index_add_(0, codes[:, slot], w * len(w) / w.sum())
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
 
     # ------------------------------------------------------------------ #
+    def _orders(self) -> Tensor:
+        return self.eval_orders[: self.n_fit_orders if self.fitting else None]
+
     def _slot_order(self, field_keys: Tensor) -> Tensor:
         """Columns sorted by key; the slots of one column stay together."""
         return field_keys[:, self.slot_field].argsort(dim=1, stable=True)
 
+    def _with_label(self, x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
+        """The slots to read, and the index of the token before them. An unknown label
+        is -1 (``label_position="any"`` only)."""
+        if not self.any_order:
+            return x, y
+        return torch.cat([x, y.unsqueeze(1) + 1], dim=1), torch.zeros_like(y)
+
     def _hidden(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
-        """States that predict ``order``'s slots, each from the label and the
-        slots before it. ``order`` may be a prefix of the slots."""
+        """States that predict ``order``'s slots, each from the token before the row
+        (``y``) and the slots before it. ``order`` may be a prefix of the slots."""
         length = order.shape[1]
         before = order[:, : length - 1]
         code = x.gather(1, before)
@@ -176,7 +226,9 @@ class TabularGPT(nn.Module):
 
     def log_likelihood(self, x: Tensor, y: Tensor, order: Tensor) -> Tensor:
         """``log p(slot | y, slots before it in order)``, ``(n, n_slots)`` in
-        slot order. Unseen codes contribute zero."""
+        slot order. Unseen codes contribute zero. With ``label_position="any"``
+        the last slot is the label, and only the slots after it are given ``y``."""
+        x, y = self._with_label(x, y)
         order = order.expand(len(x), -1)
         h = self._hidden(x, y, order)
         h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
@@ -187,19 +239,46 @@ class TabularGPT(nn.Module):
         return torch.where(seen, picked, 0.0)
 
     def class_log_likelihood(self, x: Tensor) -> Tensor:
-        """``(n, n_slots, n_classes)``, averaged over the evaluation orders."""
-        orders = self.eval_orders[: self.n_fit_orders if self.fitting else None]
+        """``log p(slot | y, slots before it)`` for every class, ``(n, n_slots, n_classes)``
+        without the label's slot, averaged over the evaluation orders."""
+        orders, n_slots = self._orders(), x.shape[1]
+        if self.any_order:
+            orders = orders.roll(1, dims=1)  # the label first
         by_class = []
         for k in range(self.n_classes):
             y = x.new_full((len(x),), k)
             by_class.append(sum(self.log_likelihood(x, y, o) for o in orders) / len(orders))
-        return torch.stack(by_class, dim=-1)
+        return torch.stack(by_class, dim=-1)[:, :n_slots]
+
+    def label_log_posterior(self, x: Tensor) -> Tensor:
+        """``log p(y | all columns)``, ``(n, n_classes)``: the label read last, averaged
+        over the evaluation orders."""
+        x, start = self._with_label(x, x.new_full((len(x),), -1))
+        codes = slice(1, self.n_classes + 1)
+        total = 0.0
+        for order in self._orders():
+            h = self._hidden(x, start, order.expand(len(x), -1))[:, -1]
+            logits = h @ self.head[-1, codes].T + self.head_bias[-1, codes]
+            total = total + logits.float().log_softmax(-1)
+        return total / len(self._orders())
 
     def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:
         if y is not None:
             keys = torch.rand(len(x_cat), self.n_fields, device=x_cat.device)
-            return -self.log_likelihood(x_cat, y.long(), self._slot_order(keys)).sum(1)
-        joint = self.class_log_likelihood(x_cat).sum(1) + self.log_prior
+            if self.any_order:
+                u, last = torch.rand_like(keys[:, 0]), self.p_label_last
+                keys[:, -1].masked_fill_(u < last + self.p_label_first, -1.0)
+                keys[:, -1].masked_fill_(u < last, 2.0)
+            terms = -self.log_likelihood(x_cat, y.long(), self._slot_order(keys))
+            if self.any_order:
+                columns = terms[:, :-1].sum(1) / (self.n_fields - 1)
+                return terms[:, -1] + self.gen_weight * columns
+            return terms.sum(1)
+        if self.read != "last":
+            joint = self.class_log_likelihood(x_cat).sum(1) + self.log_prior
+        if self.read != "first":
+            direct = self.label_log_posterior(x_cat)
+            joint = direct if self.read == "last" else (direct + joint.log_softmax(-1)) / 2
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
     @torch.no_grad()
@@ -207,17 +286,23 @@ class TabularGPT(nn.Module):
         """Codes of one generated row per label. The rows of one call share a
         column order."""
         device = self.head.device
-        order = self._slot_order(torch.rand(1, self.n_fields, generator=generator).to(device))
+        keys = torch.rand(1, self.n_fields, generator=generator)
+        if self.any_order:
+            keys[:, -1] = -1.0  # the label is given, before the columns
+        order = self._slot_order(keys.to(device))
         x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
-        read = self.label(y)
+        read = self.label(torch.zeros_like(y) if self.any_order else y)
         past: list[list[Tensor]] = [[] for _ in self.blocks]
         for i, slot in enumerate(order[0].tolist()):
             h = (read + self.target_slot.weight[slot] + self.position[i]).unsqueeze(1)
             for block, seen in zip(self.blocks, past, strict=True):
                 h = block(h, seen)
-            h = self.norm(h)[:, 0]
-            logits = (h @ self.head[slot].T + self.head_bias[slot]).float() / temperature
-            p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
-            x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
+            if self.any_order and i == 0:
+                x[:, slot] = y + 1
+            else:
+                h = self.norm(h)[:, 0]
+                logits = (h @ self.head[slot].T + self.head_bias[slot]).float() / temperature
+                p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
+                x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
             read = self.value(x[:, slot] + self.offsets[slot])
-        return x
+        return x[:, :-1] if self.any_order else x

@@ -762,6 +762,11 @@ The shared embedding keys do not apply.
 | `dropout` | `0.1` | Dropout on attention weights and both residual branches. |
 | `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. |
 | `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
+| `label_position` | `"first"` | `"first"` gives the label before the columns and never predicts it. `"any"` makes it one more column, read at any position; the parameters below apply to `"any"` only. |
+| `p_label_last` | `0.5` | Share of the training rows that read the label after all columns. |
+| `p_label_first` | `0.25` | Share that reads it before all columns; the remaining rows read it at a random position. |
+| `gen_weight` | `1.0` | Weight of the columns' mean negative log-likelihood, next to that of the label. `0` with `p_label_last=1` is a plain classifier. |
+| `read` | `None` | The prediction: `"last"` (what `None` means with `label_position="any"`) reads `p(y \| x)` at the last position, one pass per order; `"first"` applies Bayes' rule; `"both"` averages the two log posteriors. |
 
 ## Presets
 

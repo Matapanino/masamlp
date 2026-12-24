@@ -34,6 +34,9 @@
   rounding, but a long training can amplify rounding into visible differences between
   single predictions.
 - `model="gpt"` draws new rows several times faster.
+- `label_position="any"` in the `model_params` of `gpt` trains the label as one more
+  column, read at any position. The model then predicts `p(y | x)` directly, with Bayes'
+  rule, or with both (`read`).
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 

@@ -38,6 +38,23 @@ runs the network once per order and class. During `fit`, `eval_set` scores use
 `log p(y)` comes from the weighted class frequencies of the training rows. If the
 classes are distributed differently at prediction time, adjust the probabilities.
 
+## The label at any position
+
+```python
+MasaClassifier(model="gpt", model_params={"label_position": "any"})
+```
+
+makes the label one more column. A training row reads it last with probability
+`p_label_last`, first with `p_label_first`, and otherwise anywhere between the columns;
+the loss is the label's own term plus `gen_weight` times the mean term of the columns.
+One network then holds `p(y | x)`, `p(x | y)` and what lies between: an any-order
+autoregressive model of the row and its label (Uria et al. 2014; Shih et al. 2022).
+
+`read` chooses the prediction. `"last"` (default) takes `p(y | x)` directly where the
+label is read last: one pass per order, whatever the number of classes. `"first"` is
+Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
+`field_log_likelihood` always read the label first.
+
 ## Rows and evidence
 
 ```python
@@ -50,7 +67,7 @@ evidence = scores[:, :, 1] - scores[:, :, 0]      # per column, for class 1
 ```
 
 For a single model (`n_ens=1`), `evidence` summed over columns plus the log prior odds
-is the model's logit. The separate columns can be useful features for a second-stage
+is the model's logit (with `label_position="any"`, that of `read="first"`). The separate columns can be useful features for a second-stage
 model. Compute them out of fold for the rows the second stage trains on: a model has seen
 its own training rows with their labels and scores them too well.
 
