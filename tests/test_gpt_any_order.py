@@ -229,6 +229,12 @@ def test_the_label_alone():
     ({"p_label_last": 0.9, "p_label_first": 0.2}, "p_label_last"),
     ({"gen_weight": -1.0}, "gen_weight"),
     ({"label_position": "first", "read": "both"}, "read"),
+    # What was never trained cannot be read.
+    ({"read": "first", "p_label_last": 1.0, "p_label_first": 0.0}, "read='first'.*p_label_last"),
+    ({"read": "both", "p_label_last": 1.0, "p_label_first": 0.0}, "read='both'.*p_label_last"),
+    ({"read": "first", "gen_weight": 0.0}, "read='first'.*gen_weight"),
+    ({"p_label_last": 0.0, "p_label_first": 1.0}, "read='last'.*p_label_first"),
+    ({"read": "both", "p_label_last": 0.0, "p_label_first": 1.0}, "read='both'.*p_label_first"),
 ])
 def test_wrong_settings(wrong, match):
     X, y, _ = _known(50)
@@ -236,11 +242,37 @@ def test_wrong_settings(wrong, match):
         MasaClassifier(**{**_KW, "model_params": {**_ANY, **wrong}}).fit(X, y)
 
 
+@pytest.mark.parametrize("change", [
+    {"gen_weight": 0.0}, {"p_label_last": 1.0, "p_label_first": 0.0},
+])
+def test_columns_that_never_followed_the_label(change):
+    X, y, _ = _known(100)
+    members = [{}, {"model_params": change}]
+    model = MasaClassifier(**{**_KW, "n_epochs": 1}, n_ens=2, member_params=members).fit(X, y)
+    assert model.predict_proba(X).shape == (100, 2)
+    for ask in (lambda: sample(model, 5, label=1), lambda: sample(model, 5),
+                lambda: sample(model, 5, given=X[:5]), lambda: field_log_likelihood(model, X)):
+        with pytest.raises(ValueError, match="p_label_last < 1 and gen_weight > 0"):
+            ask()
+
+
+@pytest.mark.parametrize("change", [
+    {"read": "last", "gen_weight": 0.0},
+    {"read": "first", "p_label_last": 0.0, "p_label_first": 1.0},
+    {"read": "both", "p_label_last": 0.0, "p_label_first": 0.99},
+])
+def test_a_reading_needs_only_its_own_training(change):
+    X, y, _ = _known(50)
+    params = {**_ANY, **change}
+    model = MasaClassifier(**{**_KW, "n_epochs": 1, "model_params": params}).fit(X, y)
+    assert model.predict_proba(X).shape == (50, 2)
+
+
 def test_init_model():
     X, y, _ = _known(300)
     kw = {**_KW, "n_epochs": 1}
     first = MasaClassifier(**kw).fit(X, y)
-    other = {**_ANY, "gen_weight": 0.2, "p_label_last": 1.0, "p_label_first": 0.0, "read": "both"}
+    other = {**_ANY, "gen_weight": 0.2, "p_label_last": 0.9, "p_label_first": 0.0, "read": "both"}
     still = MasaClassifier(**{**kw, "n_epochs": 0, "model_params": other})
     still.fit(X, y, init_model=first)
     torch.testing.assert_close(still.model_.state_dict(), first.model_.state_dict())

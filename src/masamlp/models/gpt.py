@@ -128,7 +128,7 @@ class TabularGPT(nn.Module):
             that of the label (``"any"`` only).
         read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
             the label is read last, ``"first"`` Bayes' rule, ``"both"`` the average of
-            the two log posteriors.
+            the two log posteriors. Each needs rows that were trained in its order.
         exact_numbers: Numeric columns whose values hardly repeat are one slot, and every
             numeric column of one slot comes with its number (the estimator prepares both).
         slot_centers: With ``exact_numbers``: per slot, the scaled number that each code
@@ -140,6 +140,8 @@ class TabularGPT(nn.Module):
     embedding_kind = "fields"
     #: Models pickled by 0.16 do not hold these.
     any_order, has_numbers, read, numeric_label = False, False, "first", False
+    #: Whether columns were trained to follow the label.
+    columns_see_label = True
     #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
     computes_loss = True
     #: Set it on a fitted model to predict with another number of column orders. Fewer
@@ -191,6 +193,18 @@ class TabularGPT(nn.Module):
             raise ValueError("p_label_last and p_label_first must be shares of the rows")
         if gen_weight < 0:
             raise ValueError(f"gen_weight must be >= 0, got {gen_weight}")
+        if self.any_order:
+            self.columns_see_label = p_label_last < 1 and gen_weight > 0
+            if self.read != "last" and not self.columns_see_label:
+                raise ValueError(
+                    f"read={self.read!r} needs p_label_last < 1 and gen_weight > 0: otherwise no "
+                    "column is trained to follow the label"
+                )
+            if self.read != "first" and p_label_first == 1:
+                raise ValueError(
+                    f"read={self.read!r} needs p_label_first < 1: otherwise the label is never "
+                    "trained to follow the columns"
+                )
         self.p_label_last, self.p_label_first = p_label_last, p_label_first
         self.gen_weight = gen_weight
         self.out_dim = out_dim

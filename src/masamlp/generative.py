@@ -20,6 +20,11 @@ def _members(est: MasaClassifier) -> list[TabularGPT]:
     check_is_fitted(est, "models_")
     if not isinstance(est.model_, TabularGPT) or not hasattr(est, "classes_"):
         raise ValueError(f"needs a classifier fitted with model='gpt', got model={est.model!r}")
+    if not all(net.columns_see_label for net in est.models_):
+        raise ValueError(
+            "the columns are read after the label here, which needs a fit with "
+            "p_label_last < 1 and gen_weight > 0"
+        )
     return est.models_
 
 

@@ -78,7 +78,9 @@ row and its label (Uria et al. 2014; Shih et al. 2022).
 `read` chooses the prediction. `"last"` (default) takes `p(y | x)` directly where the
 label is read last: one pass per order, whatever the number of classes. `"first"` is
 Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
-`field_log_likelihood` always read the label first.
+`field_log_likelihood` always read the label first. A reading that no row was trained for
+is an error: with `p_label_last=1` or `gen_weight=0`, no column learns to follow the
+label, and with `p_label_first=1` the label never follows the columns.
 
 `MasaRegressor` learns a distribution over about 64 points of the label, fewer for a small
 table, and predicts its mean. The points are the smallest and the largest label and the
