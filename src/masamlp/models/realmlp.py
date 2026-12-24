@@ -399,6 +399,7 @@ class RealMLPNet(nn.Module):
         if self.towers is not None:
             if self.trunk is not None:
                 self.remainder_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
+                nn.init.zeros_(self.remainder_layer.bias)  # one start value: the output layer's
             d_in = len(self.towers) * tower_widths[-1]
         self.output_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
         if scale_position == "first_layer" and embedding.num_scaling:
@@ -506,6 +507,7 @@ class RealMLPNet(nn.Module):
         else:
             if self.remainder_layer is not None and not self.zero_init_output:
                 self.remainder_layer.data_init_(dense, bias_mode)
+                self.remainder_layer.bias.zero_()
             outputs = []
             for tower in self.towers:
                 branch = h.index_select(1, tower.indices)

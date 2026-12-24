@@ -131,3 +131,16 @@ def test_muon_leaves_both_output_layers_to_adamw():
     names = {n for n, p in net.named_parameters() if id(p) in muon}
     assert "trunk.0.weight" in names
     assert not {"output_layer.weight", "remainder_layer.weight"} & names
+
+
+@pytest.mark.parametrize("init_mode", ["ntp", "std+he5"])
+def test_the_start_value_is_the_prior_alone(init_mode):
+    df = pd.DataFrame(np.random.default_rng(0).normal(size=(90, 3)), columns=list("abc"))
+    net = MasaClassifier(
+        model="realmlp", n_epochs=0, device="cpu", random_state=0,
+        model_params={"hidden_sizes": [8], "tower_groups": [["a"], ["b", "c"]],
+                      "tower_remainder": True, "zero_init_output": False, "init_mode": init_mode},
+    ).fit(df, np.arange(90) % 5 == 0).model_
+    assert net.output_layer.bias.item() == pytest.approx(np.log(0.2 / 0.8))
+    assert net.remainder_layer.weight.abs().min() > 0
+    assert net.remainder_layer.bias.tolist() == [0.0]

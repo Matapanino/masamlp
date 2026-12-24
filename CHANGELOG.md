@@ -209,6 +209,9 @@
   unchanged.
 - `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
   `auxiliary_ordinal` take effect. They were accepted and ignored.
+- With `tower_remainder=True` and `zero_init_output=False` the bias of the whole network
+  starts at the prior of the target. The dense part added a random bias of its own to it.
+  Such fits give other results than before.
 
 ## 0.16.1 (2026-12-23)
 
