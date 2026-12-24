@@ -648,8 +648,8 @@ also grows with `k` (more feature groups) and `base_outdim` (wider groups).
 **Sizing notes.** These are smaller masaMLP defaults, not the reference configuration of
 Gorishniy et al. 2023 (arXiv:2307.14338; reference width 265, here 96). `context_size` is the retrieval knob; `d_main`
 the width knob. Training cost grows superlinearly with the corpus — on large
-data bound it with the estimator's `candidate_budget`. No multi-output
-regression.
+data bound it with the estimator's `candidate_budget`. A regression
+needs one output for each target.
 
 ### `modernnca` — ModernNCA (retrieval-augmented)
 

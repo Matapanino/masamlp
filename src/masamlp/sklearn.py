@@ -615,9 +615,10 @@ class BaseMasaModel(BaseEstimator):
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
         n_targets = 1 if y_enc.ndim == 1 else y_enc.shape[1]
-        if self.model == "modernnca" and not is_classifier(self) and out_dim != n_targets:
+        retrieves = self.model in ("tabr", "modernnca")
+        if retrieves and not is_classifier(self) and out_dim != n_targets:
             raise ValueError(
-                "model='modernnca' averages the targets of training rows, one output for each; "
+                f"model={self.model!r} reads the targets of training rows, one output for each; "
                 f"objective {objective.name!r} has {out_dim} output(s) for {n_targets} target(s)"
             )
         metrics = self._resolve_metrics()

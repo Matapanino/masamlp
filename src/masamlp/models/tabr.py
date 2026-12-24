@@ -89,8 +89,6 @@ class TabR(RetrievalBase):
         candidate_chunk_size: int = 8192,
     ) -> None:
         super().__init__()
-        if out_dim > 1 and n_label_classes is None:
-            raise ValueError("tabr does not support multi-output regression")
         self._eval_sync_override: int | None = None
         self.embedding = embedding
         self.context_size = context_size
@@ -108,7 +106,7 @@ class TabR(RetrievalBase):
 
         # >>> retrieval
         if n_label_classes is None:
-            self.label_encoder: nn.Module = nn.Linear(1, d_main)
+            self.label_encoder: nn.Module = nn.Linear(out_dim, d_main)
             bound = 1.0 / math.sqrt(2.0)
             nn.init.uniform_(self.label_encoder.weight, -bound, bound)
             nn.init.uniform_(self.label_encoder.bias, -bound, bound)
@@ -218,7 +216,7 @@ class TabR(RetrievalBase):
         if isinstance(self.label_encoder, nn.Embedding):
             label_emb = self.label_encoder(y_ctx.long())
         else:
-            label_emb = self.label_encoder(y_ctx.float().reshape(-1, 1))
+            label_emb = self.label_encoder(y_ctx.float().reshape(len(flat), -1))
         values = label_emb.reshape(batch_size, m, -1) + self.value_transform(
             k[:, None, :] - ctx_k
         )
