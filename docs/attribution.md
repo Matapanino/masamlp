@@ -23,14 +23,16 @@ stopping on any metric), not the model designs.
   candidate sampling, diagonal self-exclusion).
 - **TabM** — Gorishniy, Kotelnikov, Babenko, *TabM: Advancing Tabular Deep
   Learning with Parameter-Efficient Ensembling*, ICLR 2025
-  (arXiv:2410.24210). Implemented from the paper: the TabM-mini structure
-  (shared backbone, per-member embedding adapter and output heads). The
-  adapter initialization `N(1, adapter_std)` is masaMLP's own — the paper's
-  per-layer sign adapters measured worse than a single model here. Official
-  repository: yandex-research/tabm (MIT). The `realm` model implements the
-  paper's **full** BatchEnsemble variant instead (per-layer `r`/`s` adapters,
-  per-member biases and heads) over the RealMLP trunk below; the combination
-  is masaMLP's, not either paper's.
+  (arXiv:2410.24210). Implemented from the paper; official repository:
+  yandex-research/tabm (MIT). The `tabm` model has both variants.
+  `variant="mini"`, the default, is the TabM-mini structure (shared backbone,
+  per-member embedding adapter and output heads). Its adapter initialization
+  `N(1, adapter_std)` is masaMLP's own — the paper's per-layer sign adapters
+  measured worse than a single model here. `variant="full"` is the paper's
+  TabM, **full** BatchEnsemble (per-layer `r`/`s` adapters, per-member biases
+  and heads), with the official initialization. The `realm` model puts full
+  BatchEnsemble over the RealMLP trunk below; the combination is masaMLP's,
+  not either paper's.
 - **Numeric embeddings (PLR / periodic)** — Gorishniy, Rubachev, Babenko,
   *On Embeddings for Numerical Features in Tabular Deep Learning*, NeurIPS
   2022 (arXiv:2203.05556). Reference: `rtdl_num_embeddings` (MIT).

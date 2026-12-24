@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import torch
 
-from masamlp import MasaClassifier
+from masamlp import MasaClassifier, MasaRegressor
 from masamlp.models.base import LinearFeatureEmbedding, PiecewiseLinearEmbedding
 
 RNG = np.random.default_rng(0)
@@ -80,3 +80,20 @@ def test_routing_some_columns_to_the_embedding(tmp_path):
     model = fit(X, tmp_path, model="ft_transformer", num_embedding_cols=["b"],
                 model_params={"d_block": 16, "n_blocks": 1})
     assert len(model.model_.embedding.num_tokens.bins) == 1
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 5, 48, 49])
+def test_a_table_with_few_rows_gets_fewer_bins(rows):
+    X = pd.DataFrame({"a": RNG.normal(size=rows), "same": np.full(rows, 3.0)})
+    model = MasaRegressor(model="realmlp", model_params={"hidden_sizes": [8]}, n_epochs=1,
+                          num_embedding="ple", numeric_scaler="none", device="cpu").fit(X, X["a"])
+    edges, constant = (bins.numpy() for bins in model.model_.embedding.num_embedding.bins)
+    assert len(constant) == 2 and len(edges) == max(1, min(48, rows - 1)) + 1
+    if rows > 1:
+        np.testing.assert_allclose(edges[[0, -1]], [X["a"].min(), X["a"].max()], rtol=1e-6)
+    assert np.isfinite(model.predict(X)).all()
+
+
+def test_too_few_bins_are_still_an_error():
+    with pytest.raises(ValueError, match="n_bins must be > 1"):
+        fit(NUMS, None, model_params={"n_bins": 1})

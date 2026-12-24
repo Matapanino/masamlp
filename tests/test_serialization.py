@@ -1,3 +1,6 @@
+import json
+import warnings
+
 import numpy as np
 import pytest
 
@@ -59,3 +62,34 @@ def test_evals_result_survives(tmp_path, reg_data):
     loaded = MasaRegressor.load_model(tmp_path / "model")
     assert loaded.best_iteration_ == m.best_iteration_
     assert loaded.evals_result_ == m.evals_result_
+
+
+@pytest.mark.parametrize("labels", [
+    np.array([0, 1, 7]), np.array([1.0, 2.0, 3.0]), np.array([False, True]), np.array(["a", "b"]),
+])  # fmt: skip
+def test_class_weights_keep_their_labels(tmp_path, labels, clf_data):
+    X, _, X_test, _ = clf_data
+    y = labels[np.arange(len(X)) % len(labels)]
+    for keys in (labels, labels.tolist()):  # NumPy and plain Python labels
+        weight = {label: i + 1.0 for i, label in enumerate(keys)}
+        m = MasaClassifier(class_weight=weight, n_epochs=1, device="cpu").fit(X, y)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # nothing is dropped
+            m.save_model(tmp_path / "m")
+        loaded = MasaClassifier.load_model(tmp_path / "m")
+        assert loaded.class_weight == weight
+        np.testing.assert_array_equal(
+            loaded.fit(X, y).predict_proba(X_test), m.predict_proba(X_test)
+        )
+
+
+def test_a_model_saved_with_a_class_weight_dict_still_loads(tmp_path, clf_data):
+    X, y, X_test, _ = clf_data
+    m = MasaClassifier(class_weight="balanced", n_epochs=1, device="cpu").fit(X, y)
+    m.save_model(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    manifest["params"]["class_weight"] = {"0": 1.0, "1": 5.0}  # as before 0.17
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    loaded = MasaClassifier.load_model(tmp_path)
+    assert loaded.class_weight == {"0": 1.0, "1": 5.0}
+    np.testing.assert_array_equal(loaded.predict_proba(X_test), m.predict_proba(X_test))

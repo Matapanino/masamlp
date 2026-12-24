@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -23,14 +24,16 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
 
     A 1-D floating target containing fractional values is a soft binary
     target and must lie in ``[0, 1]``. The built-in binary objective applies
-    BCE-with-logits to those probabilities without label encoding. Validation
-    targets remain hard 0/1 labels for metrics and early stopping.
+    BCE-with-logits to those probabilities without label encoding. A floating
+    ``(n, n_classes)`` matrix holds one probability per class, in the order of
+    ``classes_`` = 0, 1, ...; a one-hot matrix equals hard labels. Validation
+    targets remain hard labels for metrics and early stopping.
 
     ``class_weight`` ("balanced" or a ``{label: weight}`` dict) multiplies
     into ``sample_weight``, so both flow through the same weighted-loss
     reduction. Custom objectives receive raw logits (one column for binary,
     ``n_classes`` for multiclass) plus integer hard labels or float32 soft
-    binary targets, respectively.
+    targets, respectively.
     """
 
     def __init__(
@@ -42,7 +45,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
+        validation_fraction: float | None = None,
         epoch_selection: str = "member",
+        eval_every: int = 1,
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -64,6 +69,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
+        cat_missing: str = "unknown",
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
@@ -98,7 +104,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
             restore_best=restore_best,
+            validation_fraction=validation_fraction,
             epoch_selection=epoch_selection,
+            eval_every=eval_every,
             n_epochs=n_epochs,
             stop_epoch=stop_epoch,
             batch_size=batch_size,
@@ -120,6 +128,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             categorical_features=categorical_features,
             cat_encoding=cat_encoding,
             onehot_max_categories=onehot_max_categories,
+            cat_missing=cat_missing,
             optimizer_betas=optimizer_betas,
             n_ens=n_ens,
             ens_mode=ens_mode,
@@ -154,40 +163,54 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         init_model: BaseMasaModel | None = None,
         weight: np.ndarray | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
-        if y.ndim != 1:
-            if not np.issubdtype(y.dtype, np.floating):
-                raise ValueError(f"hard class labels must be a 1-D vector, got shape {y.shape}")
-            raise ValueError(
-                "multiclass soft targets are not supported; pass a 1-D vector of hard class labels"
-            )
+        # Before self.classes_ changes: a model may continue from itself.
+        fitted = None if init_model is None else init_model.classes_
         is_float = np.issubdtype(y.dtype, np.floating)
+        matrix = y.ndim == 2
+        if matrix:
+            if not is_float:
+                raise ValueError(f"hard class labels must be a 1-D vector, got shape {y.shape}")
+            if weight is not None:
+                y = np.where(weight[:, None] > 0, y, y[weight > 0][0])  # those are not read
+            if np.any(y < 0.0) or not np.allclose(y.sum(axis=1), 1.0, rtol=0.0, atol=1e-3):
+                raise ValueError(
+                    "a target matrix must hold class probabilities, one column per class: "
+                    "non-negative numbers whose rows sum to 1"
+                )
         is_soft = is_float and not np.all(y == np.floor(y))
         self._uses_soft_targets_ = bool(is_soft)
         if is_soft:
-            if np.any((y < 0.0) | (y > 1.0)):
-                raise ValueError("soft binary targets must contain values in [0, 1]")
+            n_classes = y.shape[1] if matrix else 2
+            if n_classes == 2:
+                y = y[:, 1] if matrix else y
+                if weight is not None:
+                    y = np.where(weight > 0, y, 0.5)  # those labels are not read
+                if np.any((y < 0.0) | (y > 1.0)):
+                    raise ValueError("soft binary targets must contain values in [0, 1]")
             if self.class_weight is not None:
                 raise ValueError(
-                    "class_weight is not supported with soft binary targets; use "
+                    "class_weight is not supported with soft targets; use "
                     "sample_weight for per-row weighting"
                 )
-            self.classes_ = np.asarray([0, 1], dtype=np.int64)
-            if init_model is not None and init_model.classes_.tolist() != [0, 1]:
+            self.classes_ = np.arange(n_classes, dtype=np.int64)
+            if fitted is not None and fitted.tolist() != self.classes_.tolist():
                 raise ValueError(
-                    "soft binary targets need an init_model trained on the classes 0 and 1"
+                    f"soft targets need an init_model trained on the classes 0 to {n_classes - 1}"
                 )
             y_enc = y.astype(np.float32, copy=False)
-            n_classes = 2
         else:
-            self.classes_, y_enc = np.unique(y, return_inverse=True)
-            if init_model is not None:
-                unknown = np.setdiff1d(self.classes_, init_model.classes_)
+            if matrix:  # one-hot; a class without rows keeps its column
+                self.classes_, y_enc = np.arange(y.shape[1]), y.argmax(axis=1)
+            else:
+                self.classes_, y_enc = np.unique(y, return_inverse=True)
+            if fitted is not None:
+                unknown = np.setdiff1d(self.classes_, fitted)
                 if len(unknown):
                     raise ValueError(
                         f"init_model was not trained on the classes {unknown.tolist()}"
                     )
-                y_enc = np.searchsorted(init_model.classes_, self.classes_)[y_enc]
-                self.classes_ = init_model.classes_
+                y_enc = np.searchsorted(fitted, self.classes_)[y_enc]
+                self.classes_ = fitted
             n_classes = len(self.classes_)
             if n_classes < 2:
                 if is_float and y[0] in (0.0, 1.0):
@@ -216,22 +239,27 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                 spec,
                 transform="sigmoid" if n_classes == 2 else "softmax",
                 out_dim=1 if n_classes == 2 else n_classes,
-                target_dtype="float32" if n_classes == 2 else "int64",
+                target_dtype="float32" if n_classes == 2 or is_soft else "int64",
             )
         if isinstance(objective, MulticlassSoftmax) and objective.n_classes is None:
+            objective = copy.copy(objective)  # the caller may use it for other classes
             objective.n_classes = n_classes
-        if is_soft and isinstance(objective, MulticlassSoftmax):
+        if is_soft and n_classes == 2 and isinstance(objective, MulticlassSoftmax):
+            raise ValueError("soft binary targets need the binary_logistic objective")
+        n_out = objective.out_dim(y_enc)
+        if n_out != n_classes and (n_out, n_classes) != (1, 2):
             raise ValueError(
-                "multiclass soft targets are not supported; soft binary targets need "
-                "the binary_logistic objective"
+                f"objective {objective.name!r} has {n_out} output(s) per row, which does not "
+                f"fit {n_classes} classes"
             )
         return objective, y_enc if is_soft else y_enc.astype(np.int64)
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
         if getattr(self, "_uses_soft_targets_", False):
-            if y.ndim != 1 or not np.all(np.isin(y, (0, 1))):
+            if y.ndim != 1 or not np.all(np.isin(y, self.classes_)):
                 raise ValueError(
-                    "eval_set labels must be hard 0/1 labels when training with soft binary targets"
+                    "eval_set labels must be hard labels when training with soft targets: "
+                    f"numbers from 0 to {len(self.classes_) - 1}"
                 )
             return y.astype(np.int64)
         idx = np.searchsorted(self.classes_, y)

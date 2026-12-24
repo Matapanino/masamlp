@@ -277,6 +277,7 @@ def test_the_readout_starts_small_and_even():
     X, y = twins(2000)
     trunk = {"init_mode": "std+he5", "zero_init_output": False}
     net, model = network(X, y, channels=16, trunk_params=trunk)
+    torch.manual_seed(0)
     fresh = build_model("cnn", model.resolved_model_params_, 8, [], 1)
     x_num, x_cat = inputs(model, X)
     fresh.output_layer.bias.data.fill_(3.0)

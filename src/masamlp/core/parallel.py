@@ -32,6 +32,7 @@ from masamlp.core.metrics import BaseMetric
 from masamlp.core.objectives import BaseObjective
 from masamlp.core.trainer import (
     EvalSet,
+    StoppedFit,
     TrainerConfig,
     TrainResult,
     fit_member,
@@ -47,7 +48,8 @@ def _run_per_device(
 ) -> None:
     """One thread per unique device, each handling its member ids in order.
     ``worker`` must raise on failure; the lowest-member-index exception is
-    re-raised after every thread has joined."""
+    re-raised after every thread has joined. A failure and Ctrl-C both set the event
+    that ``worker`` gets, which asks the other threads to finish early."""
     groups: dict[torch.device, list[int]] = {}
     for i, device in enumerate(devices):
         groups.setdefault(device, []).append(i)
@@ -60,7 +62,7 @@ def _run_per_device(
         # lazy init from worker threads is historically fragile.
         torch.cuda.init()
 
-    def run(device: torch.device, member_ids: list[int]) -> None:
+    def run(device: torch.device, member_ids: list[int], finished: threading.Event) -> None:
         # Pin the thread's current CUDA device so device-implicit
         # allocations in user code (objectives, custom layers) land on the
         # worker's GPU rather than cuda:0.
@@ -76,13 +78,27 @@ def _run_per_device(
             with errors_lock:
                 errors.append((exc.member, exc.cause))
             stop.set()
+        finally:
+            finished.set()
 
+    # Wait for events, not in join(): Ctrl-C there makes Python 3.10 believe that a
+    # running thread has stopped.
+    ends = [threading.Event() for _ in groups]
     threads = [
-        threading.Thread(target=run, args=(device, ids), name=f"masamlp-{label}-{device}")
-        for device, ids in groups.items()
+        threading.Thread(target=run, args=(device, ids, end), name=f"masamlp-{label}-{device}")
+        for (device, ids), end in zip(groups.items(), ends, strict=True)
     ]
-    for thread in threads:
-        thread.start()
+    try:
+        for thread in threads:
+            thread.start()
+        for end in ends:
+            end.wait()
+    except BaseException:  # Ctrl-C only reaches the main thread
+        stop.set()
+        for thread, end in zip(threads, ends, strict=True):
+            if thread.ident is not None:  # started
+                end.wait()
+        raise
     for thread in threads:
         thread.join()
     if errors:
@@ -114,8 +130,8 @@ def fit_members_sharded(
     ``configs[i]``/``devices[i]`` (and ``objective[i]``, when it is a list)
     belong to ``members[i]``; ``train`` and
     ``eval_sets`` may live on any device (each worker copies them once).
-    On any member failure the remaining queues stop and the lowest-index
-    exception is re-raised.
+    On any member failure and on Ctrl-C, every device stops after its current
+    epoch and saves its checkpoint; the lowest-index exception is re-raised.
     """
     if not (len(members) == len(configs) == len(devices)):
         raise ValueError("members, configs, and devices must have equal lengths")
@@ -159,7 +175,10 @@ def fit_members_sharded(
                     tolerate_divergence=tolerate_divergence,
                     checkpoint=checkpoints[i] if checkpoints is not None else None,
                     on_epoch=hooks[i] if hooks is not None else None,
+                    stop=stop,
                 )
+            except StoppedFit:
+                return
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc
 
@@ -175,7 +194,7 @@ def predict_members_grouped(
     amp_predict: str | bool = False,
 ) -> list[np.ndarray]:
     """Batched inference for members resident on several devices: one worker
-    thread and one data copy per device, member order preserved.
+    thread per device, member order preserved. ``data`` moves chunk by chunk.
     ``amp_predict`` is resolved per device (sharded members are all CUDA, but
     bf16 support can differ across heterogeneous boards)."""
     from masamlp.core.device import module_device, resolve_predict_amp
@@ -185,7 +204,6 @@ def predict_members_grouped(
 
     def worker(device: torch.device, member_ids: list[int], stop: threading.Event) -> None:
         try:
-            data_d = data.to(device)
             autocast_dtype = resolve_predict_amp(amp_predict, device)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
             raise _MemberError(member_ids[0], exc) from exc
@@ -194,7 +212,7 @@ def predict_members_grouped(
                 return
             try:
                 preds[i] = predict_transformed(
-                    members[i], data_d, transform, batch_size, autocast_dtype=autocast_dtype
+                    members[i], data, transform, batch_size, autocast_dtype=autocast_dtype
                 )
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc

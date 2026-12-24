@@ -3,18 +3,24 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import torch
 
-from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.preprocessing import TabularPreprocessor, _seconds
 from masamlp.models.base import compute_quantile_bins
 
 
 def quantile_ple_bins(x: np.ndarray, n_bins: int) -> list[list[float]]:
     """Quantile edges per column of the fitted numeric block. A constant column has
-    no quantile bins, so it gets a single one that starts at its value."""
+    no quantile bins, so it gets a single one that starts at its value. ``n`` rows
+    support ``n - 1`` bins."""
     bins = [[float(v), float(v) + max(1.0, abs(float(v)))] for v in x[0]]
     varies = np.flatnonzero((x != x[0]).any(axis=0))
-    if len(varies):
+    if len(x) == 2:
+        for column in varies:
+            bins[column] = sorted(x[:, column].tolist())
+    elif len(varies):
+        n_bins = min(n_bins, len(x) - 1)
         edges = compute_quantile_bins(torch.from_numpy(x[:, varies]), n_bins=n_bins)
         for column, values in zip(varies, edges, strict=True):
             bins[column] = values.tolist()
@@ -45,7 +51,10 @@ def explicit_ple_bins(
     result = []
     for index, name in zip(indices, expected, strict=True):
         try:
-            edges = np.asarray(bins[name], dtype=np.float64)
+            edges = np.asarray(bins[name])
+            if edges.dtype.kind in "mM":
+                edges = _seconds(pd.Series(edges))
+            edges = edges.astype(np.float64)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"ple_bins[{name!r}] must contain numeric edges") from exc
         if edges.ndim != 1:

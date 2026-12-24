@@ -5,7 +5,9 @@ input: numeric scaling, median imputation, and one of two categorical
 encodings — index encoding for embeddings (index 0 reserved for
 unknown/missing) or RealMLP-style one-hot (binary columns become a single
 ±1 feature; unknown/missing rows are all-zeros) appended to the numeric
-block *before* scaling, exactly like the RealMLP-TD pipeline.
+block *before* scaling, exactly like the RealMLP-TD pipeline. With
+``cat_missing="category"``, missing is the last category of a column that had
+missing values in ``fit``, and only unknown stays 0.
 
 Scalers: ``"quantile"`` (rank -> normal), ``"standard"``, ``"robust"``,
 ``"rssc"`` (RealMLP's robust-scale-smooth-clip: interquartile scaling with
@@ -18,6 +20,7 @@ State is plain JSON + arrays — no pickle — so saved models load with
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -28,11 +31,13 @@ _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
+_CAT_MISSING = ("unknown", "category")
 #: Bound on common-scale values, in standard deviations.
 _COMMON_LIMIT = 1e4
-# Category values are keyed by str() at fit and transform time: consistent,
-# JSON-serializable, and independent of the input container's dtype.
+# Categories are stored as the str() of their values, which JSON can hold. The same
+# number has other strings in columns of other dtypes; _same_number lists them.
 _MISSING = "__nan__"
+_NUMBERS = (int, float, np.integer, np.floating)
 
 
 def _cat_key(value: Any) -> str:
@@ -43,9 +48,33 @@ def _cat_key(value: Any) -> str:
     return str(value)
 
 
+def _same_number(value: Any) -> Iterator[str]:
+    """The keys of a number in columns of any dtype: ``1`` and ``1.0``."""
+    if not isinstance(value, _NUMBERS) or isinstance(value, bool):
+        return
+    if value == 0:
+        yield from ("0", "0.0", "-0.0")
+        return
+    for kind in (int, float):
+        try:
+            same = kind(value)
+        except OverflowError:  # no int is infinite, no float holds 10**400
+            continue
+        if same == value:
+            yield str(same)
+
+
+def _find(mapping: dict[str, int], value: Any, default: int) -> int:
+    """The code of a value, which may have been fitted as another dtype."""
+    key = _cat_key(value)
+    if key in mapping or key == _MISSING:
+        return mapping.get(key, default)
+    return next((mapping[key] for key in _same_number(value) if key in mapping), default)
+
+
 # Object columns whose equal values always share one ``str()``. Anything else
 # (``1``/``True``/``1.0`` in one column, ``Decimal("1.0")``/``Decimal("1.00")``)
-# hashes equal but must keep separate keys.
+# hashes equal but has separate keys.
 _HASH_SAFE_OBJECTS = frozenset({"string", "integer", "boolean", "bytes", "date", "empty"})
 
 
@@ -57,34 +86,49 @@ def _hash_matches_key(col: pd.Series) -> bool:
     if types.is_object_dtype(col.dtype):
         return types.infer_dtype(col, skipna=True) in _HASH_SAFE_OBJECTS
     if types.is_float_dtype(col.dtype):
-        # 0.0 == -0.0, but their keys are "0.0" and "-0.0".
+        # 0.0 == -0.0, but models from before 0.17 can hold both "0.0" and "-0.0".
         values = col.to_numpy(dtype=np.float64, na_value=np.nan)
         return not np.signbit(values[values == 0.0]).any()
     return True
 
 
-def _factorize_keys(col: pd.Series) -> tuple[np.ndarray, list[str]]:
-    """``(codes, keys)`` with ``keys[codes[i]] == _cat_key(col.iloc[i])`` and
-    code -1 for missing. ``_cat_key`` runs once per unique value: calling it
-    per cell dominated preprocessing on wide categorical tables."""
+def _factorize(col: pd.Series) -> tuple[np.ndarray, list[Any]]:
+    """``(codes, values)``: ``values[codes[i]]`` has the type and key of cell ``i``, and
+    code -1 is missing. What follows then runs once per value: once per cell, it
+    dominated preprocessing on wide categorical tables."""
     if _hash_matches_key(col):
         codes, uniques = pd.factorize(col)
-        # Iterate through a Series so values are boxed as in the column.
-        return codes, [_cat_key(v) for v in pd.Series(uniques)]
-    keys = [_cat_key(v) for v in col]
-    codes, uniques = pd.factorize(np.array(keys, dtype=object))
-    missing = np.flatnonzero(uniques == _MISSING)
-    if missing.size:
-        codes = np.where(codes == missing[0], -1, codes)
-    return codes, list(uniques)
+        # Through a Series, so that values are boxed as in the column.
+        return codes, list(pd.Series(uniques))
+    cells = list(col)
+    kinds = list(zip(map(type, cells), map(_cat_key, cells), strict=True))
+    values = {kind: v for kind, v in zip(kinds, cells, strict=True) if kind[1] != _MISSING}
+    index = {kind: k for k, kind in enumerate(values)}
+    return np.array([index.get(k, -1) for k in kinds], dtype=np.int64), list(values.values())
+
+
+def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
+    """The sorted keys of a column's categories, and whether cells are missing."""
+    codes, values = _factorize(col)
+    keys = {_cat_key(v) for v in values} - {_MISSING}
+    if not _hash_matches_key(col):  # 1 and 1.0 in one column are one category
+        keys = {next((k for k in _same_number(v) if k in keys), _cat_key(v)) for v in values}
+    return sorted(keys), bool((codes < 0).any())
 
 
 def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.ndarray:
-    """``mapping[_cat_key(v)]`` per cell; ``default`` for unknown/missing."""
-    codes, keys = _factorize_keys(col)
+    """The code in ``mapping`` of every cell; ``default`` if it has none."""
+    codes, values = _factorize(col)
     # The extra last slot is what code -1 (missing) indexes.
-    table = np.array([mapping.get(key, default) for key in keys] + [default], dtype=np.int64)
-    return table[codes]
+    table = [_find(mapping, value, default) for value in [*values, None]]
+    return np.array(table, dtype=np.int64)[codes]
+
+
+def _seconds(col: pd.Series) -> np.ndarray:
+    """Dates as seconds since 1970 in UTC, durations as seconds; NaT is NaN."""
+    # Microseconds hold every year that pandas can.
+    ticks = col.to_numpy(dtype=f"{col.dtype.kind}8[us]")
+    return np.where(np.isnat(ticks), np.nan, ticks.astype(np.int64) / 1e6)
 
 
 def _normal_ppf(u: np.ndarray) -> np.ndarray:
@@ -116,18 +160,22 @@ class TabularPreprocessor:
     # unchecked, and they have no missing indicators or common scale.
     fitted_dataframe_ = False
     numeric_missing = "impute"
+    cat_missing = "unknown"
+    # Before 0.17, dates were categories, or numbers in the unit of their dtype.
+    times_in_seconds_ = False
     missing_pos_: list[int] = []
     common_idx_: list[int] = []
 
     def __init__(
         self,
         numeric_scaler: str = "quantile",
-        categorical_features: str | list[int] | list[str] = "auto",
+        categorical_features: str | list[int] | list[str] | list[bool] | None = "auto",
         max_quantiles: int = 1000,
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
         numeric_missing: str = "impute",
         common_scale_cols: list[str] | None = None,
+        cat_missing: str = "unknown",
     ) -> None:
         if numeric_missing not in ("impute", "indicator"):
             raise ValueError(
@@ -137,6 +185,8 @@ class TabularPreprocessor:
             raise ValueError(f"numeric_scaler must be one of {_SCALERS}")
         if cat_encoding not in _CAT_ENCODINGS:
             raise ValueError(f"cat_encoding must be one of {_CAT_ENCODINGS}")
+        if cat_missing not in _CAT_MISSING:
+            raise ValueError(f"cat_missing must be one of {_CAT_MISSING}, got {cat_missing!r}")
         self.numeric_scaler = numeric_scaler
         self.categorical_features = categorical_features
         self.max_quantiles = max_quantiles
@@ -146,6 +196,7 @@ class TabularPreprocessor:
         # These columns estimate the same quantity: one center and scale for
         # all of them keeps their differences meaningful.
         self.common_scale_cols = common_scale_cols
+        self.cat_missing = cat_missing
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -153,25 +204,31 @@ class TabularPreprocessor:
     def fit(self, X: Any) -> TabularPreprocessor:
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
+        self.times_in_seconds_ = True
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
 
         cat_idx = self._resolve_categorical(df)
         self.categorical_idx_ = sorted(cat_idx)
         self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in cat_idx]
+        if isinstance(self.categorical_features, str):
+            # The dates that "auto" finds go last: options hold positions of the others.
+            kinds = [dtype.kind for dtype in df.dtypes]
+            self.numeric_idx_.sort(key=lambda i: kinds[i] in "mM")
 
         self.categories_: list[list[str]] = []
         for i in self.categorical_idx_:
-            col = df.iloc[:, i]
-            _, keys = _factorize_keys(col)
-            self.categories_.append(sorted(set(keys) - {_MISSING}))
+            keys, missing = _fit_categories(df.iloc[:, i])
+            if missing and self.cat_missing == "category":
+                keys.append(_MISSING)  # last, so that the other codes stay the same
+            self.categories_.append(keys)
         self._resolve_cat_split()
+        num = self._matrix(df)
         self.missing_pos_ = []
         if self.numeric_missing == "indicator" and self.numeric_idx_:
-            raw = df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64)
+            raw = num[:, : len(self.numeric_idx_)]
             self.missing_pos_ = np.flatnonzero(~np.isfinite(raw).all(axis=0)).tolist()
 
-        num = self._matrix(df)
         self.medians_ = np.zeros(num.shape[1], dtype=np.float64)
         for j in range(num.shape[1]):
             col = num[:, j]
@@ -283,13 +340,15 @@ class TabularPreprocessor:
         Raw numeric features occupy one coordinate each. A one-hot categorical
         feature occupies its full block (or one coordinate for the binary
         +/-1 representation), which lets TabM initialize one shared adapter
-        scalar for the whole feature representation.
+        scalar for the whole feature representation. A category column with
+        only missing values occupies none and is left out.
         """
         onehot = [
             1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos])
             for pos in self.onehot_pos_
         ]
-        return [1] * len(self.numeric_idx_) + onehot + [1] * len(self.missing_pos_)
+        sizes = [size for size in onehot if size]
+        return [1] * len(self.numeric_idx_) + sizes + [1] * len(self.missing_pos_)
 
     def numeric_sources(self) -> list[str]:
         """The input column behind every coordinate of ``x_num``."""
@@ -316,7 +375,7 @@ class TabularPreprocessor:
             ]
         onehot = set(self.onehot_pos_)
         self.embed_pos_ = [pos for pos in range(n_cats) if pos not in onehot]
-        # +1 reserves index 0 for unknown/missing.
+        # +1 reserves index 0 for unknown (and missing, unless it is a category).
         self.cat_cardinalities_ = [
             len(self.categories_[pos]) + 1 for pos in self.embed_pos_
         ]
@@ -331,6 +390,10 @@ class TabularPreprocessor:
         arr = np.asarray(X)
         if arr.ndim != 2:
             raise ValueError(f"X must be 2-D, got shape {arr.shape}")
+        if arr.dtype == object:
+            # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
+            # pd.NA among numbers would prevent that.
+            return pd.DataFrame(np.where(pd.isna(arr), None, arr)).infer_objects()
         return pd.DataFrame(arr)
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
@@ -344,35 +407,69 @@ class TabularPreprocessor:
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:
         spec = self.categorical_features
-        if spec == "auto":
+        if isinstance(spec, str) and spec == "auto":
             # dtype-API detection, not string matching: pandas 3 renamed the
             # default string dtype to ``str``. Anything non-numeric (object,
-            # str/string, category, datetime) plus bool is categorical.
+            # str/string, category) plus bool is categorical. Dates and
+            # durations (kinds M and m) are numbers.
             types = pd.api.types
             return {
                 i
                 for i, dtype in enumerate(df.dtypes)
-                if types.is_bool_dtype(dtype) or not types.is_numeric_dtype(dtype)
+                if types.is_bool_dtype(dtype)
+                or not (types.is_numeric_dtype(dtype) or dtype.kind in "mM")
             }
         if spec is None:
             return set()
+        if isinstance(spec, str) or not np.iterable(spec):
+            raise ValueError(
+                f"categorical_features must be 'auto', None or a list of columns, got {spec!r}"
+            )
+        items, names = list(spec), [str(c) for c in df.columns]
+        n = len(names)
+        if items and all(isinstance(item, bool | np.bool_) for item in items):
+            if len(items) != n:
+                raise ValueError(
+                    f"categorical_features is a mask of {len(items)} entries for {n} columns"
+                )
+            return {i for i, chosen in enumerate(items) if chosen}
         idx: set[int] = set()
-        names = [str(c) for c in df.columns]
-        for item in spec:
+        for item in items:
             if isinstance(item, str):
                 if item not in names:
                     raise ValueError(f"categorical feature {item!r} not in columns")
                 idx.add(names.index(item))
+            elif isinstance(item, bool) or not isinstance(item, _NUMBERS) or item % 1 != 0:
+                raise ValueError(
+                    f"categorical_features takes column names, positions or a mask, got {item!r}"
+                )
             else:
                 idx.add(int(item))
-        return idx
+        beyond = sorted(i for i in idx if not -n <= i < n)
+        if beyond:
+            raise IndexError(f"categorical_features {beyond} do not exist in {n} columns")
+        return {i % n for i in idx}
+
+    def _numbers(self, df: pd.DataFrame) -> np.ndarray:
+        block = df.iloc[:, self.numeric_idx_]
+        times = [j for j, dtype in enumerate(block.dtypes) if dtype.kind in "mM"]
+        if not times:
+            return block.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)
+        if not self.times_in_seconds_:
+            return block.to_numpy(dtype=np.float64, copy=True)
+        out = np.empty(block.shape, dtype=np.float64)
+        rest = [j for j in range(block.shape[1]) if j not in times]
+        out[:, rest] = block.iloc[:, rest].to_numpy(dtype=np.float64, na_value=np.nan)
+        for j in times:
+            out[:, j] = _seconds(block.iloc[:, j])
+        return out
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
         """Raw numeric columns, plus the one-hot-encoded categorical columns
         — appended before scaling so the scaler sees them, like RealMLP."""
         parts: list[np.ndarray] = []
         if self.numeric_idx_:
-            parts.append(df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64, copy=True))
+            parts.append(self._numbers(df))
         if self.onehot_pos_:
             parts.append(self._onehot_block(df))
         if not parts:
@@ -388,7 +485,7 @@ class TabularPreprocessor:
             mapping = {key: k for k, key in enumerate(cats)}
             idx = _lookup_codes(df.iloc[:, i], mapping, default=-1)
             onehot = np.zeros((n, len(cats)), dtype=np.float64)
-            known = idx >= 0  # unknown/missing stay all-zeros
+            known = idx >= 0  # the rest stays all-zeros
             onehot[np.nonzero(known)[0], idx[known]] = 1.0
             if len(cats) == 2:
                 # Binary: one ±1 feature; 0 keeps encoding missing/unknown.
@@ -412,12 +509,14 @@ class TabularPreprocessor:
             "cat_encoding": self.cat_encoding,
             "onehot_max_categories": self.onehot_max_categories,
             "numeric_missing": self.numeric_missing,
+            "cat_missing": self.cat_missing,
             "missing_pos": self.missing_pos_,
             "common_idx": self.common_idx_,
             "common_center": self.common_center_ if self.common_idx_ else 0.0,
             "common_scale": self.common_scale_ if self.common_idx_ else 1.0,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
+            "times_in_seconds": self.times_in_seconds_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
             "categorical_idx": self.categorical_idx_,
@@ -445,6 +544,7 @@ class TabularPreprocessor:
             cat_encoding=meta.get("cat_encoding", "embedding"),
             onehot_max_categories=meta.get("onehot_max_categories", 9),
             numeric_missing=meta.get("numeric_missing", "impute"),
+            cat_missing=meta.get("cat_missing", "unknown"),
         )
         pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
         pre.common_idx_ = [int(i) for i in meta.get("common_idx", [])]
@@ -455,6 +555,7 @@ class TabularPreprocessor:
             "fitted_dataframe",
             pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
         )
+        pre.times_in_seconds_ = meta.get("times_in_seconds", False)
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]
         pre.categorical_idx_ = [int(i) for i in meta["categorical_idx"]]

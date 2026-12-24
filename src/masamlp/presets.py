@@ -179,8 +179,9 @@ def tabm_params(k: int = 32) -> dict[str, Any]:
     """Default recipe of the TabM authors (TabM with piecewise-linear embeddings).
 
     The learning rate is constant, so training runs until the validation score has
-    not improved for 16 epochs: ``fit`` needs an ``eval_set``. Tune the learning rate
-    (1e-4 to 5e-3), weight decay (0, or 1e-4 to 1e-1), ``d`` and ``n_blocks`` first.
+    not improved for 16 epochs: ``fit`` needs an ``eval_set``, or the estimator a
+    ``validation_fraction``. Tune the learning rate (1e-4 to 5e-3), weight decay
+    (0, or 1e-4 to 1e-1), ``d`` and ``n_blocks`` first.
     A ``k`` of 16 or 24 is enough for exploration.
     """
     return {

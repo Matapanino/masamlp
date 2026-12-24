@@ -68,9 +68,9 @@ member) instead of `search_space`.
 Vectorized members share batches and one forward/backward pass, never weights,
 gradients or optimizer moments. Settings that change the network's graph, such as
 layer widths, split the pack into groups that train one after another
-(`pack.candidates_.ens_groups_`). Learning rate, decay, label smoothing, seeds and
-dropout rates do not split a group, so a few widths and many rates search
-fastest. `ens_chunk_size` on the template limits the members per group when memory
+(`pack.candidates_.ens_groups_`). Learning rate, decay, label smoothing and seeds do
+not split a group, nor do dropout rates while the network has a `dropout_schedule`, as in
+the default template; so a few widths and many rates search fastest. `ens_chunk_size` on the template limits the members per group when memory
 runs out.
 
 Without `early_stopping_rounds` on the template, every member runs the whole

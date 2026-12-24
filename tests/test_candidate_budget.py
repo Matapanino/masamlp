@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from sklearn.model_selection import train_test_split
 
 from masamlp.classifier import MasaClassifier
 from masamlp.regressor import MasaRegressor
@@ -27,7 +28,7 @@ def test_retrieval_classifier_rejects_soft_targets(model, candidate_budget, clf_
     with pytest.raises(
         ValueError,
         match=(
-            "soft binary targets are not supported for retrieval models "
+            "soft targets are not supported for retrieval models "
             r"\(tabr, modernnca, gnn\)"
         ),
     ):
@@ -141,3 +142,33 @@ def test_candidate_budget_ignored_for_non_retrieval(clf_data):
     ).fit(X, y)
     assert not hasattr(m.model_, "cand_y")
     assert np.isfinite(m.predict_proba(X_test)).all()
+
+
+def corpus_rows(y, budget, **kw):
+    """The training rows that ``candidate_budget`` keeps; every row's input is its number."""
+    X = np.arange(len(y), dtype=float)[:, None]
+    m = MasaClassifier(
+        model="tabr", model_params=RETRIEVAL["tabr"], candidate_budget=budget,
+        numeric_scaler="none", n_epochs=1, device="cpu", random_state=0, **kw,
+    ).fit(X, y)
+    rows = m.model_.cand_x_num[:, 0].numpy().astype(int)
+    np.testing.assert_array_equal(m.model_.cand_y.numpy(), np.searchsorted(m.classes_, y[rows]))
+    return rows
+
+
+@pytest.mark.parametrize("budget, singles", [(299, 0), (298, 0), (100, 1), (299, 1), (3, 1)])
+def test_candidate_budget_with_rare_classes_or_almost_the_whole_table(budget, singles):
+    y = np.r_[np.zeros(200), np.ones(100 - singles), np.full(singles, 2)].astype(int)
+    rows = corpus_rows(y, budget)
+    assert len(np.unique(rows)) == budget
+    counts = np.bincount(y[rows], minlength=2 + singles)
+    assert counts.min() >= 1
+    assert abs(counts - budget * np.bincount(y) / 300).max() <= 1 + singles
+    np.testing.assert_array_equal(rows, corpus_rows(y, budget))
+
+
+@pytest.mark.parametrize("budget", [3, 100, 297])
+def test_candidate_budget_keeps_drawing_the_same_rows(budget):
+    y = np.arange(300) % 3
+    expected, _ = train_test_split(np.arange(300), train_size=budget, random_state=0, stratify=y)
+    np.testing.assert_array_equal(corpus_rows(y, budget), np.sort(expected))

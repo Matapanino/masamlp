@@ -21,6 +21,8 @@ from bin to bin.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 import torch
@@ -47,6 +49,17 @@ def find_label_bins(y: Tensor, weight: Tensor | None) -> list[list[float]]:
     edges = edges[edges > distinct[0]]
     code = np.searchsorted(edges, y, side="right")
     return [edges.tolist(), (np.bincount(code, w * y) / np.bincount(code, w)).tolist()]
+
+
+def _mean(score: Callable[[Tensor], Tensor], orders: Tensor) -> Tensor:
+    """The mean of ``score(order)``. One or two columns have fewer orders than
+    ``orders`` has rows; equal rows are scored once."""
+    scores: dict[tuple[int, ...], Tensor] = {}
+    keys = [tuple(order) for order in orders.tolist()]
+    for key, order in zip(keys, orders, strict=True):
+        if key not in scores:
+            scores[key] = score(order)
+    return sum(scores[key] for key in keys) / len(keys)
 
 
 class _Block(nn.Module):
@@ -111,6 +124,9 @@ class TabularGPT(nn.Module):
     any_order, has_numbers, read, numeric_label = False, False, "first", False
     #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
     computes_loss = True
+    #: Set it on a fitted model to predict with another number of column orders. Fewer
+    #: are the first of its own, more are its own and then always the same others.
+    n_orders: int | None = None
     # Counted from the training rows before the first step, then constant.
     static_state_keys = ("log_prior",)
     supports_vectorized = False
@@ -188,11 +204,7 @@ class TabularGPT(nn.Module):
         valid = (codes > 0) & (codes < sizes[:, None])
         self.register_buffer("invalid_code", ~valid, persistent=False)
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
-        keys = torch.rand(max(1, n_orders // 2), len(field_slots))
-        both = torch.stack([keys, -keys], 1).flatten(0, 1)[:n_orders]
-        if self.any_order:
-            both[:, -1] = 2.0  # the label last
-        self.register_buffer("eval_orders", self._slot_order(both))
+        self.register_buffer("eval_orders", self._random_orders(n_orders))
 
         # What stands before the first column: the label, or one token for every row.
         self.label = nn.Embedding(1 if self.any_order else self.n_classes, d_model)
@@ -256,6 +268,8 @@ class TabularGPT(nn.Module):
         with torch.no_grad():
             y = self._classes(train.y)
             prior = w.new_zeros(self.n_classes).index_add_(0, y, w)
+            # Half a row for a class without weight; the others keep their shares.
+            prior = torch.where(prior > 0, prior, 0.5 * w.sum() / len(w))
             self.log_prior.copy_(torch.log(prior / prior.sum()))
             codes, _ = self._with_label(train.x_cat, y)
             for slot in range(len(self.offsets)):
@@ -265,12 +279,27 @@ class TabularGPT(nn.Module):
                 self.head_bias[slot] = torch.log(counts / counts.sum())
 
     # ------------------------------------------------------------------ #
-    def _orders(self) -> Tensor:
-        return self.eval_orders[: self.n_fit_orders if self.fitting else None]
-
     def _slot_order(self, field_keys: Tensor) -> Tensor:
         """Columns sorted by key; the slots of one column stay together."""
         return field_keys[:, self.slot_field].argsort(dim=1, stable=True)
+
+    def _random_orders(self, n: int, generator: torch.Generator | None = None) -> Tensor:
+        """``n`` random orders of the slots, each next to its reverse."""
+        keys = torch.rand((n + 1) // 2, self.n_fields, generator=generator)
+        both = torch.stack([keys, -keys], 1).flatten(0, 1)[:n]
+        if self.any_order:
+            both[:, -1] = 2.0  # the label last
+        return self._slot_order(both.to(self.slot_field.device))
+
+    def _orders(self) -> Tensor:
+        """The orders that a prediction averages over."""
+        if self.fitting:
+            return self.eval_orders[: self.n_fit_orders]
+        more = (self.n_orders or 0) - len(self.eval_orders)
+        if more <= 0:
+            return self.eval_orders[: self.n_orders]
+        others = self._random_orders(more, torch.Generator().manual_seed(0))
+        return torch.cat([self.eval_orders, others])
 
     def _classes(self, y: Tensor) -> Tensor:
         if not self.numeric_label:
@@ -335,14 +364,15 @@ class TabularGPT(nn.Module):
 
     def class_log_likelihood(self, x: Tensor, z: Tensor | None = None) -> Tensor:
         """``log p(slot | y, slots before it)`` for every class, ``(n, n_slots, n_classes)``
-        without the label's slot, averaged over the evaluation orders."""
+        without the label's slot, averaged over the evaluation orders. Each order gives a
+        distribution of the row; the mean of their logarithms does not."""
         orders, n_slots = self._orders(), x.shape[1]
         if self.any_order:
             orders = orders.roll(1, dims=1)  # the label first
         by_class = []
         for k in range(self.n_classes):
             y = x.new_full((len(x),), k)
-            by_class.append(sum(self.log_likelihood(x, y, o, z) for o in orders) / len(orders))
+            by_class.append(_mean(partial(self.log_likelihood, x, y, z=z), orders))
         return torch.stack(by_class, dim=-1)[:, :n_slots]
 
     def label_log_posterior(self, x: Tensor, z: Tensor | None = None) -> Tensor:
@@ -350,12 +380,13 @@ class TabularGPT(nn.Module):
         over the evaluation orders."""
         x, start = self._with_label(x, x.new_full((len(x),), -1))
         codes = slice(1, self.n_classes + 1)
-        total = 0.0
-        for order in self._orders():
+
+        def score(order: Tensor) -> Tensor:
             h = self._hidden(x, start, order.expand(len(x), -1), z)[:, -1]
             logits = h @ self.head[-1, codes].T + self.head_bias[-1, codes]
-            total = total + logits.float().log_softmax(-1)
-        return total / len(self._orders())
+            return logits.float().log_softmax(-1)
+
+        return _mean(score, self._orders())
 
     def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:
         if y is not None:
@@ -378,34 +409,82 @@ class TabularGPT(nn.Module):
             return joint.softmax(-1) @ self.bin_means.unsqueeze(-1)
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
-    @torch.no_grad()
-    def sample(self, y: Tensor, generator: torch.Generator, temperature: float = 1.0) -> Tensor:
-        """Codes of one generated row per label. The rows of one call share a
-        column order."""
-        device = self.head.device
-        keys = torch.rand(1, self.n_fields, generator=generator)
+    def _given_first(self, given: Tensor, generator: torch.Generator) -> Tensor:
+        """One random order of the columns, except that each row begins with those
+        that ``given`` holds. A label that is a column comes before them."""
+        keys = torch.rand(1, self.n_fields, generator=generator).to(given.device)
         if self.any_order:
-            keys[:, -1] = -1.0  # the label is given, before the columns
-        order = self._slot_order(keys.to(device))
-        x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
-        read = self.label(torch.zeros_like(y) if self.any_order else y)
+            keys[:, -1] = -1.0
+            given = F.pad(given, (0, 1))
+        return (keys[:, self.slot_field] - (given >= 0).float()).argsort(dim=1, stable=True)
+
+    @torch.no_grad()
+    def sample_labels(
+        self, given: Tensor, generator: torch.Generator, z: Tensor | None = None
+    ) -> Tensor:
+        """One label per row, drawn from ``p(y | given columns)`` (see :meth:`sample`)."""
+        # Columns that are not given come last, and count nothing as code 0.
+        x, order = given.clamp(min=0), self._given_first(given, generator)
+        by_class = [
+            self.log_likelihood(x, x.new_full((len(x),), k), order, z)[:, : x.shape[1]].sum(1)
+            for k in range(self.n_classes)
+        ]
+        p = (torch.stack(by_class, dim=1) + self.log_prior).softmax(-1).cpu()
+        return torch.multinomial(p, 1, generator=generator)[:, 0].to(given.device)
+
+    @torch.no_grad()
+    def sample(
+        self,
+        y: Tensor,
+        generator: torch.Generator,
+        temperature: float = 1.0,
+        given: Tensor | None = None,
+        z: Tensor | None = None,
+    ) -> Tensor:
+        """Codes of one generated row per label. The rows of one call share a
+        column order, but each reads its ``given`` columns first.
+
+        ``given``: codes ``(n, n_slots)`` to keep. A negative entry is drawn, and
+        does not become the code ``-1 - entry`` (-1: any code, as 0 is never drawn).
+        ``z``: the numbers of the given codes that have one. A drawn code stands for its
+        bin's centre."""
+        device = self.head.device
+        n_slots = len(self.offsets) - self.any_order
+        if given is None:
+            given = torch.full((len(y), n_slots), -1, device=device)
+        order = self._given_first(given, generator)
+        x, start = self._with_label(given.clamp(min=0), y)
+        if self.any_order:
+            given = F.pad(given, (0, 1))
+        read = self.label(start)
         past: list[list[Tensor]] = [[] for _ in self.blocks]
         weights = self._output_weights()
-        numbers = self.number_slots.tolist() if self.has_numbers else []
-        for i, slot in enumerate(order[0].tolist()):
-            h = (read + self.target_slot.weight[slot] + self.position[i]).unsqueeze(1)
+        if self.has_numbers:
+            z = x.new_zeros((len(x), len(self.number_slots)), dtype=torch.float32) if z is None \
+                else z.clone()
+            row_of = torch.full_like(self.offsets, -1)
+            row_of[self.number_slots] = torch.arange(len(self.number_slots), device=device)
+        for i, slots in enumerate(order.T):
+            h = (read + self.target_slot(slots) + self.position[i]).unsqueeze(1)
             for block, seen in zip(self.blocks, past, strict=True):
                 h = block(h, seen)
-            if self.any_order and i == 0:
-                x[:, slot] = y + 1
-            else:
-                h = self.norm(h)[:, 0]
-                logits = (h @ weights[slot].T + self.head_bias[slot]).float() / temperature
-                p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
-                x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
-            read = self.value(x[:, slot] + self.offsets[slot])
-            if slot in numbers:  # as if the number were its bin's centre
-                j, code = numbers.index(slot), x[:, slot]
-                number = self._waves(self.centers[j, code]) @ self.number_in[j]
-                read = read + number * self.is_number[j, code].unsqueeze(-1)
-        return x[:, :-1] if self.any_order else x
+            h = self.norm(h)[:, 0]
+            entry = given.gather(1, slots.unsqueeze(1))[:, 0]
+            for slot in slots[entry < 0].unique().tolist():
+                rows = ((slots == slot) & (entry < 0)).nonzero()[:, 0]
+                logits = (h[rows] @ weights[slot].T + self.head_bias[slot]).float() / temperature
+                logits = logits.masked_fill(self.invalid_code[slot], -torch.inf)
+                never = (-1 - entry[rows]).unsqueeze(1)
+                p = logits.scatter(1, never, -torch.inf).softmax(-1).cpu()
+                x[rows, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
+                if self.has_numbers and row_of[slot] >= 0:
+                    z[rows, row_of[slot]] = self.centers[row_of[slot], x[rows, slot]]
+            code = x.gather(1, slots.unsqueeze(1))[:, 0]
+            read = self.value(code + self.offsets[slots]) * (code > 0).unsqueeze(-1)
+            if self.has_numbers:
+                j = row_of[slots]
+                known = (j >= 0) & self.is_number[j, code]
+                waves = self._waves(z.gather(1, j.clamp(min=0).unsqueeze(1))[:, 0])
+                number = torch.einsum("nw,nwd->nd", waves, self.number_in[j])
+                read = read + number * known.unsqueeze(-1)
+        return x[:, :n_slots]

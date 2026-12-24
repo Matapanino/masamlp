@@ -19,8 +19,9 @@ any metric** first-class.
 - **Models are pure `nn.Module`s** with `forward(x_num, x_cat) -> raw` and an
   `output_layer` attribute (final `nn.Linear`) for bias initialization.
   `raw` is `(n, out)` — or per-member `(n, k, out)` for weight-shared inner
-  ensembles (tabm): the trainer flattens members into rows for the loss and
-  `apply_transform` averages them on the prediction scale (ADR 0005). All
+  ensembles (tabm): the trainer flattens members into rows for a built-in
+  loss and calls a custom one once per member; `apply_transform` averages
+  them on the prediction scale (ADR 0005). All
   device/AMP/compile/batching/early-stopping logic lives in `core/`
   (trainer.py, device.py, parallel.py). Models may *declare* policy via
   class attributes (`amp_auto`, `static_state_keys`, `wants_batch_indices`)
