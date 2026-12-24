@@ -60,9 +60,9 @@ _KEY_WEIGHT = 0.5  # of the messages of a key that was found; a neighborhood sta
 _MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit must settle
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
-_COPIES = 0.9  # agreement of equal rows' targets beyond chance from which they are copies
-_MEASURED_COPIES = 0.1  # the same where two random rows share a target less often than
-_RARE_MATCH = 0.05  # this: measurements do not agree unless they were copied
+_COPIES = 0.9  # agreement of equal rows' classes beyond chance from which they are copies
+_COPIED_SHARE = 0.05  # of a row's own target in the mean of its equals, for other targets
+_COMMON_VALUE = 0.05  # share of the rows from which a target's value says nothing of copies
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
@@ -165,35 +165,77 @@ def _first_rows(equal: Tensor) -> Tensor:
 
 
 def _are_copies(equal: Tensor, y: Tensor) -> bool:
-    """Whether equal rows also hold the same target, more often than rows
-    drawn at random would: copies do, separate observations of a table with
-    few columns do not. Groups count alike, so a few rows that contradict each
-    other decide nothing. Classes also agree where the inputs predict them, so
-    nearly all groups must; of measurements a few are enough, since a table can
-    hold copies next to repeated measurements. One decision for the table:
-    leaving out the rows that agree would show a row its target."""
-    is_class = not y.is_floating_point()
-    y = y.reshape(len(y), -1).float()
-    n = torch.bincount(equal)
-    if not bool((n > 1).any()):
+    """Whether equal rows also hold the same target more often than chance and
+    rounding explain: copies do, repeated measurements do not. Equal inputs with
+    equal targets may always be either, so this is one decision for the table;
+    leaving out only the rows that agree would show a row its target."""
+    if not bool((torch.bincount(equal) > 1).any()):
         return False
+    is_class = not y.is_floating_point()
+    # A copy agrees in every output.
+    return all(
+        _groups_agree(equal, output) if is_class or (share := _copied_share(equal, output)) is None
+        else share > _COPIED_SHARE
+        for output in y.reshape(len(y), -1).unbind(1)
+    )  # fmt: skip
+
+
+def _groups_agree(equal: Tensor, y: Tensor) -> bool:
+    """The rule for classes, which also agree where the inputs predict them:
+    nearly all groups of equal rows hold one target. Groups count alike, so a few
+    rows that contradict each other decide nothing."""
+    y = y.float()
+    n = torch.bincount(equal)
 
     def agree(y: Tensor) -> float:
-        groups = equal[:, None].expand_as(y)
         low, high = (
-            torch.zeros(len(n), y.shape[1]).scatter_reduce_(0, groups, y, how, include_self=False)
+            torch.zeros(len(n)).scatter_reduce_(0, equal, y, how, include_self=False)
             for how in ("amin", "amax")
         )
-        return float((low == high).all(1)[n > 1].double().mean())
+        return float((low == high)[n > 1].double().mean())
 
     draw = torch.Generator().manual_seed(0)
-    chance = matches = 0.0  # of a whole group, whatever its size, and of two rows
-    for _ in range(4):
-        shuffled = y[torch.randperm(len(y), generator=draw)]
-        chance += agree(shuffled) / 4
-        matches += float((shuffled == shuffled.roll(1, 0)).all(1).double().mean()) / 4
-    needed = _COPIES if is_class or matches >= _RARE_MATCH else _MEASURED_COPIES
-    return agree(y) - chance > needed * (1.0 - chance)
+    chance = sum(agree(y[torch.randperm(len(y), generator=draw)]) for _ in range(4)) / 4
+    return agree(y) - chance > _COPIES * (1.0 - chance)
+
+
+def _copied_share(equal: Tensor, y: Tensor) -> float | None:
+    """Which part of the mean over the rows equal to a row is its own target,
+    copied; ``None`` where the target has too few values to tell. Values that
+    many rows hold, such as the zeros of an amount, say nothing and are not
+    counted. Of a rounded target, the agreement that two measurements reach by
+    chance follows from how often they miss each other by one and by two values:
+    the logarithm of a normal density is a parabola."""
+
+    def cells(equal: Tensor, y: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        rank, n_values = y.unique(return_inverse=True)[1], int(y.unique().numel())
+        cell, of_row, rows = (equal * (n_values + 2) + rank).unique(
+            return_inverse=True, return_counts=True
+        )
+        groups = torch.zeros(n_values, dtype=torch.int64)  # that hold a value
+        groups.index_add_(0, cell % (n_values + 2), torch.ones_like(cell))
+        return cell, of_row, rows, groups[rank]
+
+    cell, _, _, groups = cells(equal, y)
+    rare = groups <= max(_COMMON_VALUE * len(cell), 2)
+    equal, y = equal[rare], y[rare]
+    size = torch.bincount(equal)[equal] if len(equal) else equal
+    equal, y, size = equal[size > 1], y[size > 1], size[size > 1]
+    if len(equal) == 0:
+        return None
+    cell, of_row, rows, groups = cells(equal, y)
+    per_cell = torch.zeros(len(cell), dtype=torch.int64).scatter_(0, of_row, groups)
+    if float((per_cell - 1).double().mean()) >= _COMMON_VALUE * (len(cell) - 1):
+        return None
+    weight = 1.0 / (size - 1).double()  # every row counts once, however large its group
+    pairs = [float((weight * (rows[of_row] - 1)).sum()) / 2]
+    for step in (1, 2):
+        at = torch.searchsorted(cell, cell + step).clamp(max=len(cell) - 1)
+        apart = torch.where(cell[at] == cell + step, rows[at], 0)
+        pairs.append(float((weight * apart[of_row]).sum()))
+    # Half of the pairs that are one value apart are so in one direction.
+    chance = (pairs[1] / 2) ** (4 / 3) / max(pairs[2] / 2, 0.5) ** (1 / 3)
+    return (pairs[0] - chance - 3.0 * math.sqrt(chance)) / (len(equal) / 2)
 
 
 def choose_keys(

@@ -12,6 +12,7 @@ from sklearn.base import clone
 
 from conftest import TINY_PARAMS, TRAIN_KWARGS
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp.generative import sample
 
 SETTINGS = dict(n_epochs=3, batch_size=32, device="cpu", amp=False, n_threads=1)
 STILL = dict(learning_rate=0.0, weight_decay=0.0)  # fine-tuning that changes nothing
@@ -61,6 +62,17 @@ def test_gpt_takes_the_class_shares_of_the_new_rows():
     tuned = MasaClassifier(**{**settings("gpt"), **STILL}).fit(new_x, label, init_model=first)
     np.testing.assert_allclose(tuned.model_.log_prior.exp(), [0.9, 0.1], atol=1e-6)
     np.testing.assert_array_equal(tuned.model_.head_bias.detach(), first.model_.head_bias.detach())
+
+
+def test_gpt_generates_the_classes_that_have_weight_in_the_new_rows():
+    X, y = pd.DataFrame({"a": np.arange(90) % 4}), np.arange(90) % 3
+    settings = {"model": "gpt", "model_params": {"d_model": 8, "n_layers": 1, "n_heads": 1},
+                "n_epochs": 1, "device": "cpu", "random_state": 0}  # fmt: skip
+    all_but_one = {"sample_weight": np.where(y == 2, 0.0, 1.0)}
+    for before, now, classes in ((all_but_one, {}, {0, 1, 2}), ({}, all_but_one, {0, 1})):
+        first = MasaClassifier(**settings).fit(X, y, **before)
+        model = MasaClassifier(**settings).fit(X, y, init_model=first, **now)
+        assert set(sample(model, 3000, return_labels=True, random_state=0)[1]) == classes
 
 
 def test_fine_tuning_beats_the_same_training_from_scratch():

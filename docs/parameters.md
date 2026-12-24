@@ -718,9 +718,11 @@ imputed with, and the default scaler moves numbers beyond the training range ont
 layer with weights that cannot be negative, so the network cannot recover a row's target
 from its group's total. Copies of a row carry its target, so a training row does not
 receive theirs either, and in the number of rows that share a value copies count once.
-Rows with equal inputs are copies if they also hold the same target, beyond what chance
-explains: nearly all of them for classes, which agree where the inputs predict them, but a
-tenth for a target whose values rarely repeat. Then a row leaves out all rows equal to it,
+Equal inputs with equal targets may be copies or repeated measurements, so one decision holds
+for the table. For classes, and targets with few values, nearly all groups of equal rows must
+agree. For other targets the equal rows are copies if on average more than 5% of the mean of
+a row's equals is its own target, beyond the agreement that rounding explains; values that
+many rows share, such as zeros, are not counted. Then a row leaves out all rows equal to it,
 repeated measurements among them; otherwise they inform each other like any rows. A column
 that numbers the rows (a row number, a saved index, a time stamp) makes every row different
 and hides the copies: drop it. `predict` does not know which rows it was trained on: for a
