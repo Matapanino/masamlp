@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 
 import numpy as np
+import pandas as pd
 import pytest
 from sklearn.base import clone
 from sklearn.metrics import log_loss, roc_auc_score
@@ -215,3 +216,20 @@ def test_random_state_none_and_settings_checked_before_training(data):
     with pytest.raises(ValueError, match="n_epochs"):
         RealPackClassifier(_estimator(n_epochs=0), n_members=2, top_k=1,
                            member_params=[{}, {}]).fit(x, y, eval_set=(xv, yv))
+
+
+@pytest.mark.parametrize("cls,metric", [
+    (RealPackRegressor, "rmse"), (RealPackClassifier, "logloss"), (RealPackClassifier, "auc"),
+])
+def test_greedy_selection_reads_a_target_column_like_a_vector(data, cls, metric):
+    x, y, xv, yv = data
+    kind = MasaClassifier
+    if cls is RealPackRegressor:
+        y, yv, kind = x[:, 0] - x[:, 1], xv[:, 0] - xv[:, 1], MasaRegressor
+    members = [dict(learning_rate=r, weight_decay=0.1) for r in (3e-4, 0.05, 1e-3, 0.02, 3e-3, 0.1)]
+    chosen = []
+    for valid in (yv, yv[:, None], pd.DataFrame({"target": yv})):
+        pack = _pack(_estimator(kind, eval_metric=metric), cls=cls, selection="greedy",
+                     n_members=6, top_k=3, member_params=members)
+        chosen.append(pack.fit(x, y, eval_set=(xv, valid)).selected_indices_)
+    assert chosen[1] == chosen[0] and chosen[2] == chosen[0]

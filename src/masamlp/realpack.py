@@ -25,6 +25,7 @@ from masamlp.core.objectives import apply_transform
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
+from masamlp.utils.validation import as_target
 
 
 def realpack_search_space(task: str = "regression") -> dict[str, Any]:
@@ -191,7 +192,7 @@ class _RealPack(BaseEstimator):
 
     def _greedy(self, est: BaseMasaModel, pair: tuple, metric: Any, sign: float, usable: list[int]):
         """Repeatedly add the member that most improves the averaged prediction."""
-        y_true = est._encode_eval_target(np.asarray(pair[1]))
+        y_true = est._encode_eval_target(as_target(pair[1]))
         preds = est._member_predictions(pair[0], lambda raw: apply_transform(
             raw, est.transform_name_))
         inverse = est._inverse_target() or (lambda p: p)

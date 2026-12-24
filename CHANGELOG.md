@@ -36,6 +36,8 @@
 - `model="gpt"` draws new rows several times faster.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
+- `selection="greedy"` of RealPack ranked the members by a meaningless number when
+  `y_valid` was a one-column table instead of a vector. Such fits select other members now.
 
 ## 0.16.1 (2026-12-23)
 
