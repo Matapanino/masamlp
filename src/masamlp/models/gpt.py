@@ -83,7 +83,7 @@ class TabularGPT(nn.Module):
     #: are the first of its own, more are its own and then always the same others.
     n_orders: int | None = None
     # Counted from the training rows before the first step, then constant.
-    static_state_keys = ("log_prior",)
+    static_state_keys = ("log_prior", "has_weight")
     supports_vectorized = False
 
     def __init__(
@@ -153,9 +153,10 @@ class TabularGPT(nn.Module):
                 nn.init.normal_(out.weight, std=0.02 / math.sqrt(2 * n_layers))
 
     def _load_from_state_dict(self, state_dict: dict, prefix: str, *args) -> None:
-        # In 0.16 a class without weight had no prior at all.
-        prior = state_dict.get(f"{prefix}log_prior", self.log_prior)
-        state_dict.setdefault(f"{prefix}has_weight", prior.isfinite())
+        if f"{prefix}log_prior" in state_dict:
+            # In 0.16 a class without weight had no prior at all.
+            prior = state_dict[f"{prefix}log_prior"]
+            state_dict.setdefault(f"{prefix}has_weight", prior.isfinite())
         super()._load_from_state_dict(state_dict, prefix, *args)
 
     def __setstate__(self, state: dict) -> None:
