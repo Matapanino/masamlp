@@ -20,6 +20,7 @@
 - `eval_metric="logloss"` and `"auc"` also score multiclass fits, instead of raising an
   error. AUC is the mean over each class against the rest.
 - Add `ema_debias`, which leaves the initial weights out of the `ema_decay` average.
+- Add `eval_every`, which scores the `eval_set` only every so many epochs.
 - Add the `tabm_params()` preset, the default recipe of the TabM authors.
 - `linear_skip_cols` also works with `realm` and `tabm`.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,

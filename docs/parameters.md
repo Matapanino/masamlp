@@ -70,7 +70,7 @@ enter the scaling of the inputs.
 | `model` | `"resnet"` | Architecture name (see [per-architecture tables](#per-architecture-parameters)). Third-party models plug in via `register_model`. |
 | `model_params` | `None` | Dict of architecture kwargs + shared embedding keys; merged over per-model defaults (e.g. the classifier sets RealMLP's `activation="selu"`, and retrieval models get `n_label_classes` injected automatically). The resolved dict is stored as `resolved_model_params_` after `fit`. |
 | `objective` | `None` | Training loss. `None` picks the task default; a string picks a built-in (table below); a callable / `BaseObjective` is a custom per-sample torch loss (returns an `(n,)` tensor — the trainer owns the weighted reduction, so `sample_weight` works for free). |
-| `eval_metric` | `None` | Metric(s) computed on each `eval_set` after every epoch: a string (table below), a `make_metric(...)` result, or a list of these; wrap plain NumPy callables with explicit `minimize=True/False`. The first metric on `valid_0` drives early stopping. In `evals_result_`, further metrics of the same name are numbered: `f`, `f_2`. `None` = task default (`rmse` / `logloss` / `multi_logloss`). |
+| `eval_metric` | `None` | Metric(s) computed on each `eval_set` after every epoch (see `eval_every`): a string (table below), a `make_metric(...)` result, or a list of these; wrap plain NumPy callables with explicit `minimize=True/False`. The first metric on `valid_0` drives early stopping. In `evals_result_`, further metrics of the same name are numbered: `f`, `f_2`. `None` = task default (`rmse` / `logloss` / `multi_logloss`). |
 
 Built-in objectives (string values; regression unless noted):
 
@@ -100,6 +100,7 @@ Built-in metrics (string values):
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. Requires `eval_set`. |
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set`. `early_stopping_rounds` alone already restores the best epoch. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
+| `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
 | `stop_epoch` | `None` | Optional number of epochs to execute, an integer from 1 through `n_epochs`. Keeps every schedule on the original `n_epochs` horizon. For a refit selected at epoch 5 (`best_iteration_=4`) of a 6-epoch search, use `n_epochs=6, stop_epoch=5`. Early stopping, when enabled, may stop earlier. This does not select an epoch or refit automatically. |
 | `batch_size` | `"auto"` | `"auto"`: full-batch when the training set has ≤ 4096 rows, else minibatches of 1024. `None`: always full-batch. An int is used as-is (capped at the row count). |
@@ -663,7 +664,7 @@ weight of a key starts at 0.5, so read it only after a fit that has converged.
 epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
 step and four times that in prediction, which also runs after every epoch if there is an
 `eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there
-for large tables. New rows that bring new ids gain nothing from the old ones; validate
+for large tables, or score less often with `eval_every`. New rows that bring new ids gain nothing from the old ones; validate
 with grouped folds in that case.
 
 **Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred

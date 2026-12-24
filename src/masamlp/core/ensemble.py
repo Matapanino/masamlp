@@ -506,6 +506,31 @@ def fit_vectorized(
             results[j].diverged = True
             training.remove(j)
 
+    def evaluate(members: list[int], epoch: int) -> None:
+        shared_score = None
+        for es in eval_sets:
+            preds = predict_members(es.data, members)
+            if tolerate_divergence:
+                drop_diverged([j for j in members if not np.isfinite(preds[j]).all()], epoch)
+                members = [j for j in members if j not in lost]
+            to_target = inverse_target or (lambda pred: pred)
+            if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
+                mean = to_target(np.mean([preds[j] for j in members], axis=0))
+                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
+            for j in members:
+                pred = to_target(preds[j])
+                for name, metric in zip(metric_names, metrics, strict=True):
+                    results[j].evals_result[es.name][name].append(
+                        evaluate_metric(metric, es.y_metric, pred)
+                    )
+        if stoppers is not None:
+            name0, metric0 = eval_sets[0].name, metrics[0].name
+            scores = {
+                j: shared_score if shared_epoch else results[j].evals_result[name0][metric0][-1]
+                for j in members
+            }
+            keep_weights([j for j in members if stoppers[j].update(scores[j], epoch)])
+
     first_epoch = epochs_run = 0
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is not None:
@@ -630,49 +655,33 @@ def fit_vectorized(
             scheduler.step()
 
         optimizer_eval(optimizer)
-        shared_score = None
-        for es in eval_sets:
-            preds = predict_members(es.data, training)
-            if tolerate_divergence:
-                drop_diverged(
-                    [j for j in training if not np.isfinite(preds[j]).all()], epoch
-                )
-            to_target = inverse_target or (lambda pred: pred)
-            if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
-                mean = to_target(np.mean([preds[j] for j in training], axis=0))
-                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
-            for j in training:
-                pred = to_target(preds[j])
-                for name, metric in zip(metric_names, metrics, strict=True):
-                    results[j].evals_result[es.name][name].append(
-                        evaluate_metric(metric, es.y_metric, pred)
-                    )
+        due = [j for j in training if epoch % config.eval_every == 0 or epoch == stop_epochs[j] - 1]
+        if eval_sets and due:
+            evaluate(due, epoch)
 
         if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
             parts = [f"[{epoch}] mean_train_loss: {np.mean(epoch_values[training]):.5f}"]
-            if eval_sets:
+            if eval_sets and due:
                 name0, metric0 = eval_sets[0].name, metrics[0].name
-                values = [results[j].evals_result[name0][metric0][-1] for j in training]
+                scored = [j for j in due if j not in lost]
+                values = [results[j].evals_result[name0][metric0][-1] for j in scored]
                 parts.append(f"{name0}-{metric0} (mean over {len(values)}): {np.mean(values):.5f}")
             print("  ".join(parts))
 
-        if stoppers is not None:
-            name0, metric0 = eval_sets[0].name, metrics[0].name
-            scores = {
-                j: shared_score if shared_epoch else results[j].evals_result[name0][metric0][-1]
-                for j in training
-            }
-            keep_weights([j for j in training if stoppers[j].update(scores[j], epoch)])
-            training = [j for j in training if not stoppers[j].should_stop]
-        elif keeps_weights:
+        if stoppers is None and keeps_weights:
             keep_weights([j for j in training if epoch == stop_epochs[j] - 1])
-        training = [j for j in training if epoch + 1 < stop_epochs[j]]
         halted = on_epoch is not None and on_epoch(
             epoch,
             epoch_values,
             [result.evals_result for result in results],
             member_state,
         )
+        rest = [j for j in training if j not in due]
+        if halted and eval_sets and rest:
+            evaluate(rest, epoch)  # the callback made it their last epoch
+        if stoppers is not None:
+            training = [j for j in training if not stoppers[j].should_stop]
+        training = [j for j in training if epoch + 1 < stop_epochs[j]]
         if checkpoint is not None and (not training or halted or checkpoint.due()):
             checkpoint.save(
                 {

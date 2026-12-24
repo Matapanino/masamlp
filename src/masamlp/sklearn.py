@@ -158,6 +158,7 @@ class BaseMasaModel(BaseEstimator):
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
         epoch_selection: str = "member",
+        eval_every: int = 1,
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -210,6 +211,7 @@ class BaseMasaModel(BaseEstimator):
         self.early_stopping_rounds = early_stopping_rounds
         self.restore_best = restore_best
         self.epoch_selection = epoch_selection
+        self.eval_every = eval_every
         self.n_epochs = n_epochs
         self.stop_epoch = stop_epoch
         self.batch_size = batch_size
@@ -600,6 +602,8 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
         if self.ens_mode not in ("loop", "vectorized"):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
+        if not isinstance(self.eval_every, int) or self.eval_every < 1:
+            raise ValueError(f"eval_every must be a positive int, got {self.eval_every!r}")
         if self.epoch_selection not in ("member", "ensemble"):
             raise ValueError(
                 f"epoch_selection must be 'member' or 'ensemble', got {self.epoch_selection!r}"
@@ -838,6 +842,7 @@ class BaseMasaModel(BaseEstimator):
                 xla_fuse_steps=self.xla_fuse_steps,
                 compile=self.compile,
                 early_stopping_rounds=patience,
+                eval_every=self.eval_every,
                 random_state=seed,
                 seed_scope=seed_scope,
                 verbose=self.verbose,

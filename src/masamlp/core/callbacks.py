@@ -19,9 +19,10 @@ class EpochInfo:
     # Mean over the rows that trained: without batches that ``drop_last`` or a total
     # weight of zero left out, or whose loss overflowed in fp16. NaN if there were none.
     train_loss: dict[int, float]
-    # Same layout as ``evals_result_``, up to and including this epoch.
+    # Same layout as ``evals_result_``, up to and including this epoch. With
+    # ``eval_every``, most epochs add nothing to it.
     evals_result: dict[int, dict[str, dict[str, list[float]]]]
-    # ``state_dict(member)`` copies the weights that were just evaluated (the
+    # ``state_dict(member)`` copies the weights that an evaluation now reads (the
     # averaged ones with ``ema_decay``) to the CPU. Call it during the callback:
     # later it returns later weights, and ``evals_result`` keeps growing too.
     state_dict: Callable[[int], dict[str, Tensor]]

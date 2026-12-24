@@ -102,6 +102,8 @@ class TrainerConfig:
     xla_fuse_steps: int = 1
     compile: bool = False
     early_stopping_rounds: int | None = None
+    # Score the eval sets at epochs 0, k, 2k, ... and at the last one.
+    eval_every: int = 1
     random_state: int | None = None
     # "global" seeds python/NumPy/torch process-wide (the default, and the
     # only mode that may run on the main thread). "device" seeds only this
@@ -177,7 +179,7 @@ class EarlyStopper:
             self.best_epoch = epoch
             self._bad_epochs = 0
         else:
-            self._bad_epochs += 1
+            self._bad_epochs = epoch - self.best_epoch
         return improved
 
     @property
@@ -796,6 +798,36 @@ class Trainer:
         )
         best_state: dict[str, Tensor] | None = None
 
+        def evaluate(epoch: int) -> None:
+            nonlocal best_state, should_stop
+            for es in eval_sets:
+                pred = predict_transformed(
+                    run_model,
+                    es.data,
+                    objective.transform,
+                    config.eval_batch_size,
+                    autocast_dtype=predict_dtype,
+                )
+                if inverse_target is not None:
+                    pred = inverse_target(pred)
+                for name, metric in zip(metric_names, metrics, strict=True):
+                    result.evals_result[es.name][name].append(
+                        evaluate_metric(metric, es.y_metric, pred)
+                    )
+            if stopper is not None:
+                monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
+                if stopper.update(monitor, epoch):
+                    # Static buffers (retrieval corpora, possibly hundreds of
+                    # MB) never change during fit — keep them out of the
+                    # per-improvement snapshot. It stays on the device: a host
+                    # copy would sync once per parameter.
+                    best_state = {
+                        k: v.detach().clone()
+                        for k, v in model.state_dict().items()
+                        if k not in static_keys
+                    }
+                should_stop = stopper.should_stop
+
         ema_decay = config.ema_decay
         ema_params: dict[str, Tensor] | None = None
         if ema_decay is not None:
@@ -987,57 +1019,33 @@ class Trainer:
 
             # Evaluate (and pick the best checkpoint) on the EMA parameters
             # when enabled, then restore the live weights for the next epoch.
+            last = epoch == executed_epochs - 1
+            due = bool(eval_sets) and (epoch % config.eval_every == 0 or last)
             saved_params = None
-            if ema_params is not None and (eval_sets or on_epoch is not None):
+            if ema_params is not None and (due or on_epoch is not None):
                 saved_params = _swap_in_params(model, ema_params)
+            if due:
+                evaluate(epoch)
 
-            for es in eval_sets:
-                pred = predict_transformed(
-                    run_model,
-                    es.data,
-                    objective.transform,
-                    config.eval_batch_size,
-                    autocast_dtype=predict_dtype,
-                )
-                if inverse_target is not None:
-                    pred = inverse_target(pred)
-                for name, metric in zip(metric_names, metrics, strict=True):
-                    result.evals_result[es.name][name].append(
-                        evaluate_metric(metric, es.y_metric, pred)
-                    )
-
-            if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
+            if config.verbose > 0 and (epoch % config.verbose == 0 or last):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
-                for es in eval_sets:
+                for es in eval_sets if due else []:
                     for name in metric_names:
                         parts.append(
                             f"{es.name}-{name}: {result.evals_result[es.name][name][-1]:.5f}"
                         )
                 print("  ".join(parts))
 
-            if stopper is not None:
-                monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
-                if stopper.update(monitor, epoch):
-                    # Static buffers (retrieval corpora, possibly hundreds of
-                    # MB) never change during fit — keep them out of the
-                    # per-improvement snapshot. It stays on the device: a host
-                    # copy would sync once per parameter.
-                    best_state = {
-                        k: v.detach().clone()
-                        for k, v in model.state_dict().items()
-                        if k not in static_keys
-                    }
-                should_stop = stopper.should_stop
-
             halted = on_epoch is not None and on_epoch(
                 epoch, [epoch_loss_val], [result.evals_result], lambda _: model.state_dict()
             )
+            if halted and eval_sets and not due:
+                evaluate(epoch)  # the callback made it the last epoch
             if saved_params is not None:
                 _swap_in_params(model, saved_params)
             stopped = stop is not None and stop.is_set()
             if checkpoint is not None and (
-                should_stop or halted or stopped or epoch == executed_epochs - 1
-                or checkpoint.due()
+                should_stop or halted or stopped or last or checkpoint.due()
             ):
                 checkpoint.save(
                     {
