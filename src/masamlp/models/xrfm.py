@@ -218,7 +218,7 @@ def _numbers(name: str, values: object, allowed: str) -> tuple[float, ...]:
     """One number or a sequence of them, all finite, as floats."""
     try:
         array = np.atleast_1d(np.asarray(values))
-    except ValueError:  # lists of different lengths
+    except (TypeError, ValueError, RuntimeError):  # uneven lists, tensors out of reach
         array = np.empty(0)
     if (array.dtype.kind not in "iuf" or array.ndim > 1 or not np.isfinite(array).all()
             or not array.size or array.min() < 0 or (allowed == "positive" and not array.all())):

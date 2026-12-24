@@ -713,6 +713,8 @@ def test_half_precision_does_not_reach_the_solution(table):
     (MasaRegressor, {"model_params": {"bandwidths": [0.0]}}, "bandwidths"),
     (MasaRegressor, {"model_params": {"bandwidths": ["wide"]}}, "bandwidths"),
     (MasaRegressor, {"model_params": {"bandwidths": "1"}}, "bandwidths"),
+    (MasaRegressor, {"model_params": {"bandwidths": torch.ones(2, requires_grad=True)}},
+     "bandwidths"),
     (MasaRegressor, {"model_params": {"exponent": 2.5}}, "exponent"),
     (MasaRegressor, {"model_params": {"n_rounds": -1}}, "n_rounds"),
     (MasaRegressor, {"model_params": {"max_centers": 0}}, "max_centers"),
