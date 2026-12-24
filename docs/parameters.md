@@ -86,7 +86,7 @@ recognized. With `candidate_budget`, a row that is not kept can still meet a cop
 | `model` | `"resnet"` | Architecture name (see [per-architecture tables](#per-architecture-parameters)). Third-party models plug in via `register_model`. |
 | `model_params` | `None` | Dict of architecture kwargs + shared embedding keys; merged over per-model defaults (e.g. the classifier sets RealMLP's `activation="selu"`, and retrieval models get `n_label_classes` injected automatically). The resolved dict is stored as `resolved_model_params_` after `fit`. |
 | `objective` | `None` | Training loss. `None` picks the task default; a string picks a built-in (table below); a callable / `BaseObjective` is a custom per-sample torch loss (returns an `(n,)` tensor — the trainer owns the weighted reduction, so `sample_weight` works for free). A custom loss gets the batch of one ensemble member per call, also from the `k` inner members of `tabm`, `realm` and `ft_transformer`, so it may compare the rows of a batch. |
-| `eval_metric` | `None` | Metric(s) computed on each `eval_set` after every epoch (see `eval_every`): a string (table below), a `make_metric(...)` result, or a list of these; wrap plain NumPy callables with explicit `minimize=True/False`. The first metric on `valid_0` drives early stopping. In `evals_result_`, further metrics of the same name are numbered: `f`, `f_2`. `None` = task default (`rmse` / `logloss` / `multi_logloss`). |
+| `eval_metric` | `None` | Metric(s) computed on each `eval_set` after every epoch (see `eval_every`): a string (table below), a `make_metric(...)` result, or a list of these; wrap plain NumPy callables with explicit `minimize=True/False`. The first metric on `valid_0` drives early stopping. In `evals_result_`, further metrics of the same name are numbered: `f`, `f_2`. `None` = task default (`rmse` / `logloss` / `multi_logloss`; the loss itself for `objective="quantile"`). |
 
 Built-in objectives (string values; regression unless noted):
 
@@ -95,7 +95,7 @@ Built-in objectives (string values; regression unless noted):
 | `"squared_error"` (aliases `"l2"`, `"mse"`) | Squared error — regressor default. |
 | `"mae"` (alias `"l1"`) | Absolute error. |
 | `"huber"` | Huber loss with `delta=1.0`; `objective_params={"delta": 2.0}` or an instance, `masamlp.core.objectives.Huber(delta=2.0)`, sets another one. `delta` is on the scale of the training target, standard deviations with `target_standardize=True`. |
-| `"quantile"` | Pinball loss for the median; `objective_params={"alpha": 0.9}` or `masamlp.core.objectives.Quantile(alpha=0.9)` predicts another quantile. |
+| `"quantile"` | Pinball loss for the median; `objective_params={"alpha": 0.9}` or `masamlp.core.objectives.Quantile(alpha=0.9)` predicts another quantile. The same loss on the original target scale is the default metric of such a fit, `"pinball"` in `evals_result_`. |
 | `"poisson"` | Poisson deviance with log link (predictions come out through `exp`; target standardization is skipped). |
 | `"binary_logistic"` | Logistic loss — classifier default for 2 classes. |
 | `"multiclass_softmax"` | Softmax cross-entropy — classifier default for 3+ classes. |
@@ -105,9 +105,9 @@ Built-in metrics (string values):
 | Value | Task | Notes |
 |---|---|---|
 | `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. Several targets are pooled into one mean over all rows and targets, so `"rmse"` is not scikit-learn's average of one RMSE per target, and the target with the largest scale counts most. |
-| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). Either name scores fits with any number of classes. The probability of class 1 in a binary fit is clipped to `[eps, 1 - eps]` with the eps of its dtype, as in scikit-learn (at most 15.9 per row in float32). With a column per class, the probability of the true class counts down to 1e-12 (at most 27.6 per row), further than in scikit-learn. |
+| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). Either name scores fits with any number of classes. The probability of class 1 in a binary fit (without `binary_two_logits`) is clipped to `[eps, 1 - eps]` with the eps of its dtype, as in scikit-learn (at most 15.9 per row in float32). With a column per class, the probability of the true class counts down to 1e-12 (at most 27.6 per row), further than in scikit-learn. |
 | `"accuracy"`, `"balanced_accuracy"` | classification | Score the class that `predict` returns: the most probable one, class 0 at a binary probability of exactly 0.5. |
-| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. On an `eval_set` whose labels hold a single class it is undefined: `nan` in `evals_result_`, with one warning, or an error before training if it is to select the epoch there. |
+| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class in `y_true` against the rest. On an `eval_set` whose labels hold a single class it is undefined: `nan` in `evals_result_`, with one warning, or an error before training if it is to select the epoch there. |
 
 ### Training loop
 
@@ -115,7 +115,7 @@ Built-in metrics (string values):
 |---|---|---|
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. Requires `eval_set` or `validation_fraction`. |
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
-| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds` or `restore_best` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. |
+| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds` or `restore_best` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
 | `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
@@ -160,7 +160,9 @@ MasaClassifier(**settings, param_factors={
 use shell wildcards (`*`, `?`, `[...]`) and match the whole name. The first matching
 pattern applies, so `{"output_layer.*": {}, "*": {"lr_factor": 0.0}}` trains only the
 output layer. The factors multiply those the model already sets, such as the higher rate
-of RealMLP's scaling layer. A pattern that matches nothing is an error.
+of RealMLP's scaling layer. With `pytabkit_decay=True` its rule applies to the products: the
+decay grows with the square of `wd_factor`, and with `lr_factor`. A pattern that matches
+nothing is an error.
 
 A parameter with `"lr_factor": 0.0` keeps its value, but `grad_clip` still counts its
 gradient. The parameters of an objective are not covered.
@@ -174,7 +176,8 @@ has four tensors:
 - `x_num` — the numeric inputs after imputation and scaling, in the column order
   of `X` (dates [after the others](#preprocessing-and-numeric-embeddings)), followed by
   one-hot and missing-value indicator columns if those are on
-- `x_cat` — category codes; `0` means unknown or missing (see `cat_missing`)
+- `x_cat` — category codes; `0` means unknown or missing (see `cat_missing`). In `gpt`, which
+  reads only tokens, it holds the codes of every column, and `x_num` has none
 - `y` — class indices, or the standardized regression target
 - `weight` — row weights, or `None`
 
@@ -187,7 +190,9 @@ def mixup(batch):
     other = torch.randperm(len(batch), device=batch.x_num.device)
     share = torch.rand((), device=batch.x_num.device)
     x_num = share * batch.x_num + (1 - share) * batch.x_num[other]
-    weight = torch.ones_like(x_num[..., 0]) if batch.weight is None else batch.weight
+    weight = batch.weight
+    if weight is None:
+        weight = torch.ones(x_num.shape[:-1], device=x_num.device)
     # Each mixed row appears twice: once per label, weighted by its share.
     return replace(
         batch,
@@ -259,7 +264,10 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 | `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
-**Dates and durations.** A `datetime64` or `timedelta64` column is one numeric
+**Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
+category per different value: a new date is then unknown. Convert such a column, and one of
+`datetime.date` objects or periods, with `pd.to_datetime` first.
+A `datetime64` or `timedelta64` column is one numeric
 input, in seconds: since 1970 in UTC for a date (one without a time zone counts
 as UTC), its length for a duration. `NaT` is a missing number. All dates after
 the last one in `fit` look the same to the default `"quantile"` scaler;
@@ -334,7 +342,7 @@ mean-equality holds only where clipping does not bind.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `device` | `"auto"` | `"auto"` resolves tpu > cuda > mps > cpu; or an explicit `"cpu"` / `"cuda"` / `"cuda:0"` / `"mps"` / `"xla"` / `"tpu"` (experimental — `"tpu"` requires the XLA backend to really be a TPU, `"xla"` accepts any, e.g. `PJRT_DEVICE=CPU`; needs `torch_xla`). With multiple GPUs and `n_ens > 1`, members train concurrently, one worker per GPU (see [devices.md](devices.md)). |
-| `amp` | `"auto"` | Mixed precision on CUDA and XLA: `"auto"` follows each model's policy (bf16 by default; retrieval models opt out on CUDA only — on TPUs bf16 measured moderately faster at equivalent rmse; `ft_transformer` accepts bf16 but not fp16), `True`/`"on"` forces AMP, `False`/`"off"` disables it. TPUs always use bf16 (never fp16) and need no gradient scaling. Wraps the training step only — see `amp_predict` for inference. |
+| `amp` | `"auto"` | Mixed precision on CUDA and XLA: `"auto"` follows each model's policy (bf16 by default; `tabr` and `modernnca` opt out on CUDA only, `gnn` follows its trunk — on TPUs bf16 measured moderately faster at equivalent rmse; `ft_transformer` accepts bf16 but not fp16), `True`/`"on"` forces AMP, `False`/`"off"` disables it. TPUs always use bf16 (never fp16) and need no gradient scaling. Wraps the training step only — see `amp_predict` for inference. |
 | `amp_predict` | `False` | Opt-in bf16 autocast for evaluation and `predict` (training `amp` never covers them). `True`/`"on"` casts on XLA/TPU, bf16-capable CUDA, and CPU; warns and stays fp32 elsewhere. fp16 is never used. Expect prediction-scale differences at bf16 precision (~3 significant decimal digits); metrics and early stopping see the bf16 predictions when enabled. Measured on TPU v5e: rmse-equivalent, speed neutral (fp32 prediction is already fast there) — a memory/marginal knob. |
 | `xla_fuse_steps` | `1` | XLA/TPU only (no effect on other devices): optimizer steps per XLA graph barrier. `K > 1` fuses `K` steps into one XLA program. **Measured on TPU v5e: keep 1** — compile time grows super-linearly with the fused graph and outweighs the ~20% steady-state dispatch saving at realistic fit lengths (see devices.md); an escape hatch for very long fits only. Deterministic for a fixed `K` (same seed + same `K` ⇒ same model); models whose training step draws device RNG (dropout, retrieval sampling) draw a different — equally random — stream under a different `K`, like changing `batch_size` does. RNG-free training is `K`-invariant. |
 | `compile` | `False` | Opt-in `torch.compile` with eager fallback. Refused (warning) on XLA — the openxla backend trained inaccurately in TPU verification; lazy-tensor mode is the XLA path. |
@@ -822,6 +830,16 @@ RealMLP-TD-S / RealMLP-TD / RealM-TD recipes, and `masamlp.gpt_params()` one for
 from masamlp import MasaClassifier, realmlp_params
 
 clf = MasaClassifier(**{**realmlp_params("classification"), "n_epochs": 128})
+```
+
+`model_params` is a dict of its own, and a new one would replace that of the recipe. To
+change one of its options, spread it too:
+
+```python
+from masamlp import tabm_params
+
+recipe = tabm_params()
+clf = MasaClassifier(**{**recipe, "model_params": {**recipe["model_params"], "d": 256}})
 ```
 
 ### Hierarchical RealMLP (`model="hierarchical_realmlp"`, WP3 2026-09-05)
