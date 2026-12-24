@@ -104,6 +104,9 @@
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers
   that one column holds in several forms (`1` and `1.0`, `0.0` and `-0.0`) now share a
   category in new fits.
+- `categorical_features` accepts a boolean mask, negative positions, arrays and `pd.Index`,
+  and rejects positions that do not exist. A mask used to be read as the positions 0 and 1,
+  and `[-1]` made the last column both a category and a number.
 
 ## 0.16.1 (2026-12-23)
 

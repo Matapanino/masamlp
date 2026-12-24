@@ -32,7 +32,9 @@ class FieldTokenizer(TabularPreprocessor):
     """``transform`` returns ``(empty (n, 0) float block, (n, n_slots) codes)``."""
 
     def __init__(
-        self, categorical_features: str | list[int] | list[str] = "auto", max_tokens: int = 256
+        self,
+        categorical_features: str | list[int] | list[str] | list[bool] | None = "auto",
+        max_tokens: int = 256,
     ) -> None:
         super().__init__("none", categorical_features)
         self.max_tokens = max_tokens
@@ -47,9 +49,6 @@ class FieldTokenizer(TabularPreprocessor):
         self.n_features_in_ = df.shape[1]
         self.dtypes_ = [str(dtype) for dtype in df.dtypes]
         self.categorical_idx_ = sorted(self._resolve_categorical(df))
-        beyond = [i for i in self.categorical_idx_ if not 0 <= i < df.shape[1]]
-        if beyond:
-            raise IndexError(f"categorical_features {beyond} do not exist in {df.shape[1]} columns")
         self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in self.categorical_idx_]
         categorical = set(self.categorical_idx_)
         self.columns_ = [

@@ -156,7 +156,7 @@ class TabularPreprocessor:
     def __init__(
         self,
         numeric_scaler: str = "quantile",
-        categorical_features: str | list[int] | list[str] = "auto",
+        categorical_features: str | list[int] | list[str] | list[bool] | None = "auto",
         max_quantiles: int = 1000,
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
@@ -377,7 +377,7 @@ class TabularPreprocessor:
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:
         spec = self.categorical_features
-        if spec == "auto":
+        if isinstance(spec, str) and spec == "auto":
             # dtype-API detection, not string matching: pandas 3 renamed the
             # default string dtype to ``str``. Anything non-numeric (object,
             # str/string, category, datetime) plus bool is categorical.
@@ -389,16 +389,34 @@ class TabularPreprocessor:
             }
         if spec is None:
             return set()
+        if isinstance(spec, str) or not np.iterable(spec):
+            raise ValueError(
+                f"categorical_features must be 'auto', None or a list of columns, got {spec!r}"
+            )
+        items, names = list(spec), [str(c) for c in df.columns]
+        n = len(names)
+        if items and all(isinstance(item, bool | np.bool_) for item in items):
+            if len(items) != n:
+                raise ValueError(
+                    f"categorical_features is a mask of {len(items)} entries for {n} columns"
+                )
+            return {i for i, chosen in enumerate(items) if chosen}
         idx: set[int] = set()
-        names = [str(c) for c in df.columns]
-        for item in spec:
+        for item in items:
             if isinstance(item, str):
                 if item not in names:
                     raise ValueError(f"categorical feature {item!r} not in columns")
                 idx.add(names.index(item))
+            elif isinstance(item, bool) or not isinstance(item, _NUMBERS) or item % 1 != 0:
+                raise ValueError(
+                    f"categorical_features takes column names, positions or a mask, got {item!r}"
+                )
             else:
                 idx.add(int(item))
-        return idx
+        beyond = sorted(i for i in idx if not -n <= i < n)
+        if beyond:
+            raise IndexError(f"categorical_features {beyond} do not exist in {n} columns")
+        return {i % n for i in idx}
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
         """Raw numeric columns, plus the one-hot-encoded categorical columns
