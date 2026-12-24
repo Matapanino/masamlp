@@ -23,11 +23,17 @@
 - Add the `tabm_params()` preset, the default recipe of the TabM authors.
 - `linear_skip_cols` also works with `realm` and `tabm`.
 - `num_embedding="ple"` works with `ft_transformer` (as tokens) and `tab_transformer`,
-  and no longer fails on a table without numeric columns or with a constant one.
+  and no longer fails on a table without numeric columns, with a constant one, or next
+  to one-hot and missing-value inputs.
 - Faster on a CPU, measured with one thread on a cloud machine: about 10% less time per
   training step for `realmlp` and `resnet`; prediction takes 0.7 times as long with
   `realmlp`, 0.8 with `tabr` and 0.4 with `modernnca`. Results change only by rounding.
+- The `mish` activation of `realmlp` and `realm` takes one exponential on a CPU instead
+  of three functions. This too is a change by rounding, but a long training can amplify
+  rounding into visible differences between single predictions.
 - `model="gpt"` draws new rows several times faster.
+- A fit that continues a checkpoint on another device uses the optimizer kernel of that
+  device.
 
 ## 0.16.1 (2026-12-23)
 
