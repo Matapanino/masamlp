@@ -32,7 +32,7 @@ def network(transform="sigmoid", n=60, targets=1, trunk="realmlp", **params):
     torch.manual_seed(0)
     classes = {"sigmoid": 2, "softmax": targets}.get(transform)
     own = {"n_label_classes": classes, "transform_name": transform, "trunk": trunk, **params}
-    keys = [[[2], 0.7, [None]], [[1], 2.0, [None]], [[1, 2], 1.3, gnn._intervals((1, 2), x_num)]]
+    keys = [[[2], 0.7, [None]], [[1], 2.0, [None]], [[1, 2], 1.3, [None, None]]]
     found = {"keys": keys, "shrinkage": 3.0}
     net = build_model("gnn", {"id_min_count": 3, "found_keys": found, **own}, 2, [9], targets)
     net.data_init(x_num, x_cat)
