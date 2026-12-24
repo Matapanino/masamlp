@@ -289,17 +289,21 @@ class BaseMasaModel(BaseEstimator):
             return {"num_scaling": True}
         return {}
 
-    def _with_model_defaults(self, given: dict[str, Any]) -> dict[str, Any]:
-        """``given`` over the defaults of the model and, where it wraps
-        another one, of its trunk."""
+    def _with_model_defaults(self, member: dict[str, Any]) -> dict[str, Any]:
+        """One member's ``model_params`` over the shared ones, and both over the
+        defaults of the model and, where it wraps another one, of its trunk."""
+        shared_params = self.model_params or {}
+        given = {**shared_params, **member}
         defaults = self._model_param_defaults(self.model)
         if not wraps_trunk(self.model):
             return {**defaults, **given}
         trunk = self._model_param_defaults(given.get("trunk", "realmlp"))
-        own = given.get("trunk_params") or {}
-        if not isinstance(own, dict):
-            raise ValueError(f"trunk_params must be a dict, got {own!r}")
-        trunk.update(own)
+        same = given.get("trunk", "realmlp") == shared_params.get("trunk", "realmlp")
+        for params in (shared_params, given) if same else (given,):
+            own = params.get("trunk_params") or {}
+            if not isinstance(own, dict):
+                raise ValueError(f"trunk_params must be a dict, got {own!r}")
+            trunk.update(own)
         # The two networks share one embedding, wherever its settings are given.
         shared = {key: trunk.pop(key) for key in _EMBEDDING_KEYS if key in trunk}
         return {**defaults, **shared, **given, "trunk_params": trunk}
@@ -623,7 +627,7 @@ class BaseMasaModel(BaseEstimator):
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
-                **self._with_model_defaults({**(self.model_params or {}), **member_model_params}),
+                **self._with_model_defaults(member_model_params),
                 **routing,
             }
             if self.model in ("cnn", "gnn"):

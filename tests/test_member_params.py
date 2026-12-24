@@ -282,3 +282,19 @@ def test_graph_key_reads_whole_arrays():
     for wrap in (np.asarray, torch.from_numpy, list):
         assert graph_key("custom", {"v": wrap(a)}) != graph_key("custom", {"v": wrap(b)})
         assert graph_key("custom", {"v": wrap(a)}) == graph_key("custom", {"v": wrap(a.copy())})
+
+
+def test_members_of_a_wrapping_model_keep_the_shared_settings_of_the_trunk(data):
+    x, y, *_ = data
+    shared = {"channels": 4, "trunk_params": {"hidden_sizes": [12]}}
+    members = [
+        {},
+        {"model_params": {"trunk_params": {"dropout": 0.1}}},
+        {"model_params": {"trunk_params": {"hidden_sizes": [6]}}},
+        {"model_params": {"trunk": "tabm", "trunk_params": {"k": 2, "d": 8}}},  # another network
+    ]
+    est = _pack(members, model="cnn", model_params=shared, mode="loop", n_epochs=1).fit(x, y)
+    first, dropped, small, other = (p["trunk_params"] for p in est.resolved_member_model_params_)
+    assert dropped == {**first, "dropout": 0.1}
+    assert small == {**first, "hidden_sizes": [6]}
+    assert other == {"k": 2, "d": 8}
