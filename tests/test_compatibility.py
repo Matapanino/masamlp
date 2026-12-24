@@ -1,0 +1,121 @@
+"""What worked with masamlp 0.16.1 around the estimators: models it saved, subclasses,
+registered models, metrics called by hand and hand-made embeddings."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from torch import nn
+
+from masamlp import MasaClassifier, MasaRegressor
+from masamlp.core.checkpoint import FitCheckpoint, fingerprint
+from masamlp.core.metrics import get_metric
+from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.models import _MODEL_REGISTRY, register_model
+from masamlp.models.realmlp import RealMLPNet
+
+KW = {"n_epochs": 1, "device": "cpu", "random_state": 0}
+X = np.random.default_rng(0).normal(size=(60, 3)).astype("float32")
+Y = X[:, 0]
+NAN = float("nan")
+
+
+@pytest.mark.parametrize("rows", [
+    [[NAN, "a"], [1.0, "b"], [2.0, "a"], [NAN, "b"]],
+    np.array([[2**60 + i % 3 if i else None, "ab"[i % 2]] for i in range(9)], dtype=object),
+])
+def test_a_saved_model_reads_rows_as_the_version_that_fitted_it(rows):
+    then = TabularPreprocessor().fit(pd.DataFrame(np.asarray(rows)))
+    meta, arrays = then.get_state()
+    del meta["times_in_seconds"]  # no release before 0.17 wrote it
+    old = TabularPreprocessor.from_state(meta, arrays)
+    for ours, theirs in zip(old.transform(rows), then.transform(pd.DataFrame(np.asarray(rows))),
+                            strict=True):
+        np.testing.assert_array_equal(ours, theirs)
+    now = TabularPreprocessor().fit(rows)
+    assert now.numeric_idx_ == [0] and now.categorical_idx_ == [1]
+
+
+class Fixed(MasaRegressor):
+    def __init__(self, *, n_epochs=1):
+        super().__init__(n_epochs=n_epochs, device="cpu")
+
+
+def test_a_subclass_with_few_arguments_can_be_saved(tmp_path):
+    est = Fixed().fit(X, Y)
+    est.save_model(tmp_path)
+    np.testing.assert_array_equal(Fixed.load_model(tmp_path).predict(X), est.predict(X))
+
+
+def test_hooks_with_their_former_signatures():
+    seen = []
+
+    class Hooked(MasaClassifier):
+        def _model_param_defaults(self):
+            return {"d": 8}
+
+        def _setup_target(self, y, weight=None):
+            seen.append(weight)
+            return super()._setup_target(y, weight)
+
+        def _default_metric_name(self):
+            return "accuracy"
+
+    weight = np.arange(60.0)
+    est = Hooked(**KW).fit(X, Y > 0, sample_weight=weight, eval_set=[(X, Y > 0)])
+    np.testing.assert_allclose(seen[0], weight)
+    assert est.resolved_model_params_["d"] == 8 and list(est.evals_result_["valid_0"]) == [
+        "accuracy"]
+
+
+class Plain(nn.Module):
+    """A registered model with the arguments and hooks that 0.16.1 asked for."""
+
+    def __init__(self, embedding, out_dim, linear_skip_idx=None):
+        super().__init__()
+        self.embedding, self.output_layer = embedding, nn.Linear(embedding.d_out, out_dim)
+        self.rows = 0
+
+    def fit_init(self, train):
+        self.rows = len(train)
+
+    def forward(self, x_num, x_cat):
+        return self.output_layer(self.embedding(x_num, x_cat))
+
+
+def test_a_registered_model_gets_no_new_arguments():
+    register_model("plain")(Plain)
+    try:
+        est = MasaRegressor(**KW, model="plain", n_ens=2, model_params={"linear_skip_idx": [0]})
+        assert [net.rows for net in est.fit(X, Y).models_] == [60, 60]
+    finally:
+        del _MODEL_REGISTRY["plain"]
+
+
+@pytest.mark.parametrize("predicted", [np.ones(3), np.full((3, 3), 1 / 3)])
+def test_auc_of_one_class_called_by_hand_is_an_error(predicted):
+    with pytest.raises(ValueError, match="AUC is undefined"):
+        get_metric("auc")(np.zeros(3), predicted)
+
+
+def test_an_embedding_made_by_hand():
+    class Numbers(nn.Module):
+        n_num, d_out, scaling, num_embedding = 3, 3, None, None
+
+        def forward(self, x_num, x_cat):
+            return x_num
+
+    net = RealMLPNet(Numbers(), 1, hidden_sizes=(4,))
+    assert net(torch.zeros(2, 3), torch.zeros(2, 0, dtype=torch.long)).shape == (2, 1)
+
+
+def test_a_checkpoint_of_another_version_names_the_version(tmp_path):
+    path = tmp_path / "member000.pt"
+    old = fingerprint({"masamlp version": "0.16.1", "n_epochs": 3}, [])
+    torch.save({"fingerprint": old}, path)
+    new = fingerprint({"masamlp version": "0.17.0", "n_epochs": 3, "eval_every": 1}, [])
+    with pytest.raises(ValueError, match="0.16.1.*0.17.0") as error:
+        FitCheckpoint(path, new, ()).load()
+    assert "eval_every" not in str(error.value)

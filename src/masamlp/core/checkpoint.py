@@ -78,6 +78,8 @@ class FitCheckpoint:
         listed = {k: v for k, v in changed.items() if not k.startswith("resolved")} or changed
         if not listed:
             return
+        if "masamlp version" in listed:  # what else differs may only be new options
+            listed = {"masamlp version": listed["masamlp version"]}
         message = f"{self.path} belongs to another fit. Different: {', '.join(listed.values())}. "
         if all(name.split(".")[0] in CUSTOM_SETTINGS for name in listed):
             message += (

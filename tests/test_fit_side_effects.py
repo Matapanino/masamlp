@@ -105,3 +105,21 @@ def test_a_member_without_a_seed_differs_next_to_a_seeded_one(reg_data):
     )
     assert first[0].equal(second[0]) and first[0].equal(first[2])
     assert not first[1].equal(second[1]) and not first[1].equal(first[3])
+
+
+def test_a_seeded_last_member_does_not_fix_the_batches_of_a_vectorized_pack(reg_data, monkeypatch):
+    X, y, *_ = reg_data
+    from masamlp.core import ensemble
+
+    seen, fit = [], ensemble.fit_vectorized
+
+    def spy(*args, **kw):
+        seen.append((kw["batch_seed"], int(torch.randint(2**31, ()))))
+        return fit(*args, **kw)
+
+    monkeypatch.setattr(ensemble, "fit_vectorized", spy)
+    kw = {**KW, "random_state": None, "n_ens": 2, "ens_mode": "vectorized", "model": "realmlp"}
+    for _ in range(2):
+        MasaRegressor(**kw, member_params=[{}, {"random_state": 5}]).fit(X, y)
+    (order, masks), (other_order, other_masks) = seen
+    assert order != other_order and masks != other_masks

@@ -153,7 +153,7 @@ class _RealPack(BaseEstimator):
 
         results = candidates._member_results
         rows = candidates.__dict__.pop("_eval_rows")
-        metric = candidates._resolve_metrics()[0]
+        metric = candidates._resolve_metrics(candidates.objective_)[0]
         sign = 1.0 if metric.minimize else -1.0
         usable = [j for j, r in enumerate(results) if not r.diverged]
         if len(usable) < self.top_k:

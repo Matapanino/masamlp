@@ -92,7 +92,7 @@ from masamlp.core.trainer import (
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
-from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.preprocessing import TabularPreprocessor, as_matrix
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import (
     _EMBEDDING_KEYS,
@@ -280,8 +280,8 @@ class BaseMasaModel(BaseEstimator):
     def _setup_target(
         self,
         y: np.ndarray,
-        init_model: BaseMasaModel | None = None,
         weight: np.ndarray | None = None,
+        init_model: BaseMasaModel | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
         """Resolve the objective and encode/standardize the training target
         (sets fitted attrs like ``classes_`` / target statistics). The labels
@@ -295,16 +295,20 @@ class BaseMasaModel(BaseEstimator):
     def _default_metric_name(self) -> str:
         raise NotImplementedError
 
+    def _default_metric(self, objective: BaseObjective) -> BaseMetric:
+        return get_metric(self._default_metric_name())
+
     def _adjust_weight(self, weight: np.ndarray | None, y_enc: np.ndarray) -> np.ndarray | None:
         return weight
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None
 
-    def _model_param_defaults(self, model: str) -> dict[str, Any]:
+    def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
         """Architecture defaults per model/task, overridable via
-        ``model_params`` (e.g. RealMLP's SELU-for-classification)."""
-        if model in ("realmlp", "realm"):
+        ``model_params`` (e.g. RealMLP's SELU-for-classification). ``None``: of the
+        estimator's own ``model``."""
+        if (model or self.model) in ("realmlp", "realm"):
             return {"num_scaling": True}
         return {}
 
@@ -313,7 +317,7 @@ class BaseMasaModel(BaseEstimator):
         defaults of the model and, where it wraps another one, of its trunk."""
         shared_params = self.model_params or {}
         given = {**shared_params, **member}
-        defaults = self._model_param_defaults(self.model)
+        defaults = self._model_param_defaults()
         if not wraps_trunk(self.model):
             return {**defaults, **given}
         trunk = self._model_param_defaults(given.get("trunk", "realmlp"))
@@ -572,6 +576,12 @@ class BaseMasaModel(BaseEstimator):
                     "one, every fit holds out other rows"
                 )
             X, y_arr, sample_weight, eval_set = self._hold_out(X, y_arr, sample_weight)
+        elif self.validation_fraction is not None and not eval_set:
+            warnings.warn(
+                "validation_fraction holds out nothing: only early_stopping_rounds and "
+                "restore_best use validation rows",
+                stacklevel=2,
+            )
 
         if init_model is not None:
             pre: TabularPreprocessor = init_model.preprocessor_
@@ -617,7 +627,8 @@ class BaseMasaModel(BaseEstimator):
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)
 
-        objective, y_enc = self._setup_target(y_arr, init_model, weight)
+        start = {} if init_model is None else {"init_model": init_model}
+        objective, y_enc = self._setup_target(y_arr, weight, **start)
         if init_model is not None and init_model.transform_name_ != objective.transform_name:
             raise ValueError(
                 f"init_model was trained with the output transform {init_model.transform_name_!r}; "
@@ -640,7 +651,7 @@ class BaseMasaModel(BaseEstimator):
                 f"model={self.model!r} reads the targets of training rows, one output for each; "
                 f"objective {objective.name!r} has {out_dim} output(s) for {n_targets} target(s)"
             )
-        metrics = self._resolve_metrics()
+        metrics = self._resolve_metrics(objective)
 
         if selects_epoch and not eval_set:
             option = "restore_best" if self.early_stopping_rounds is None else (
@@ -731,7 +742,14 @@ class BaseMasaModel(BaseEstimator):
                 **routing,  # what model_params says about the same option wins
                 **self._with_model_defaults(member_model_params),
             }
-            for net in [params, params["trunk_params"]] if wraps_trunk(self.model) else [params]:
+            nets = [params]
+            for inner in ("trunk_params", "backbone_params"):  # copies: they may be the caller's
+                if params.get(inner):
+                    params[inner] = dict(params[inner])
+                    nets.append(params[inner])
+            if not model_accepts(self.model, "linear_skip_lr_factor"):
+                del nets[0]
+            for net in nets:
                 if net.get("linear_skip_idx") is not None:
                     net.setdefault("linear_skip_lr_factor", self.linear_skip_lr_factor)
             if self.model == "gnn":
@@ -835,6 +853,9 @@ class BaseMasaModel(BaseEstimator):
             o.get("random_state", None if self.random_state is None else self.random_state + i)
             for i, o in enumerate(overrides)
         ]
+        fresh = None
+        if self.random_state is None and any(seed is not None for seed in seeds):
+            fresh = int(torch.randint(2**31, ()))  # for what follows the seeded members
         if any(seed is not None for seed in seeds):  # which would seed the members without one
             seeds = [int(torch.randint(2**31, ())) if seed is None else seed for seed in seeds]
         for member, seed in enumerate(seeds):
@@ -869,13 +890,16 @@ class BaseMasaModel(BaseEstimator):
                     with torch.no_grad():
                         model.output_layer.bias.copy_(torch.from_numpy(bias))
             if hasattr(model, "fit_init"):
-                model.fit_init(train, *members[:1])
+                shares = "first" in inspect.signature(model.fit_init).parameters
+                model.fit_init(train, *(members[:1] if shares else ()))
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
                 _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
             members.append(model)
+        if fresh is not None:
+            seed_everything(fresh)
 
         if vectorized:
             # Fail fast, before any training or candidate setup, with a
@@ -1280,10 +1304,10 @@ class BaseMasaModel(BaseEstimator):
             for start in range(0, len(group), chunk or len(group))
         ]
 
-    def _resolve_metrics(self) -> list[BaseMetric]:
+    def _resolve_metrics(self, objective: BaseObjective) -> list[BaseMetric]:
         spec = self.eval_metric
         if spec is None:
-            return [get_metric(self._default_metric_name())]
+            return [self._default_metric(objective)]
         items = spec if isinstance(spec, list | tuple) else [spec]
         metrics: list[BaseMetric] = []
         for item in items:
@@ -1327,7 +1351,7 @@ class BaseMasaModel(BaseEstimator):
         kept = _stratified_draw(rows, labels, n_train, self.random_state, spare_one=True)
         held = np.setdiff1d(rows, kept)
         train = np.setdiff1d(np.arange(len(y)), held)
-        take = X.iloc if isinstance(X, pd.DataFrame) else np.asarray(X)
+        take = X.iloc if isinstance(X, pd.DataFrame) else as_matrix(X)
         return (
             take[train], y[train], None if weight is None else weight[train],
             [(take[held], y[held])],
@@ -1515,12 +1539,8 @@ def _check_auc_is_defined(
     """Warn about every eval set that holds a single class, and raise if its AUC is
     needed to select the epoch."""
     for es in eval_sets:
-        flat = np.zeros((len(es.y_metric), out_dim))  # the labels alone decide it
-        undefined = [
-            metric for metric in metrics
-            if isinstance(metric, AUC) and np.isnan(metric(es.y_metric, flat))
-        ]
-        if not undefined:
+        undefined = [metric for metric in metrics if isinstance(metric, AUC)]
+        if not undefined or len(np.unique(es.y_metric)) > 1:
             continue
         problem = (
             f"eval_metric {undefined[0].name!r} is undefined on {es.name}, whose labels hold "
