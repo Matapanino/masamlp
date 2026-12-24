@@ -851,3 +851,17 @@ def test_threads_are_limited_wherever_the_cpu_computes(table, monkeypatch, devic
             torch.get_num_threads()) or own(*a))
     _est(device=device, n_threads=n_threads).fit(x, y).predict(x_new)
     assert set(seen) == {n_threads} and len(seen) >= 2 and torch.get_num_threads() == before
+
+
+def test_the_metric_of_the_selection_can_be_kept(monkeypatch):
+    x = _normal(400, 3)
+    y = (2 * x[:, :1] * x[:, 1:2] + _normal(400, 1, seed=1)).sigmoid()
+    picked, select = [], xrfm.TabularXRFM._select
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select",
+                        lambda *a: picked.append(select(*a)) or picked[-1])
+    monkeypatch.setattr(xrfm, "_METRIC_OF_SELECTION", True)
+    for rows, kept in ((50, True), (1000, False)):
+        model = _module(x, y, transform="sigmoid", selection_rows=rows, bandwidths=[1.5],
+                        ridges=[1e-2], n_rounds=2)
+        assert len(picked[-1][1]) > 0  # the selection did learn a metric
+        assert torch.equal(model.metric, picked[-1][3].to(model.metric)) is kept

@@ -29,6 +29,9 @@ _DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
 # For a measurement: choose the ridge again where the final model has more rows than the
 # selection, instead of keeping the one of the selection.
 _RIDGE_AT_FULL_SIZE = False
+# For a measurement: where the final model has more rows than the selection, keep the metric
+# of the selection instead of learning it again from all rows.
+_METRIC_OF_SELECTION = False
 
 
 def distances(x: Tensor, z: Tensor, metric: Tensor) -> Tensor:
@@ -380,6 +383,8 @@ class TabularXRFM(nn.Module):
             z, y_z, w_z = x[rows], y[rows], weight[rows]
         z = z.double()
         metric = self._identity(x.device)
+        if _METRIC_OF_SELECTION and len(x) - len(held) > self.selection_rows:
+            metric, path = clean, []
         for path_ridge in path:
             bandwidth = factor * self._scale(z, w_z, metric, generator)
             coef = solve_dense(z, y_z, path_ridge / w_z, metric, bandwidth, self.exponent)
