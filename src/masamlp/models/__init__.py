@@ -17,6 +17,11 @@ broadcasts each row batch or gathers independently shuffled member rows;
 losses flatten per member, so aligned ``sample_weight`` and custom objectives
 work unchanged. Predictions are averaged member-wise on the prediction
 scale. ``tabm`` and ``realm`` are the built-in examples.
+
+A model with a closed-form fit sets the class attribute ``solved = True`` and implements
+``solve(train: TabularData, generator: torch.Generator)``, which the trainer calls once,
+on the training device, in place of all epochs. The objective must be squared error or a
+built-in classification one.
 """
 
 from __future__ import annotations
@@ -238,6 +243,12 @@ def model_accepts(name: str, param: str) -> bool:
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()):
         return True
     return param in signature
+
+
+def is_solved(name: str) -> bool:
+    """Whether the model has a ``solve(train, generator)`` that takes the place of
+    gradient training (class attribute ``solved = True``)."""
+    return getattr(_MODEL_REGISTRY.get(name), "solved", False)
 
 
 def wraps_trunk(name: str) -> bool:

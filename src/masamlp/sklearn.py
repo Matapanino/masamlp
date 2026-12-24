@@ -74,6 +74,9 @@ from masamlp.core.device import (
 from masamlp.core.metrics import BaseMetric, NonFiniteError, get_metric, make_metric
 from masamlp.core.objectives import (
     BaseObjective,
+    BinaryLogistic,
+    MulticlassSoftmax,
+    SquaredError,
     apply_transform,
     make_objective,
     transform_members,
@@ -93,6 +96,7 @@ from masamlp.models import (
     build_model,
     embedding_kind,
     graph_key,
+    is_solved,
     model_accepts,
     network_params,
     reads_tokens,
@@ -558,6 +562,8 @@ class BaseMasaModel(BaseEstimator):
             )
         if reads_tokens(self.model):
             self._check_generative(objective)
+        if is_solved(self.model):
+            self._check_solved(objective, init_model)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
         metrics = self._resolve_metrics()
@@ -1119,6 +1125,29 @@ class BaseMasaModel(BaseEstimator):
         smoothing += [m.get("label_smoothing", 0.0) for m in self.member_params or []]
         if any(smoothing):
             raise ValueError(f"label_smoothing does not apply to model={self.model!r}")
+
+    def _check_solved(self, objective: BaseObjective, init_model: BaseMasaModel | None) -> None:
+        """Solved models have a fixed loss and no training that could be changed."""
+        if type(objective) not in (SquaredError, BinaryLogistic, MulticlassSoftmax):
+            raise ValueError(
+                f"model={self.model!r} is solved for least squares: it needs "
+                "objective='squared_error' or the default classification objective, "
+                f"got {objective.name!r}"
+            )
+        smoothing = [getattr(objective, "label_smoothing", 0.0)]
+        smoothing += [m.get("label_smoothing", 0.0) for m in self.member_params or []]
+        given = {
+            "label_smoothing": any(smoothing),
+            "batch_transform": self.batch_transform is not None,
+            "param_factors": bool(self.param_factors),
+            "ema_decay": self.ema_decay is not None,
+            "init_model": init_model is not None,
+        }
+        unused = [name for name, value in given.items() if value]
+        if unused:
+            raise ValueError(
+                f"{unused} do not apply to model={self.model!r}, which is solved, not trained"
+            )
 
     def _member_overrides(self, objective: BaseObjective) -> list[dict[str, Any]]:
         """Validated ``member_params``, one (possibly empty) dict per member."""

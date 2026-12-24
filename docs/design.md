@@ -11,6 +11,10 @@ owns the mechanics:
 | metric | `(y_true: np.ndarray, y_pred: np.ndarray) -> float` with `name`, `minimize` | `get_metric` / `make_metric` |
 | model | `nn.Module(embedding, out_dim, **model_params)` with `forward(x_num, x_cat) -> (n, out_dim)` and an `output_layer` | `register_model` / `build_model` |
 
+A model with a closed-form fit sets `solved = True` and implements
+`solve(train, generator)`. The trainer calls it once, on the training device, instead of
+running epochs; evaluation, checkpoints, callbacks and ensembles stay the same.
+
 Because objectives never reduce, the trainer's single weighted reduction
 `(loss * w).sum() / w.sum()` gives every objective — built-in or custom —
 correct `sample_weight` and `class_weight` semantics. This is the load-bearing
