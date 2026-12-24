@@ -690,17 +690,19 @@ Classification needs `"softmax"` outputs, or one `"sigmoid"` output for two clas
 | `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
 | `neighbor_rows` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads four times as many. |
-| `candidate_chunk_size` | `8192` | Training rows per forward pass when the residuals are computed (memory knob, as in `tabr`). |
+| `candidate_chunk_size` | `8192` | Training rows per forward pass when what they pass on is computed (memory knob, as in `tabr`). |
 
-**What it adds.** Each training row passes on its residual: its target minus the
-trunk's prediction. A row receives the shrunken sum from the rows that share a value
-with it and from those near it. Use it for ids and other categories with few rows each,
+**What it adds.** Each training row passes on its target minus the mean and minus half of
+the trunk's prediction: partly what its own columns do not explain, partly the target itself,
+because the trunk has seen that row and explains it too well. A row receives the shrunken
+sum from the rows that share a value with it and from those near it. Use it for ids and other categories with few rows each,
 for numbers that repeat exactly, and for entities that only two columns together
 identify. The number of rows that share a value is an input of its own. For a log link
 (`objective="poisson"`) the level is multiplicative, and robust objectives (`"mae"`,
-`"huber"`, `"quantile"`) limit the residuals to five robust standard deviations. The
+`"huber"`, `"quantile"`) limit what a row passes on to five robust standard deviations. The
 weights of the messages learn at 30 times the `learning_rate`, since a short fit must
-settle them; `param_factors={"message_*": {"lr_factor": 0.1}}` slows them down.
+settle them, but at most at 0.03; `param_factors={"message_*": {"lr_factor": 0.1}}` slows
+them down further.
 
 **What connects rows.** At least 16 values of a column must occur in two rows or more, and
 its groups must differ on the training rows by more than luck explains; the bar rises with
@@ -714,8 +716,8 @@ as a date; the inner network and the neighborhoods still read a forbidden column
 Values are compared after preprocessing: a missing number counts as the value it was
 imputed with, and the default scaler moves numbers beyond the training range onto its ends.
 
-**Leakage.** In training, a row never receives its own residual. The sums are added after the last
-layer with weights that cannot be negative, so the network cannot recover a row's target
+**Leakage.** In training, a row never receives what it passed on itself. The sums are added
+after the last layer with weights that cannot be negative, so the network cannot recover a row's target
 from its group's total. Copies of a row carry its target, so a training row does not
 receive theirs either, and in the number of rows that share a value copies count once.
 Equal inputs with equal targets may be copies or repeated measurements, so one decision holds
@@ -727,7 +729,7 @@ rows equal to it, repeated measurements among them; otherwise they inform each o
 rows. Repeated measurements can pass for copies where one part of the table is rounded more
 than the rest. A column that numbers the rows (a row number, a saved index, a time stamp)
 makes every row different and hides the copies: drop it. `predict` does not know which rows
-it was trained on: for a training row it includes the row's own residual, so use other rows
+it was trained on: for a training row it includes what the row itself passes on, so use other rows
 for scores.
 
 `est.model_.connections()` lists what connects rows and the weight each message got. The
