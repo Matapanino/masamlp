@@ -829,7 +829,7 @@ The shared embedding keys do not apply.
 | `p_label_first` | `0.25` | Share that reads it before all columns; the remaining rows read it at a random position. |
 | `gen_weight` | `1.0` | Weight of the columns' mean negative log-likelihood, next to that of the label. `0` with `p_label_last=1` is a plain classifier. |
 | `read` | `None` | The prediction: `"last"` (what `None` means with `label_position="any"`) reads `p(y \| x)` at the last position, one pass per order; `"first"` applies Bayes' rule; `"both"` averages the two log posteriors. |
-| `exact_numbers` | `False` | A numeric column with fewer than 20 rows per distinct value becomes one token, a quantile bin, plus the number itself. |
+| `exact_numbers` | `False` | A numeric column with fewer than 20 rows per distinct value becomes one token, a quantile bin. The network also reads the number itself, for these columns and for every other numeric column of one token and more than two values. |
 
 ## Presets
 

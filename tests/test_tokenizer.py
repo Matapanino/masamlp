@@ -158,23 +158,23 @@ def test_generated_values_of_integer_types_numpy_does_not_know():
     np.testing.assert_allclose(out.astype(float), values)
 
 
-def test_exact_numbers_one_slot_where_values_do_not_repeat():
+def test_exact_numbers_of_every_numeric_column_with_one_slot():
     df = _frame().assign(age=np.resize(np.arange(18, 98), 4000), spike=lambda d: d["real"])
     df.loc[:2499, "spike"] = 0.0  # most rows share one value, the others are all different
     df.loc[::50, "real"] = np.nan
     today, tok = FieldTokenizer().fit(df), FieldTokenizer(exact_numbers=True).fit(df)
     slots = dict(zip(df.columns, tok.field_slots_, strict=True))
-    exact = ["tenths", "money", "real", "spike"]
+    exact = ["few", "tenths", "money", "real", "spike"]
     assert all(slots[c] == 1 for c in exact)
-    # 80 ages have 50 rows each: as before, and without a second copy of the value.
-    kept = [c for c in df if c not in exact]
+    # 80 ages have 50 rows each and take two slots: the number would give away the second.
+    kept = ["few", "cat", "flag", "age"]
     assert [slots[c] for c in kept] == [
         s for c, s in zip(df.columns, today.field_slots_, strict=True) if c in kept
     ]
     assert slots["age"] > 1
     z, codes = tok.transform(df)
-    assert z.shape == (4000, 4) and z.dtype == np.float32
-    assert tok.transform_width() == (4, sum(tok.field_slots_))
+    assert z.shape == (4000, 5) and z.dtype == np.float32
+    assert tok.transform_width() == (5, sum(tok.field_slots_))
     assert today.transform(df)[0].shape == (4000, 0)
     for j, name in enumerate(exact):
         seen = df[name].notna().to_numpy()
@@ -186,7 +186,7 @@ def test_exact_numbers_one_slot_where_values_do_not_repeat():
         for code in np.unique(codes[seen, slot]):
             assert centers[code - 1] == pytest.approx(z[seen & (codes[:, slot] == code), j].mean(),
                                                       abs=1e-4)
-    assert sum(c is not None for c in tok.slot_centers_) == 4
+    assert sum(c is not None for c in tok.slot_centers_) == 5
     assert np.isfinite([c for centers in tok.slot_centers_ if centers for c in centers]).all()
     # The state is JSON, and a value drawn from a bin lies in it (rounding moves whole numbers).
     again = FieldTokenizer.from_state(json.loads(json.dumps(tok.get_state()[0])), {})
@@ -204,6 +204,34 @@ def test_the_scale_of_exact_numbers_where_one_value_fills_the_quartiles(zeros, t
     z = FieldTokenizer(exact_numbers=True).fit_transform(pd.DataFrame({"x": x}))[0][:, 0]
     width = np.quantile(x, 1 - tail) - np.quantile(x, tail)
     np.testing.assert_allclose(z, x / width / np.sqrt(1 + (x / width / 3) ** 2), rtol=1e-5)
+
+
+def test_exact_numbers_of_repeated_values():
+    df = pd.DataFrame({
+        "grade": np.repeat([1.0, 2.0, 3.0, 10.0, np.nan], 90), "same": 1.0,
+        "two": np.resize([0.0, 1.0], 450),
+        # 35 values without a short decimal form: more than sqrt(900), with 25 rows each
+        "roots": np.sqrt(np.resize(np.arange(35), 450)),
+        "rare": np.r_[np.zeros(448), 1.0, 2.0],  # only the whole range is not empty
+    })
+    df = pd.concat([df, df], ignore_index=True)
+    tok = FieldTokenizer(exact_numbers=True).fit(df)
+    assert [col["kind"] for col in tok.columns_] == [*["values"] * 3, "cells", "values"]
+    assert tok.field_slots_ == [1] * 5
+    # One or two values are told apart without their numbers.
+    assert [c is None for c in tok.slot_centers_] == [False, True, True, False, False]
+    z, _ = tok.transform(df)
+    grade, width = df["grade"], 4.75 - 1.75  # the quartiles
+    t = (grade.fillna(2.5) - 2.5) / width
+    np.testing.assert_allclose(z[:, 0], t / np.sqrt(1 + (t / 3) ** 2), atol=1e-6)
+    np.testing.assert_allclose(np.unique(z[:, 0]), sorted([*tok.slot_centers_[0], 0]), atol=1e-6)
+    np.testing.assert_allclose(tok.slot_centers_[4], [0, 0.5 / np.sqrt(1 + 1 / 36),
+                                                      1 / np.sqrt(1 + 1 / 9)])
+    # A number that fit never saw is read as the closest one, like its token.
+    new = df.iloc[:2].assign(grade=[7.0, 99.0])
+    known = tok.transform(df.iloc[:2].assign(grade=10.0))
+    for got, want in zip(tok.transform(new), known, strict=True):
+        np.testing.assert_array_equal(got, want)
 
 
 def test_exact_numbers_outside_the_fitted_range():

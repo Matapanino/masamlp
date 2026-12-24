@@ -40,7 +40,8 @@
   columns (`gen_weight`). The model then predicts `p(y | x)` directly, with Bayes' rule,
   or with both (`read`).
 - `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
-  hardly repeat as one quantile bin and the number itself.
+  hardly repeat as one quantile bin and the number itself, and shows the network also the
+  numbers of a column with few distinct values.
 - `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
   distribution over about 64 points of the label and returns its mean.
 - Add the `aoarm_params(n_rows)` preset: `gpt` with both options, sized for the table.

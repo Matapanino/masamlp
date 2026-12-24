@@ -92,7 +92,9 @@ weighted so that they average to it. That needs `read="last"`; `sample` and
 rows per distinct value is read. It becomes one token, one of about 64 quantile bins,
 and the network also sees smooth functions of the number itself. The bin is predicted
 with weights that change smoothly from bin to bin, so neighbouring bins learn from each
-other. Categories and numbers that repeat keep their tokens.
+other. A column with few distinct values keeps one token per value and gets the same
+additions, if it has more than two. Categories, and numbers that repeat but take several
+tokens, stay as they are.
 
 `sample` then draws such a number anywhere inside its bin, without the short decimal
 form the column may have had.

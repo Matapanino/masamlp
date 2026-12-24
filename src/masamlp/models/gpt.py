@@ -129,8 +129,8 @@ class TabularGPT(nn.Module):
         read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
             the label is read last, ``"first"`` Bayes' rule, ``"both"`` the average of
             the two log posteriors.
-        exact_numbers: Numeric columns whose values hardly repeat are one slot plus the
-            number itself (the estimator prepares both).
+        exact_numbers: Numeric columns whose values hardly repeat are one slot, and every
+            numeric column of one slot comes with its number (the estimator prepares both).
         slot_centers: With ``exact_numbers``: per slot, the scaled number that each code
             stands for, or ``None`` for a slot without a number.
         label_bins: For a numeric label: what :func:`find_label_bins` returns.

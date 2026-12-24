@@ -13,8 +13,9 @@ Missing is a value of its own when the fitting rows contain it. Code 0 means
 "never seen in fitting" and carries no information.
 
 With ``exact_numbers``, a numeric column whose values hardly repeat is one slot of
-quantile bins, and the float block holds the number itself. A column with several
-slots never does: the number would give away the next slot.
+quantile bins, and the float block holds the number itself, as for every numeric column
+with one slot and more than two values. A column with several slots never does: the
+number would give away the next slot.
 """
 
 from __future__ import annotations
@@ -112,8 +113,12 @@ class FieldTokenizer(TabularPreprocessor):
         # A vocabulary the rows can support: about sqrt(n) values per slot.
         limit = int(np.clip(np.sqrt(len(seen)), 16, self.max_tokens))
         if len(distinct) <= limit:
-            return {**spec, "kind": "values", "values": distinct.tolist(), "bases": [],
-                    "parts": [list(range(len(distinct)))]}
+            spec.update(kind="values", values=distinct.tolist(), bases=[],
+                        parts=[list(range(len(distinct)))])
+            if self.exact_numbers and len(distinct) > 2:
+                spec["scale"] = _scale(seen)
+                spec["centers"] = _scaled(spec, distinct).tolist()
+            return spec
         exact = self.exact_numbers and len(seen) < _ROWS_PER_VALUE * len(distinct)
         decimals = None if exact else _decimals(distinct)
         if decimals is not None:
@@ -132,7 +137,7 @@ class FieldTokenizer(TabularPreprocessor):
         bases = [fine] if fine > 1 else []
         spec.update(kind="cells", edges=edges.tolist(), bases=bases,
                     parts=[np.unique(p).tolist() for p in _split(cells, bases)])
-        if exact:
+        if self.exact_numbers and fine == 1:
             spec["scale"] = _scale(seen)
             level = _level(spec, seen)
             counts = np.bincount(level, minlength=len(cells))
@@ -160,6 +165,8 @@ class FieldTokenizer(TabularPreprocessor):
                 present = known = np.isfinite(values)
                 level = _level(spec, np.where(present, values, 0.0))
                 if "centers" in spec:
+                    if spec["kind"] == "values":  # a number new to it reads as the closest one
+                        values = np.asarray(spec["values"])[level]
                     values = np.where(present, values, spec["scale"][0])
                     numbers.append(_scaled(spec, values))
             for base, observed in zip([*spec["bases"], 1], spec["parts"], strict=True):

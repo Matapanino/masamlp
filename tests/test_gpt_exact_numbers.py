@@ -1,5 +1,5 @@
-"""model="gpt" with exact_numbers: one slot per column of numbers that do not repeat, plus the
-number itself."""
+"""model="gpt" with exact_numbers: one slot per column of numbers that do not repeat, and the
+number itself next to the code of every numeric column with one slot."""
 
 from __future__ import annotations
 
@@ -140,8 +140,16 @@ def test_the_members_share_how_the_columns_are_read():
         MasaClassifier(**_KW, n_ens=2, member_params=members).fit(X, y)
 
 
+def test_few_values_keep_their_tokens_and_come_with_their_numbers():
+    X, y = _table(200)
+    net = MasaClassifier(**{**_KW, "n_epochs": 1}).fit(X[["c", "d"]], y).model_
+    assert net.number_slots.tolist() == [1] and net.is_number[0].tolist() == [False, *[True] * 5]
+    assert (net.centers[0, 1:].diff() > 0).all()
+
+
 def test_a_table_without_such_numbers():
     X, y = _table(200)
-    model = MasaClassifier(**{**_KW, "n_epochs": 1}).fit(X[["c", "d"]], y)
-    assert model.predict_proba(X[["c", "d"]]).shape == (200, 2)
-    assert copy.deepcopy(model).predict(X[["c", "d"]]).shape == (200,)
+    X = X[["c"]].assign(two=np.resize([0.0, 1.0], 200))
+    model = MasaClassifier(**{**_KW, "n_epochs": 1}).fit(X, y)
+    assert model.predict_proba(X).shape == (200, 2) and not model.model_.has_numbers
+    assert copy.deepcopy(model).predict(X).shape == (200,)
