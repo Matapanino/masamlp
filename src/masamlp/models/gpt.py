@@ -13,12 +13,25 @@ Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from functools import partial
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
 from masamlp.data.dataset import TabularData
+
+
+def _mean(score: Callable[[Tensor], Tensor], orders: Tensor) -> Tensor:
+    """The mean of ``score(order)``. One or two columns have fewer orders than
+    ``orders`` has rows; equal rows are scored once."""
+    scores: dict[tuple[int, ...], Tensor] = {}
+    keys = [tuple(order) for order in orders.tolist()]
+    for key, order in zip(keys, orders, strict=True):
+        if key not in scores:
+            scores[key] = score(order)
+    return sum(scores[key] for key in keys) / len(keys)
 
 
 class _Block(nn.Module):
@@ -194,7 +207,7 @@ class TabularGPT(nn.Module):
         by_class = []
         for k in range(self.n_classes):
             y = x.new_full((len(x),), k)
-            by_class.append(sum(self.log_likelihood(x, y, o) for o in orders) / len(orders))
+            by_class.append(_mean(partial(self.log_likelihood, x, y), orders))
         return torch.stack(by_class, dim=-1)
 
     def forward(self, x_num: Tensor, x_cat: Tensor, y: Tensor | None = None) -> Tensor:

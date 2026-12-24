@@ -7,9 +7,11 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from masamlp import MasaClassifier
 from masamlp.data.tokenizer import FieldTokenizer
+from masamlp.models.gpt import TabularGPT
 
 
 def _every_code(tok):
@@ -56,8 +58,11 @@ def test_any_number_of_categories_fits_narrow_slots(n_keys, slots):
 def test_impossible_codes_of_many_categories_keep_what_is_possible():
     keys = np.array([f"k{i:03d}" for i in range(16 + 16 + 4 + 2)])  # 0..37 is 0..211 in base 4
     tok = FieldTokenizer(max_tokens=4).fit(pd.DataFrame({"c": np.repeat(keys, 2)}))
-    rng = np.random.default_rng(0)
-    draw = lambda *digits: tok.decode(np.tile(np.array(digits) + 1, (300, 1)), rng)["c"]
+
+    def draw(*digits):
+        codes = np.tile(np.array(digits) + 1, (300, 1))
+        return tok.decode(codes, np.random.default_rng(0))["c"]
+
     assert set(draw(1, 3, 2)) == {"k030"}
     assert set(draw(2, 1, 3)) == set(keys[36:])  # 21x exists for x = 0 and 1
     assert set(draw(2, 2, 0)) == set(keys[32:])  # 22x does not, 2xx does
@@ -104,3 +109,32 @@ def test_a_class_without_weight_keeps_a_small_probability():
     binary = MasaClassifier(**_TINY, class_weight={False: 1, True: 0}).fit(X, y == 2)
     for est in (tuned, ignored, binary):
         assert (est.predict_proba(X)[:, -1] > 0).all()
+
+
+def _net(fields, **kwargs):
+    torch.manual_seed(0)
+    net = TabularGPT([4] * sum(fields), fields, 1, d_model=16, n_layers=1, n_heads=2, **kwargs)
+    for p in net.parameters():  # away from the uniform initial distribution
+        torch.nn.init.normal_(p, std=0.3)
+    return net.eval()
+
+
+@pytest.mark.parametrize("fields, distinct", [([2], 1), ([1, 2], 2), ([1, 1, 1], None)])
+def test_equal_column_orders_are_computed_once(fields, distinct, monkeypatch):
+    net = _net(fields)
+    x = torch.randint(0, 4, (30, sum(fields)))
+    with torch.no_grad():
+        want = torch.stack([
+            sum(net.log_likelihood(x, torch.full((30,), k), o) for o in net.eval_orders) / 8
+            for k in (0, 1)
+        ], dim=-1)
+        calls, original = [], TabularGPT.log_likelihood
+        monkeypatch.setattr(
+            TabularGPT, "log_likelihood",
+            lambda *a, **kwargs: calls.append(1) or original(*a, **kwargs),
+        )
+        got = net.class_log_likelihood(x)
+    assert torch.equal(got, want)  # the same mean, to the last bit
+    n_orders = len({tuple(o) for o in net.eval_orders.tolist()})
+    assert distinct in (n_orders, None) and n_orders < 8
+    assert len(calls) == 2 * n_orders

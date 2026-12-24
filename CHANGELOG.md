@@ -45,6 +45,8 @@
 - `model="gpt"` gives a class without weight in `fit` (absent from the rows of an
   `init_model` fit, or with `class_weight` 0) the share of half a row. It had probability
   zero for every row, whatever the columns said.
+- `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
+  runs the network once per class instead of 8 times, with two twice. Same predictions.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when
