@@ -79,7 +79,7 @@ def test_neighbouring_bins_share_what_is_learned():
     steps = weights[1, 1:5].diff(dim=0)
     torch.testing.assert_close(steps, steps[:1].expand_as(steps))
     assert steps.abs().max() > 0.01
-    assert (weights[[0, 2, 4]] == 0).all() and (weights[:, 0] == 0).all()
+    assert (weights[[0, 2]] == 0).all() and (weights[:, 0] == 0).all()
 
 
 def test_off_by_default():

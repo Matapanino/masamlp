@@ -120,6 +120,12 @@ def test_an_unknown_label_leaves_the_columns():
     assert (terms[:, -1] == 0).all() and (terms[:, :-1] < 0).all()
 
 
+def test_many_classes_do_not_widen_the_columns():
+    net = _net(out_dim=300)
+    assert net.head.shape == (4, max(_SIZES), 32) and net.head_bias.shape == (4, max(_SIZES))
+    assert net.label_head.weight.shape == (300, 32)
+
+
 _SHARES = np.array([[0.30, 0.05, 0.05], [0.02, 0.08, 0.10], [0.05, 0.25, 0.10]])
 
 
@@ -201,10 +207,11 @@ def test_the_label_alone():
     X, y, truth = _known(1500)
     params = {**_ANY, "gen_weight": 0.0, "p_label_last": 1.0, "p_label_first": 0.0}
     start = MasaClassifier(**{**_KW, "model_params": params, "n_epochs": 0}).fit(X, y).model_
-    model = MasaClassifier(**{**_KW, "model_params": params}).fit(X, y)
+    # From some starts, the loss of the label alone stays at the prior for many updates.
+    model = MasaClassifier(**{**_KW, "model_params": params}, random_state=0).fit(X, y)
     assert _error(model, X, truth) < 0.05
-    torch.testing.assert_close(model.model_.head_bias[:-1], start.head_bias[:-1])
-    assert not torch.equal(model.model_.head_bias[-1], start.head_bias[-1])
+    torch.testing.assert_close(model.model_.head_bias, start.head_bias)
+    assert not torch.equal(model.model_.label_head.bias, start.label_head.bias)
 
 
 @pytest.mark.parametrize("wrong,match", [

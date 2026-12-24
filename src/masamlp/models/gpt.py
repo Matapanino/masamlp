@@ -188,20 +188,20 @@ class TabularGPT(nn.Module):
             self.register_buffer("bin_edges", edges, persistent=False)
             self.register_buffer("bin_means", means, persistent=False)
             self.n_classes = len(means)
+        widest, n_columns = max(slot_sizes), len(slot_sizes)
         if self.any_order:  # the label's codes: 0 for unknown, then the classes
             slot_sizes = [*slot_sizes, self.n_classes + 1]
             field_slots = [*field_slots, 1]
         self.n_fields = len(field_slots)
         self.n_fit_orders = n_fit_orders
         self.fitting = False
-        n_slots, widest = len(slot_sizes), max(slot_sizes)
-        sizes = torch.tensor(slot_sizes)
+        n_slots, sizes = len(slot_sizes), torch.tensor(slot_sizes)
         field = torch.repeat_interleave(torch.arange(len(field_slots)), torch.tensor(field_slots))
         self.register_buffer("slot_field", field, persistent=False)
         self.register_buffer("offsets", sizes.cumsum(0) - sizes, persistent=False)
         # Code 0 is never a training target, so it takes no probability.
         codes = torch.arange(widest)
-        valid = (codes > 0) & (codes < sizes[:, None])
+        valid = (codes > 0) & (codes < sizes[:n_columns, None])
         self.register_buffer("invalid_code", ~valid, persistent=False)
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
         self.register_buffer("eval_orders", self._random_orders(n_orders))
@@ -216,8 +216,10 @@ class TabularGPT(nn.Module):
             _Block(d_model, n_heads, d_ff, dropout) for _ in range(n_layers)
         )
         self.norm = nn.LayerNorm(d_model)
-        self.head = nn.Parameter(torch.empty(n_slots, widest, d_model))
-        self.head_bias = nn.Parameter(torch.zeros(n_slots, widest))
+        self.head = nn.Parameter(torch.empty(n_columns, widest, d_model))
+        self.head_bias = nn.Parameter(torch.zeros(n_columns, widest))
+        if self.any_order:  # apart: many classes would widen the logits of every column
+            self.label_head = nn.Linear(d_model, self.n_classes)
         numbers = {s: c for s, c in enumerate(slot_centers or []) if c and exact_numbers}
         self.has_numbers = bool(numbers)
         if numbers:
@@ -271,10 +273,12 @@ class TabularGPT(nn.Module):
             # Half a row for a class without weight; the others keep their shares.
             prior = torch.where(prior > 0, prior, 0.5 * w.sum() / len(w))
             self.log_prior.copy_(torch.log(prior / prior.sum()))
-            codes, _ = self._with_label(train.x_cat, y)
-            for slot in range(len(self.offsets)):
+            if self.any_order:
+                counts = w.new_zeros(self.n_classes).index_add_(0, y, w * len(w) / w.sum()) + 0.5
+                self.label_head.bias.copy_(torch.log(counts / counts.sum()))
+            for slot in range(len(self.head_bias)):
                 counts = w.new_zeros(self.head_bias.shape[1])
-                counts.index_add_(0, codes[:, slot], w * len(w) / w.sum())
+                counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
 
@@ -319,7 +323,7 @@ class TabularGPT(nn.Module):
         return torch.cat([z, torch.cos(2 * math.pi * self.frequency * z + self.phase)], -1)
 
     def _output_weights(self) -> Tensor:
-        """The weights that turn a state into the logits of every slot's codes."""
+        """The weights that turn a state into the logits of every column slot's codes."""
         if not self.has_numbers:
             return self.head
         smooth = torch.einsum("scw,swd->scd", self._waves(self.centers), self.number_out)
@@ -352,15 +356,21 @@ class TabularGPT(nn.Module):
         slot order. Unseen codes contribute zero. With ``label_position="any"``
         the last slot is the label, and only the slots after it are given ``y``.
         ``z`` holds the numbers of the slots that have one."""
+        label = y
         x, y = self._with_label(x, y)
         order = order.expand(len(x), -1)
         h = self._hidden(x, y, order, z)
         h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
+        if self.any_order:
+            own = self.label_head(h[:, -1]).float().log_softmax(-1)
+            own = own.gather(1, label.clamp(min=0).unsqueeze(1)) * (label >= 0).unsqueeze(1)
+            x, h = x[:, :-1], h[:, :-1]
         logits = torch.einsum("nsd,scd->nsc", h, self._output_weights()) + self.head_bias
         logp = logits.float().masked_fill(self.invalid_code, -torch.inf).log_softmax(-1)
         seen = x > 0
         picked = logp.gather(-1, x.clamp(min=1).unsqueeze(-1)).squeeze(-1)
-        return torch.where(seen, picked, 0.0)
+        terms = torch.where(seen, picked, 0.0)
+        return torch.cat([terms, own], dim=1) if self.any_order else terms
 
     def class_log_likelihood(self, x: Tensor, z: Tensor | None = None) -> Tensor:
         """``log p(slot | y, slots before it)`` for every class, ``(n, n_slots, n_classes)``
@@ -379,12 +389,10 @@ class TabularGPT(nn.Module):
         """``log p(y | all columns)``, ``(n, n_classes)``: the label read last, averaged
         over the evaluation orders."""
         x, start = self._with_label(x, x.new_full((len(x),), -1))
-        codes = slice(1, self.n_classes + 1)
 
         def score(order: Tensor) -> Tensor:
             h = self._hidden(x, start, order.expand(len(x), -1), z)[:, -1]
-            logits = h @ self.head[-1, codes].T + self.head_bias[-1, codes]
-            return logits.float().log_softmax(-1)
+            return self.label_head(h).float().log_softmax(-1)
 
         return _mean(score, self._orders())
 
