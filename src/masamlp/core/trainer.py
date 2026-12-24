@@ -515,7 +515,7 @@ def _make_optimizer(
 
 
 def ema_decay_at(config: TrainerConfig, step: int) -> float:
-    """Decay of the EMA update after optimizer step ``step`` (1, 2, ...).
+    """Decay of the ``step``-th EMA update (1, 2, ...); a skipped step makes none.
 
     With ``ema_debias`` the average after ``t`` steps is the exponentially weighted
     mean of the ``t`` trained weights: the first update discards the initial ones."""
@@ -816,7 +816,7 @@ class Trainer:
             1 if full_batch else int(n // batch_size if drop_last else np.ceil(n / batch_size))
         )
         total_steps = max(1, config.n_epochs * steps_per_epoch)
-        global_step = 0
+        global_step = ema_updates = 0
         # Retrieval models (TabR) need to know which candidate rows are in the
         # current training batch to exclude themselves from their context.
         wants_batch_indices = getattr(model, "wants_batch_indices", False)
@@ -832,7 +832,7 @@ class Trainer:
         saved = checkpoint.load() if checkpoint is not None else None
         if saved is not None:
             first_epoch, should_stop = saved["epochs"], saved["should_stop"]
-            global_step = saved["global_step"]
+            global_step, ema_updates = saved["global_step"], saved["ema_updates"]
             model.load_state_dict(saved["model"], strict=not static_keys)
             for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
                 module.load_state_dict(state)
@@ -921,7 +921,8 @@ class Trainer:
                     loss = train_step(run_model, batch)
                 first_step = False
                 if ema_params is not None and step_succeeded:
-                    _update_ema(model, ema_params, ema_decay_at(config, global_step))
+                    ema_updates += 1
+                    _update_ema(model, ema_params, ema_decay_at(config, ema_updates))
                 epoch_loss += loss * (n_batch / n)
                 unflushed_steps += 1
                 if step_barrier is not None and unflushed_steps >= fuse_steps:
@@ -996,6 +997,7 @@ class Trainer:
                         "epochs": epoch + 1,
                         "should_stop": should_stop,
                         "global_step": global_step,
+                        "ema_updates": ema_updates,
                         "model": {
                             k: v for k, v in model.state_dict().items() if k not in static_keys
                         },

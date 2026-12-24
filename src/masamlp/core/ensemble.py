@@ -416,7 +416,7 @@ def fit_vectorized(
         1 if full_batch else int(n // batch_size if drop_last else np.ceil(n / batch_size))
     )
     total_steps = max(1, config.n_epochs * steps_per_epoch)
-    global_step = 0
+    global_step = ema_updates = 0
 
     results = [
         TrainResult(evals_result={es.name: {m.name: [] for m in metrics} for es in eval_sets})
@@ -494,7 +494,7 @@ def fit_vectorized(
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is not None:
         first_epoch, global_step = saved["epochs"], saved["global_step"]
-        epochs_run = first_epoch
+        epochs_run, ema_updates = first_epoch, saved["ema_updates"]
         with torch.no_grad():
             for live, stored in [
                 (params, saved["params"]),
@@ -590,7 +590,8 @@ def fit_vectorized(
             scaler.step(optimizer)
             scaler.update()
             if ema_params is not None and scaler.get_scale() >= scale_before:
-                _ema_step(params, ema_params, ema_decay_at(config, global_step))
+                ema_updates += 1
+                _ema_step(params, ema_params, ema_decay_at(config, ema_updates))
             epoch_losses += losses.detach() * (n_batch / n)
 
         # One host sync per epoch keeps the GPU pipeline full.
@@ -650,6 +651,7 @@ def fit_vectorized(
                 {
                     "epochs": epoch + 1,
                     "global_step": global_step,
+                    "ema_updates": ema_updates,
                     "params": params,
                     "ema": ema_params or {},
                     "kept_params": kept_params,

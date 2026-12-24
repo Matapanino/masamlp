@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import torch
 
 from masamlp import MasaClassifier
 
@@ -62,6 +63,29 @@ def test_it_resumes_exactly(tmp_path, ens_mode):
     )
     resumed = MasaClassifier(**settings).fit(X, Y, checkpoint_dir=tmp_path)
     np.testing.assert_array_equal(resumed.predict_proba(X), whole)
+
+
+@pytest.mark.parametrize("ens_mode", ["loop", "vectorized"])
+def test_a_step_skipped_by_the_gradient_scaler_does_not_count(monkeypatch, tmp_path, ens_mode):
+    """In fp16, the first steps often overflow until the loss scale has come down."""
+
+    class Overflow(torch.amp.GradScaler):
+        def __init__(self, *args, **kwargs):
+            super().__init__("cpu", enabled=True)
+            self.steps = 0
+
+        def step(self, optimizer, *args, **kwargs):
+            self.steps += 1
+            if self.steps <= 2:
+                optimizer.param_groups[0]["params"][0].grad.fill_(float("inf"))
+            return super().step(optimizer, *args, **kwargs)
+
+    monkeypatch.setattr(torch.amp, "GradScaler", Overflow)
+    settings = {"n_ens": 1, "member_params": [{}], "n_epochs": 4, "ema_decay": 0.999}
+    _, live = fit(ens_mode, n_ens=1, member_params=[{}], n_epochs=4)
+    _, averaged = fit(ens_mode, ema_debias=True, **settings)
+    for name, value in averaged[2][0].items():  # the first update: nothing but the new weights
+        np.testing.assert_allclose(value, live[2][0][name], atol=1e-6, err_msg=name)
 
 
 def test_it_needs_an_average():
