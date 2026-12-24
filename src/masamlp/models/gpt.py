@@ -235,22 +235,57 @@ class TabularGPT(nn.Module):
         joint = self.class_log_likelihood(x_cat).sum(1) + self.log_prior
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
+    def _given_first(self, given: Tensor, generator: torch.Generator) -> Tensor:
+        """One random order of the columns, except that each row begins with those
+        that ``given`` holds."""
+        keys = torch.rand(1, self.n_fields, generator=generator).to(given.device)
+        return (keys[:, self.slot_field] - (given >= 0).float()).argsort(dim=1, stable=True)
+
     @torch.no_grad()
-    def sample(self, y: Tensor, generator: torch.Generator, temperature: float = 1.0) -> Tensor:
+    def sample_labels(self, given: Tensor, generator: torch.Generator) -> Tensor:
+        """One label per row, drawn from ``p(y | given columns)`` (see :meth:`sample`)."""
+        # Columns that are not given come last, and count nothing as code 0.
+        x, order = given.clamp(min=0), self._given_first(given, generator)
+        by_class = [
+            self.log_likelihood(x, x.new_full((len(x),), k), order).sum(1)
+            for k in range(self.n_classes)
+        ]
+        p = (torch.stack(by_class, dim=1) + self.log_prior).softmax(-1).cpu()
+        return torch.multinomial(p, 1, generator=generator)[:, 0].to(given.device)
+
+    @torch.no_grad()
+    def sample(
+        self,
+        y: Tensor,
+        generator: torch.Generator,
+        temperature: float = 1.0,
+        given: Tensor | None = None,
+    ) -> Tensor:
         """Codes of one generated row per label. The rows of one call share a
-        column order."""
+        column order, but each reads its ``given`` columns first.
+
+        ``given``: codes ``(n, n_slots)`` to keep. A negative entry is drawn, and
+        does not become the code ``-1 - entry`` (-1: any code, as 0 is never drawn)."""
         device = self.head.device
-        order = self._slot_order(torch.rand(1, self.n_fields, generator=generator).to(device))
-        x = torch.zeros(len(y), order.shape[1], dtype=torch.int64, device=device)
+        if given is None:
+            given = torch.full((len(y), len(self.offsets)), -1, device=device)
+        order = self._given_first(given, generator)
+        x = given.clamp(min=0)
         read = self.label(y)
         past: list[list[Tensor]] = [[] for _ in self.blocks]
-        for i, slot in enumerate(order[0].tolist()):
-            h = (read + self.target_slot.weight[slot] + self.position[i]).unsqueeze(1)
+        for i, slots in enumerate(order.T):
+            h = (read + self.target_slot(slots) + self.position[i]).unsqueeze(1)
             for block, seen in zip(self.blocks, past, strict=True):
                 h = block(h, seen)
             h = self.norm(h)[:, 0]
-            logits = (h @ self.head[slot].T + self.head_bias[slot]).float() / temperature
-            p = logits.masked_fill(self.invalid_code[slot], -torch.inf).softmax(-1).cpu()
-            x[:, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
-            read = self.value(x[:, slot] + self.offsets[slot])
+            entry = given.gather(1, slots.unsqueeze(1))[:, 0]
+            for slot in slots[entry < 0].unique().tolist():
+                rows = ((slots == slot) & (entry < 0)).nonzero()[:, 0]
+                logits = (h[rows] @ self.head[slot].T + self.head_bias[slot]).float() / temperature
+                logits = logits.masked_fill(self.invalid_code[slot], -torch.inf)
+                never = (-1 - entry[rows]).unsqueeze(1)
+                p = logits.scatter(1, never, -torch.inf).softmax(-1).cpu()
+                x[rows, slot] = torch.multinomial(p, 1, generator=generator)[:, 0].to(device)
+            code = x.gather(1, slots.unsqueeze(1))[:, 0]
+            read = self.value(code + self.offsets[slots]) * (code > 0).unsqueeze(-1)
         return x

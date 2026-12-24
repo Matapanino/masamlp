@@ -72,9 +72,34 @@ is the model's logit. The separate columns can be useful features for a second-s
 model. Compute them out of fold for the rows the second stage trains on: a model has seen
 its own training rows with their labels and scores them too well.
 
-Generated categories come back as text, and integer columns with missing values
-as floats. Generated rows are not anonymous: a model that has overfitted repeats its
-training rows.
+Generated categories come back as text, also those of numbers and booleans, and integer
+columns with missing values as floats. Generated rows are not anonymous: a model that has
+overfitted repeats its training rows.
+
+## Filling in the rest of a row
+
+`sample` can start from what is known about each row. It reads those cells first, keeps
+them as they are, and draws the others from `p(others | given, label)`:
+
+```python
+given = X_test[["age", "city"]]
+sample(model, len(given), given=given)                 # draws the other columns
+filled = sample(model, len(X_test), given=X_test)      # draws the missing cells
+```
+
+A missing cell of `given` always gets a value, if the column had any in `fit`. A column
+that `given` does not have can come out missing, as often as the model finds likely. Without `label`, each row first gets
+one from `p(label | given)`. Rows with known labels are better filled one class at a time:
+
+```python
+parts = [sample(model, sum(y == c), label=c, given=X[y == c]) for c in model.classes_]
+filled = pd.concat(parts).loc[X.index]
+```
+
+A filled cell is one plausible value, not the most likely one. Results that depend on such
+cells are best computed for several `random_state`s. The model fills a cell as if it were
+missing by chance: values that are missing because of what they are, such as undisclosed
+high incomes, come out like the ones that were seen.
 
 ## Settings
 

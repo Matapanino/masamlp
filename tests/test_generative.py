@@ -11,6 +11,7 @@ import torch
 
 from masamlp import MasaClassifier
 from masamlp.data.tokenizer import FieldTokenizer
+from masamlp.generative import sample
 from masamlp.models.gpt import TabularGPT
 
 
@@ -169,3 +170,118 @@ def test_a_single_order_at_prediction_is_the_first_one_in_fit():
     net = _net([1, 1, 1, 1], n_orders=1)
     net.fitting = True
     assert torch.equal(net._orders(), net.eval_orders)
+
+
+# --------------------------------------------------------------------------- #
+# sample(given=...)
+# --------------------------------------------------------------------------- #
+def test_each_row_is_drawn_from_its_own_conditional_distribution():
+    net = _net([1, 1])
+    n = 3000
+    given = torch.full((3 * n, 2), -1)
+    given[:n, 0] = 2  # column 1 is drawn given column 0 ...
+    given[n : 2 * n, 1] = 3  # ... and the other way round, in the same batch
+    given[2 * n :, 0] = 0  # a value that fit never saw
+    y = torch.ones(len(given), dtype=torch.int64)
+    codes = net.sample(y, torch.Generator().manual_seed(0), 1.0, given)
+    assert torch.equal(codes[given >= 0], given[given >= 0])
+    for start, order in ((0, [0, 1]), (n, [1, 0]), (2 * n, [0, 1])):
+        rows, drawn = slice(start, start + n), order[1]
+        x = given[rows][:3].clone()
+        x[:, drawn] = torch.arange(1, 4)
+        with torch.no_grad():
+            want = net.log_likelihood(x, y[:3], torch.tensor([order]))[:, drawn].exp()
+        share = torch.bincount(codes[rows, drawn], minlength=4)[1:] / n
+        np.testing.assert_allclose(share, want, atol=0.03)
+
+
+def test_labels_are_drawn_from_their_posterior_given_the_columns():
+    net = _net([1, 1])
+    net.log_prior.copy_(torch.log(torch.tensor([0.3, 0.7])))
+    n = 3000
+    given = torch.tensor([[2, -1]]).repeat(n, 1)
+    labels = net.sample_labels(given, torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        x, order = torch.tensor([[2, 0]] * 2), torch.tensor([[0, 1]])
+        joint = net.log_likelihood(x, torch.arange(2), order)[:, 0] + net.log_prior
+    assert labels.float().mean().item() == pytest.approx(joint.softmax(0)[1].item(), abs=0.03)
+
+
+@pytest.fixture(scope="module")
+def xor():
+    """Only ``a`` and ``b`` together tell the label; both have missing cells."""
+    rng = np.random.default_rng(0)
+    n = 1500
+    a, b = rng.integers(0, 2, n), rng.integers(0, 2, n)
+    y = np.where(rng.random(n) < 0.9, a ^ b, 1 - (a ^ b))
+    X = pd.DataFrame({"a": np.array(["x", "y"])[a], "noise": rng.normal(size=n), "b": b * 2.5})
+    X = X.mask(rng.random(X.shape) < 0.15)
+    params = {"d_model": 32, "n_layers": 2, "n_heads": 4, "dropout": 0.0, "n_orders": 4}
+    est = MasaClassifier(
+        model="gpt", model_params=params, n_epochs=40, batch_size=128, learning_rate=5e-3,
+        lr_scheduler="onecycle", grad_clip=1.0, device="cpu", n_threads=2, random_state=0,
+    ).fit(X, np.array(["no", "yes"])[y])
+    return est, X
+
+
+def test_given_columns_stay_and_the_rest_follows_them(xor):
+    est, _ = xor
+    given = pd.DataFrame(
+        {"b": np.float32([0, 2.5] * 300), "a": pd.Categorical(["x"] * 300 + ["y"] * 300)},
+        index=np.arange(600) + 7,
+    )
+    one = given[["b"]]
+    rows = sample(est, 600, label="yes", given=one, random_state=0)
+    assert list(rows.columns) == ["a", "noise", "b"]
+    pd.testing.assert_frame_equal(rows[["b"]], one)  # values, dtype and index
+    seen = rows["a"].notna()
+    assert 0.05 < 1 - seen.mean() < 0.25  # as often missing as in fit
+    match = (rows["a"] == "y") ^ (rows["b"] > 0)
+    assert match[seen].mean() == pytest.approx(0.9, abs=0.08)
+    pd.testing.assert_frame_equal(
+        rows, sample(est, 600, label="yes", given=one, random_state=0)
+    )
+
+    rows, labels = sample(est, 600, given=given, return_labels=True, random_state=0)
+    pd.testing.assert_frame_equal(rows[["b", "a"]], given)
+    match = (given["a"] == "y") ^ (given["b"] > 0)
+    assert (labels == np.where(match, "yes", "no")).mean() == pytest.approx(0.9, abs=0.08)
+
+
+def test_missing_cells_are_filled_row_by_row(xor):
+    est, X = xor
+    part = X.iloc[100:400]
+    filled = sample(est, len(part), given=part, random_state=0)
+    assert part.isna().to_numpy().any(axis=0).all() and filled.notna().to_numpy().all()
+    assert filled.index.equals(part.index) and filled["b"].dtype == float
+    pd.testing.assert_frame_equal(filled.where(part.notna()), part, check_dtype=False)
+    assert set(filled["a"]) == {"x", "y"} and set(filled["b"]) == {0.0, 2.5}
+    empty = pd.DataFrame(index=range(5))
+    pd.testing.assert_index_equal(sample(est, 5, given=empty).columns, X.columns)
+
+
+def test_given_values_that_fit_never_saw(xor):
+    est, _ = xor
+    given = pd.DataFrame({"a": ["new", None, "x"], "noise": [np.inf, 99.0, None]})
+    rows = sample(est, 3, given=given, random_state=0)
+    assert rows["a"].tolist()[::2] == ["new", "x"] and rows["a"][1] in ("x", "y")
+    assert rows["noise"].tolist()[:2] == [np.inf, 99.0] and np.isfinite(rows["noise"][2])
+
+
+def test_given_columns_in_an_ensemble_and_in_a_table_without_names():
+    X, y = _table()
+    est = MasaClassifier(**_TINY, n_ens=3).fit(X.to_numpy(), y)
+    given = X.to_numpy()[:50].copy()
+    given[::2, 0] = np.nan
+    rows = sample(est, 50, given=given, batch_size=8, random_state=0).to_numpy()
+    np.testing.assert_array_equal(rows[1::2], given[1::2])
+    np.testing.assert_array_equal(rows[:, 1], given[:, 1])
+    assert np.isfinite(rows).all()
+
+
+def test_wrong_given_columns_are_explained(xor):
+    est, X = xor
+    with pytest.raises(ValueError, match="4 rows.*n=5"):
+        sample(est, 5, given=X.iloc[:4])
+    with pytest.raises(ValueError, match="'label'"):
+        sample(est, 5, given=X.iloc[:5].assign(label="yes"))

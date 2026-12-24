@@ -49,6 +49,8 @@
   runs the network once per class instead of 8 times, with two twice. Same predictions.
 - The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
   or more column orders than in `fit`.
+- `sample(model, n, given=frame)` keeps the cells of `frame`, any columns and with gaps
+  anywhere, and draws the rest of each row given them, for example to fill in missing values.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when
