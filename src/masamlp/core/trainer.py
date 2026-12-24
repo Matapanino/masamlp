@@ -987,7 +987,9 @@ class Trainer:
 
             # Evaluate (and pick the best checkpoint) on the EMA parameters
             # when enabled, then restore the live weights for the next epoch.
-            saved_params = _swap_in_params(model, ema_params) if ema_params is not None else None
+            saved_params = None
+            if ema_params is not None and (eval_sets or on_epoch is not None):
+                saved_params = _swap_in_params(model, ema_params)
 
             for es in eval_sets:
                 pred = predict_transformed(
@@ -1018,9 +1020,10 @@ class Trainer:
                 if stopper.update(monitor, epoch):
                     # Static buffers (retrieval corpora, possibly hundreds of
                     # MB) never change during fit — keep them out of the
-                    # per-improvement CPU snapshot.
+                    # per-improvement snapshot. It stays on the device: a host
+                    # copy would sync once per parameter.
                     best_state = {
-                        k: v.detach().to("cpu", copy=True)
+                        k: v.detach().clone()
                         for k, v in model.state_dict().items()
                         if k not in static_keys
                     }

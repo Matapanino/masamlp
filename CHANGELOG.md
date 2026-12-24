@@ -63,6 +63,9 @@
 - In a fit on several devices, Ctrl-C and an error on one device stop the other devices at
   the end of their epoch. They used to train their current member to its end, after Ctrl-C
   even all of their members, in the background.
+- Without an `eval_set` or callbacks, a fit with `ema_decay` no longer swaps the averaged
+  weights in and out every epoch, and the weights of the best epoch stay on the device
+  during the fit instead of being copied to the CPU. The results are the same.
 
 ## 0.16.1 (2026-12-23)
 
