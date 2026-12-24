@@ -35,3 +35,44 @@ def test_combined_digits_stay_inside_the_fitted_range(values):
     back = tok.decode(_every_code(tok), np.random.default_rng(0))["v"]
     assert back.min() == values.min() and back.max() == values.max()
     assert set(values) <= set(back)
+
+
+@pytest.mark.parametrize("n_keys, slots", [(4, 1), (5, 2), (16, 2), (17, 3), (64, 3), (65, 4)])
+def test_any_number_of_categories_fits_narrow_slots(n_keys, slots):
+    keys = np.array([f"k{i:03d}" for i in range(n_keys)])
+    frame = pd.DataFrame({"c": np.random.default_rng(0).permutation(np.repeat(keys, 2))})
+    tok = FieldTokenizer(max_tokens=4).fit(frame)
+    assert tok.field_slots_ == [slots] and max(tok.cat_cardinalities_) <= 4 + 1
+    codes = tok.transform(frame)[1]
+    assert (tok.decode(codes, np.random.default_rng(0))["c"] == frame["c"]).all()
+    assert (tok.transform(pd.DataFrame({"c": ["new"]}))[1] == 0).all()
+    if slots <= 2:  # the codes of 0.16
+        rank = np.searchsorted(keys, frame["c"])
+        want = np.stack([rank // 4, rank % 4][-slots:], axis=1) + 1
+        np.testing.assert_array_equal(codes, want)
+
+
+def test_impossible_codes_of_many_categories_keep_what_is_possible():
+    keys = np.array([f"k{i:03d}" for i in range(16 + 16 + 4 + 2)])  # 0..37 is 0..211 in base 4
+    tok = FieldTokenizer(max_tokens=4).fit(pd.DataFrame({"c": np.repeat(keys, 2)}))
+    rng = np.random.default_rng(0)
+    draw = lambda *digits: tok.decode(np.tile(np.array(digits) + 1, (300, 1)), rng)["c"]
+    assert set(draw(1, 3, 2)) == {"k030"}
+    assert set(draw(2, 1, 3)) == set(keys[36:])  # 21x exists for x = 0 and 1
+    assert set(draw(2, 2, 0)) == set(keys[32:])  # 22x does not, 2xx does
+
+
+def test_a_tokenizer_saved_by_0_16_still_loads():
+    """There, categories had at most two slots and digits no limits."""
+    keys = [f"k{i:03d}" for i in range(300)]
+    frame = pd.DataFrame({"c": keys * 2, "v": np.arange(600) * 5})
+    tok = FieldTokenizer(max_tokens=16).fit(frame)
+    meta, _ = tok.get_state()
+    category, digits = meta["columns"]
+    category.update(bases=[16], parts=[list(range(19)), list(range(16))])
+    digits.pop("limits")
+    old = FieldTokenizer.from_state(json.loads(json.dumps(meta)), {})
+    assert old.cat_cardinalities_[:2] == [20, 17]
+    pd.testing.assert_frame_equal(
+        old.decode(old.transform(frame)[1], np.random.default_rng(0)), frame, check_dtype=False
+    )

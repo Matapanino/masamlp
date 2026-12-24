@@ -23,7 +23,9 @@ built-in objective, and trains with `ens_mode="loop"`. Regression is not support
 Columns become tokens directly from the raw values, so `numeric_scaler`,
 `cat_encoding`, `cat_missing` and `num_embedding` have no effect or are rejected.
 
-- Categories, and numbers with few distinct values, are one token each.
+- Categories, and numbers with few distinct values, are one token each. A column with
+  more than 256 categories takes several: the first tells which stretch of the
+  alphabetical list a category is in, the last which one it is.
 - Numbers with a short decimal form are split into digit groups: 37.4 may become
   `37 | 4`. Rows that share leading digits share what was learned about them.
 - Other numbers become a quantile bin and a sub-bin inside it.

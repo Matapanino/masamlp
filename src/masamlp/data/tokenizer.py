@@ -3,7 +3,8 @@
 Every column becomes one or more slots of about ``max_tokens`` values, most
 significant first, so a model can predict a value coarse-to-fine:
 
-* categories and numeric columns with few distinct values: one slot;
+* categories: one slot, or the digits of their rank in alphabetical order;
+* numeric columns with few distinct values: one slot;
 * numbers with a short decimal form (``37.4``, ``152300``): groups of decimal
   digits, so ``12.3`` and ``312.3`` share their last slot;
 * other numbers: a quantile bin, then a sub-bin within it.
@@ -77,13 +78,14 @@ class FieldTokenizer(TabularPreprocessor):
     def _fit_categorical(self, col: pd.Series) -> dict[str, Any]:
         keys, missing = _fit_categories(col)
         # Neighbouring keys share a first slot, so common prefixes stay together.
-        base = self.max_tokens if len(keys) > self.max_tokens else None
-        ranks = np.arange(len(keys))
+        bases: list[int] = []
+        while len(keys) > self.max_tokens ** (len(bases) + 1):
+            bases.insert(0, self.max_tokens ** (len(bases) + 1))
         return {
             "kind": "category",
             "keys": keys,
-            "bases": [base] if base else [],
-            "parts": [np.unique(p).tolist() for p in _split(ranks, [base] if base else [])],
+            "bases": bases,
+            "parts": [np.unique(p).tolist() for p in _split(np.arange(len(keys)), bases)],
             "missing": missing,
         }
 
@@ -297,9 +299,12 @@ def _value(
 ) -> np.ndarray:
     if spec["kind"] == "category":
         n = len(spec["keys"])
-        # The last first-slot value may cover fewer keys than the second slot has.
-        start = (n - 1) // spec["bases"][0] * spec["bases"][0] if spec["bases"] else 0
-        level = np.where(level >= n, rng.integers(start, max(n, 1), len(level)), level)
+        # The last value of a slot may cover fewer keys than the next slot has. Codes
+        # beyond them become one of the keys that share the most leading slots.
+        for base in spec["bases"][::-1] or [n + 1]:
+            start = max(n - 1, 0) // base * base
+            beyond = (level >= n) & (level // base == start // base)
+            level = np.where(beyond, rng.integers(start, max(n, 1), len(level)), level)
         return np.array([*spec["keys"], None], dtype=object)[np.where(missing, n, level)]
     if spec["kind"] == "values":
         out = np.asarray(spec["values"] or [np.nan])[np.clip(level, 0, None)]
