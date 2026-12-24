@@ -159,6 +159,10 @@
   epoch is to be selected there, the fit raises an error before it trains.
 - `"accuracy"` and `"balanced_accuracy"` read a binary probability of exactly 0.5 as class
   0, as `predict` does.
+- A custom objective gets the rows of one inner member of `tabm`, `realm` and
+  `ft_transformer` (`k > 1`) per call. It used to get those of all members at once, so a
+  loss that compares the rows of a batch, such as a ranking loss, compared the outputs of
+  different members. Losses that treat every row alone change only by rounding.
 
 ## 0.16.1 (2026-12-23)
 

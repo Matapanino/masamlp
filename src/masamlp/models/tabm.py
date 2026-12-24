@@ -9,7 +9,7 @@ by an independent head. Both variants keep a static ``(n, k, d)`` member axis.
 
 Contract notes (masaMLP, ADR 0005):
 - ``forward`` always returns per-member outputs ``(n, k, out_dim)``. The
-  trainer flattens members into rows for the loss (``weighted_loss``), so
+  trainer hides the member dim from the loss (``weighted_loss``), so
   every objective — including customs — works unchanged; ``apply_transform``
   averages members on the prediction scale at eval/predict time.
 - ``output_layer`` is the per-member head; its ``(k, out_dim)`` bias receives

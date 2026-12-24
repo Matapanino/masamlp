@@ -7,10 +7,10 @@ what makes ``sample_weight`` (and ``class_weight``) work uniformly for every
 objective, including user-supplied ones wrapped with :func:`make_objective`.
 
 Raw model outputs are ``(n, out_dim)``. Weight-shared inner ensembles (TabM)
-emit per-member outputs ``(n, k, out_dim)`` instead; the trainer flattens the
-members into rows *before* the objective sees them (``weighted_loss`` in
-core/trainer.py), so objectives — including customs — never see a member
-dim. ``transform`` maps raw outputs to the prediction scale, averaging the
+emit per-member outputs ``(n, k, out_dim)`` instead. Objectives never see that
+member dim (``weighted_loss`` in core/trainer.py): the built-in ones get the
+rows of all members at once, a custom one gets the batch of one member per
+call. ``transform`` maps raw outputs to the prediction scale, averaging the
 members of a 3D input; its behaviour is identified by ``transform_name`` so
 a saved model can predict without reconstructing the objective object.
 """
@@ -318,7 +318,8 @@ def make_objective(
 
     Args:
         fn: ``(y_true, raw_pred) -> Tensor`` of shape ``(n,)`` — the
-            **unreduced** per-sample loss. ``raw_pred`` is ``(n, out_dim)``;
+            **unreduced** per-sample loss. ``raw_pred`` is ``(n, out_dim)``,
+            the batch of one ensemble member, so a loss may compare its rows;
             ``y_true`` is float32 ``(n, out_dim)`` (or int64 ``(n,)`` with
             ``target_dtype="int64"``). If ``fn`` is an ``nn.Module``, its
             parameters are trained jointly with the model.
@@ -355,6 +356,10 @@ _OBJECTIVE_REGISTRY: dict[str, type[BaseObjective]] = {
     BinaryLogistic.name: BinaryLogistic,
     MulticlassSoftmax.name: MulticlassSoftmax,
 }
+
+# These score every row on its own, so the rows of several ensemble members can share
+# a call. A custom objective, or a subclass of these, may compare the rows of a batch.
+ROWWISE_OBJECTIVES = frozenset(_OBJECTIVE_REGISTRY.values())
 
 
 def get_objective(name: str, **kwargs: object) -> BaseObjective:

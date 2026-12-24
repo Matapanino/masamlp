@@ -50,9 +50,9 @@ activation `alpha` — is a single tensor.
 ## Training and prediction
 
 - **Loss** = the mean of the per-member losses. The trainer flattens the
-  member axis into rows before the objective runs (`weighted_loss`), so every
-  objective, `sample_weight` and custom losses work unchanged and never see a
-  member dim. This is *not* the loss of the mean prediction: the mean loss
+  member axis into rows for a built-in objective and calls a custom one once
+  per member (`weighted_loss`), so every objective and `sample_weight` work
+  unchanged and never see a member dim. This is *not* the loss of the mean prediction: the mean loss
   gives each member a proper supervised gradient, where the loss of the mean
   couples members and invites collapse.
 - **Evaluation** = the member mean on the prediction scale (`apply_transform`

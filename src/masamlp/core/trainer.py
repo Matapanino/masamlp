@@ -9,8 +9,9 @@ best-epoch weight restoration.
 The loss reduction contract: objectives return per-sample losses and the
 trainer computes ``(loss * w).sum() / w.sum()`` (:func:`weighted_loss`).
 Models may emit per-member outputs ``(n, k, out)`` — a weight-shared inner
-ensemble (TabM); the members flatten into rows before the objective runs,
-so objectives never see a member dim — see core/objectives.py.
+ensemble (TabM); the members flatten into rows for a built-in objective and go
+to a custom one in turn, so objectives never see a member dim — see
+core/objectives.py.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from masamlp.core.device import (
     xla_sync_fn,
 )
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
-from masamlp.core.objectives import BaseObjective, BinaryLogistic
+from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, BinaryLogistic
 from masamlp.core.schedules import coslog4, resolve_epoch_count, resolve_schedule
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
 from masamlp.core.training_terms import TrainingTerms
@@ -225,8 +226,9 @@ def weighted_loss(
     ``mean_j(sum_i(w_ij * loss_ij) / sum_i(w_ij))``, correcting the former
     pooled-denominator implementation. A zero-total member contributes zero
     to that fixed-k mean (all-zero weights give zero data risk). Shared
-    batches retain their original flattened reduction. Objectives always
-    receive flattened rows, including custom objectives.
+    batches retain their original flattened reduction. Built-in objectives
+    receive the rows of all members at once; a custom one, which may couple
+    the rows of a batch (ranking losses), is called once per member.
 
     Auxiliary losses follow the same reduction; model regularizers use their
     own fixed normalizers and are added once. The Trainer skips an entirely
@@ -265,14 +267,20 @@ def weighted_loss(
     independent = raw.ndim == 3 and member_batches
     if raw.ndim == 3:
         n, k, out_dim = raw.shape
-        raw = raw.reshape(n * k, out_dim)
-        if member_batches:
-            y = y.reshape(n * k, *y.shape[2:])
-            weight = None if weight is None else weight.reshape(n * k)
+        if type(objective) not in ROWWISE_OBJECTIVES:
+            targets = y.unbind(1) if member_batches else [y] * k
+            losses = [
+                objective.per_sample_loss(target, member)
+                for target, member in zip(targets, raw.unbind(1), strict=True)
+            ]
+            loss_i = torch.stack(losses, dim=1).reshape(n * k)
         else:
-            y = y.repeat_interleave(k, dim=0)
-            weight = None if weight is None else weight.repeat_interleave(k, dim=0)
-    loss_i = objective.per_sample_loss(y, raw)
+            y = y.reshape(n * k, *y.shape[2:]) if member_batches else y.repeat_interleave(k, dim=0)
+            loss_i = objective.per_sample_loss(y, raw.reshape(n * k, out_dim))
+        if weight is not None:
+            weight = weight.reshape(n * k) if member_batches else weight.repeat_interleave(k, dim=0)
+    else:
+        loss_i = objective.per_sample_loss(y, raw)
     if mixture is not None:
         loss_i = (1.0 - mixture_alpha) * loss_i + mixture_alpha * mixture.repeat_interleave(k)
     if terms is not None:

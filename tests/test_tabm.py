@@ -16,7 +16,12 @@ import pytest
 import torch
 
 from masamlp.classifier import MasaClassifier
-from masamlp.core.objectives import MulticlassSoftmax, SquaredError, apply_transform
+from masamlp.core.objectives import (
+    MulticlassSoftmax,
+    SquaredError,
+    apply_transform,
+    make_objective,
+)
 from masamlp.core.trainer import weighted_loss
 from masamlp.models import _MODEL_REGISTRY, build_model
 from masamlp.regressor import MasaRegressor
@@ -226,6 +231,65 @@ def test_weighted_loss_flatten_equals_mean_of_member_losses():
         [obj_reg.per_sample_loss(y_reg, raw[:, j, :1]).mean() for j in range(k)]
     )
     torch.testing.assert_close(got_reg, members_reg.mean())
+
+
+def _ranking_loss(y_true, raw_pred):
+    """Compares every row of the batch with every other one."""
+    order = torch.sign(y_true - y_true.T)
+    return torch.nn.functional.softplus(-(raw_pred - raw_pred.T) * order).mean(dim=1)
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("member_batches", [False, True])
+def test_a_loss_between_rows_never_compares_members(member_batches, weighted):
+    torch.manual_seed(0)
+    n, k = 7, 4
+    objective = make_objective(_ranking_loss)
+    raw = torch.randn(n, k, 1, requires_grad=True)
+    y = torch.randn(n, k, 1) if member_batches else torch.randn(n, 1)
+    weight = None
+    if weighted:
+        weight = torch.rand(n, k) if member_batches else torch.rand(n)
+
+    def of_member(value, j):
+        return value[:, j] if member_batches and value is not None else value
+
+    want = torch.stack([
+        weighted_loss(objective, of_member(y, j), raw[:, j], of_member(weight, j))
+        for j in range(k)
+    ]).mean()
+    got = weighted_loss(objective, y, raw, weight, member_batches=member_batches)
+    torch.testing.assert_close(got, want)
+    torch.testing.assert_close(
+        torch.autograd.grad(got, raw)[0], torch.autograd.grad(want, raw)[0]
+    )
+
+
+@pytest.mark.parametrize("ens", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_a_custom_objective_gets_the_rows_of_one_member(ens):
+    X = np.random.default_rng(0).normal(size=(100, 3))
+    seen = set()
+
+    def mse(y_true, raw_pred):
+        seen.add((len(y_true), len(raw_pred)))
+        return ((raw_pred - y_true) ** 2).mean(dim=1)
+
+    MasaRegressor(
+        model="tabm", model_params={"k": 4, "d": 8, "n_blocks": 1}, objective=mse,
+        batch_size=50, n_epochs=1, device="cpu", random_state=0, **ens,
+    ).fit(X, X[:, 0])
+    assert seen == {(50, 50)}
+
+
+def test_a_builtin_objective_scores_all_members_in_one_call(monkeypatch):
+    calls = []
+    real = SquaredError.per_sample_loss
+    monkeypatch.setattr(
+        SquaredError, "per_sample_loss",
+        lambda self, y, raw: calls.append(len(raw)) or real(self, y, raw),
+    )
+    weighted_loss(SquaredError(), torch.zeros(5, 1), torch.randn(5, 4, 1), None)
+    assert calls == [20]
 
 
 def test_apply_transform_averages_on_the_prediction_scale():

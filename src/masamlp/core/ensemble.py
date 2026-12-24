@@ -35,7 +35,7 @@ from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
-from masamlp.core.objectives import _OBJECTIVE_REGISTRY, BaseObjective
+from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective
 from masamlp.core.optimizers import (
     StackedAdamW,
     load_optimizer_state,
@@ -123,7 +123,7 @@ def member_losses(
     :func:`weighted_loss` call per member.
     """
     raw = raw.float()
-    if raw.ndim != 3 or type(objective) not in _ROWWISE_OBJECTIVES:
+    if raw.ndim != 3 or type(objective) not in ROWWISE_OBJECTIVES:
         return torch.stack(
             [weighted_loss(objective, y, r, weight, member_batches=member_batches) for r in raw]
         )
@@ -134,9 +134,6 @@ def member_losses(
         return loss.mean(dim=1)
     total = weight.sum()
     return (loss * weight).sum(dim=1) / torch.where(total > 0, total, torch.ones_like(total))
-
-
-_ROWWISE_OBJECTIVES = frozenset(_OBJECTIVE_REGISTRY.values())
 
 
 def _per_member(value: Any, k: int, name: str) -> list:
