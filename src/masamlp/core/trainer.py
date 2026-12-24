@@ -147,6 +147,8 @@ class TrainResult:
     best_score: float | None = None
     # An ensemble that tolerates divergence can outlive a member that blew up.
     diverged: bool = False
+    # Whether every epoch was one step on all rows.
+    full_batch: bool = False
 
 
 # Rows per evaluation chunk of the built-in models on a CPU, where activations that leave
@@ -331,6 +333,21 @@ def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor
     )
 
 
+def scaled_step(
+    scaler: torch.amp.GradScaler, optimizer: torch.optim.Optimizer, loss: Tensor
+) -> bool | Tensor:
+    """An optimizer step, and whether it changed the weights. In fp16 the scaler skips a
+    step whose gradients overflowed and lowers its scale. The answer then is a tensor:
+    reading it would make the host wait for the device."""
+    if not scaler.is_enabled():
+        optimizer.step()
+        return True
+    before = scaler.scale(loss.new_ones(()))
+    scaler.step(optimizer)
+    scaler.update()
+    return scaler.scale(loss.new_ones(())) >= before
+
+
 def forward_in_chunks(
     forward: Callable[[int, int], Tensor], n_rows: int, batch_size: int, model: nn.Module
 ) -> Iterator[Tensor]:
@@ -352,8 +369,9 @@ def forward_in_chunks(
             if stop - start == 1:
                 raise
         if out is None:  # outside ``except``: the traceback keeps tensors alive
+            if stop - start == batch_size:  # a short last batch says nothing about full ones
+                model._rows_that_fit = (requested, (batch_size + 1) // 2)
             batch_size = (stop - start + 1) // 2
-            model._rows_that_fit = (requested, batch_size)
             torch.cuda.empty_cache()
             warnings.warn(
                 f"evaluation ran out of GPU memory; continuing with {batch_size} rows at a "
@@ -792,6 +810,14 @@ class Trainer:
             "cuda" if device.type == "cuda" else "cpu",
             enabled=amp_enabled and amp_dtype == torch.float16,
         )
+        # A forward pass that overflows leaves nan in these statistics. The scaler skips
+        # the weights of that step only.
+        norm_stats = [
+            buffer
+            for module in model.modules()
+            if scaler.is_enabled() and isinstance(module, _BatchNorm)
+            for buffer in module.buffers()
+        ]
         # Lazy XLA queues ops until a barrier; one barrier per optimizer step
         # is the safe granularity (without any the whole epoch fuses into one
         # unboundedly large graph). xla_fuse_steps > 1 barriers every K steps
@@ -896,11 +922,9 @@ class Trainer:
             if config.grad_clip is not None:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(params, config.grad_clip)
-            scale_before = scaler.get_scale()  # a host sync, but only in fp16
-            scaler.step(optimizer)
-            scaler.update()
-            step_succeeded = scaler.get_scale() >= scale_before
-            return loss.detach()
+            loss = loss.detach()
+            step_succeeded = scaled_step(scaler, optimizer, loss)
+            return loss
 
         # drop_last (pytabkit's default) makes every step a full batch; with
         # fewer rows than one batch there is nothing to drop.
@@ -917,6 +941,7 @@ class Trainer:
         steps_per_epoch = 1 if full_batch else int(
             n // batch_size if drop_last or join_last else np.ceil(n / batch_size)
         )
+        result.full_batch = steps_per_epoch == 1 and not drop_last
         total_steps = max(1, config.n_epochs * steps_per_epoch)
         global_step = updates = overflows = 0
         # Retrieval models (TabR) need to know which candidate rows are in the
@@ -1010,6 +1035,7 @@ class Trainer:
                     objective.label_smoothing = ls_base * ls_schedule(t)
                 if wants_batch_indices:
                     model.current_batch_indices = idx if idx is not None else full_idx
+                stats_before = [stat.clone() for stat in norm_stats]
                 if first_step and run_model is not model:
                     # torch.compile backends fail lazily, on the first real
                     # step — recover by dropping to eager (same parameters).
@@ -1028,17 +1054,22 @@ class Trainer:
                     loss = train_step(run_model, batch)
                 first_step = False
                 tried = True
-                if step_succeeded:
-                    updates += 1
-                    if ema_params is not None:
-                        _update_ema(model, ema_params, ema_decay_at(config, updates))
-                else:
-                    overflows += 1
-                # The scaler lowers its scale until gradients fit, and until then no
-                # step changes a weight: an infinite loss there is no divergence.
-                if step_succeeded or torch.isfinite(loss):
-                    epoch_loss += loss * (n_batch / n)
-                    used_rows += n_batch
+                if step_succeeded is not True:
+                    # The scaler lowers its scale until gradients fit, and until then no
+                    # step changes a weight: an infinite loss there is no divergence.
+                    counted = step_succeeded | torch.isfinite(loss)
+                    loss = torch.where(counted, loss, 0.0)
+                    n_batch = n_batch * counted
+                    overflows += ~step_succeeded
+                    if ema_params is not None or norm_stats:
+                        step_succeeded = bool(step_succeeded)  # a host sync
+                    if norm_stats and not counted:
+                        torch._foreach_copy_(norm_stats, stats_before)
+                updates += step_succeeded
+                if ema_params is not None and step_succeeded:
+                    _update_ema(model, ema_params, ema_decay_at(config, updates))
+                epoch_loss += loss * (n_batch / n)
+                used_rows += n_batch
                 unflushed_steps += 1
                 if step_barrier is not None and unflushed_steps >= fuse_steps:
                     step_barrier()
@@ -1046,6 +1077,7 @@ class Trainer:
             if step_barrier is not None and unflushed_steps:
                 step_barrier()
             # One host sync per epoch keeps the GPU pipeline full.
+            used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
             epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
             if tried and not np.isfinite(epoch_loss_val):
                 raise NonFiniteError(
@@ -1079,8 +1111,6 @@ class Trainer:
             halted = on_epoch is not None and on_epoch(
                 epoch, [epoch_loss_val], [result.evals_result], lambda _: model.state_dict()
             )
-            if halted and eval_sets and not due:
-                evaluate(epoch)  # the callback made it the last epoch
             if saved_params is not None:
                 _swap_in_params(model, saved_params)
             stopped = stop is not None and stop.is_set()
@@ -1110,6 +1140,14 @@ class Trainer:
                 )
             if stopped:
                 raise StoppedFit
+            if halted and eval_sets and not due:
+                # The callback made it the last epoch. The file above does not hold this
+                # score: a fit that goes on from there would have had none here.
+                if ema_params is not None:
+                    saved_params = _swap_in_params(model, ema_params)
+                evaluate(epoch)
+                if ema_params is not None:
+                    _swap_in_params(model, saved_params)
             if should_stop or halted:
                 break
 

@@ -521,7 +521,9 @@ class BaseMasaModel(BaseEstimator):
         """
         before = dict(vars(self))
         try:
-            with preserve_rng(self.random_state is not None), preserve_threads():
+            seeded = self.random_state is not None
+            members = any(o and "random_state" in o for o in self.member_params or ())
+            with preserve_rng(seeded or members, move_on=not seeded), preserve_threads():
                 return self._fit(
                     X, y, sample_weight, eval_set, ple_bins, init_model,
                     checkpoint_dir, checkpoint_ignore, callbacks,
@@ -544,6 +546,11 @@ class BaseMasaModel(BaseEstimator):
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None,
     ) -> BaseMasaModel:
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
+        fraction = self.validation_fraction
+        if fraction is not None and (not isinstance(fraction, Real) or not 0 < fraction < 1):
+            raise ValueError(
+                f"validation_fraction must be a number between 0 and 1, got {fraction!r}"
+            )
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
         if init_model is not None:
@@ -1073,13 +1080,13 @@ class BaseMasaModel(BaseEstimator):
         self.dropped_params_: list[str] = []
         self.used_init_model_ = init_model is not None
         self.batch_size_ = self.batch_size
-        if self.batch_size == "auto":
-            full = len(train) <= TrainerConfig.full_batch_threshold
-            self.batch_size_ = None if full else TrainerConfig.default_batch_size
-        elif self.batch_size is not None and self.batch_size >= len(train):
+        if results[0].full_batch:
             self.batch_size_ = None  # refit makes one step per epoch too, on more rows
+        elif self.batch_size == "auto":
+            self.batch_size_ = TrainerConfig.default_batch_size
         self.ens_groups_ = groups
         self._member_results = results
+        self._eval_rows = eval_sets[0].rows if eval_sets else None
         self.member_evals_results_ = [result.evals_result for result in results]
         self.best_iterations_ = [result.best_iteration for result in results]
         self.best_scores_ = [result.best_score for result in results]
@@ -1283,10 +1290,6 @@ class BaseMasaModel(BaseEstimator):
     ) -> tuple[Any, np.ndarray, np.ndarray | None, list[tuple[Any, np.ndarray]]]:
         """The training rows and an ``eval_set`` of ``validation_fraction`` of them."""
         fraction = self.validation_fraction
-        if not isinstance(fraction, Real) or not 0 < fraction < 1:
-            raise ValueError(
-                f"validation_fraction must be a number between 0 and 1, got {fraction!r}"
-            )
         check_consistent_length(len(X), y)
         weight = as_sample_weight(sample_weight, len(y))
         # A row without weight has no say in the choice of the epoch either.
@@ -1307,7 +1310,7 @@ class BaseMasaModel(BaseEstimator):
                 f"validation_fraction={fraction} leaves {n_train} row(s) to train on, which "
                 f"is too few for {n_classes} classes"
             )
-        kept = _stratified_draw(rows, labels, n_train, self.random_state)
+        kept = _stratified_draw(rows, labels, n_train, self.random_state, spare_one=True)
         held = np.setdiff1d(rows, kept)
         train = np.setdiff1d(np.arange(len(y)), held)
         take = X.iloc if isinstance(X, pd.DataFrame) else np.asarray(X)
@@ -1360,7 +1363,10 @@ class BaseMasaModel(BaseEstimator):
             )
 
     def _member_predictions(
-        self, X: Any, transform: Callable[[torch.Tensor], torch.Tensor]
+        self,
+        X: Any,
+        transform: Callable[[torch.Tensor], torch.Tensor],
+        rows: torch.Tensor | None = None,
     ) -> list[np.ndarray]:
         """Run every fitted outer-ensemble member over X (batched, on the
         members' prediction device(s)) and return one array per member, order
@@ -1412,13 +1418,17 @@ class BaseMasaModel(BaseEstimator):
                         transform,
                         self.eval_batch_size,
                         autocast_dtype=autocast_dtype,
+                        rows=rows,
                     )
                 )
         return preds
 
-    def _member_averages(self, X: Any) -> tuple[list[np.ndarray], list[int]]:
+    def _member_averages(
+        self, X: Any, rows: torch.Tensor | None = None
+    ) -> tuple[list[np.ndarray], list[int]]:
         """The prediction of every outer member, averaged over its ``k`` inner ones,
-        and its weight in the ensemble: ``k``, or 1 if all have the same ``k``."""
+        and its weight in the ensemble: ``k``, or 1 if all have the same ``k``. ``rows``
+        as in ``EvalSet``."""
         self._check_fitted()
         name = self.transform_name_
 
@@ -1428,7 +1438,7 @@ class BaseMasaModel(BaseEstimator):
             k = raw.shape[1] if raw.ndim == 3 else 1
             return torch.cat([pred, pred.new_full((len(pred), 1), k)], dim=1)
 
-        preds = self._member_predictions(X, transform)
+        preds = self._member_predictions(X, transform, rows)
         weights = [int(pred[0, -1]) for pred in preds]
         if len(set(weights)) == 1:
             weights = [1] * len(weights)
@@ -1510,14 +1520,23 @@ def _check_auc_is_defined(
 
 
 def _stratified_draw(
-    rows: np.ndarray, labels: np.ndarray, size: int, random_state: int | None
+    rows: np.ndarray,
+    labels: np.ndarray,
+    size: int,
+    random_state: int | None,
+    spare_one: bool = False,
 ) -> np.ndarray:
-    """``size`` of ``rows``, sorted: the classes in proportion, at least one row of each."""
+    """``size`` of ``rows``, sorted: the classes in proportion, at least one row of each.
+    With ``spare_one``, at least one row of each class with several is left out too, if
+    that many rows are left out."""
     order = check_random_state(random_state).permutation(len(rows))
     _, codes, counts = np.unique(labels[order], return_inverse=True, return_counts=True)
     by_class = np.argsort(codes, kind="stable")
     place = np.empty(len(rows))  # of a row among those of its class, from 0 to below 1
     place[by_class] = np.concatenate([np.arange(count) / count for count in counts])
+    several = counts > 1
+    if spare_one and several.sum() <= len(rows) - size:
+        place[by_class[(np.cumsum(counts) - 1)[several]]] = 1.0  # the last of its class
     return np.sort(rows[order[np.argsort(place, kind="stable")[:size]]])
 
 

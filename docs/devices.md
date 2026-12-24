@@ -15,7 +15,8 @@ contain device logic.
   rows, else 1024. `batch_size=None` forces full-batch, an int forces that
   size.
 - One host synchronization per epoch (the loss finiteness check), keeping
-  the accelerator pipeline full.
+  the accelerator pipeline full. In fp16, `ema_decay` and batch normalization need one
+  per step: they must know whether the scaler skipped it.
 
 ## CUDA
 

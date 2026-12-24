@@ -72,7 +72,8 @@
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the rows that
   trained. Batches left out by `drop_last` or for having no weight counted as loss zero.
 - In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss":
-  its step was skipped and changed nothing. An epoch without any finite loss still raises
+  its step was skipped and changes nothing, also not the statistics of batch
+  normalization, which the forward pass has already touched. An epoch without any finite loss still raises
   an error, and so does a fit whose steps were all skipped, which used to return an
   untrained model.
 - Evaluation and prediction that ran out of GPU memory remember the number of rows that
@@ -88,6 +89,7 @@
   was. It used to keep the old network with the new target scale or class names.
 - A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
   it found them. It used to seed them, so every `np.random` draw after a fit repeated.
+  Seeds in `member_params` no longer reach them either.
 - An `objective` whose number of outputs does not fit the classes is an error, such as
   `"binary_logistic"` with three classes, which never predicted the third one. A
   `MulticlassSoftmax` object given as `objective` is no longer changed by the fit.
@@ -101,7 +103,7 @@
   `target_standardize=False` and as a soft label. A placeholder there used to stop the fit.
 - `resnet`, `danet` and other models with batch normalization no longer fail when one row
   is left for the last batch of an epoch (4,097 rows with the default batch size). It
-  joins the batch before it.
+  joins the batch before it, in registered models with batch normalization too.
 - `candidate_budget` works with a class of one row and with a budget just below the number
   of rows.
 - `class_weight={0: 1.0, 1: 5.0}` survives `save_model` and `load_model`. The labels came

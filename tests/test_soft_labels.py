@@ -207,6 +207,13 @@ def test_a_class_without_rows_keeps_its_column(binary_data):
     assert fitted.predict_proba(X).shape == (len(X), 3)
 
 
+@pytest.mark.parametrize("rows", [3, 30])
+def test_a_matrix_of_eval_labels_is_an_error(rows):
+    X, y = np.random.default_rng(0).normal(size=(30, 2)), np.arange(30) % 3
+    with pytest.raises(ValueError, match="eval_set labels must be hard labels.* a vector"):
+        _estimator("resnet").fit(X, np.eye(3)[y], eval_set=[(X[:rows], np.eye(3)[y[:rows]])])
+
+
 def test_vectorized_members_and_early_stopping_on_class_probabilities(
     binary_data, class_probabilities
 ):

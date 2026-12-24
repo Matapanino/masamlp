@@ -262,6 +262,10 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                     f"numbers from 0 to {len(self.classes_) - 1}"
                 )
             return y.astype(np.int64)
+        if y.ndim != 1:
+            raise ValueError(
+                f"eval_set labels must be hard labels in a vector, got an array of shape {y.shape}"
+            )
         idx = np.searchsorted(self.classes_, y)
         idx = np.clip(idx, 0, len(self.classes_) - 1)
         if not np.array_equal(self.classes_[idx], np.asarray(y)):
