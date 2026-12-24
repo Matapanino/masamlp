@@ -102,6 +102,7 @@ class FieldTokenizer(TabularPreprocessor):
             digits = np.round(distinct * 10.0**decimals).astype(np.int64)
             bases = _digit_bases(digits, limit)
             return {**spec, "kind": "digits", "decimals": decimals, "bases": bases,
+                    "limits": [int(digits[0]), int(digits[-1])],
                     "parts": [np.unique(p).tolist() for p in _split(digits, bases)]}
         coarse = min(_COARSE_BINS, limit)
         fine = int(np.clip(len(seen) // (_FINE_BINS * coarse), 1, _FINE_BINS))
@@ -167,7 +168,7 @@ class FieldTokenizer(TabularPreprocessor):
             if not missing.any() and dtype == "bool":
                 values = values == "True" if spec["kind"] == "category" else values != 0
             elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
-                # New digit combinations can lie outside the range of a small type.
+                # In a model of 0.16, new digits can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())
                 values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
             elif spec["kind"] != "category" and dtype.startswith(("datetime64", "timedelta64")):
@@ -303,6 +304,8 @@ def _value(
     if spec["kind"] == "values":
         out = np.asarray(spec["values"] or [np.nan])[np.clip(level, 0, None)]
     elif spec["kind"] == "digits":
+        if "limits" in spec:  # not in models of 0.16
+            level = np.clip(level, *spec["limits"])
         out = level / 10.0 ** spec["decimals"]
     else:
         edges = np.asarray(spec["edges"])

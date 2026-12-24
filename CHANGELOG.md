@@ -37,6 +37,9 @@
 - `model="gpt"` draws new rows several times faster.
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.
+- `sample` keeps every number between the smallest and the largest of its column in `fit`.
+  New combinations of digits could give 1099 in a column that ends at 1000. A model saved
+  by 0.16 has to be fitted again for this.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when
