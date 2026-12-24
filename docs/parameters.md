@@ -830,8 +830,8 @@ The shared embedding keys do not apply.
 |---|---|---|
 | `metric` | `"auto"` | `"full"` learns a matrix, which can also stretch along combinations of columns; `"diag"` learns one factor per input. `"auto"` is `"full"` up to 256 inputs. |
 | `n_rounds` | `4` | Metric updates that are tried. `0`: kernel regression with the plain distance. |
-| `bandwidths` | `(0.5, 1.5, 5.0)` | Kernel widths that are tried, as multiples of the median distance between two rows. |
-| `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried. |
+| `bandwidths` | `(0.5, 1.5, 5.0)` | Kernel widths that are tried, as multiples of the median distance between two rows. One number or a sequence of them; `save_model` needs a list or tuple, not an array. |
+| `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
 | `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
 | `max_centers` | `20000` | Most rows that carry a coefficient. |

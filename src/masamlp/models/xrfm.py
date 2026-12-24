@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -159,6 +160,18 @@ def calibrate(share: Tensor, y: Tensor, weight: Tensor) -> Tensor:
     return theta.detach()
 
 
+def _numbers(name: str, values: object, allowed: str) -> tuple[float, ...]:
+    """One number or a sequence of them, all finite, as floats."""
+    try:
+        array = np.atleast_1d(np.asarray(values))
+    except ValueError:  # lists of different lengths
+        array = np.empty(0)
+    if (array.dtype.kind not in "iuf" or array.ndim > 1 or not np.isfinite(array).all()
+            or not array.size or array.min() < 0 or (allowed == "positive" and not array.all())):
+        raise ValueError(f"{name} must be {allowed} numbers, got {values!r}")
+    return tuple(map(float, array))
+
+
 def _thin(rows: Tensor, size: int) -> Tensor:
     """``size`` of the rows, evenly spaced."""
     return rows if len(rows) <= size else rows[torch.arange(size) * len(rows) // size]
@@ -184,8 +197,8 @@ class TabularXRFM(nn.Module):
         *,
         metric: str = "auto",
         n_rounds: int = 4,
-        bandwidths: Sequence[float] = (0.5, 1.5, 5.0),
-        ridges: Sequence[float] = (1e-3, 1e-2, 1e-1, 1.0),
+        bandwidths: float | Sequence[float] = (0.5, 1.5, 5.0),
+        ridges: float | Sequence[float] = (1e-3, 1e-2, 1e-1, 1.0),
         exponent: float = 1.0,
         selection_rows: int = 4000,
         max_centers: int = 20_000,
@@ -198,10 +211,8 @@ class TabularXRFM(nn.Module):
             raise ValueError(f"model='xrfm' embeds no columns; {unused} do not apply")
         if metric not in ("auto", "full", "diag"):
             raise ValueError(f"metric must be 'auto', 'full' or 'diag', got {metric!r}")
-        if not bandwidths or min(bandwidths) <= 0:
-            raise ValueError(f"bandwidths must be positive numbers, got {bandwidths!r}")
-        if not ridges or min(ridges) < 0:
-            raise ValueError(f"ridges must be numbers of at least 0, got {ridges!r}")
+        self.bandwidths = _numbers("bandwidths", bandwidths, "positive")
+        self.ridges = _numbers("ridges", ridges, "non-negative")
         if not 0 < exponent <= 2:
             raise ValueError(f"exponent must be in (0, 2], got {exponent!r}")
         for name, value, least in (("n_rounds", n_rounds, 0), ("max_centers", max_centers, 1),
@@ -209,9 +220,8 @@ class TabularXRFM(nn.Module):
             if not isinstance(value, int) or isinstance(value, bool) or value < least:
                 raise ValueError(f"{name} must be an int of at least {least}, got {value!r}")
         self.out_dim, self.transform_name = out_dim, transform_name
-        self.n_rounds, self.bandwidths, self.ridges = n_rounds, bandwidths, ridges
-        self.exponent, self.selection_rows = float(exponent), selection_rows
-        self.max_centers = max_centers
+        self.n_rounds, self.exponent = n_rounds, float(exponent)
+        self.selection_rows, self.max_centers = selection_rows, max_centers
         # Code 0 stands for unknown and missing categories: zeros in every column.
         width = n_num + sum(size - 1 for size in self.sizes)
         full = metric == "full" or (metric == "auto" and width <= FULL_METRIC_WIDTH)

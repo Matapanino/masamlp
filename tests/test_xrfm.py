@@ -250,6 +250,23 @@ def test_the_final_fit_repeats_the_path_that_was_scored(monkeypatch, table):
     assert used == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("container", [tuple, np.array, pd.Series, torch.tensor])
+def test_settings_may_come_in_any_sequence(table, container):
+    x, y, x_new, _ = table
+    values = {"bandwidths": [1.0, 3.0], "ridges": [1e-3, 1e-1]}
+    expected = _est(params={"n_rounds": 1, **values}).fit(x, y).predict(x_new)
+    values = {name: container(value) for name, value in values.items()}
+    same = _est(params={"n_rounds": 1, **values}).fit(x, y).predict(x_new)
+    np.testing.assert_allclose(same, expected, atol=1e-5)  # a tensor holds float32
+
+
+def test_one_number_is_a_setting_too(table):
+    x, y, x_new, _ = table
+    expected = _est(params=PLAIN).fit(x, y).predict(x_new)
+    one = {"n_rounds": 0, "bandwidths": 1, "ridges": np.float64(0.01)}
+    np.testing.assert_array_equal(_est(params=one).fit(x, y).predict(x_new), expected)
+
+
 def test_a_diagonal_metric_and_the_width_rule(table):
     x, y, x_new, y_new = table
     est = _est(params={**SMALL, "metric": "diag"}).fit(x, y)
@@ -559,7 +576,12 @@ def test_half_precision_does_not_reach_the_solution(table):
     (MasaRegressor, {"model_params": {"metric": "none"}}, "metric"),
     (MasaRegressor, {"model_params": {"ridges": []}}, "ridges"),
     (MasaRegressor, {"model_params": {"ridges": [-1.0]}}, "ridges"),
+    (MasaRegressor, {"model_params": {"ridges": [0.1, float("nan")]}}, "ridges"),
+    (MasaRegressor, {"model_params": {"ridges": None}}, "ridges"),
+    (MasaRegressor, {"model_params": {"ridges": [[0.1], [0.1, 1.0]]}}, "ridges"),
     (MasaRegressor, {"model_params": {"bandwidths": [0.0]}}, "bandwidths"),
+    (MasaRegressor, {"model_params": {"bandwidths": ["wide"]}}, "bandwidths"),
+    (MasaRegressor, {"model_params": {"bandwidths": "1"}}, "bandwidths"),
     (MasaRegressor, {"model_params": {"exponent": 2.5}}, "exponent"),
     (MasaRegressor, {"model_params": {"n_rounds": -1}}, "n_rounds"),
     (MasaRegressor, {"model_params": {"max_centers": 0}}, "max_centers"),
