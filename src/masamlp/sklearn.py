@@ -1389,6 +1389,7 @@ class BaseMasaModel(BaseEstimator):
                 transform,
                 self.eval_batch_size,
                 amp_predict=self.amp_predict,
+                rows=rows,
             )
         device = resolve_device(self.device)
         if device.index is None and device.type == "cuda":

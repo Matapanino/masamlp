@@ -192,9 +192,11 @@ def predict_members_grouped(
     transform: Callable[[Tensor], Tensor],
     batch_size: int = 8192,
     amp_predict: str | bool = False,
+    rows: Tensor | None = None,
 ) -> list[np.ndarray]:
     """Batched inference for members resident on several devices: one worker
     thread per device, member order preserved. ``data`` moves chunk by chunk.
+    ``rows`` as in ``EvalSet``.
     ``amp_predict`` is resolved per device (sharded members are all CUDA, but
     bf16 support can differ across heterogeneous boards)."""
     from masamlp.core.device import module_device, resolve_predict_amp
@@ -212,8 +214,9 @@ def predict_members_grouped(
                 return
             try:
                 preds[i] = predict_transformed(
-                    members[i], data, transform, batch_size, autocast_dtype=autocast_dtype
-                )
+                    members[i], data, transform, batch_size, autocast_dtype=autocast_dtype,
+                    rows=rows,
+                )  # fmt: skip
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc
 
