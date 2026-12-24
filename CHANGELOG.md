@@ -172,6 +172,9 @@
   `n_blocks=2` keeps them), and there and with `official_adapter_init` the first adapters
   start at random signs. Such fits give other results than before. Saved models load
   unchanged.
+- A `tabm` with `first_layer_groups` can be pickled and saved with joblib. Models saved by
+  earlier versions load unchanged. With `optimizer="muon"` its first layer is now updated
+  by Muon, like that of a `tabm` without groups; AdamW updated it before.
 
 ## 0.16.1 (2026-12-23)
 
