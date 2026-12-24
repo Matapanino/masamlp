@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -221,11 +222,18 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
                 target_dtype="float32" if n_classes == 2 else "int64",
             )
         if isinstance(objective, MulticlassSoftmax) and objective.n_classes is None:
+            objective = copy.copy(objective)  # the caller may use it for other classes
             objective.n_classes = n_classes
         if is_soft and isinstance(objective, MulticlassSoftmax):
             raise ValueError(
                 "multiclass soft targets are not supported; soft binary targets need "
                 "the binary_logistic objective"
+            )
+        n_out = objective.out_dim(y_enc)
+        if n_out != n_classes and (n_out, n_classes) != (1, 2):
+            raise ValueError(
+                f"objective {objective.name!r} has {n_out} output(s) per row, which does not "
+                f"fit {n_classes} classes"
             )
         return objective, y_enc if is_soft else y_enc.astype(np.int64)
 

@@ -72,6 +72,9 @@
   was. It used to keep the old network with the new target scale or class names.
 - A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
   it found them. It used to seed them, so every `np.random` draw after a fit repeated.
+- An `objective` whose number of outputs does not fit the classes is an error, such as
+  `"binary_logistic"` with three classes, which never predicted the third one. A
+  `MulticlassSoftmax` object given as `objective` is no longer changed by the fit.
 
 ## 0.16.1 (2026-12-23)
 

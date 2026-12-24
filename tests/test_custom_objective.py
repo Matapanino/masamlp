@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from masamlp.classifier import MasaClassifier
-from masamlp.core.objectives import make_objective
+from masamlp.core.objectives import MulticlassSoftmax, make_objective
 from masamlp.regressor import MasaRegressor
 
 _KW = dict(
@@ -110,3 +110,20 @@ def test_reduced_custom_loss_raises(reg_data):
     m = MasaRegressor(objective=lambda t, r: ((r - t) ** 2).mean(), **_KW)
     with pytest.raises(ValueError, match="per-sample"):
         m.fit(X, y)
+
+
+@pytest.mark.parametrize("objective", ["binary_logistic", "squared_error", MulticlassSoftmax(5)])
+def test_an_objective_for_another_number_of_classes_raises(objective, multiclass_data):
+    X, y, _, _ = multiclass_data
+    model = MasaClassifier(objective=objective, n_epochs=1, device="cpu")
+    with pytest.raises(ValueError, match=r"has [15] output.*which does not fit 3 classes"):
+        model.fit(X, y)
+
+
+def test_a_fit_does_not_change_the_given_objective(multiclass_data):
+    X, y, _, _ = multiclass_data
+    objective = MulticlassSoftmax()
+    for labels in (y, np.arange(len(y)) % 5, y > 0):
+        model = MasaClassifier(objective=objective, n_epochs=1, device="cpu").fit(X, labels)
+        assert model.predict_proba(X).shape[1] == len(np.unique(labels))
+        assert vars(objective) == vars(MulticlassSoftmax())
