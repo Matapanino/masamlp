@@ -167,8 +167,11 @@ class FieldTokenizer(TabularPreprocessor):
                 if observed:
                     level += np.asarray(observed)[np.clip(part - 1, 0, len(observed) - 1)] * scale
             values = _value(spec, level, missing, rng)
-            if not missing.any() and dtype in ("bool", "boolean"):
+            if dtype == "boolean" or (dtype == "bool" and not missing.any()):
                 values = values == "True" if spec["kind"] == "category" else values != 0
+                if dtype == "boolean":  # a type that can hold missing cells
+                    values = pd.array(values, dtype="boolean")
+                    values[missing] = pd.NA
             elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
                 # In a model of 0.16, new digits can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())

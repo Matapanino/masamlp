@@ -220,14 +220,15 @@ def reads_tokens(name: str) -> bool:
     return embedding_kind(name) == "fields"
 
 
-def model_accepts(name: str, param: str) -> bool:
+def model_accepts(name: str, param: str, by_name: bool = False) -> bool:
     """Whether the registered model ``name`` accepts ``param`` in
     ``model_params`` — used to reject an estimator-level option a model does
-    not implement with a message naming the option the user actually typed."""
+    not implement with a message naming the option the user actually typed.
+    With ``by_name``, a model's ``**kwargs`` do not count."""
     if name not in _MODEL_REGISTRY:
         raise ValueError(f"Unknown model {name!r}. Available: {sorted(_MODEL_REGISTRY)}")
     signature = inspect.signature(_MODEL_REGISTRY[name]).parameters
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()):
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()) and not by_name:
         return True
     return param in signature
 

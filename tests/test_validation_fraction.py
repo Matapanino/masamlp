@@ -1,5 +1,7 @@
 """validation_fraction holds out the rows that early stopping looks at."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -74,7 +76,9 @@ def test_every_row_trains_when_nothing_is_selected_or_an_eval_set_is_given(table
     X, y = table
     est = MasaClassifier(**KW, validation_fraction=0.25)
     assert len(rows_seen(est, X, y, eval_set=[(X, y)])) == 120
-    assert len(rows_seen(est, X, y, method="refit")) == 120
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(rows_seen(est, X, y, method="refit")) == 120
     with pytest.warns(UserWarning, match="validation_fraction"):
         assert len(rows_seen(est.set_params(restore_best=False), X, y)) == 120
 

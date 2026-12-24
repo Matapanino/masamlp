@@ -74,7 +74,7 @@ its own training rows with their labels and scores them too well.
 
 Generated categories come back as text, also those of numbers. A column of integers or
 booleans keeps its dtype unless a generated cell of it is missing: then integers are floats
-and booleans text. Generated rows are not anonymous: a model that has
+and booleans text. pandas' `boolean` type can hold missing cells and stays. Generated rows are not anonymous: a model that has
 overfitted repeats its training rows.
 
 ## Filling in the rest of a row

@@ -107,6 +107,16 @@ def test_a_member_without_a_seed_differs_next_to_a_seeded_one(reg_data):
     assert not first[1].equal(second[1]) and not first[1].equal(first[3])
 
 
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_seeds_of_all_members_repeat_a_fit(reg_data, mode):
+    X, y, *_ = reg_data
+    kw = {**KW, "random_state": None, "n_ens": 2, "ens_mode": mode, "model": "realmlp"}
+    kw.update(model_params={"dropout": 0.5}, batch_size=16, n_epochs=2)
+    kw["member_params"] = [{"random_state": 3}, {"random_state": 5}]
+    first, second = (MasaRegressor(**kw).fit(X, y).predict(X) for _ in range(2))
+    np.testing.assert_array_equal(first, second)
+
+
 def test_a_seeded_last_member_does_not_fix_the_batches_of_a_vectorized_pack(reg_data, monkeypatch):
     X, y, *_ = reg_data
     from masamlp.core import ensemble

@@ -11,7 +11,7 @@ from torch import nn
 
 from masamlp import MasaClassifier, MasaRegressor
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
-from masamlp.core.metrics import get_metric
+from masamlp.core.metrics import AUC, get_metric
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.models import _MODEL_REGISTRY, register_model
 from masamlp.models.realmlp import RealMLPNet
@@ -34,6 +34,13 @@ def test_a_saved_model_reads_rows_as_the_version_that_fitted_it(rows):
     for ours, theirs in zip(old.transform(rows), then.transform(pd.DataFrame(np.asarray(rows))),
                             strict=True):
         np.testing.assert_array_equal(ours, theirs)
+    est = MasaRegressor(**KW).fit(pd.DataFrame(np.asarray(rows)), np.arange(len(rows)))
+    est.preprocessor_ = old  # going on from it with rows held out reads them the same way
+    held = MasaRegressor(**KW, restore_best=True, validation_fraction=0.3)._hold_out(
+        rows, np.arange(len(rows)), None, est)
+    kept = np.argsort([*held[1], *held[3][0][1]])
+    codes = np.concatenate([old.transform(held[0])[1], old.transform(held[3][0][0])[1]])[kept]
+    np.testing.assert_array_equal(codes, old.transform(rows)[1])
     now = TabularPreprocessor().fit(rows)
     assert now.numeric_idx_ == [0] and now.categorical_idx_ == [1]
 
@@ -70,6 +77,15 @@ def test_hooks_with_their_former_signatures():
         "accuracy"]
 
 
+def test_the_metric_hook_of_a_regressor_wins_over_the_loss():
+    class Scored(MasaRegressor):
+        def _default_metric_name(self):
+            return "mae"
+
+    est = Scored(**KW, objective="quantile").fit(X, Y, eval_set=[(X, Y)])
+    assert list(est.evals_result_["valid_0"]) == ["mae"]
+
+
 class Plain(nn.Module):
     """A registered model with the arguments and hooks that 0.16.1 asked for."""
 
@@ -100,6 +116,48 @@ def test_a_registered_model_gets_no_new_arguments(monkeypatch):
         del _MODEL_REGISTRY["plain"]
 
 
+def test_a_registered_model_keeps_its_own_arguments(tmp_path):
+    class Widths(Plain):
+        def __init__(self, embedding, out_dim, trunk_params=(), backbone_params=None, **more):
+            super().__init__(embedding, out_dim)
+            self.given = trunk_params, backbone_params, more
+
+    register_model("widths")(Widths)
+    try:
+        own = {"trunk_params": [16, 16], "backbone_params": {"linear_skip_idx": [0]}}
+        est = MasaRegressor(**KW, model="widths", model_params={**own, "linear_skip_idx": [1]})
+        est.fit(X, Y).save_model(tmp_path)
+        assert est.model_.given == ([16, 16], own["backbone_params"], {"linear_skip_idx": [1]})
+        listed = {"backbone_params": [4]}
+        est.set_params(model_params=listed).fit(X, Y).save_model(tmp_path)
+        MasaRegressor.load_model(tmp_path)
+    finally:
+        del _MODEL_REGISTRY["widths"]
+
+
+def test_a_skip_rate_that_the_model_cannot_take_is_an_error():
+    register_model("plain")(Plain)
+    try:
+        for skip in ({"linear_skip_cols": ["0"]}, {"model_params": {"linear_skip_idx": [0]}}):
+            with pytest.raises(ValueError, match="linear_skip_lr_factor"):
+                MasaRegressor(**KW, model="plain", linear_skip_lr_factor=0.0, **skip).fit(
+                    pd.DataFrame(X, columns=["0", "1", "2"]), Y)
+    finally:
+        del _MODEL_REGISTRY["plain"]
+
+
+def test_an_auc_that_scores_one_class_selects_epochs():
+    class Half(AUC):
+        def __call__(self, y_true, y_pred):
+            return super().__call__(y_true, y_pred) if len(np.unique(y_true)) > 1 else 0.5
+
+    est = MasaClassifier(**KW, eval_metric=Half(), restore_best=True)
+    est.fit(X, Y > 0, eval_set=[(X[Y > 0], Y[Y > 0] > 0)])
+    assert est.best_score_ == 0.5
+    with pytest.warns(UserWarning, match="undefined"):  # {0, 2} has no positive class
+        MasaRegressor(**KW, eval_metric="auc").fit(X, Y, eval_set=[(X, 2.0 * (Y > 0))])
+
+
 @pytest.mark.parametrize("predicted", [np.ones(3), np.full((3, 3), 1 / 3)])
 def test_auc_of_one_class_called_by_hand_is_an_error(predicted):
     with pytest.raises(ValueError, match="AUC is undefined"):
@@ -113,8 +171,9 @@ def test_an_embedding_made_by_hand():
         def forward(self, x_num, x_cat):
             return x_num
 
-    net = RealMLPNet(Numbers(), 1, hidden_sizes=(4,))
-    assert net(torch.zeros(2, 3), torch.zeros(2, 0, dtype=torch.long)).shape == (2, 1)
+    for place in ("input", "first_layer"):
+        net = RealMLPNet(Numbers(), 1, hidden_sizes=(4,), scale_position=place)
+        assert net(torch.zeros(2, 3), torch.zeros(2, 0, dtype=torch.long)).shape == (2, 1)
 
 
 def test_a_checkpoint_of_another_version_names_the_version(tmp_path):
