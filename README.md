@@ -205,7 +205,8 @@ model.fit(X, y, eval_set=[(X_valid, y_valid)], callbacks=[log])
 `info.train_loss` and `info.evals_result` are keyed by ensemble member, and
 `info.state_dict(member)` copies a member's current weights. Read them during the
 call; what a callback returns is ignored. A fit that a callback stopped continues
-with the same call if it had a `checkpoint_dir`.
+with the same call if it had a `checkpoint_dir`. That also holds when the call was
+interrupted later: members stopped before then train on until the callback stops them again.
 
 ### RealMLP insights are composable options
 

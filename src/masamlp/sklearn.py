@@ -485,8 +485,8 @@ class BaseMasaModel(BaseEstimator):
                 numbers, training loss, metric history and a getter for the
                 weights. ``info.stop()`` ends that training loop (one member, or
                 all vectorized members); with ``checkpoint_dir``, the same call
-                without that callback continues it. With several GPUs, members
-                call from their own threads.
+                continues it until a callback stops it again. With several GPUs,
+                members call from their own threads.
 
         With ``n_ens > 1``, members train with seeds ``random_state + i`` and
         each early-stops independently. ``best_iterations_``, ``best_scores_``
