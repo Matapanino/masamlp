@@ -179,6 +179,10 @@ def load_model_dir(path: str, cls: type) -> Any:
     states = state["members"] if n_members > 1 else [state]
     est.models_ = []
     for member_state, params in zip(states, member_params, strict=True):
+        if est.model == "tabm" and (params or {}).get("n_blocks") is None:
+            # The automatic depth was another one before 0.17 for a table without numbers.
+            blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
+            params = {**(params or {}), "n_blocks": len(blocks)}
         model = build_model(
             est.model,
             params,

@@ -377,7 +377,7 @@ class FeatureEmbedding(nn.Module):
             num_embedding = None  # fitted on a table without numeric columns
         self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
-        self.has_num_embedding = num_embedding is not None
+        self.has_num_embedding = num_embedding is not None and n_num > 0
         self.num_input_chunks = list(num_input_chunks or [1] * n_num)
         if any(size < 1 for size in self.num_input_chunks) or sum(
             self.num_input_chunks

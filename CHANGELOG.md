@@ -167,6 +167,11 @@
   `predict_proba_members`, as documented, also when `member_params` gives the members of an
   ensemble different `k`. A member with a small `k` used to weigh as much as one with a
   large `k`. The greedy selection of RealPack averages in the same way.
+- `tabm` ignores `num_embedding` on a table without numeric columns, as `TabM.make` has it:
+  `variant="full"` gets 3 blocks (it was 2 with `"plr"`, `"pbld"` and the like;
+  `n_blocks=2` keeps them), and there and with `official_adapter_init` the first adapters
+  start at random signs. Such fits give other results than before. Saved models load
+  unchanged.
 
 ## 0.16.1 (2026-12-23)
 
