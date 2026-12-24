@@ -36,12 +36,23 @@ _N_WAVES = 16  # cosines of a number, for exact_numbers
 _LABEL_BINS = 64
 
 
-def find_label_bins(y: Tensor, weight: Tensor | None) -> list[list[float]]:
+def find_label_bins(
+    y: Tensor, weight: Tensor | None, start: list[list[float]] | None = None
+) -> list[list[float]]:
     """Quantile bins of a numeric label ``(n, 1)``, a weight of 2 being the row twice: the
     lowest value of every bin but the first, and a point for each, its weighted mean. The
-    outer two points are the smallest and the largest label. No bin is empty."""
+    outer two points are the smallest and the largest label. No bin is empty.
+
+    ``start`` holds the bins of a network that exists. They stay, but the outer two
+    points move out to cover ``y``."""
     w = np.ones(len(y)) if weight is None else weight.double().numpy()
     y, w = y.numpy()[w > 0, 0], w[w > 0]
+    if start is not None:
+        edges, points = start
+        if len(points) > 1:
+            low, high = float(y.min()), float(y.max())
+            points = [min(points[0], low), *points[1:-1], max(points[-1], high)]
+        return [edges, points]
     n_bins = int(np.clip(np.sqrt(len(y)), 16, _LABEL_BINS))
     distinct, order = np.unique(y), np.argsort(y)
     rows = np.cumsum(w[order])

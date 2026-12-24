@@ -686,10 +686,10 @@ class BaseMasaModel(BaseEstimator):
 
             if out_dim > 1:
                 raise ValueError(f"model={self.model!r} takes one target, got {out_dim}")
-            if init_model is None:
-                label_bins = find_label_bins(train.y, train.weight)
-            else:  # they belong to the network
-                label_bins = init_model.resolved_model_params_["label_bins"]
+            start = None
+            if init_model is not None:  # they belong to the network
+                start = init_model.resolved_model_params_["label_bins"]
+            label_bins = find_label_bins(train.y, train.weight, start)
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {

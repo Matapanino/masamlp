@@ -84,6 +84,23 @@ def test_the_first_prediction_is_the_mean_of_the_label():
     np.testing.assert_allclose(model.predict(X), y.mean(), atol=0.1 * y.std())
 
 
+def test_init_model_reaches_new_labels():
+    X, _ = _table(400)
+    y = np.random.default_rng(1).random(400)
+    first = MasaRegressor(**{**_KW, "n_epochs": 2}).fit(X, y)
+    before = first.resolved_model_params_["label_bins"]
+    for shift, moved in ((5.0, -1), (-5.0, 0)):
+        new, w = y + shift, np.ones(400)
+        new[0], w[0] = 100 * shift, 0.0  # no weight, not looked at
+        model = MasaRegressor(**{**_KW, "n_epochs": 6}).fit(X, new, w, init_model=first)
+        np.testing.assert_allclose(model.predict(X), 0.5 + shift, atol=0.6)
+        edges, points = model.resolved_model_params_["label_bins"]
+        scaled = (new[1:] - first.target_mean_) / first.target_std_
+        assert points[moved] == pytest.approx([scaled.min(), 0, scaled.max()][moved], rel=1e-5)
+        points[moved] = before[1][moved]
+        assert [edges, points] == before  # all else belongs to the network
+
+
 def test_one_value_of_the_label():
     X, _ = _table(60)
     model = MasaRegressor(**{**_KW, "n_epochs": 1}).fit(X, np.full(60, 2.5))
@@ -102,7 +119,8 @@ def test_predicts_on_the_scale_of_the_label(tmp_path):
     loaded = MasaRegressor.load_model(str(tmp_path / "m"))
     np.testing.assert_allclose(loaded.predict(test), p, rtol=1e-6)
     # Other rows, but the bins belong to the network.
-    still = MasaRegressor(**{**_KW, "n_epochs": 0}, n_ens=2).fit(test, truth, init_model=loaded)
+    still = MasaRegressor(**{**_KW, "n_epochs": 0}, n_ens=2)
+    still.fit(X[:300], y[:300], init_model=loaded)
     np.testing.assert_allclose(still.predict(test), p, rtol=1e-6)
     with pytest.raises(ValueError, match="classifier"):
         sample(model, 3)

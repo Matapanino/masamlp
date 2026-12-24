@@ -125,6 +125,7 @@ _FREE_PARAMS = frozenset(
         "p_label_first",
         "gen_weight",
         "read",
+        "label_bins",
         "brier_coefficient",
         "mixture_alpha",
         "shrinkage",
