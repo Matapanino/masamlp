@@ -312,10 +312,11 @@ Member-level predictions are exposed on both axes:
 n_classes)`, ordered outer-major (the `k` inner members of `models_[0]`
 first), on the prediction scale — probabilities for classification, the
 original target scale for regression. The mean over the member axis
-reproduces `predict` / `predict_proba`; the per-member spread is the usual
-deep-ensemble uncertainty signal. With `clip_predictions=True` members are
-clipped individually, so the mean-equality holds only where clipping does
-not bind.
+reproduces `predict` / `predict_proba`, also if `member_params` gives the
+outer members different `k`: each then counts as `k` members. The per-member
+spread is the usual deep-ensemble uncertainty signal. With
+`clip_predictions=True` members are clipped individually, so the
+mean-equality holds only where clipping does not bind.
 
 ### Hardware and execution
 

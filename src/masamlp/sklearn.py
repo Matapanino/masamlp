@@ -1386,13 +1386,36 @@ class BaseMasaModel(BaseEstimator):
                 )
         return preds
 
+    def _member_averages(self, X: Any) -> tuple[list[np.ndarray], list[int]]:
+        """The prediction of every outer member, averaged over its ``k`` inner ones,
+        and its weight in the ensemble: ``k``, or 1 if all have the same ``k``."""
+        self._check_fitted()
+        name = self.transform_name_
+
+        def transform(raw: torch.Tensor) -> torch.Tensor:
+            # Only the shape of the output tells k, so it travels as a last column.
+            pred = apply_transform(raw, name).float()
+            k = raw.shape[1] if raw.ndim == 3 else 1
+            return torch.cat([pred, pred.new_full((len(pred), 1), k)], dim=1)
+
+        preds = self._member_predictions(X, transform)
+        weights = [int(pred[0, -1]) for pred in preds]
+        if len(set(weights)) == 1:
+            weights = [1] * len(weights)
+        return [p[:, 0] if p.shape[1] == 2 else p[:, :-1] for p in preds], weights
+
     def _predict_transformed(self, X: Any) -> np.ndarray:
         self._check_fitted()
-        transform = self.transform_name_
-        preds = self._member_predictions(X, lambda raw: apply_transform(raw, transform))
+        if len(getattr(self, "models_", None) or [self.model_]) == 1:
+            transform = self.transform_name_
+            return self._member_predictions(X, lambda raw: apply_transform(raw, transform))[0]
         # Ensemble average on the transformed scale (probabilities for
-        # classification), matching pytabkit's RealMLP ensembling.
-        return preds[0] if len(preds) == 1 else np.mean(preds, axis=0)
+        # classification), matching pytabkit's RealMLP ensembling. Every inner
+        # member counts the same, as in the mean of the per-member predictions.
+        preds, weights = self._member_averages(X)
+        if set(weights) == {1}:
+            return np.mean(preds, axis=0)
+        return np.average(preds, axis=0, weights=weights).astype(preds[0].dtype)
 
     def _predict_members_transformed(self, X: Any) -> np.ndarray:
         """Per-member prediction-scale outputs, ``(n, n_ens * k, out_dim)``,

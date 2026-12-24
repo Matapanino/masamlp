@@ -163,6 +163,10 @@
   `ft_transformer` (`k > 1`) per call. It used to get those of all members at once, so a
   loss that compares the rows of a batch, such as a ranking loss, compared the outputs of
   different members. Losses that treat every row alone change only by rounding.
+- `predict` and `predict_proba` are the mean of `predict_members` and
+  `predict_proba_members`, as documented, also when `member_params` gives the members of an
+  ensemble different `k`. A member with a small `k` used to weigh as much as one with a
+  large `k`. The greedy selection of RealPack averages in the same way.
 
 ## 0.16.1 (2026-12-23)
 
