@@ -96,8 +96,8 @@ other. A column with few distinct values keeps one token per value and gets the 
 additions, if it has more than two. Categories, and numbers that repeat but take several
 tokens, stay as they are.
 
-`sample` then draws such a number anywhere inside its bin, without the short decimal
-form the column may have had.
+`sample` then draws such a number from the range of its bin, as the values of `fit` are
+spread there, but without the short decimal form the column may have had.
 
 ## Rows and evidence
 

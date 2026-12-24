@@ -137,6 +137,7 @@ class FieldTokenizer(TabularPreprocessor):
         bases = [fine] if fine > 1 else []
         spec.update(kind="cells", edges=edges.tolist(), bases=bases,
                     parts=[np.unique(p).tolist() for p in _split(cells, bases)])
+        spec["quantiles"] = _inside(spec, np.sort(seen), max(4, _FINE_BINS // fine)).tolist()
         if self.exact_numbers and fine == 1:
             spec["scale"] = _scale(seen)
             level = _level(spec, seen)
@@ -332,6 +333,18 @@ def _level(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
     return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
 
 
+def _inside(spec: dict[str, Any], ordered: np.ndarray, n_steps: int) -> np.ndarray:
+    """Evenly spaced quantiles of the values in every bin, ``(n_bins, n_steps + 1)``. They
+    lie in the bin also if it holds no value."""
+    edges, level = np.asarray(spec["edges"]), _level(spec, ordered)
+    bins = np.arange(len(edges) - 1)
+    first = np.searchsorted(level, bins)
+    last = np.searchsorted(level, bins, side="right") - 1
+    rows = np.linspace(first, last, n_steps + 1, axis=1)
+    values = np.interp(rows, np.arange(len(ordered)), ordered)
+    return np.clip(values, edges[:-1, None], edges[1:, None])
+
+
 def _scale(seen: np.ndarray) -> list[float]:
     """The median, and the width of the middle half of the rows; of the middle 80, 90, 98 or
     100% where one value fills the smaller ranges."""
@@ -370,7 +383,10 @@ def _value(
         edges = np.asarray(spec["edges"])
         level = np.clip(level, 0, len(edges) - 2)
         low, high = edges[level], edges[level + 1]
-        out = np.where(
-            high == np.nextafter(low, np.inf), low, low + rng.random(len(level)) * (high - low)
-        )
+        single, at = high == np.nextafter(low, np.inf), rng.random(len(level))
+        if "quantiles" in spec:  # not in models of 0.16, which draw evenly from the bin
+            quantiles = np.asarray(spec["quantiles"])
+            step, at = np.divmod(at * (quantiles.shape[1] - 1), 1)
+            low, high = (quantiles[level, step.astype(np.int64) + i] for i in (0, 1))
+        out = np.where(single, low, low + at * (high - low))
     return np.where(missing, np.nan, out)

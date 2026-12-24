@@ -77,6 +77,34 @@ def test_continuous_columns_become_quantile_cells():
     assert back.corr(df["real"], method="spearman") > 0.999
 
 
+@pytest.mark.parametrize("n,exact", [(1000, True), (1000, False), (20_000, False)])
+def test_values_drawn_from_quantile_bins_follow_the_column(n, exact):
+    x = np.random.default_rng(1).lognormal(0, 2, n)
+    df = pd.DataFrame({"x": x, "count": np.floor(1e4 * x)})
+    tok = FieldTokenizer(exact_numbers=exact).fit(df)
+    assert tok.columns_[0]["kind"] == "cells" and (tok.columns_[1]["kind"] == "cells") == exact
+    codes = np.repeat(tok.transform(df)[1], 400_000 // n, axis=0)
+    back = tok.decode(codes, np.random.default_rng(0))
+    for name in df:  # a bin spread evenly from its first to its last value has four times the mean
+        assert back[name].mean() == pytest.approx(df[name].mean(), rel=0.05)
+        assert back[name].quantile(0.99) == pytest.approx(df[name].quantile(0.99), rel=0.1)
+        assert df[name].min() <= back[name].min() and back[name].max() <= df[name].max()
+    np.testing.assert_array_equal(tok.transform(back)[1], codes)
+
+
+def test_a_saved_tokenizer_without_quantiles_draws_evenly():
+    df = _frame()[["real"]]
+    tok = FieldTokenizer().fit(df)
+    meta, _ = tok.get_state()
+    del meta["columns"][0]["quantiles"]
+    old = FieldTokenizer.from_state(json.loads(json.dumps(meta)), {})
+    edges = np.array(old.columns_[0]["edges"])
+    codes = tok.transform(df)[1]
+    level = np.searchsorted(edges, df["real"], side="right").clip(max=len(edges) - 1) - 1
+    want = edges[level] + np.random.default_rng(0).random(4000) * np.diff(edges)[level]
+    np.testing.assert_allclose(old.decode(codes, np.random.default_rng(0))["real"], want)
+
+
 def test_missing_and_unseen_values():
     df = _frame()
     df.loc[::5, "tenths"] = np.nan

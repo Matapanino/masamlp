@@ -50,6 +50,9 @@
 - `sample` keeps every number between the smallest and the largest of its column in `fit`.
   New combinations of digits could give 1099 in a column that ends at 1000. A model saved
   by 0.16 has to be fitted again for this.
+- `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
+  no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
+  large on average. A model saved by 0.16 has to be fitted again for this.
 - `model="gpt"` splits a column of more than 65,536 categories into three tokens. With two,
   the first one had thousands of values, and every other token paid for its width.
 - `model="gpt"` gives a class without weight in `fit` (absent from the rows of an
