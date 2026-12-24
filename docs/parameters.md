@@ -96,7 +96,7 @@ Built-in metrics (string values):
 | `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. Several targets are pooled into one mean over all rows and targets, so `"rmse"` is not scikit-learn's average of one RMSE per target, and the target with the largest scale counts most. |
 | `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). Either name scores fits with any number of classes. As in scikit-learn, probabilities are clipped to `[eps, 1 - eps]` with the eps of their dtype (at most 15.9 per row in float32). |
 | `"accuracy"`, `"balanced_accuracy"` | classification | Score the class that `predict` returns: the most probable one, class 0 at a binary probability of exactly 0.5. |
-| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. |
+| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. On an `eval_set` whose labels hold a single class it is undefined: `nan` in `evals_result_`, with one warning, or an error before training if it is to select the epoch there. |
 
 ### Training loop
 

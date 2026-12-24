@@ -149,6 +149,9 @@
   on a row of class 1 was scored by its tiny probability. Validation log losses of very
   sure models change, and with them possibly the epoch that early stopping selects.
 - `eval_metric="multi_logloss"` also scores binary fits, instead of raising an error.
+- `eval_metric="auc"` is `nan`, with one warning, on an `eval_set` with a single class. It
+  used to end the fit after its first epoch, even on a set that is only monitored. If the
+  epoch is to be selected there, the fit raises an error before it trains.
 - `"accuracy"` and `"balanced_accuracy"` read a binary probability of exactly 0.5 as class
   0, as `predict` does.
 

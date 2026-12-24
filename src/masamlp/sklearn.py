@@ -76,7 +76,7 @@ from masamlp.core.device import (
     resolve_device_plan,
     resolve_predict_amp,
 )
-from masamlp.core.metrics import BaseMetric, NonFiniteError, get_metric, make_metric
+from masamlp.core.metrics import AUC, BaseMetric, NonFiniteError, get_metric, make_metric
 from masamlp.core.objectives import (
     BaseObjective,
     apply_transform,
@@ -647,6 +647,7 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
+        _check_auc_is_defined(metrics, eval_sets, out_dim, selects_epoch)
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
@@ -1428,6 +1429,31 @@ class BaseMasaModel(BaseEstimator):
         from masamlp.core import serialization
 
         return serialization.load_model_dir(path, cls)
+
+
+def _check_auc_is_defined(
+    metrics: list[BaseMetric], eval_sets: list[EvalSet], out_dim: int, selects_epoch: bool
+) -> None:
+    """Warn about every eval set that holds a single class, and raise if its AUC is
+    needed to select the epoch."""
+    for es in eval_sets:
+        flat = np.zeros((len(es.y_metric), out_dim))  # the labels alone decide it
+        undefined = [
+            metric for metric in metrics
+            if isinstance(metric, AUC) and np.isnan(metric(es.y_metric, flat))
+        ]
+        if not undefined:
+            continue
+        problem = (
+            f"eval_metric {undefined[0].name!r} is undefined on {es.name}, whose labels hold "
+            "a single class"
+        )
+        if selects_epoch and es is eval_sets[0] and undefined[0] is metrics[0]:
+            raise ValueError(
+                f"{problem}, so it cannot select the best epoch; put another metric such as "
+                "'logloss' first, or validate on rows of every class"
+            )
+        warnings.warn(f"{problem}; its score there is nan", stacklevel=4)
 
 
 def _stratified_draw(

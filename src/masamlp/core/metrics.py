@@ -127,7 +127,8 @@ class BalancedAccuracy(BaseMetric):
 class AUC(BaseMetric):
     """ROC AUC via the Mann-Whitney U statistic; ties count one half. With three
     or more classes, the unweighted mean of each class against the rest, over the
-    classes in ``y_true`` (scikit-learn's ``multi_class="ovr"``).
+    classes in ``y_true`` (scikit-learn's ``multi_class="ovr"``). NaN if ``y_true``
+    holds a single class.
 
     Sorting each class and merging is several times faster than ranking all
     rows, and ``2U`` is an integer, so the value is exactly the rank-sum one."""
@@ -147,7 +148,7 @@ class AUC(BaseMetric):
         n_pos = int(pos.sum())
         n_neg = len(y_true) - n_pos
         if n_pos == 0 or n_neg == 0:
-            raise ValueError("AUC is undefined when y_true contains a single class")
+            return float("nan")
         scores_pos, scores_neg = np.sort(y_pred[pos]), np.sort(y_pred[~pos])
         # Negatives strictly below each positive, plus those at or below it.
         below = np.searchsorted(scores_neg, scores_pos, side="left").sum()
