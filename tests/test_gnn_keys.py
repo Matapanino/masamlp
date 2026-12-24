@@ -148,3 +148,59 @@ def test_a_lone_column_of_noise_connects_nothing():
         r = torch.randn(800, 1, generator=rng)
         found += len(gnn.choose_keys(torch.empty(800, 0), ids, r, 16, True))
     assert found < 12  # with a bar of one standard error it would be 32
+
+
+def test_the_error_of_the_evidence_is_right_when_classes_have_weights():
+    """Ten classes, one of them rare and weighted up."""
+    rng = torch.Generator().manual_seed(0)
+    p = torch.tensor([0.02, *[0.98 / 9] * 9])
+    evidence = []
+    for _ in range(300):
+        label = torch.multinomial(p, 2000, True, generator=rng)
+        w = (1 / (10 * p))[label].double()
+        r = gnn._center(F.one_hot(label, 10).double(), w)
+        codes = torch.randint(60, (2000,), generator=rng)
+        tau2, error, _ = gnn._group_statistics(codes, 60, r, w, spread=gnn._spread(r, w))
+        evidence.append(tau2 / error)
+    assert np.std(evidence) == pytest.approx(1.0, abs=0.15)
+
+
+def test_the_order_of_copies_with_other_weights_does_not_matter():
+    rng = torch.Generator().manual_seed(0)
+    x_cat = torch.stack([torch.randint(1, 30, (600,), generator=rng), torch.arange(1, 601)], 1)
+    level = torch.randn(30, generator=rng)
+    y = level[x_cat[:, 0]] + torch.randn(600, generator=rng)
+    light = torch.where(torch.arange(600) % 2 == 0, 0.01, 0.5)
+    found = [
+        gnn.find_keys(
+            torch.empty(1200, 0), x_cat.repeat(2, 1), y.repeat(2), torch.cat(weights),
+            {"transform_name": "identity", "robust": False},
+        )
+        for weights in ([light, torch.ones(600)], [torch.ones(600), light])
+    ]  # fmt: skip
+    assert found[0]["copies"] and found[0] == found[1]
+
+
+def test_the_search_reads_the_intervals_that_the_network_gets(monkeypatch):
+    """In a sample the rare values of a number are missing, and few enough are left to
+    keep them apart; the network sees them all and cuts the number into intervals."""
+    monkeypatch.setattr(gnn, "_SELECTION_ROWS", 4000)
+    rng = torch.Generator().manual_seed(0)
+    a = torch.randint(250, (40_000,), generator=rng).float()
+    a[:10] = 1000.0 + torch.arange(10)
+    b = torch.randint(1, 41, (40_000,), generator=rng)
+    u = 3.0 * torch.randn(250, 41, generator=rng)
+    y = u[a.clamp(max=249).long(), b] + torch.randn(40_000, generator=rng)
+    params = {"transform_name": "identity", "robust": False}
+    found = gnn.find_keys(a[:, None], b[:, None], y, None, params)["keys"]
+    # The groups of 16 intervals hold many levels of a each, and these cancel.
+    assert [0, 1] not in [columns for columns, *_ in found]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs a second kind of device")
+@pytest.mark.parametrize("model", ["gnn", "tabr", "modernnca"])
+def test_the_numbers_of_the_rows_follow_the_model_to_its_device(model):
+    X, y = interaction(300)
+    fitted = MasaRegressor(**{**SMALL, "model": model, "device": "mps"}).fit(X, y)
+    averages, _ = fitted._member_averages(X, rows=torch.arange(300))
+    assert np.isfinite(averages[0]).all()
