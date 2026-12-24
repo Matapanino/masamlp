@@ -68,6 +68,8 @@
 - Without an `eval_set` or callbacks, a fit with `ema_decay` no longer swaps the averaged
   weights in and out every epoch, and the weights of the best epoch stay on the device
   during the fit instead of being copied to the CPU. The results are the same.
+- A `fit` that fails or is interrupted leaves an estimator that was fitted before as it
+  was. It used to keep the old network with the new target scale or class names.
 
 ## 0.16.1 (2026-12-23)
 

@@ -499,6 +499,29 @@ class BaseMasaModel(BaseEstimator):
         ft_transformer/gandalf/lnn); resnet/danet/modernnca keep the default
         ``ens_mode="loop"`` (a clear error is raised before training otherwise).
         """
+        before = dict(vars(self))
+        try:
+            return self._fit(
+                X, y, sample_weight, eval_set, ple_bins, init_model,
+                checkpoint_dir, checkpoint_ignore, callbacks,
+            )
+        except BaseException:  # a model that was fitted before still predicts as it did
+            vars(self).clear()
+            vars(self).update(before)
+            raise
+
+    def _fit(
+        self,
+        X: Any,
+        y: Any,
+        sample_weight: Any,
+        eval_set: list[tuple[Any, Any]] | None,
+        ple_bins: dict[str, Any] | None,
+        init_model: BaseMasaModel | None,
+        checkpoint_dir: str | os.PathLike[str] | None,
+        checkpoint_ignore: Sequence[str],
+        callbacks: Sequence[Callable[[EpochInfo], Any]] | None,
+    ) -> BaseMasaModel:
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
@@ -537,14 +560,14 @@ class BaseMasaModel(BaseEstimator):
                 f"cat_encoding={self.cat_encoding!r} turns {len(sizes)} categorical columns "
                 f"into {onehot_width} inputs, all held in memory; {advice} embeds the "
                 "columns with many categories instead",
-                stacklevel=2,
+                stacklevel=3,
             )
         if self.model == "gnn" and max(sizes, default=0) >= 16:
             warnings.warn(
                 f"cat_encoding={self.cat_encoding!r} turns categories into two-valued inputs, "
                 "and model='gnn' connects no rows through those; cat_encoding='hybrid' or "
                 "'embedding' keeps the columns with many categories whole",
-                stacklevel=2,
+                stacklevel=3,
             )
         x_num, x_cat = pre.transform(X)
         n_rows = x_num.shape[0]
@@ -892,7 +915,7 @@ class BaseMasaModel(BaseEstimator):
             warnings.warn(
                 "objectives with torch modules share state across members and "
                 "cannot train sharded; training sequentially on one device",
-                stacklevel=2,
+                stacklevel=3,
             )
             plan = None
         if vectorized:
@@ -975,7 +998,7 @@ class BaseMasaModel(BaseEstimator):
                     "weights of init_model, and nothing in their training differed. Dropout, "
                     "ens_mode='loop' with minibatches, member_params or an init_model with "
                     "n_ens members makes them differ",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
 
         self.preprocessor_ = pre
