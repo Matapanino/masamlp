@@ -219,7 +219,8 @@ class TabularGPT(nn.Module):
         return torch.where(seen, picked, 0.0)
 
     def class_log_likelihood(self, x: Tensor) -> Tensor:
-        """``(n, n_slots, n_classes)``, averaged over the evaluation orders."""
+        """``(n, n_slots, n_classes)``, averaged over the evaluation orders. Each order
+        gives a distribution of the row; the mean of their logarithms does not."""
         orders = self._orders()
         by_class = []
         for k in range(self.n_classes):

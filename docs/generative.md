@@ -38,6 +38,12 @@ the log-likelihood over `n_orders` fixed orders, each paired with its reverse, a
 runs the network once per order and class. During `fit`, `eval_set` scores use
 `n_fit_orders` orders to save time, so they differ slightly from the final model's.
 
+An average of log-likelihoods is a geometric mean of the probabilities that the orders
+give to a row. Unlike each of them, it sums to less than one over all possible rows where
+the orders disagree, and nothing corrects for that: a class whose orders disagree more
+scores lower for it. `sample` does not use the average. It draws each batch of rows from
+the distribution of one random order.
+
 The number of orders can change without a new fit, for a faster or a steadier prediction.
 The same number always gives the same output. `save_model` does not keep it:
 
