@@ -53,6 +53,10 @@
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the rows that
   trained. Batches left out by `drop_last` or for having no weight counted as loss zero.
+- In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss":
+  its step was skipped and changed nothing. An epoch without any finite loss still raises
+  an error, and so does a fit whose steps were all skipped, which used to return an
+  untrained model.
 
 ## 0.16.1 (2026-12-23)
 

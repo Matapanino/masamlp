@@ -47,6 +47,7 @@ from masamlp.core.optimizers import (
 from masamlp.core.schedules import resolve_epoch_count, resolve_schedule
 from masamlp.core.trainer import (
     NEVER_FINITE,
+    NEVER_TRAINED,
     EarlyStopper,
     EvalSet,
     TrainerConfig,
@@ -431,7 +432,7 @@ def fit_vectorized(
         1 if full_batch else int(n // batch_size if drop_last else np.ceil(n / batch_size))
     )
     total_steps = max(1, config.n_epochs * steps_per_epoch)
-    global_step = ema_updates = 0
+    global_step = updates = overflows = 0
 
     metric_names = history_names(metrics)
     results = [
@@ -509,7 +510,7 @@ def fit_vectorized(
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is not None:
         first_epoch, global_step = saved["epochs"], saved["global_step"]
-        epochs_run, ema_updates = first_epoch, saved["ema_updates"]
+        epochs_run, updates, overflows = first_epoch, saved["updates"], saved["overflows"]
         with torch.no_grad():
             for live, stored in [
                 (params, saved["params"]),
@@ -539,6 +540,7 @@ def fit_vectorized(
         optimizer_train(optimizer)
         epoch_losses = torch.zeros(k, device=device)
         used_rows = 0
+        tried = False
         batches = _make_epoch_batches(
             n_rows=n,
             batch_size=batch_size,
@@ -602,18 +604,25 @@ def fit_vectorized(
             if config.grad_clip is not None:
                 scaler.unscale_(optimizer)
                 _clip_member_grads(stacked, config.grad_clip)
-            scale_before = scaler.get_scale() if ema_params is not None else None
+            scale_before = scaler.get_scale()  # a host sync, but only in fp16
             scaler.step(optimizer)
             scaler.update()
-            if ema_params is not None and scaler.get_scale() >= scale_before:
-                ema_updates += 1
-                _ema_step(params, ema_params, ema_decay_at(config, ema_updates))
-            epoch_losses += losses.detach() * (n_batch / n)
-            used_rows += n_batch
+            tried = True
+            step_succeeded = scaler.get_scale() >= scale_before
+            if step_succeeded:
+                updates += 1
+                if ema_params is not None:
+                    _ema_step(params, ema_params, ema_decay_at(config, updates))
+            else:
+                overflows += 1
+            # As in Trainer.fit: the infinite loss of a skipped step is no divergence.
+            if step_succeeded or torch.isfinite(losses).all():
+                epoch_losses += losses.detach() * (n_batch / n)
+                used_rows += n_batch
 
         # One host sync per epoch keeps the GPU pipeline full.
         epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
-        if used_rows:
+        if tried:
             drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
         if not training:
             break
@@ -669,7 +678,8 @@ def fit_vectorized(
                 {
                     "epochs": epoch + 1,
                     "global_step": global_step,
-                    "ema_updates": ema_updates,
+                    "updates": updates,
+                    "overflows": overflows,
                     "params": params,
                     "ema": ema_params or {},
                     "kept_params": kept_params,
@@ -687,6 +697,8 @@ def fit_vectorized(
         if not training or halted:
             break
 
+    if overflows and not updates:
+        raise NonFiniteError(NEVER_TRAINED)
     if stoppers is not None and executed_epochs:
         never = [j for j in range(k) if stoppers[j].best_epoch < 0 and j not in lost]
         if never and not tolerate_divergence:

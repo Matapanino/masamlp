@@ -145,6 +145,10 @@ class TrainResult:
 CPU_EVAL_ROWS = 1024
 
 NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
+NEVER_TRAINED = (
+    "every optimizer step was skipped because its gradients overflowed in float16; try more "
+    "epochs, a lower learning_rate or amp=False"
+)
 
 
 class EarlyStopper:
@@ -819,10 +823,10 @@ class Trainer:
             if config.grad_clip is not None:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(params, config.grad_clip)
-            scale_before = scaler.get_scale() if ema_params is not None else None
+            scale_before = scaler.get_scale()  # a host sync, but only in fp16
             scaler.step(optimizer)
             scaler.update()
-            step_succeeded = scale_before is None or scaler.get_scale() >= scale_before
+            step_succeeded = scaler.get_scale() >= scale_before
             return loss.detach()
 
         # drop_last (pytabkit's default) makes every step a full batch; with
@@ -832,7 +836,7 @@ class Trainer:
             1 if full_batch else int(n // batch_size if drop_last else np.ceil(n / batch_size))
         )
         total_steps = max(1, config.n_epochs * steps_per_epoch)
-        global_step = ema_updates = 0
+        global_step = updates = overflows = 0
         # Retrieval models (TabR) need to know which candidate rows are in the
         # current training batch to exclude themselves from their context.
         wants_batch_indices = getattr(model, "wants_batch_indices", False)
@@ -848,7 +852,8 @@ class Trainer:
         saved = checkpoint.load() if checkpoint is not None else None
         if saved is not None:
             first_epoch, should_stop = saved["epochs"], saved["should_stop"]
-            global_step, ema_updates = saved["global_step"], saved["ema_updates"]
+            global_step = saved["global_step"]
+            updates, overflows = saved["updates"], saved["overflows"]
             model.load_state_dict(saved["model"], strict=not static_keys)
             for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
                 module.load_state_dict(state)
@@ -877,6 +882,7 @@ class Trainer:
                 model.invalidate_eval_cache()  # a schedule-free optimizer swaps the weights
             epoch_loss = torch.zeros((), device=device)
             used_rows = 0
+            tried = False
             unflushed_steps = 0
             batches = _make_epoch_batches(
                 n_rows=n,
@@ -938,11 +944,18 @@ class Trainer:
                 else:
                     loss = train_step(run_model, batch)
                 first_step = False
-                if ema_params is not None and step_succeeded:
-                    ema_updates += 1
-                    _update_ema(model, ema_params, ema_decay_at(config, ema_updates))
-                epoch_loss += loss * (n_batch / n)
-                used_rows += n_batch
+                tried = True
+                if step_succeeded:
+                    updates += 1
+                    if ema_params is not None:
+                        _update_ema(model, ema_params, ema_decay_at(config, updates))
+                else:
+                    overflows += 1
+                # The scaler lowers its scale until gradients fit, and until then no
+                # step changes a weight: an infinite loss there is no divergence.
+                if step_succeeded or torch.isfinite(loss):
+                    epoch_loss += loss * (n_batch / n)
+                    used_rows += n_batch
                 unflushed_steps += 1
                 if step_barrier is not None and unflushed_steps >= fuse_steps:
                     step_barrier()
@@ -951,7 +964,7 @@ class Trainer:
                 step_barrier()
             # One host sync per epoch keeps the GPU pipeline full.
             epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
-            if used_rows and not np.isfinite(epoch_loss_val):
+            if tried and not np.isfinite(epoch_loss_val):
                 raise NonFiniteError(
                     f"Training loss became non-finite at epoch {epoch}; "
                     "try a lower learning_rate or grad_clip"
@@ -1015,7 +1028,8 @@ class Trainer:
                         "epochs": epoch + 1,
                         "should_stop": should_stop,
                         "global_step": global_step,
-                        "ema_updates": ema_updates,
+                        "updates": updates,
+                        "overflows": overflows,
                         "model": {
                             k: v for k, v in model.state_dict().items() if k not in static_keys
                         },
@@ -1038,6 +1052,8 @@ class Trainer:
             model.trusted_batch_indices = False
         if computes_loss:
             model.fitting = False
+        if overflows and not updates:
+            raise NonFiniteError(NEVER_TRAINED)
         if stopper is not None and stopper.best_epoch < 0 and executed_epochs:
             raise NonFiniteError(NEVER_FINITE.format(metrics[0].name))
         if stopper is not None and best_state is not None:
