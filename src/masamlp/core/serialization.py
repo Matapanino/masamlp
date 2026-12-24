@@ -11,6 +11,7 @@ loaded estimator requires re-setting them.
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ import torch
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
+from masamlp.utils.validation import as_list
 
 _MANIFEST = "manifest.json"
 _PRE_JSON = "preprocessor.json"
@@ -64,7 +66,7 @@ def save_model_dir(est: Any, path: str) -> None:
         params["class_weight"] = list(params["class_weight"].items())
     columns = params["categorical_features"]
     if columns is not None and not isinstance(columns, str):  # an array or pd.Index, for example
-        params["categorical_features"] = list(columns)
+        params["categorical_features"] = as_list(columns)
     params, dropped = _json_safe_params(params)
     # A loaded model that is saved again still lacks what the first save dropped.
     dropped += [name for name in est._missing_params() if name not in dropped]
@@ -183,6 +185,19 @@ def load_model_dir(path: str, cls: type) -> Any:
             # The automatic depth was another one before 0.17 for a table without numbers.
             blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
             params = {**(params or {}), "n_blocks": len(blocks)}
+        if (params or {}).get("num_scaling") is False and any(
+            key.endswith("front_scale.scale") for key in member_state
+        ):
+            params["num_scaling"] = True  # before 0.17 False did not stop this layer
+        inner = (params or {}).get("backbone_params") or params or {}
+        if inner.get("tower_hidden_sizes") is not None and not any(
+            "towers." in key for key in member_state
+        ):
+            # Before 0.17 a single group of all columns ignored these widths.
+            inner["tower_hidden_sizes"] = [
+                value.shape[1] for key, value in member_state.items()
+                if re.fullmatch(r"(ev\.)?trunk\.\d+\.weight", key)
+            ]
         model = build_model(
             est.model,
             params,

@@ -32,8 +32,8 @@
 - The `mish` activation of `realmlp` and `realm` takes one exponential on a CPU instead
   of three functions: on the same machine a training step of a `realmlp` regression takes
   17% less time, and 7 to 9% less with a TD-style network. This too is a change by
-  rounding, but a long training can amplify rounding into visible differences between
-  single predictions.
+  rounding, in the last bits of values and gradients, but a long training can amplify
+  rounding into visible differences between single predictions.
 - `model="gpt"` draws new rows several times faster.
 - `label_position="any"` in the `model_params` of `gpt` trains the label as one more
   column, read at any position (`p_label_last`, `p_label_first`), next to a loss on the
@@ -48,16 +48,18 @@
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.
 - `sample` keeps every number between the smallest and the largest of its column in `fit`.
-  New combinations of digits could give 1099 in a column that ends at 1000. A model saved
-  by 0.16 has to be fitted again for this.
+  New combinations of digits could give 1099 in a column that ends at 1000. Predictions
+  read a number outside this range as the end of it, no longer as such a combination. A
+  model saved by 0.16 has to be fitted again for both.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
   large on average. A model saved by 0.16 has to be fitted again for this.
 - `model="gpt"` splits a column of more than 65,536 categories into three tokens. With two,
   the first one had thousands of values, and every other token paid for its width.
 - `model="gpt"` gives a class without weight in `fit` (absent from the rows of an
-  `init_model` fit, or with `class_weight` 0) the share of half a row. It had probability
-  zero for every row, whatever the columns said.
+  `init_model` fit, or with `class_weight` 0) the share of half an average row. It had
+  probability zero for every row, whatever the columns said. A class with less weight than
+  that gets the same share. `sample` still draws no class without weight.
 - `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
   runs the network once per class instead of 8 times, with two twice. Same predictions.
 - The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
@@ -73,8 +75,8 @@
   numbered in `evals_result_`: `f`, `f_2`.
 - Per-step schedules also advance on batches in which every `sample_weight` is zero.
   They used to fall behind and end the training before they reached their last value.
-- With `random_state=None`, every ensemble member and every fit shuffles its minibatches
-  differently. They all used the same order.
+- With `random_state=None`, every fit shuffles its minibatches differently, and so does
+  every ensemble member of `ens_mode="loop"`. They all used the same order.
 - Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
   with different networks) no longer share their dropout masks across them. Such fits give
   other results than before if they use dropout, and so does RealPack with its default
@@ -85,7 +87,8 @@
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the rows that
   trained. Batches left out by `drop_last` or for having no weight counted as loss zero.
 - In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss":
-  its step was skipped and changed nothing. An epoch without any finite loss still raises
+  its step was skipped and changes nothing, also not the statistics of batch
+  normalization, which the forward pass has already touched. An epoch without any finite loss still raises
   an error, and so does a fit whose steps were all skipped, which used to return an
   untrained model.
 - Evaluation and prediction that ran out of GPU memory remember the number of rows that
@@ -101,6 +104,7 @@
   was. It used to keep the old network with the new target scale or class names.
 - A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
   it found them. It used to seed them, so every `np.random` draw after a fit repeated.
+  Seeds in `member_params` no longer reach them either.
 - An `objective` whose number of outputs does not fit the classes is an error, such as
   `"binary_logistic"` with three classes, which never predicted the third one. A
   `MulticlassSoftmax` object given as `objective` is no longer changed by the fit.
@@ -114,7 +118,7 @@
   `target_standardize=False` and as a soft label. A placeholder there used to stop the fit.
 - `resnet`, `danet` and other models with batch normalization no longer fail when one row
   is left for the last batch of an epoch (4,097 rows with the default batch size). It
-  joins the batch before it.
+  joins the batch before it, in registered models with batch normalization too.
 - `candidate_budget` works with a class of one row and with a budget just below the number
   of rows.
 - `class_weight={0: 1.0, 1: 5.0}` survives `save_model` and `load_model`. The labels came
@@ -140,13 +144,15 @@
   A single missing cell turns a column of integers into floats, and every category in it
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers
   that one column holds in several forms (`1` and `1.0`, `0.0` and `-0.0`) now share a
-  category in new fits.
+  category in new fits. The same goes for fractions in a nullable `Float32` column.
 - `categorical_features` accepts a boolean mask, negative positions, arrays and `pd.Index`,
   and rejects positions that do not exist. A mask used to be read as the positions 0 and 1,
-  and `[-1]` made the last column both a category and a number.
-- An object array, such as `df.to_numpy()` of a table with strings, gets one dtype per
-  column. Until now all of its columns, also the numbers, became categories. DataFrames
-  keep their dtypes.
+  and `[-1]` made the last column both a category and a number. One name has to be in a
+  list too: `"c"` alone used to work if it had a single letter.
+- A model with a set of `categorical_features` can be an `init_model` after `save_model`.
+- An object array, such as `df.to_numpy()` of a table with strings, or a list of rows gets
+  one dtype per column. Until now all of its columns, also the numbers, became categories.
+  DataFrames keep their dtypes.
 - A category column with only missing values no longer breaks `tabm` with one-hot
   categories, or groups that name it.
 - Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported
@@ -195,6 +201,36 @@
 - Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
   of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
   keeps the official start.
+- An `eval_set` that is the training table no longer shows `tabr` and `modernnca` the label
+  of the row that they score: each row is left out of its own prediction, as in
+  training. `modernnca` could reach an accuracy of 0.99 there on random labels, and early
+  stopping believed it. Such fits may stop at another epoch. `predict` does not know its
+  training rows; `docs/parameters.md` says what to use instead.
+- `modernnca` predicts with `objective="poisson"` and other log links the weighted mean of
+  the neighbors' targets. It used to predict the exponential of that mean. Such fits
+  change; a saved model still predicts as it did. Objectives with a link or a number of
+  outputs that a mean of targets cannot serve raise an error before the training.
+- `modernnca` names `sample_rate` when it leaves a batch of one row without any other row to
+  retrieve. That was reported as a loss that is not finite.
+- `tabr` fits several regression targets at once.
+- On one GPU, the members of a `tabr` or `modernnca` ensemble share one copy of the training
+  rows, also after loading the ensemble or moving it to another device. Each
+  member had its own there, and the fit kept one more.
+- `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
+  the fit used to change the predictions.
+- The data-driven start (`init_mode="std+he5"` or `"std+negud2"`) reads only rows with a
+  positive weight. The inputs of a row with weight zero used to set the scale of the first
+  weights. Such fits give other results than before.
+- `num_scaling=False` leaves the learnable scale out with `scale_position="first_layer"`
+  too, in `realmlp`, `realm` and the `backbone_params` of `hierarchical_realmlp` and
+  `auxiliary_ordinal`. It was built and trained all the same. Saved models load unchanged.
+- `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
+  `auxiliary_ordinal` take effect. They were accepted and ignored.
+- With `tower_remainder=True` and `zero_init_output=False` the bias of the whole network
+  starts at the prior of the target. The dense part added a random bias of its own to it.
+  Such fits give other results than before.
+- `tower_hidden_sizes` with a single group of all columns in `tower_groups` gives the widths
+  of the network. It was ignored in favor of `hidden_sizes`. Saved models load unchanged.
 
 ## 0.16.1 (2026-12-23)
 

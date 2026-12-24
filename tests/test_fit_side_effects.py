@@ -63,6 +63,19 @@ def test_a_seeded_fit_leaves_the_global_generators_alone(params, reg_data):
     assert draws() == expected
 
 
+def test_seeded_members_do_not_seed_the_global_generators(reg_data):
+    X, y, _, _ = reg_data
+    members = [{"random_state": 1}, {"random_state": 2}]
+    est = MasaRegressor(**{**KW, "n_ens": 2, "member_params": members, "random_state": None})
+    random.seed(5), np.random.seed(5), torch.manual_seed(5)
+    seen = [draws()]
+    for _ in range(3):  # what such a fit draws itself is not drawn again either
+        est.fit(X, y)
+        seen.append(draws())
+    for generator in zip(*seen, strict=True):
+        assert len(set(generator)) == 4
+
+
 def test_a_seeded_fit_leaves_the_generator_of_mps_alone(reg_data):
     if not torch.backends.mps.is_available():
         pytest.skip("needs MPS")

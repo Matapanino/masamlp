@@ -152,6 +152,7 @@ class _RealPack(BaseEstimator):
         )
 
         results = candidates._member_results
+        rows = candidates.__dict__.pop("_eval_rows")
         metric = candidates._resolve_metrics()[0]
         sign = 1.0 if metric.minimize else -1.0
         usable = [j for j, r in enumerate(results) if not r.diverged]
@@ -163,7 +164,7 @@ class _RealPack(BaseEstimator):
         if self.selection == "top-k":
             chosen = sorted(usable, key=lambda j: (sign * results[j].best_score, j))[: self.top_k]
         else:
-            chosen = self._greedy(candidates, pairs[0], metric, sign, usable)
+            chosen = self._greedy(candidates, pairs[0], metric, sign, usable, rows)
 
         self.candidates_ = candidates
         self.selected_indices_ = chosen
@@ -189,10 +190,19 @@ class _RealPack(BaseEstimator):
             self.classes_ = candidates.classes_
         return self
 
-    def _greedy(self, est: BaseMasaModel, pair: tuple, metric: Any, sign: float, usable: list[int]):
-        """Repeatedly add the member that most improves the averaged prediction."""
+    def _greedy(
+        self,
+        est: BaseMasaModel,
+        pair: tuple,
+        metric: Any,
+        sign: float,
+        usable: list[int],
+        rows: Any = None,
+    ) -> list[int]:
+        """Repeatedly add the member that most improves the averaged prediction. ``rows``
+        as in ``EvalSet``: a row of the training table does not read its own label."""
         y_true = est._encode_eval_target(as_target(pair[1]))
-        preds, weights = est._member_averages(pair[0])  # as in predict
+        preds, weights = est._member_averages(pair[0], rows)  # as in predict
         inverse = est._inverse_target() or (lambda p: p)
         chosen: list[int] = []
         for _ in range(self.top_k):

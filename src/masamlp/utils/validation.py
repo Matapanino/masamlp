@@ -7,14 +7,23 @@ from typing import Any
 import numpy as np
 
 
+def as_list(value: Any) -> Any:
+    """``value`` as JSON returns it: arrays and tuples as lists. A set becomes a list in
+    one fixed order, so that it equals its saved copy."""
+    if isinstance(value, set | frozenset):
+        value = sorted(value, key=lambda item: (type(item).__name__, item))
+    return np.asarray(value, dtype=object).tolist()
+
+
 def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     """Validate per-row weights: 1-D, length ``n_rows``, finite, non-negative.
 
-    Returns float32 (the training dtype) or None for uniform weights.
+    Returns a float32 copy (the training dtype) or None for uniform weights. A copy,
+    because retrieval models keep the weights, and the caller may reuse the array.
     """
     if weight is None:
         return None
-    w = np.asarray(weight, dtype=np.float32).reshape(-1)
+    w = np.array(weight, dtype=np.float32).reshape(-1)
     if w.shape[0] != n_rows:
         raise ValueError(f"sample_weight has length {w.shape[0]}, expected {n_rows}")
     if not np.all(np.isfinite(w)):

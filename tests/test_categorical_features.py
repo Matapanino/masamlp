@@ -62,6 +62,7 @@ def test_rejected_forms(make, spec, error, message):
 
 @pytest.mark.parametrize("spec", [
     pd.Index(["c"]), np.array([False, False, True]), np.array([-1]), [np.bool_(False)] * 2 + [True],
+    {"c", 2},
 ])
 @pytest.mark.parametrize("model,params", [("grn", {"d": 4, "n_blocks": 1}),
                                           ("gpt", {"d_model": 8, "n_layers": 1, "n_heads": 1})])
@@ -74,7 +75,7 @@ def test_every_form_is_saved(tmp_path, spec, model, params):
         fitted.save_model(str(tmp_path / "m"))
     loaded = MasaClassifier.load_model(str(tmp_path / "m"))
     np.testing.assert_array_equal(loaded.predict_proba(FRAME), fitted.predict_proba(FRAME))
-    assert list(loaded.categorical_features) == list(spec)
+    assert set(loaded.categorical_features) == set(spec)
     again = MasaClassifier(**settings, categorical_features=spec).fit(FRAME, y, init_model=loaded)
     assert again.preprocessor_.categorical_idx_ == [2]
 

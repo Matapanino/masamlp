@@ -236,9 +236,15 @@ def test_n_threads_holds_for_fit_and_predict_and_for_nothing_else(tmp_path, reg_
             used.clear()
             est.predict(X)
             assert used == [2] and torch.get_num_threads() == 3
-        with pytest.raises(ValueError, match="eval_set"):
-            m.set_params(restore_best=True).fit(X, y)
-        assert torch.get_num_threads() == 3
+
+        def fail(info):
+            used.append(torch.get_num_threads())
+            raise RuntimeError("out of luck")
+
+        used.clear()
+        with pytest.raises(RuntimeError, match="out of luck"):
+            m.fit(X, y, callbacks=[fail])
+        assert used == [2] and torch.get_num_threads() == 3
     finally:
         torch.set_num_threads(before)
 

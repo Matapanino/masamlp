@@ -233,3 +233,13 @@ def test_greedy_selection_reads_a_target_column_like_a_vector(data, cls, metric)
                      n_members=6, top_k=3, member_params=members)
         chosen.append(pack.fit(x, y, eval_set=(xv, valid)).selected_indices_)
     assert chosen[1] == chosen[0] and chosen[2] == chosen[0]
+
+
+def test_a_member_without_anything_to_retrieve_is_dropped():
+    x = np.random.default_rng(0).normal(size=(43, 3))
+    base = MasaRegressor(model="modernnca", n_epochs=1, batch_size=14, device="cpu",
+                         random_state=0)  # 43 rows: the last batch has one
+    pack = RealPackRegressor(base, search_space={"sample_rate": [0.01, 0.5]}, n_members=2,
+                             top_k=1)
+    records = pack.fit(x, x[:, 0], eval_set=(x[:9], x[:9, 0])).selection_records_
+    assert sorted(record["diverged"] for record in records) == [False, True]

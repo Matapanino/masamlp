@@ -68,6 +68,16 @@ what a row passes on: a weight of 2 counts like two copies of the row. The same 
 in its place (as a class label: any that also occurs elsewhere); its features still
 enter the scaling of the inputs.
 
+`tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
+leaves itself out during training, but `predict` does not know which rows it was trained on.
+For a training row it finds that row, label included, so the predictions look far better than
+they are: `modernnca` can score almost perfectly on labels that are pure noise. For scores,
+thresholds and blends, use **out-of-fold predictions**, for example from
+`sklearn.model_selection.cross_val_predict`. An `eval_set` that is the training table itself,
+in the same order, is recognized, and each row is scored without its own label; scores of
+`predict` on that table are higher. Parts of the table, or the table in another order, are not
+recognized.
+
 ### Model and objective
 
 | Parameter | Default | Meaning |
@@ -94,7 +104,7 @@ Built-in metrics (string values):
 | Value | Task | Notes |
 |---|---|---|
 | `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. Several targets are pooled into one mean over all rows and targets, so `"rmse"` is not scikit-learn's average of one RMSE per target, and the target with the largest scale counts most. |
-| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). Either name scores fits with any number of classes. The probability of class 1 in a binary fit is clipped to `[eps, 1 - eps]` with the eps of its dtype, as in scikit-learn (at most 15.9 per row in float32). With a column per class, a small probability of the true class counts in full. |
+| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). Either name scores fits with any number of classes. The probability of class 1 in a binary fit is clipped to `[eps, 1 - eps]` with the eps of its dtype, as in scikit-learn (at most 15.9 per row in float32). With a column per class, the probability of the true class counts down to 1e-12 (at most 27.6 per row), further than in scikit-learn. |
 | `"accuracy"`, `"balanced_accuracy"` | classification | Score the class that `predict` returns: the most probable one, class 0 at a binary probability of exactly 0.5. |
 | `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. On an `eval_set` whose labels hold a single class it is undefined: `nan` in `evals_result_`, with one warning, or an error before training if it is to select the epoch there. |
 
@@ -104,7 +114,7 @@ Built-in metrics (string values):
 |---|---|---|
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. Requires `eval_set` or `validation_fraction`. |
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
-| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds` or `restore_best` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. |
+| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds` or `restore_best` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
 | `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
@@ -380,7 +390,7 @@ Accepted in `model_params` for **every** model; they configure the
 | `n_bins` | `48` | Quantile-bin count for `num_embedding="ple"`. Boundaries are fitted on training rows only at `linspace(0, 1, n_bins + 1)`, duplicate quantiles are removed, a constant column gets one bin, `n` rows get at most `n - 1` bins, and the fitted boundaries are serialized with the estimator. |
 | `sigma` | `0.1` | Scale of the initial frequencies (`c ~ N(0, sigma²)`); the most sensitive periodic-embedding knob in arXiv:2203.05556. |
 | `cat_emb_dim` | `None` | Per-column categorical embedding dim; `None` = auto (`min(32, max(2, round(1.6 · cardinality^0.56)))`). Token models ignore it (tokens are `d_token`/`d_block` wide). |
-| `num_scaling` | `False` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). Defaults to `True` when `model="realmlp"`. |
+| `num_scaling` | `None` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). `None` = none there; `False` also leaves out the one of `scale_position="first_layer"`. Defaults to `True` when `model` (or the `trunk` of `gnn` and `cnn`) is `"realmlp"` or `"realm"`. |
 | `num_embedding_idx` | `None` | Positional form of the estimator's `num_embedding_cols`: a list of positions in the numeric block the embedding applies to; the rest bypass it. Output layout becomes `[embedded | bypassing | categorical]`, each block in ascending column order. Rejected for `tab_transformer` (numerics never become tokens there) unless `num_embedding="ple"`; accepted on `ft_transformer` (0.9.4), where the rest become linear tokens instead of bypassing — see [Input routing](#preprocessing-and-numeric-embeddings). |
 | `n_mixtures` | `2` | Number of weighted averages built from `estimate_cols`. |
 | `mixture_hidden` | `32` | Width of the network that chooses their weights. |
@@ -499,7 +509,7 @@ The inner axis composes with outer `n_ens` in loop or vectorized mode.
 | `plr_lr_factor` | `1.0` | Learning-rate factor for the numeric-embedding parameters (RealMLP-TD uses 0.1 with PBLD). |
 | `init_mode` | `"ntp"` | `"ntp"` — weights and biases both `N(0, 1)`, the standalone TD-S reference's init. `"std+he5"` — pytabkit's RealMLP-**TD** init, applied layer by layer on a batch of training rows: each weight is rescaled so its pre-activations have unit sample std, and each bias is minus a random Exp(1)-simplex combination of five sampled pre-activations of that unit. `"std+negud2"` uses the same weight normalization with bias `-mean(pre) - sqrt(3)*std(pre)*U(0,1)` (population std). These data-driven modes require the estimator to supply training rows; direct construction alone does not run initialization. Only `std+negud2` with `zero_init_output=False` preserves this output bias instead of applying the estimator's class-prior bias. |
 | `zero_init_output` | `True` | Zero-initialize the output layer (RealMLP-TD-S). RealMLP-TD does **not** — set `False` to init it like any other layer. |
-| `scale_position` | `"input"` | Where the learnable diagonal gain sits. `"input"` scales the raw numeric features before any embedding (TD-S, and what `num_scaling` builds). `"first_layer"` moves it to the first hidden layer's input — after the numeric embedding and beside the one-hots and categorical embeddings — which is where RealMLP-TD's `add_front_scale` puts it. |
+| `scale_position` | `"input"` | Where the learnable diagonal gain sits. `"input"` scales the raw numeric features before any embedding (TD-S, and what `num_scaling` builds). `"first_layer"` moves it to the first hidden layer's input — after the numeric embedding and beside the one-hots and categorical embeddings — which is where RealMLP-TD's `add_front_scale` puts it. `num_scaling=False` leaves out both. |
 | `scale_lr_factor` | `6.0` | Learning-rate factor for the scaling layer. RealMLP-TD's tuned configurations use values around 2–10. |
 | `first_layer_lr_factor` | `1.0` | Extra learning-rate factor on the first hidden layer's weight **and** bias (pytabkit applies it to both, and to neither the scaling layer nor the numeric embedding). |
 | `first_layer_groups` | `None` | Opt-in disjoint source groups for the first hidden layer. A list of lists partitioning indices of `embedding.feature_chunk_sizes` exactly once; each group gets a contiguous, nearly equal share of first-layer units and its own active-fan-in normalization. Whole embedded feature chunks stay together. Later layers remain dense. `None` or one full group preserves the dense model and RNG draws. Requires a hidden layer with at least one unit per group. Groups address the embedding output order (embedded numerics, bypass numerics, then categorical embeddings), including any preprocessing expansion; callers own semantic source mapping. Fixed masks constrain both training and data-driven initialization and persist through save/load. |
@@ -525,7 +535,8 @@ mixing or gate; any linear skip is added as usual. Groups in `tower_groups` and
 column: its embedding, one-hot block, missing indicator and, for the leftmost of
 `estimate_cols` in the table, the averages. `tower_groups=None` or a
 single full group (in any order) uses the original dense path, preserving
-state, RNG draws, optimizer-group ordering, and predictions exactly.
+state, RNG draws, optimizer-group ordering, and predictions exactly. The widths of a
+single full group are `tower_hidden_sizes`, if given.
 
 ### `realm` — RealM (RealMLP + full BatchEnsemble)
 
@@ -638,8 +649,8 @@ also grows with `k` (more feature groups) and `base_outdim` (wider groups).
 **Sizing notes.** These are smaller masaMLP defaults, not the reference configuration of
 Gorishniy et al. 2023 (arXiv:2307.14338; reference width 265, here 96). `context_size` is the retrieval knob; `d_main`
 the width knob. Training cost grows superlinearly with the corpus — on large
-data bound it with the estimator's `candidate_budget`. No multi-output
-regression.
+data bound it with the estimator's `candidate_budget`. A regression
+needs one output for each target.
 
 ### `modernnca` — ModernNCA (retrieval-augmented)
 
@@ -659,6 +670,12 @@ paper's strongest configuration adds PLR-lite numeric embeddings
 (`num_embedding="plr-lite"`) and trains with lr 0.01, weight decay 2e-4.
 `sample_rate` trades step cost against gradient quality; inference always
 uses the full corpus (bound it with `candidate_budget`).
+
+**Objectives.** A regression output is a weighted mean of training targets. With a log
+link (`objective="poisson"`, or `transform="exp"` in `make_objective`) the network returns
+its logarithm, so that the prediction is that mean. A fit raises an error for other
+links, and for an objective that needs more or fewer outputs than there are targets.
+Classification needs `"softmax"` outputs, or one `"sigmoid"` output for two classes.
 
 ### `gnn` — graph network over the rows
 
@@ -706,9 +723,8 @@ explains: nearly all of them for classes, which agree where the inputs predict t
 tenth for a target whose values rarely repeat. Then a row leaves out all rows equal to it,
 repeated measurements among them; otherwise they inform each other like any rows. A column
 that numbers the rows (a row number, a saved index, a time stamp) makes every row different
-and hides the copies: drop it. Prediction does not know which rows it was trained on: for a
-training row it includes the row's own residual, so use other rows as `eval_set` and for
-scores.
+and hides the copies: drop it. `predict` does not know which rows it was trained on: for a
+training row it includes the row's own residual, so use other rows for scores.
 
 `est.model_.connections()` lists what connects rows and the weight each message got. The
 weight of a key starts at 0.5, so read it only after a fit that has converged.
@@ -759,7 +775,7 @@ the trunk alone needs.
 imputed values. A column that was complete in training has no indicator, so its first
 missing value at prediction time counts as the imputed number. Keep
 `cat_encoding="embedding"`, or categories lose their mean. It works with
-`ens_mode="vectorized"`.
+`ens_mode="vectorized"` if its `trunk` does.
 
 ### `gandalf` — GANDALF
 

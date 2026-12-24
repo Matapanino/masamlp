@@ -54,8 +54,8 @@ for net in model.models_:
 ```
 
 `log p(y)` comes from the weighted class frequencies of the training rows; a class without
-any weight counts as half a row. If the classes are distributed differently at prediction
-time, adjust the probabilities.
+any weight counts as half an average row, but `sample` never draws it. If the classes are
+distributed differently at prediction time, adjust the probabilities.
 
 ## The label at any position
 
@@ -125,8 +125,9 @@ columns can be useful features for a second-stage model. Compute them out of fol
 rows the second stage trains on: a model has seen its own training rows with their labels
 and scores them too well.
 
-Generated categories come back as text, also those of numbers and booleans, and integer
-columns with missing values as floats. Generated rows are not anonymous: a model that has
+Generated categories come back as text, also those of numbers. A column of integers or
+booleans keeps its dtype unless a generated cell of it is missing: then integers are floats
+and booleans text. Generated rows are not anonymous: a model that has
 overfitted repeats its training rows.
 
 ## Filling in the rest of a row

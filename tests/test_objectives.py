@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from masamlp.core.objectives import get_objective, make_objective
+from masamlp.core.objectives import MulticlassSoftmax, get_objective, make_objective
 from masamlp.regressor import MasaRegressor
 
 
@@ -142,3 +142,9 @@ def test_regressor_constant_weight_uses_unweighted_init_bias(objective, expected
     ).fit(X, y, sample_weight=np.full(len(y), 7.0))
 
     assert fitted.model_.output_layer.bias.detach().item() == pytest.approx(expected)
+
+
+def test_multiclass_softmax_reads_a_list_of_labels():
+    objective = MulticlassSoftmax()
+    assert objective.prepare_target([0, 1, 2]).tolist() == [0, 1, 2]
+    np.testing.assert_allclose(objective.init_bias([0, 1, 1]), np.log([1 / 3, 2 / 3]), rtol=1e-6)

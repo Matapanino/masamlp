@@ -122,6 +122,14 @@ class AuxiliaryOrdinalNet(nn.Module):
     def output_layer(self):
         return self.ev.output_layer
 
+    @property
+    def preserve_output_bias_init(self) -> bool:
+        return self.ev.preserve_output_bias_init
+
+    @property
+    def pytabkit_decay(self) -> bool:
+        return self.ev.pytabkit_decay
+
     def auxiliary_latent(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         return self.auxiliary(x_num.index_select(1, self._parent_num),
                               x_cat.index_select(1, self._parent_cat))

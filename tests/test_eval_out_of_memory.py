@@ -70,6 +70,28 @@ def test_predictions_remember_the_size_that_fitted(monkeypatch, data):
     assert sizes == [20, 20, 20, 4] * 2
 
 
+def test_a_short_last_batch_that_fails_does_not_shrink_the_others(monkeypatch, data):
+    """The memory may be short for a moment, or another process may hold it."""
+    x, y = data
+    est = MasaClassifier(**_KW, eval_batch_size=60).fit(x, y)
+    sizes = _limit(monkeypatch, 64)
+    limited, failures = RealMLPNet.forward, []
+
+    def full_for_a_moment(self, x_num, x_cat):
+        if len(x_num) == 4 and not failures:
+            failures.append(sizes.append(4))
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return limited(self, x_num, x_cat)
+
+    monkeypatch.setattr(RealMLPNet, "forward", full_for_a_moment)
+    with pytest.warns(UserWarning, match="eval_batch_size"):
+        est.predict_proba(x)
+    assert sizes == [60, 4, 2, 2]
+    sizes.clear()
+    est.predict_proba(x)
+    assert sizes == [60, 4]
+
+
 def test_a_single_row_that_does_not_fit_is_an_error(monkeypatch, data):
     x, y = data
     est = MasaClassifier(**_KW).fit(x, y)
