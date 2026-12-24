@@ -143,6 +143,11 @@
   among them could dominate the validation log loss.
 - `objective="poisson"` pushes a raw output above 30, the log of the largest prediction,
   back down. Its gradient was zero there, so such a row never recovered by itself.
+- `"logloss"` and `"multi_logloss"` keep probabilities away from 0 and 1 by the eps of
+  their dtype, as scikit-learn does. In float32 one row costs at most 15.9. A binary
+  model's row of class 0 predicted as exactly 1 used to cost 27.6, while the same mistake
+  on a row of class 1 was scored by its tiny probability. Validation log losses of very
+  sure models change, and with them possibly the epoch that early stopping selects.
 
 ## 0.16.1 (2026-12-23)
 

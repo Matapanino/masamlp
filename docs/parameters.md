@@ -94,7 +94,7 @@ Built-in metrics (string values):
 | Value | Task | Notes |
 |---|---|---|
 | `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. |
-| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). `"logloss"` also scores multiclass fits. |
+| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). `"logloss"` also scores multiclass fits. As in scikit-learn, probabilities are clipped to `[eps, 1 - eps]` with the eps of their dtype (at most 15.9 per row in float32). |
 | `"accuracy"`, `"balanced_accuracy"` | classification | Thresholded / argmax predictions. |
 | `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. |
 

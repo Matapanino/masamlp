@@ -33,6 +33,32 @@ def test_logloss_float32_saturation():
     assert np.isfinite(get_metric("multi_logloss")(np.array([0, 0]), y_pred))
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_logloss_clips_like_scikit_learn(dtype):
+    from sklearn.metrics import log_loss
+
+    eps = np.finfo(dtype).eps
+    sure = np.array([0.0, eps / 8, eps, 0.3, 1 - eps, 1.0], dtype=dtype)
+    y, p = np.repeat([0, 1], len(sure)), np.tile(sure, 2)
+    logloss, multi_logloss = get_metric("logloss"), get_metric("multi_logloss")
+    for i in range(len(y)):  # row by row, so that no large term hides a small one
+        rows = np.array([0, 1, y[i]]), np.array([0.5, 0.5, p[i]], dtype=dtype)
+        assert logloss(*rows) == pytest.approx(log_loss(*rows), rel=1e-6)
+        columns = np.stack([1 - rows[1], rows[1]], axis=1)
+        assert multi_logloss(rows[0], columns) == pytest.approx(logloss(*rows), rel=1e-6)
+    # Exchanging the classes does not change the score.
+    assert logloss(y, p) == pytest.approx(logloss(1 - y, 1 - p), rel=1e-6)
+    y3 = np.array([0, 1, 2, 2])
+    p3 = np.array([[0, 0, 1], [0, 1, 0], [0.2, 0.3, 0.5], [1, 0, 0]], dtype=dtype)
+    assert logloss(y3, p3) == multi_logloss(y3, p3) == pytest.approx(log_loss(y3, p3), rel=1e-6)
+
+
+def test_logloss_of_hard_predictions():
+    assert get_metric("logloss")(np.array([0, 1]), np.array([1, 1])) == pytest.approx(
+        -np.log(np.finfo(np.float64).eps) / 2
+    )
+
+
 def test_multi_logloss_and_accuracy():
     y = np.array([0, 2])
     p = np.array([[0.7, 0.2, 0.1], [0.1, 0.1, 0.8]])
