@@ -371,7 +371,6 @@ class BaseMasaModel(BaseEstimator):
                     "additive linear skip is implemented on 'realmlp', 'realm' and 'tabm'"
                 )
             params["linear_skip_idx"] = skip_idx
-            params["linear_skip_lr_factor"] = self.linear_skip_lr_factor
         est_idx = self._resolve_numeric_cols(self.estimate_cols, pre, "estimate_cols")
         rel_idx = self._resolve_numeric_cols(self.reliability_cols, pre, "reliability_cols")
         if est_idx is None and rel_idx is not None:
@@ -655,9 +654,12 @@ class BaseMasaModel(BaseEstimator):
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
+                **routing,  # what model_params says about the same option wins
                 **self._with_model_defaults(member_model_params),
-                **routing,
             }
+            for net in [params, params["trunk_params"]] if wraps_trunk(self.model) else [params]:
+                if net.get("linear_skip_idx") is not None:
+                    net.setdefault("linear_skip_lr_factor", self.linear_skip_lr_factor)
             if self.model in ("cnn", "gnn"):
                 names = [str(name) for name in pre.numeric_sources()]
                 for j in range(len(names) - len(pre.missing_pos_), len(names)):

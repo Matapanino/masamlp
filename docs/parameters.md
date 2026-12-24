@@ -236,7 +236,7 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 | `num_embedding` | `None` | Numeric-feature embedding: `None` (raw), `"ple"` (quantile-bin PLE-vB from the TabM paper), `"periodic"`, or the Fourier/periodic PLR family `"pl"` / `"plr"` / `"plr-lite"` / `"pbld"` (arXiv:2203.05556 + PBLD per pytabkit). Token models accept `"ple"` and the PLR family, but not `"periodic"`, as their tokenizer. Tune the embedding via the [shared embedding keys](#shared-embedding-keys-inside-model_params). |
 | `num_embedding_cols` | `None` | Input routing: apply `num_embedding` to **these numeric columns only** (a list of column names). Every other numeric column bypasses the embedding and enters the first layer linearly, still under `num_scaling`. `None` embeds all of them. Requires `num_embedding`. On `ft_transformer` (0.9.4) the unlisted columns become plain linear tokens instead — every numeric column still gets exactly one token — since there is no flat first layer to bypass into; on `tab_transformer`, whose numerics never become tokens at all, only `"ple"` accepts it. |
 | `linear_skip_cols` | `None` | Input routing: add a linear map from these (scaled) numeric columns straight onto the output — `raw = trunk(x) + x_skip @ W_skip + b_skip`. `W_skip`/`b_skip` are zero-initialized, so the fit starts exactly where it would without the skip, and they train in their own param group with **zero weight decay**. Available on `realmlp`, `realm` and `tabm`; the last two share one map between their members. |
-| `linear_skip_lr_factor` | `1.0` | Learning-rate factor for the `linear_skip_cols` parameters. `0.0` freezes them at zero (an exact no-op control). |
+| `linear_skip_lr_factor` | `1.0` | Learning-rate factor for the parameters of `linear_skip_cols`, or of a skip given as `linear_skip_idx` in `model_params`. `0.0` freezes them at zero (an exact no-op control). |
 | `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
@@ -250,9 +250,11 @@ ndarray works too — pandas' positional names `"0"`, `"1"`, … Note that with
 numeric block, so naming only the real numerics in `num_embedding_cols`
 deliberately keeps the one-hots out of the embedding. Positions can be given
 directly instead via `num_embedding_idx` / `linear_skip_idx` in
-`model_params`. Typical use: a target-encoded log-odds column is a monotone
-score whose linear use is the point, while a raw measurement benefits from
-the periodic embedding's flexible 1-D response.
+`model_params`; there, or in the `model_params` of one member, they and
+`linear_skip_lr_factor` win over the estimator's options. Typical use: a
+target-encoded log-odds column is a monotone score whose linear use is the
+point, while a raw measurement benefits from the periodic embedding's flexible
+1-D response.
 
 `ft_transformer`'s tokenizer accepts `num_embedding_idx` on the same terms —
 listed columns keep going through `num_embedding` as PLR tokens, the rest

@@ -75,6 +75,10 @@
 - An `objective` whose number of outputs does not fit the classes is an error, such as
   `"binary_logistic"` with three classes, which never predicted the third one. A
   `MulticlassSoftmax` object given as `objective` is no longer changed by the fit.
+- `linear_skip_lr_factor` also applies to a skip given as `linear_skip_idx` in
+  `model_params`, which trained at factor 1.0 whatever was asked. Where `model_params` or
+  `member_params` set an input routing option themselves, they now win over the
+  estimator's own argument, which used to replace them silently.
 
 ## 0.16.1 (2026-12-23)
 
