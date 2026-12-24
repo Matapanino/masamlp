@@ -301,7 +301,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         return super()._model_param_defaults(model)
 
     def predict_proba(self, X: Any) -> np.ndarray:
-        """Class probabilities, shape ``(n, n_classes)`` (binary included)."""
+        """Class probabilities, shape ``(n, n_classes)`` (binary included).
+        ``tabr``, ``modernnca`` and ``gnn`` retrieve training rows: for one of
+        those, the prediction reads its own label."""
         pred = self._predict_transformed(X)
         if pred.ndim == 1:
             return np.stack([1.0 - pred, pred], axis=1)
