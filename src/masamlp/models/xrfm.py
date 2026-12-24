@@ -247,9 +247,14 @@ class TabularXRFM(nn.Module):
         """float32 inputs, on the device that computes with them in float64."""
         if x_num.device.type not in ("cpu", "cuda"):
             x_num, x_cat = x_num.cpu(), x_cat.cpu()
-        levels = [F.one_hot(codes, size)[:, 1:].float()
-                  for codes, size in zip(x_cat.unbind(1), self.sizes, strict=True)]
-        return torch.cat([x_num.float(), *levels], dim=1)
+        x = torch.zeros(len(x_num), len(self.metric), device=x_num.device)
+        column = x_num.shape[1]
+        x[:, :column] = x_num
+        for codes, size in zip(x_cat.unbind(1), self.sizes, strict=True):
+            known = codes.nonzero()[:, 0]
+            x[known, column - 1 + codes[known]] = 1
+            column += size - 1
+        return x
 
     def _identity(self, device: torch.device) -> Tensor:
         ones = torch.ones(len(self.metric), dtype=torch.float64, device=device)

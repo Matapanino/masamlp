@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import pickle
+from itertools import accumulate
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,16 @@ def _raw(model, x):
 def _est(cls=MasaRegressor, params=SMALL, **kwargs):
     return cls(**{**xrfm_params(), "model_params": params, "device": "cpu", "random_state": 0,
                   **kwargs})
+
+
+def _peak_bytes(work):
+    """The most that the tensors made by ``work`` held at once."""
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU],
+                                profile_memory=True) as profile:
+        work()
+    events = [event for event in profile.profiler.kineto_results.events()
+              if event.name() == "[memory]"]
+    return max(accumulate(e.nbytes() for e in sorted(events, key=lambda e: e.start_ns())))
 
 
 @pytest.fixture
@@ -199,6 +210,18 @@ def test_copies_of_a_row_without_a_ridge(max_centers):
     if max_centers == 1000:
         average = (y[:40] + y[40:]) / 2
         torch.testing.assert_close(out[:40].double(), average, atol=1e-2, rtol=0)
+
+
+def test_categories_become_inputs_without_a_copy():
+    model = build_model("xrfm", {}, 1, [300, 1, 4], 1)
+    codes = torch.stack([torch.arange(900) % size for size in (300, 1, 4)], dim=1)
+    x_num = _normal(900, 1).float()
+    found = []
+    peak = _peak_bytes(lambda: found.append(model._inputs(x_num, codes)))
+    expected = [F.one_hot(column, size)[:, 1:] for column, size in
+                zip(codes.unbind(1), (300, 1, 4), strict=True)]
+    torch.testing.assert_close(found[0], torch.cat([x_num, *expected], dim=1), atol=0, rtol=0)
+    assert peak < 1.1 * 4 * found[0].numel()
 
 
 def test_a_solution_that_is_not_finite_is_an_error():
