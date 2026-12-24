@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import math
+import threading
 import warnings
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -149,6 +150,10 @@ NEVER_TRAINED = (
     "every optimizer step was skipped because its gradients overflowed in float16; try more "
     "epochs, a lower learning_rate or amp=False"
 )
+
+
+class StoppedFit(Exception):
+    """The caller asked :meth:`Trainer.fit` to end, with its progress saved."""
 
 
 class EarlyStopper:
@@ -662,6 +667,7 @@ class Trainer:
         inverse_target: Callable[[np.ndarray], np.ndarray] | None = None,
         checkpoint: FitCheckpoint | None = None,
         on_epoch: EpochHook | None = None,
+        stop: threading.Event | None = None,
     ) -> TrainResult:
         from masamlp.core.optimizers import (
             load_optimizer_state,
@@ -1025,8 +1031,10 @@ class Trainer:
             )
             if saved_params is not None:
                 _swap_in_params(model, saved_params)
+            stopped = stop is not None and stop.is_set()
             if checkpoint is not None and (
-                should_stop or halted or epoch == executed_epochs - 1 or checkpoint.due()
+                should_stop or halted or stopped or epoch == executed_epochs - 1
+                or checkpoint.due()
             ):
                 checkpoint.save(
                     {
@@ -1049,6 +1057,8 @@ class Trainer:
                         "rng": rng_state(device, gen),
                     }
                 )
+            if stopped:
+                raise StoppedFit
             if should_stop or halted:
                 break
 
@@ -1090,14 +1100,15 @@ def fit_member(
     tolerate_divergence: bool = False,
     checkpoint: FitCheckpoint | None = None,
     on_epoch: EpochHook | None = None,
+    stop: threading.Event | None = None,
 ) -> TrainResult:
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
     puts the initial weights back instead of raising."""
     if not tolerate_divergence:
-        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch)
+        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
     initial = copy.deepcopy(model.state_dict())
     try:
-        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch)
+        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
     except NonFiniteError:
         model.load_state_dict(initial)
         return TrainResult(diverged=True)

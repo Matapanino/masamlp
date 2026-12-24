@@ -60,6 +60,9 @@
 - Evaluation and prediction that ran out of GPU memory remember the number of rows that
   fitted, instead of failing again in every epoch and every `predict`. Setting another
   `eval_batch_size` starts over.
+- In a fit on several devices, Ctrl-C and an error on one device stop the other devices at
+  the end of their epoch. They used to train their current member to its end, after Ctrl-C
+  even all of their members, in the background.
 
 ## 0.16.1 (2026-12-23)
 

@@ -7,7 +7,9 @@ and thread-safety contracts on CPU via an injected device plan.
 
 from __future__ import annotations
 
+import signal
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -112,6 +114,47 @@ def test_sharded_failure_leaves_estimator_unfitted(monkeypatch, reg_data):
         m.fit(X, y)
     with pytest.raises(NotFittedError):
         m.predict(X)
+
+
+def _other_threads():
+    return [t for t in threading.enumerate()
+            if t.name.startswith("masamlp-fit") and t is not threading.current_thread()]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
+def test_a_failure_or_ctrl_c_stops_every_device_after_its_epoch(
+    monkeypatch, tmp_path, reg_data, failure
+):
+    X, y, X_val, _ = reg_data
+    one_device = MasaRegressor(**_kwargs()).fit(X, y).predict(X_val)
+    monkeypatch.setattr(  # two names of the CPU, so two workers
+        sklearn_mod, "resolve_device_plan",
+        lambda device, n: [torch.device("cpu"), torch.device("cpu", 0)],
+    )
+    epochs, both_train = [], threading.Barrier(2)
+
+    def interrupted(info):
+        epochs.append(info.members)
+        if info.epoch == 0:
+            both_train.wait(30)
+            if info.members == (1,) and failure is RuntimeError:
+                raise RuntimeError("out of luck")
+            if info.members == (1,):
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        deadline = time.monotonic() + 30
+        while info.members == (0,) and failure is RuntimeError and _other_threads():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        time.sleep(0.05)
+
+    est = MasaRegressor(**_kwargs())
+    with pytest.raises(failure):
+        est.fit(X, y, callbacks=[interrupted], checkpoint_dir=tmp_path)
+    assert not _other_threads()
+    assert epochs.count((0,)) < 4  # of 8
+    # What stopped was saved as unfinished, also for a call with callbacks.
+    est.fit(X, y, callbacks=[lambda info: None], checkpoint_dir=tmp_path)
+    np.testing.assert_array_equal(est.predict(X_val), one_device)
 
 
 def test_sharded_candidate_storage_shared(monkeypatch, clf_data):

@@ -32,6 +32,7 @@ from masamlp.core.metrics import BaseMetric
 from masamlp.core.objectives import BaseObjective
 from masamlp.core.trainer import (
     EvalSet,
+    StoppedFit,
     TrainerConfig,
     TrainResult,
     fit_member,
@@ -47,7 +48,8 @@ def _run_per_device(
 ) -> None:
     """One thread per unique device, each handling its member ids in order.
     ``worker`` must raise on failure; the lowest-member-index exception is
-    re-raised after every thread has joined."""
+    re-raised after every thread has joined. A failure and Ctrl-C both set the event
+    that ``worker`` gets, which asks the other threads to finish early."""
     groups: dict[torch.device, list[int]] = {}
     for i, device in enumerate(devices):
         groups.setdefault(device, []).append(i)
@@ -81,10 +83,17 @@ def _run_per_device(
         threading.Thread(target=run, args=(device, ids), name=f"masamlp-{label}-{device}")
         for device, ids in groups.items()
     ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    except BaseException:  # Ctrl-C only reaches the main thread
+        stop.set()
+        for thread in threads:
+            if thread.is_alive():
+                thread.join()
+        raise
     if errors:
         raise min(errors, key=lambda item: item[0])[1]
 
@@ -114,8 +123,8 @@ def fit_members_sharded(
     ``configs[i]``/``devices[i]`` (and ``objective[i]``, when it is a list)
     belong to ``members[i]``; ``train`` and
     ``eval_sets`` may live on any device (each worker copies them once).
-    On any member failure the remaining queues stop and the lowest-index
-    exception is re-raised.
+    On any member failure and on Ctrl-C, every device stops after its current
+    epoch and saves its checkpoint; the lowest-index exception is re-raised.
     """
     if not (len(members) == len(configs) == len(devices)):
         raise ValueError("members, configs, and devices must have equal lengths")
@@ -159,7 +168,10 @@ def fit_members_sharded(
                     tolerate_divergence=tolerate_divergence,
                     checkpoint=checkpoints[i] if checkpoints is not None else None,
                     on_epoch=hooks[i] if hooks is not None else None,
+                    stop=stop,
                 )
+            except StoppedFit:
+                return
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc
 
