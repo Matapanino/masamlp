@@ -29,8 +29,10 @@
   training step for `realmlp` and `resnet`; prediction takes 0.7 times as long with
   `realmlp`, 0.8 with `tabr` and 0.4 with `modernnca`. Results change only by rounding.
 - The `mish` activation of `realmlp` and `realm` takes one exponential on a CPU instead
-  of three functions. This too is a change by rounding, but a long training can amplify
-  rounding into visible differences between single predictions.
+  of three functions: on the same machine a training step of a `realmlp` regression takes
+  17% less time, and 7 to 9% less with a TD-style network. This too is a change by
+  rounding, but a long training can amplify rounding into visible differences between
+  single predictions.
 - `model="gpt"` draws new rows several times faster.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
