@@ -614,7 +614,7 @@ uses the full corpus (bound it with `candidate_budget`).
 | `n_keys` | `16` | Columns and pairs of columns whose equal values connect rows, at most. `0`: none. |
 | `pair_keys` | `True` | Whether pairs may connect rows. |
 | `key_columns` | `None` | Columns that must or must not connect rows, by name: `{"force": ["store", ["store", "item"]], "forbid": ["week"]}`. A forced key (a column or a pair) needs no evidence and is never cut by `n_keys`, but counts towards it: with `n_keys=0` only the forced ones connect rows. A forbidden column joins no pair either. `None`: the training rows decide. |
-| `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
+| `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. A later fit from this one (`init_model`) with more rows of it starts from the embedding of the unknown category. `0`: never. |
 | `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
 | `neighbor_rows` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads four times as many. |
