@@ -825,11 +825,11 @@ The shared embedding keys do not apply.
 | `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. Can change [after the fit](generative.md#how-it-reads-a-row). |
 | `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
 | `label_position` | `"first"` | `"first"` gives the label before the columns and never predicts it. `"any"` makes it one more column, read at any position; the parameters below apply to `"any"` only. |
-| `p_label_last` | `0.5` | Share of the training rows that read the label after all columns. |
-| `p_label_first` | `0.25` | Share that reads it before all columns; the remaining rows read it at a random position. |
+| `p_label_last` | `0.5` | Share of the training rows that always read the label after all columns. Rows at a random position add to it: `p_label_last + (1 - p_label_last - p_label_first) / (columns + 1)` of all rows read it there. |
+| `p_label_first` | `0.25` | Share that always reads it before all columns. The remaining rows read it at a random position, both ends included. |
 | `gen_weight` | `1.0` | Weight of the columns' mean negative log-likelihood, next to that of the label. `0` with `p_label_last=1` is a plain classifier. |
 | `read` | `None` | The prediction: `"last"` (what `None` means with `label_position="any"`) reads `p(y \| x)` at the last position, one pass per order; `"first"` applies Bayes' rule; `"both"` averages the two log posteriors. `"last"` and `"both"` need `p_label_first < 1`, `"first"` and `"both"` need `p_label_last < 1` and `gen_weight > 0`, as `sample` and `field_log_likelihood` do. |
-| `exact_numbers` | `False` | A numeric column with fewer than 20 rows per distinct value becomes one token, a quantile bin. The network also reads the number itself, for these columns and for every other numeric column of one token and more than two values. |
+| `exact_numbers` | `False` | A numeric column with fewer than 20 rows per distinct value becomes one token, a quantile bin. The network also reads the number itself, for these columns and for every other numeric column of one token and more than two values. `read="first"` and `"both"` still score such a number [only as its bin](generative.md#exact-numbers). |
 
 ## Presets
 

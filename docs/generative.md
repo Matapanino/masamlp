@@ -70,10 +70,12 @@ column, turns on [exact numbers](#exact-numbers), and scales the network and the
 of updates to the table.
 
 A training row reads its label last with probability `p_label_last`, first with
-`p_label_first`, and otherwise anywhere between the columns. The loss is the label's own
-term plus `gen_weight` times the mean term of the columns. One network then holds
-`p(y | x)`, `p(x | y)` and what lies between: an any-order autoregressive model of the
-row and its label (Uria et al. 2014; Shih et al. 2022).
+`p_label_first`, and otherwise at a random position, both ends included. So the share of
+the rows that read it last is `p_label_last + (1 - p_label_last - p_label_first) /
+(columns + 1)`: with the defaults 62.5% for a single column, and close to 50% for many.
+The loss is the label's own term plus `gen_weight` times the mean term of the columns. One
+network then holds `p(y | x)`, `p(x | y)` and what lies between: an any-order
+autoregressive model of the row and its label (Uria et al. 2014; Shih et al. 2022).
 
 `read` chooses the prediction. `"last"` (default) takes `p(y | x)` directly where the
 label is read last: one pass per order, whatever the number of classes. `"first"` is
@@ -95,11 +97,16 @@ rows per distinct value is read. It becomes one token, one of about 64 quantile 
 and the network also sees smooth functions of the number itself. The bin is predicted
 with weights that change smoothly from bin to bin, so neighbouring bins learn from each
 other. A column with few distinct values keeps one token per value and gets the same
-additions, if it has more than two. Categories, and numbers that repeat but take several
-tokens, stay as they are.
+additions, if it has more than two values. Categories, and numbers that repeat but take
+several tokens, stay as they are.
 
-`sample` then draws such a number from the range of its bin, as the values of `fit` are
-spread there, but without the short decimal form the column may have had.
+Bayes' rule sees the number of a bin only as that bin: the number itself helps to predict
+the columns read after it, but does not enter its own likelihood. So `read="first"`,
+`"both"` and `field_log_likelihood` can miss a difference between the classes inside a bin
+that `read="last"` sees.
+
+`sample` draws a bin and then a number from its range, as the values of `fit` are spread
+there, but without the short decimal form the column may have had.
 
 ## Rows and evidence
 

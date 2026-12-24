@@ -120,9 +120,10 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     column orders and the members: ``(n_rows, n_columns, n_classes)``.
 
     Summed over columns and added to the log prior, it is the log posterior up
-    to a constant (for one member, exactly the model's own). A column's
-    difference between classes is its evidence, which makes a useful feature
-    for a second-stage model.
+    to a constant (for one member, exactly the model's own, but with
+    ``label_position="any"`` that of ``read="first"``, not of the default ``"last"``).
+    A column's difference between classes is its evidence, which makes a useful
+    feature for a second-stage model.
     """
     members = _members(est)
     numbers, codes = (torch.from_numpy(a) for a in est.preprocessor_.transform(X))

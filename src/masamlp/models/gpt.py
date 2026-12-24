@@ -127,7 +127,7 @@ class TabularGPT(nn.Module):
         label_position: ``"first"``: the label is given before the columns and never
             predicted. ``"any"``: it is a column of its own, which a training row reads
             last with probability ``p_label_last``, first with ``p_label_first`` and
-            else at a random position.
+            else at a random position, both ends included.
         gen_weight: Weight of the mean negative log-likelihood of the columns, next to
             that of the label (``"any"`` only).
         read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
@@ -135,6 +135,7 @@ class TabularGPT(nn.Module):
             the two log posteriors. Each needs rows that were trained in its order.
         exact_numbers: Numeric columns whose values hardly repeat are one slot, and every
             numeric column of one slot comes with its number (the estimator prepares both).
+            The number is read by the slots after it; its own likelihood is that of its bin.
         slot_centers: With ``exact_numbers``: per slot, the scaled number that each code
             stands for, or ``None`` for a slot without a number.
         label_bins: For a numeric label: what :func:`find_label_bins` returns.
