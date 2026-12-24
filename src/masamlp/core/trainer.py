@@ -647,6 +647,7 @@ class Trainer:
         on_epoch: EpochHook | None = None,
     ) -> TrainResult:
         from masamlp.core.optimizers import (
+            load_optimizer_state,
             muon_param_groups,
             optimizer_eval,
             optimizer_train,
@@ -848,7 +849,7 @@ class Trainer:
             if ema_params is not None:
                 for name, p in ema_params.items():
                     p.copy_(saved["ema"][name])
-            optimizer.load_state_dict(saved["optimizer"])
+            load_optimizer_state(optimizer, saved["optimizer"])
             if scheduler is not None:
                 scheduler.load_state_dict(saved["scheduler"])
             if saved["scaler"]:

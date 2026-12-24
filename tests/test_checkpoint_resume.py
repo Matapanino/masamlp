@@ -110,6 +110,31 @@ def test_resumed_fit_equals_an_uninterrupted_one(tmp_path, data, name, progress)
     np.testing.assert_array_equal(again.predict_proba(xv), whole.predict_proba(xv))
 
 
+@pytest.mark.parametrize("ens", [{}, dict(n_ens=2, ens_mode="vectorized")])
+def test_another_device_keeps_its_own_kernel(tmp_path, data, monkeypatch, ens):
+    """``device`` may change between the calls, and only a CPU always takes the fused one."""
+    from masamlp.core import ensemble, trainer
+
+    x, y, *_ = data
+    params = {**_KW, **ens, "optimizer": "adam"}
+    MasaClassifier(**params).fit(
+        x, y, checkpoint_dir=tmp_path, callbacks=[lambda info: info.epoch == 1])
+    make, made = trainer._make_optimizer, []
+
+    def of_another_device(*args, **kwargs):
+        made.append(make(*args, **kwargs))
+        for group in made[-1].param_groups:
+            group["fused"] = None
+        return made[-1]
+
+    for module in (trainer, ensemble):
+        monkeypatch.setattr(module, "_make_optimizer", of_another_device)
+    MasaClassifier(**params).fit(x, y, checkpoint_dir=tmp_path)
+    assert [group["fused"] for group in made[0].param_groups] == [None] * len(made[0].param_groups)
+    steps = {float(s["step"]) for s in made[0].state.values()}
+    assert steps == {3 * _KW["n_epochs"]}  # it continued
+
+
 def test_another_fit_does_not_reuse_the_folder(tmp_path, data):
     x, y, xv, yv = data
     est = MasaRegressor(**_KW).fit(x, x[:, 0], checkpoint_dir=tmp_path)

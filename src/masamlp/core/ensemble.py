@@ -38,6 +38,7 @@ from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
 from masamlp.core.objectives import _OBJECTIVE_REGISTRY, BaseObjective
 from masamlp.core.optimizers import (
     StackedAdamW,
+    load_optimizer_state,
     muon_param_groups,
     optimizer_eval,
     optimizer_train,
@@ -504,7 +505,7 @@ def fit_vectorized(
                 for name, p in live.items():
                     p.copy_(stored[name])
         kept, lost, training = set(saved["kept"]), set(saved["lost"]), saved["training"]
-        optimizer.load_state_dict(saved["optimizer"])
+        load_optimizer_state(optimizer, saved["optimizer"])
         if scheduler is not None:
             scheduler.load_state_dict(saved["scheduler"])
         if saved["scaler"]:
