@@ -87,6 +87,22 @@ def test_the_three_readings():
             torch.testing.assert_close(net(none, x).log_softmax(1), expected, atol=1e-5, rtol=0)
 
 
+def test_the_last_block_computes_the_label_only():
+    net = _net(out_dim=3)
+    x, widths = _every_row(), []
+    order = net.eval_orders[:1].expand(len(x), -1)
+    unknown = torch.cat([x, torch.zeros_like(x[:, :1])], 1)
+    with torch.no_grad():
+        states = net._hidden(unknown, torch.zeros_like(x[:, 0]), order)[:, -1]
+        net.n_orders = 1
+        for block in net.blocks:
+            block.ff.register_forward_pre_hook(lambda _, h: widths.append(h[0].shape[1]))
+        got = net.label_log_posterior(x)
+    assert widths == [5, 1]
+    want = net.label_head(states).log_softmax(-1)
+    torch.testing.assert_close(got, want, atol=1e-6, rtol=1e-6)
+
+
 def test_where_the_label_stands_in_training_and_the_loss(monkeypatch):
     net = _net(p_label_last=0.6, p_label_first=0.1, gen_weight=0.3)
     x = _every_row().repeat(60, 1)

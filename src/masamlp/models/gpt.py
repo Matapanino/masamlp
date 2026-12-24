@@ -91,9 +91,10 @@ class _Block(nn.Module):
         self.norm2 = nn.LayerNorm(d_model)
         self.ff = nn.Sequential(nn.Linear(d_model, d_ff), nn.GELU(), nn.Linear(d_ff, d_model))
 
-    def forward(self, h: Tensor, past: list[Tensor] | None = None) -> Tensor:
+    def forward(self, h: Tensor, past: list[Tensor] | None = None, last: bool = False) -> Tensor:
         """``past`` holds the keys and values of the slots read so far; ``h`` is
-        then the next slot alone, and ``past`` grows by it."""
+        then the next slot alone, and ``past`` grows by it. ``last`` returns the last
+        slot alone, which sees all others."""
         n, s, d = h.shape
         q, k, v = self.qkv(self.norm1(h)).view(n, s, 3, self.n_heads, d // self.n_heads).permute(
             2, 0, 3, 1, 4
@@ -102,9 +103,12 @@ class _Block(nn.Module):
             if past:
                 k, v = torch.cat([past[0], k], dim=2), torch.cat([past[1], v], dim=2)
             past[:] = [k, v]
+        if last:
+            q, h = q[:, :, -1:], h[:, -1:]
         drop = self.dropout if self.training else 0.0
-        a = F.scaled_dot_product_attention(q, k, v, dropout_p=drop, is_causal=past is None)
-        h = h + F.dropout(self.proj(a.transpose(1, 2).reshape(n, s, d)), drop)
+        causal = past is None and not last
+        a = F.scaled_dot_product_attention(q, k, v, dropout_p=drop, is_causal=causal)
+        h = h + F.dropout(self.proj(a.transpose(1, 2).flatten(2)), drop)
         return h + F.dropout(self.ff(self.norm2(h)), drop)
 
 
@@ -380,9 +384,12 @@ class TabularGPT(nn.Module):
         smooth = smooth * self.is_number.unsqueeze(-1)
         return self.head.index_add(0, self.number_slots, smooth.to(self.head.dtype))
 
-    def _hidden(self, x: Tensor, y: Tensor, order: Tensor, z: Tensor | None = None) -> Tensor:
+    def _hidden(
+        self, x: Tensor, y: Tensor, order: Tensor, z: Tensor | None = None, last: bool = False
+    ) -> Tensor:
         """States that predict ``order``'s slots, each from the token before the row
-        (``y``) and the slots before it. ``order`` may be a prefix of the slots."""
+        (``y``) and the slots before it. ``order`` may be a prefix of the slots; ``last``
+        returns the state of its last slot alone."""
         length = order.shape[1]
         before = order[:, : length - 1]
         code = x.gather(1, before)
@@ -396,7 +403,7 @@ class TabularGPT(nn.Module):
         h = torch.cat([self.label(y).unsqueeze(1), value], dim=1)
         h = h + self.target_slot(order) + self.position[:length]
         for block in self.blocks:
-            h = block(h)
+            h = block(h, last=last and block is self.blocks[-1])
         return self.norm(h)
 
     def log_likelihood(
@@ -443,7 +450,7 @@ class TabularGPT(nn.Module):
         x, start = self._with_label(x, x.new_full((len(x),), -1))
 
         def score(order: Tensor) -> Tensor:
-            h = self._hidden(x, start, order.expand(len(x), -1), z)[:, -1]
+            h = self._hidden(x, start, order.expand(len(x), -1), z, last=True)[:, -1]
             return self.label_head(h).float().log_softmax(-1)
 
         return _mean(score, self._orders())
