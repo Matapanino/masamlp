@@ -53,7 +53,7 @@ import copy
 import inspect
 import os
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -463,7 +463,9 @@ class BaseMasaModel(BaseEstimator):
                 start anew. ``model_params`` may change dropout rates, learning-rate
                 factors, initialization and loss terms, but nothing else that the
                 network computes. It has ``n_ens`` members, or one that every member
-                starts from. ``refit`` needs it again.
+                starts from; then only what differs in their training tells the
+                members apart (dropout, or minibatches with ``ens_mode="loop"``).
+                ``refit`` needs it again.
             checkpoint_dir: Optional folder for progress files, one per member
                 or vectorized group. Calling the same ``fit`` again with the
                 same folder continues after the last saved epoch and ends at
@@ -948,6 +950,19 @@ class BaseMasaModel(BaseEstimator):
                 "Training loss became non-finite for every member; try a lower learning_rate"
             )
 
+        if init_model is not None and len(init_model.models_) == 1:
+            start = init_model.models_[0]
+            copies = [i for i, member in enumerate(members)
+                      if any(_same_training(start, member, other) for other in members[:i])]
+            if copies:
+                warnings.warn(
+                    f"members {copies} are copies of earlier ones: they started from the same "
+                    "weights of init_model, and nothing in their training differed. Dropout, "
+                    "ens_mode='loop' with minibatches, member_params or an init_model with "
+                    "n_ens members makes them differ",
+                    stacklevel=2,
+                )
+
         self.preprocessor_ = pre
         self.models_ = members
         self.model_ = members[0]
@@ -1297,6 +1312,18 @@ class BaseMasaModel(BaseEstimator):
         from masamlp.core import serialization
 
         return serialization.load_model_dir(path, cls)
+
+
+def _same_training(start: torch.nn.Module, a: torch.nn.Module, b: torch.nn.Module) -> bool:
+    """Whether two networks that started alike differ by no more than rounding, which
+    batched kernels do not repeat exactly for every member."""
+
+    def distances(x: torch.nn.Module, y: torch.nn.Module) -> Iterator[float]:
+        for p, q in zip(x.parameters(), y.parameters(), strict=True):
+            yield float(torch.dist(p.detach().cpu(), q.detach().cpu()))
+
+    limit = 1e-3 * max(distances(start, a))
+    return all(distance <= limit for distance in distances(a, b))
 
 
 def _copy_weights(source: torch.nn.Module, target: torch.nn.Module) -> None:

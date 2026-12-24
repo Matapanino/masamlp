@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -86,6 +88,28 @@ def test_ensembles_start_from_one_model_or_member_by_member(ens_mode, n_first):
     with pytest.raises(ValueError, match="n_ens"):
         MasaClassifier(**base, n_ens=2).fit(
             x, y > 0, init_model=MasaClassifier(**base, n_ens=3).fit(x, y > 0))
+
+
+@pytest.mark.parametrize(("extra", "same"), [
+    ({"ens_mode": "vectorized"}, "1, 2"),
+    ({"ens_mode": "loop", "batch_size": None}, "1, 2"),
+    ({"ens_mode": "vectorized", "member_params": [{}, {"learning_rate": 0.02}, {}]}, "2"),
+    ({"ens_mode": "vectorized", "member_params": [{"learning_rate": 0.02}, {}, {}]}, "2"),
+    ({"ens_mode": "loop"}, None),
+    ({"ens_mode": "vectorized", "model_params": {"hidden_sizes": [8], "dropout": 0.2}}, None),
+])
+def test_members_that_cannot_differ_are_reported(extra, same):
+    x, y = table(0)
+    base = {**settings("realmlp"), "model_params": {"hidden_sizes": [8]}, "learning_rate": 0.01}
+    first = MasaRegressor(**{**base, "model_params": extra.get("model_params", {
+        "hidden_sizes": [8]})}).fit(x, y)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        MasaRegressor(**{**base, **extra}, n_ens=3).fit(x, y, init_model=first)
+    messages = [str(w.message) for w in caught if "init_model" in str(w.message)]
+    assert len(messages) == (same is not None)
+    if same:
+        assert f"members [{same}]" in messages[0]
 
 
 def test_ple_bins_come_with_the_weights():
