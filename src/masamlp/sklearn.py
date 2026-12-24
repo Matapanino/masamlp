@@ -94,6 +94,7 @@ from masamlp.models import (
     embedding_kind,
     graph_key,
     model_accepts,
+    network_params,
     reads_tokens,
 )
 from masamlp.utils.random import seed_everything
@@ -458,7 +459,9 @@ class BaseMasaModel(BaseEstimator):
                 class order, target scale and what ``gnn`` and ``cnn`` chose from
                 the data (keys, windows) are kept, whatever ``model_params`` says,
                 because the weights depend on them; the optimizer and the schedule
-                start anew. It has ``n_ens`` members, or one that every member
+                start anew. ``model_params`` may change dropout rates, learning-rate
+                factors, initialization and loss terms, but nothing else that the
+                network computes. It has ``n_ens`` members, or one that every member
                 starts from. ``refit`` needs it again.
             checkpoint_dir: Optional folder for progress files, one per member
                 or vectorized group. Calling the same ``fit`` again with the
@@ -706,6 +709,8 @@ class BaseMasaModel(BaseEstimator):
             else resolved_params
             for i, o in enumerate(overrides)
         ]
+        if init_model is not None:
+            self._check_init_network(init_model, member_model_params)
         objectives = []
         for override in overrides:
             member_objective = objective
@@ -1053,6 +1058,25 @@ class BaseMasaModel(BaseEstimator):
                 f"init_model has {len(init_model.models_)} members; n_ens={self.n_ens} needs "
                 "as many, or one"
             )
+
+    def _check_init_network(self, init_model: BaseMasaModel, params: list[dict[str, Any]]) -> None:
+        """Weights of the same shape may still belong to other columns or functions."""
+        options = {  # as the estimator calls them
+            "num_embedding_idx": "num_embedding_cols",
+            "linear_skip_idx": "linear_skip_cols",
+            "_reliability_idx": "reliability_cols",
+        }
+        fitted = getattr(init_model, "resolved_member_model_params_", None)
+        fitted = fitted or [init_model.resolved_model_params_]  # fitted before 0.16
+        for member, own in enumerate(params):
+            ours = network_params(self.model, own)
+            theirs = network_params(self.model, fitted[member % len(fitted)])
+            other = [options.get(name, name) for name in sorted(ours.keys() | theirs.keys())
+                     if ours.get(name) != theirs.get(name)]
+            if other:
+                raise ValueError(
+                    f"init_model has another network: it was fitted with other values of {other}"
+                )
 
     def _missing_params(self) -> list[str]:
         """Parameters that ``save_model`` dropped and nobody has set again."""

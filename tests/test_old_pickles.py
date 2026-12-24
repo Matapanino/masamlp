@@ -30,6 +30,7 @@ def test_predict_save_and_refit(tmp_path, name):
     est.save_model(str(tmp_path / "m"))
     np.testing.assert_array_equal(predict(type(est).load_model(str(tmp_path / "m"))), predict(est))
     clone(est).fit(X, y)
+    clone(est).fit(X, y, init_model=est)
 
 
 def test_options_added_later_take_their_defaults():

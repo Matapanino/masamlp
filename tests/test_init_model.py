@@ -129,6 +129,47 @@ def test_what_does_not_fit_together_is_an_error():
         MasaRegressor(**base).fit(x, y, init_model=MasaRegressor())
 
 
+GROUPS = {"hidden_sizes": [16], "tower_hidden_sizes": [16]}
+
+
+@pytest.mark.parametrize(("name", "ours", "theirs"), [
+    ("linear_skip_cols", {"linear_skip_cols": ["a"]}, {"linear_skip_cols": ["b"]}),
+    ("num_embedding_cols", {"num_embedding": "ple", "num_embedding_cols": ["a"]},
+     {"num_embedding": "ple", "num_embedding_cols": ["b"]}),
+    ("num_embedding_cols", {"num_embedding": "ple", "num_embedding_cols": ["a", "b"]},
+     {"num_embedding": "ple", "num_embedding_cols": ["b"]}),
+    ("reliability_cols", {"estimate_cols": ["a", "b"], "reliability_cols": ["d"]},
+     {"estimate_cols": ["a", "b"], "reliability_cols": ["e"]}),
+    ("tower_groups", {"model_params": {**GROUPS, "tower_groups": [["a"], ["b", "c", "d", "e"]]}},
+     {"model_params": {**GROUPS, "tower_groups": [["b"], ["a", "c", "d", "e"]]}}),
+    ("activation", {"model_params": {"activation": "relu"}}, {}),
+    ("trunk_params", {"model": "cnn", "model_params": {"trunk_params": {"activation": "relu"}}},
+     {"model": "cnn"}),
+])
+def test_weights_of_the_same_shape_that_mean_something_else(name, ours, theirs):
+    x, y = table(0)
+    x["d"], x["e"] = -x["b"], x["a"] * x["b"]
+    base = {**settings("realmlp"), "model_params": None, "n_epochs": 1}
+    first = MasaRegressor(**{**base, **ours}).fit(x, y)
+    with pytest.raises(ValueError, match=f"init_model has another network.*{name}"):
+        MasaRegressor(**{**base, **theirs}).fit(x, y, init_model=first)
+
+
+def test_what_only_steers_the_training_may_change(tmp_path):
+    x, y = table(0)
+    base = {**settings("realmlp"), "num_embedding": "ple", "linear_skip_cols": ["a"]}
+    own = {"hidden_sizes": (16,), "dropout": 0.2, "n_bins": 8}
+    first = MasaRegressor(**{**base, "model_params": own}).fit(x, y)
+    first.save_model(str(tmp_path / "m"))
+    other = {"hidden_sizes": [16], "dropout": 0.1, "dropout_schedule": "flat_cos", "n_bins": 9,
+             "scale_lr_factor": 1, "init_mode": "std+he5", "zero_init_output": False,
+             "tower_groups": None}
+    still = MasaRegressor(**{**base, **STILL, "model_params": other}, linear_skip_lr_factor=0.5)
+    for start in (first, MasaRegressor.load_model(str(tmp_path / "m"))):
+        kept = clone(still).fit(x, y, init_model=start)
+        np.testing.assert_allclose(kept.predict(x), first.predict(x), atol=1e-5)
+
+
 def test_refit_and_checkpoints_need_the_same_start(tmp_path):
     x, y = table(0)
     new_x, new_y = table(1)

@@ -101,6 +101,45 @@ _NON_PARAM_KEYS = frozenset(
     }
 )
 
+# Besides dropout rates and ``*_lr_factor``s, what a fit from ``init_model`` may set anew.
+# Everything here steers the start, the training or the retrieval of its rows, or asks
+# for a choice that comes with the fitted model.
+_FREE_PARAMS = frozenset(
+    {
+        "sigma",
+        "init_mode",
+        "zero_init_output",
+        "preserve_output_bias_init",
+        "member_init",
+        "adapter_std",
+        "official_adapter_init",
+        "feature_sparsity",
+        "learnable_sparsity",
+        "pytabkit_decay",
+        "official_weight_decay",
+        "auxiliary_weight",
+        "brier_coefficient",
+        "mixture_alpha",
+        "shrinkage",
+        "virtual_batch_size",
+        "sample_rate",
+        "context_size",
+        "neighbor_rows",
+        "candidate_chunk_size",
+        "n_fit_orders",
+        "fuse_projections",
+        "transform_name",
+        "robust",
+        "n_bins",
+        "_ple_bins",
+        "windows",
+        "found_windows",
+        "n_keys",
+        "pair_keys",
+        "found_keys",
+    }
+)
+
 
 def register_model(name: str) -> Callable[[Callable[..., nn.Module]], Callable[..., nn.Module]]:
     def decorator(builder: Callable[..., nn.Module]) -> Callable[..., nn.Module]:
@@ -136,9 +175,29 @@ def graph_key(name: str, params: dict) -> str:
     shared = getattr(_MODEL_REGISTRY.get(name), "shared_graph_params", None)
     params = params if shared is None else shared(params)
     # Arrays and tensors by value: their repr shortens and rounds.
-    return json.dumps(
-        params, sort_keys=True, default=lambda v: v.tolist() if hasattr(v, "tolist") else repr(v)
-    )
+    return json.dumps(params, sort_keys=True, default=_plain)
+
+
+def network_params(name: str, params: dict) -> dict:
+    """What decides how the model ``name`` reads its weights, defaults included."""
+    full: dict = {}
+    for builder in (FeatureEmbedding, _MODEL_REGISTRY.get(name)):
+        signature = inspect.signature(builder).parameters if builder is not None else {}
+        full.update({k: p.default for k, p in signature.items() if p.default is not p.empty})
+    full.update(params)
+    for key, inner in (("trunk_params", full.get("trunk")), ("backbone_params", "realmlp")):
+        if key in full:
+            full[key] = network_params(inner, full[key] or {})
+    fixed = {
+        key: value for key, value in full.items()
+        if key not in _FREE_PARAMS and "dropout" not in key and not key.endswith("lr_factor")
+    }
+    # As a saved model holds them: a tuple becomes a list.
+    return json.loads(json.dumps(fixed, default=_plain))
+
+
+def _plain(value: object) -> object:
+    return value.tolist() if hasattr(value, "tolist") else repr(value)
 
 
 def _check_model_params(name: str, builder: Callable[..., nn.Module], params: dict) -> None:
