@@ -207,6 +207,8 @@
   `auxiliary_ordinal`. It was built and trained all the same. The last two models do not
   scale by default: set `num_scaling=True` to keep the layer there. Saved models load
   unchanged.
+- `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
+  `auxiliary_ordinal` take effect. They were accepted and ignored.
 
 ## 0.16.1 (2026-12-23)
 
