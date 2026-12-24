@@ -301,7 +301,7 @@ not bind.
 | `compile` | `False` | Opt-in `torch.compile` with eager fallback. Refused (warning) on XLA — the openxla backend trained inaccurately in TPU verification; lazy-tensor mode is the XLA path. |
 | `n_threads` | `None` | Caps torch CPU threads (`None` = torch default). |
 | `verbose` | `0` | `0` is silent; `k > 0` logs the metrics every `k` epochs. |
-| `random_state` | `42` | Seed for init, shuffling, and subsampling; same seed ⇒ same model. `None` leaves the RNGs unseeded. |
+| `random_state` | `42` | Seed for init, shuffling, and subsampling; same seed ⇒ same model. A seeded `fit` leaves the global generators of Python, NumPy and torch as it found them. `None` leaves the RNGs unseeded: fits differ and draw from the global generators. |
 
 ### MasaClassifier only
 

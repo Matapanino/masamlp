@@ -98,7 +98,7 @@ from masamlp.models import (
     reads_tokens,
     wraps_trunk,
 )
-from masamlp.utils.random import seed_everything
+from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
 #: Settings that change how a fit runs but not what it learns: a checkpoint
@@ -501,10 +501,11 @@ class BaseMasaModel(BaseEstimator):
         """
         before = dict(vars(self))
         try:
-            return self._fit(
-                X, y, sample_weight, eval_set, ple_bins, init_model,
-                checkpoint_dir, checkpoint_ignore, callbacks,
-            )
+            with preserve_rng(self.random_state is not None):
+                return self._fit(
+                    X, y, sample_weight, eval_set, ple_bins, init_model,
+                    checkpoint_dir, checkpoint_ignore, callbacks,
+                )
         except BaseException:  # a model that was fitted before still predicts as it did
             vars(self).clear()
             vars(self).update(before)

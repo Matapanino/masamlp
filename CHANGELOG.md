@@ -70,6 +70,8 @@
   during the fit instead of being copied to the CPU. The results are the same.
 - A `fit` that fails or is interrupted leaves an estimator that was fitted before as it
   was. It used to keep the old network with the new target scale or class names.
+- A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
+  it found them. It used to seed them, so every `np.random` draw after a fit repeated.
 
 ## 0.16.1 (2026-12-23)
 

@@ -1,7 +1,10 @@
 """What ``fit`` leaves behind: nothing of a failed fit, and nothing outside the estimator."""
 
+import random
+
 import numpy as np
 import pytest
+import torch
 
 from masamlp import MasaClassifier, MasaRegressor
 
@@ -38,3 +41,41 @@ def test_a_failed_first_fit_leaves_no_fitted_attributes(clf_data):
     with pytest.raises(ValueError, match="eval_set"):
         model.fit(X, y)
     assert vars(model) == model.get_params(deep=False)
+
+
+def draws():
+    return random.random(), np.random.rand(), float(torch.rand(()))
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"n_ens": 2}, {"model": "realmlp", "n_ens": 2, "ens_mode": "vectorized"},
+    {"early_stopping_rounds": 5},  # raises: there is no eval_set
+])  # fmt: skip
+def test_a_seeded_fit_leaves_the_global_generators_alone(params, reg_data):
+    X, y, _, _ = reg_data
+    random.seed(5), np.random.seed(5), torch.manual_seed(5)
+    expected = draws()
+    random.seed(5), np.random.seed(5), torch.manual_seed(5)
+    try:
+        MasaRegressor(**{**KW, **params}).fit(X, y)
+    except ValueError:
+        assert "early_stopping_rounds" in params
+    assert draws() == expected
+
+
+def test_a_seeded_fit_leaves_the_generator_of_mps_alone(reg_data):
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs MPS")
+    X, y, _, _ = reg_data
+    torch.manual_seed(5)
+    before = torch.mps.get_rng_state()
+    MasaRegressor(**KW).fit(X, y)
+    assert torch.equal(torch.mps.get_rng_state(), before)
+
+
+def test_unseeded_fits_keep_differing(reg_data):
+    X, y, X_test, _ = reg_data
+    a, b = (
+        MasaRegressor(**{**KW, "random_state": None}).fit(X, y).predict(X_test) for _ in range(2)
+    )
+    assert not np.array_equal(a, b)
