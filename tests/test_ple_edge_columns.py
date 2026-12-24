@@ -28,11 +28,11 @@ def fit(X, tmp_path, **settings):
 
 
 @pytest.mark.parametrize("cat_encoding", ["embedding", "onehot"])
-@pytest.mark.parametrize("model", ["realmlp", "tabm", "ft_transformer", "cnn", "gnn"])
+@pytest.mark.parametrize("model", ["realmlp", "tabm", "ft_transformer", "gnn"])
 def test_a_table_without_numbers(tmp_path, model, cat_encoding):
     params = {"realmlp": {"hidden_sizes": [8]}, "tabm": {"variant": "full", "k": 2, "d": 8},
               "ft_transformer": {"d_block": 16, "n_blocks": 1},
-              "cnn": {"channels": 4}, "gnn": {"neighbor_heads": 0}}[model]
+              "gnn": {"neighbor_heads": 0}}[model]
     fit(CATS, tmp_path, model=model, model_params=params, cat_encoding=cat_encoding)
 
 

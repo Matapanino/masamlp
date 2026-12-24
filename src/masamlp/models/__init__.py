@@ -43,7 +43,6 @@ from masamlp.models.base import (
     TrunkWrapper,
     compute_quantile_bins,
 )
-from masamlp.models.cnn import TabularCNN
 from masamlp.models.danet import DANet
 from masamlp.models.ft_transformer import FTTransformer
 from masamlp.models.gandalf import GandalfNet, GatedFeatureLearningUnit
@@ -99,9 +98,7 @@ _NON_PARAM_KEYS = frozenset(
         "transform_name",
         "robust",
         "found_keys",
-        "found_windows",
         "column_names",
-        "missing_idx",
         "n_num",
         "slot_sizes",
         "field_slots",
@@ -139,8 +136,6 @@ _FREE_PARAMS = frozenset(
         "robust",
         "n_bins",
         "_ple_bins",
-        "windows",
-        "found_windows",
         "n_keys",
         "pair_keys",
         "key_columns",
@@ -175,7 +170,6 @@ register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
 register_model("gpt")(TabularGPT)
 register_model("gnn")(TabularGNN)
-register_model("cnn")(TabularCNN)
 register_model("xrfm")(TabularXRFM)
 
 
@@ -387,7 +381,6 @@ __all__ = [
     "TabTransformer",
     "TabM",
     "TabularGPT",
-    "TabularCNN",
     "TabularGNN",
     "TabularXRFM",
     "EnsembleHead",

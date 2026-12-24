@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp.core.trainer import _build_param_groups
 from masamlp.models import build_model, gnn
 
 SMALL = {"model": "gnn", "n_epochs": 2, "batch_size": 64, "device": "cpu", "random_state": 0}
@@ -67,7 +68,8 @@ def by_hand(net, x_num, x_cat, own=None):
     else:
         p = raw
         target, slope = net.cand_y.double(), torch.ones_like(raw)
-    r, h = target - p.mean(1), slope.mean(1)
+    r, h = target - p.mean(1) / 2, slope.mean(1)
+    h = (h + (weight[:, None] * h).sum(0) / weight.sum()) / 2
     r = r - (weight[:, None] * r).sum(0) / weight.sum()
 
     def same(j, columns):
@@ -223,10 +225,26 @@ def test_outliers_do_not_hide_a_level_from_a_robust_loss():
     assert np.corrcoef(model.fit(X, y).predict(X), level)[0, 1] > 0.8
 
 
+@pytest.mark.parametrize(
+    ("lr", "factors", "expected"),
+    [(1e-4, None, 3e-3), (1e-3, None, 0.03), (0.04, None, 0.03), (0.2, None, 0.03),
+     (0.2, {"message_*": {"lr_factor": 0.1}}, 3e-3)],
+)  # fmt: skip
+def test_the_messages_learn_fast_but_not_at_any_rate(lr, factors, expected):
+    """30 times the rate of a preset that trains its trunk at 0.2 made fits diverge."""
+    net = network()
+    groups = _build_param_groups(net, [], lr, param_factors=factors)
+    rates = {id(p): (g["lr"], g["lr_factor"]) for g in groups for p in g["params"]}
+    for p in (net.message_weight, net.message_shrinkage):
+        rate, factor = rates[id(p)]
+        assert rate == pytest.approx(expected) and factor == pytest.approx(expected / lr)
+    assert rates[id(net.near.weight)][0] == pytest.approx(lr)
+
+
 @pytest.mark.parametrize("log_shrinkage", [-200.0, 200.0])
 def test_an_extreme_shrinkage_keeps_the_gradients_finite(log_shrinkage):
-    """Its logarithm learns 30 times as fast as the trunk: at the rate of the TD preset for
-    regression 15 steps in one direction were enough for infinity over infinity."""
+    """Its logarithm learns fast: some steps in one direction must not be enough for
+    infinity over infinity."""
     net = network("identity").train()
     with torch.no_grad():
         net.message_shrinkage.fill_(log_shrinkage)

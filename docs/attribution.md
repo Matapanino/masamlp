@@ -51,10 +51,6 @@ stopping on any metric), not the model designs.
   ICLR 2024 (arXiv:2307.14338). Clean-room reimplementation following the
   MIT-licensed official repository (yandex-research/tabular-dl-tabr), using
   torch-native search instead of faiss.
-- **Column windows (`cnn`)** — masaMLP's own design. Convolving over neighbors taken from
-  a graph of the inputs is the idea of Hechtlinger, Chakravarti & Qin 2017
-  ([arXiv:1704.08165](https://arxiv.org/abs/1704.08165)); the choice of windows and the
-  whitened contrasts are new here. No code was reused.
 - **Row graph (`gnn`)** — masaMLP's own design, built on three published ideas:
   random effects around a network (Simchoni, Rosset, *Using Random Effects to Account
   for High-Cardinality Categorical Features and Repeated Measures in Deep Neural

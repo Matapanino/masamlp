@@ -17,7 +17,6 @@ SETTINGS = [(name, params, TRAIN_KWARGS.get(name, {})) for name, params in TINY_
     ("tabm", {"k": 2, "d": 8, "variant": "full"}, {}),
     ("tabm", {"k": 2, "d": 8, "variant": "full"}, {"num_embedding": "ple"}),
     ("tabm", {"k": 2, "d": 8, "official_adapter_init": True}, {}),
-    ("cnn", {"channels": 4}, {}),
     ("gnn", {"neighbor_heads": 0}, {}),
     ("gpt", {"d_model": 8, "n_layers": 1, "n_heads": 1}, {}),
 ]

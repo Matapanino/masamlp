@@ -3,12 +3,9 @@
 ## Unreleased
 
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
-  a pair of columns) or are near each other in a learned space, and passes on what the
-  inner network could not explain about them. Any one-vector-per-row model can be that
-  network. `key_columns` names columns that must or must not connect rows.
-- `model="cnn"` convolves over windows of related columns, whatever their order in the
-  table, and shows an inner network how far a row departs from their usual relation, on
-  average and at most.
+  a pair of columns) or are near each other in a learned space. They pass on their
+  targets, less half of what the inner network predicts for them. Any one-vector-per-row
+  model can be that network. `key_columns` names columns that must or must not connect rows.
 - `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
   solved in closed form instead of trained, chooses its bandwidth, ridge and number of
   rounds on held-out training rows, and turns its least squares fit of classes into
