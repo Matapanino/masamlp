@@ -28,10 +28,11 @@ def fit(X, tmp_path, **settings):
 
 
 @pytest.mark.parametrize("cat_encoding", ["embedding", "onehot"])
-@pytest.mark.parametrize("model", ["realmlp", "tabm", "ft_transformer"])
+@pytest.mark.parametrize("model", ["realmlp", "tabm", "ft_transformer", "cnn", "gnn"])
 def test_a_table_without_numbers(tmp_path, model, cat_encoding):
     params = {"realmlp": {"hidden_sizes": [8]}, "tabm": {"variant": "full", "k": 2, "d": 8},
-              "ft_transformer": {"d_block": 16, "n_blocks": 1}}[model]
+              "ft_transformer": {"d_block": 16, "n_blocks": 1},
+              "cnn": {"channels": 4}, "gnn": {"neighbor_heads": 0}}[model]
     fit(CATS, tmp_path, model=model, model_params=params, cat_encoding=cat_encoding)
 
 
@@ -63,6 +64,15 @@ def test_flat_numbers_of_tab_transformer(tmp_path):
     model = fit(X, tmp_path, model="tab_transformer", model_params={})
     flat = model.model_.embedding.num_flat_embedding
     assert isinstance(flat.num_embedding, PiecewiseLinearEmbedding)
+
+
+@pytest.mark.parametrize(
+    "settings", [{"cat_encoding": "onehot"}, {"numeric_missing": "indicator"}])
+def test_tab_transformer_embeds_the_numbers_among_other_inputs(tmp_path, settings):
+    X = pd.concat([NUMS[["a"]].where(NUMS["a"] < 1), CATS], axis=1)
+    model = fit(X, tmp_path, model="tab_transformer", model_params={}, **settings)
+    flat = model.model_.embedding.num_flat_embedding
+    assert len(flat.num_embedding.bins) == 1 and flat.n_bypass == flat.n_num - 1 > 0
 
 
 def test_routing_some_columns_to_the_embedding(tmp_path):

@@ -298,7 +298,7 @@ def build_model(
     if hasattr(builder, "n_extra_numeric"):
         # Inputs the model computes itself, next to the numeric columns and
         # past the numeric embedding, whose bins and indices the caller set.
-        if n_num == 0:
+        if n_num == 0 or embed_kwargs.get("ple_bins") == []:  # nothing to embed
             num_embedding = None
         elif num_embedding is not None and embed_kwargs.get("num_embedding_idx") is None:
             embed_kwargs["num_embedding_idx"] = list(range(n_num))

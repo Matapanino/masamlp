@@ -581,7 +581,8 @@ class TokenEmbedding(nn.Module):
     default) tokenizes every numeric column through ``num_embedding``,
     unchanged from before. Rejected when ``tokenize_numeric=False``
     (TabTransformer): numerics never become tokens there, so there is no
-    per-column token to route.
+    per-column token to route. Only ``"ple"``, whose bins belong to single
+    columns, takes it there and leaves the other columns as they are.
 
     ``forward`` returns ``(tokens, num_flat)`` with shapes
     ``(n, n_tokens, d_token)`` and ``(n, d_num_flat)``.
@@ -624,7 +625,8 @@ class TokenEmbedding(nn.Module):
             num_embedding_idx, n_num, "num_embedding_idx"
         )
         if self.num_embedding_idx is not None:
-            if not tokenize_numeric:
+            # Quantile bins belong to the columns they were fitted on.
+            if not tokenize_numeric and num_embedding != "ple":
                 raise ValueError(
                     "num_embedding_idx (num_embedding_cols) is not supported here: "
                     "numeric features never become tokens in this model (they bypass "
@@ -637,7 +639,7 @@ class TokenEmbedding(nn.Module):
                 )
         n_embedded = n_num if self.num_embedding_idx is None else len(self.num_embedding_idx)
         n_bypass = n_num - n_embedded
-        if self.num_embedding_idx is not None:
+        if self.num_embedding_idx is not None and tokenize_numeric:
             taken = set(self.num_embedding_idx)
             # Fixed int64 buffers, not a data-dependent gather: no shape
             # variation in ``forward`` (one XLA graph per batch shape), and
@@ -690,6 +692,7 @@ class TokenEmbedding(nn.Module):
                     d_num_embedding=d_num_embedding,
                     n_frequencies=n_frequencies,
                     sigma=sigma,
+                    num_embedding_idx=self.num_embedding_idx,
                     ple_bins=ple_bins,
                 )
                 self.d_num_flat = self.num_flat_embedding.d_out
