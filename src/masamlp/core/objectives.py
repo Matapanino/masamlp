@@ -187,8 +187,11 @@ class PoissonRegression(BaseObjective):
         return super().prepare_target(y)
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
-        raw = raw_pred.clamp(max=_MAX_LOG)
-        return (torch.exp(raw) - y_true * raw).mean(dim=1)
+        # Above the limit, where predictions no longer grow, the loss goes on in a
+        # straight line: its gradient pushes the output back down, whatever the target.
+        above = F.relu(raw_pred - _MAX_LOG)
+        raw = torch.where(above > 0, _MAX_LOG, raw_pred)
+        return (torch.exp(raw) * (1.0 + above) - y_true * raw).mean(dim=1)
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
         mean = float(np.atleast_1d(_weighted_mean(y, weight))[0])

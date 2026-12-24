@@ -141,6 +141,8 @@
 - With `amp_predict=True`, probabilities are computed in float32 from the network's bf16
   outputs. In bf16 every probability above 0.998 was rounded to 1.0, so that one wrong row
   among them could dominate the validation log loss.
+- `objective="poisson"` pushes a raw output above 30, the log of the largest prediction,
+  back down. Its gradient was zero there, so such a row never recovered by itself.
 
 ## 0.16.1 (2026-12-23)
 

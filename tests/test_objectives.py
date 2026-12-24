@@ -41,6 +41,30 @@ def test_poisson_rejects_negative_targets():
         get_objective("poisson").prepare_target(np.array([-1.0]))
 
 
+def _poisson_loss_and_grad(y, raw):
+    raw = torch.tensor(raw, requires_grad=True)
+    loss = get_objective("poisson").per_sample_loss(torch.tensor(y), raw)
+    loss.sum().backward()
+    return loss.detach(), raw.grad
+
+
+@pytest.mark.parametrize("y", [0.0, 1.0, 1e14])  # the last one is above the largest prediction
+def test_poisson_outputs_above_the_limit_are_pushed_down(y):
+    loss, grad = _poisson_loss_and_grad([[y]] * 4, [[30.0], [31.0], [40.0], [100.0]])
+    assert torch.all(grad[1:] == torch.tensor(30.0).exp())
+    assert torch.all(loss.diff() > 0) and torch.isfinite(loss).all()
+
+
+def test_poisson_below_the_limit_is_the_plain_likelihood():
+    raw = np.linspace(-90.0, 30.0, 4001, dtype=np.float32)[:, None].repeat(2, axis=1)
+    y = np.random.default_rng(0).poisson(3.0, raw.shape).astype(np.float32)
+    loss, grad = _poisson_loss_and_grad(y, raw)
+    plain = torch.tensor(raw, requires_grad=True)
+    want = (torch.exp(plain) - torch.tensor(y) * plain).mean(dim=1)
+    want.sum().backward()
+    assert torch.equal(loss, want.detach()) and torch.equal(grad, plain.grad)
+
+
 def test_binary_logistic_bias_is_logit_of_prior():
     obj = get_objective("binary_logistic")
     bias = obj.init_bias(np.array([1, 1, 1, 0]), None)
