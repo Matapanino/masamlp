@@ -17,7 +17,7 @@ from masamlp.models.gpt import TabularGPT
 
 def _members(est: MasaClassifier) -> list[TabularGPT]:
     check_is_fitted(est, "models_")
-    if not isinstance(est.model_, TabularGPT):
+    if not isinstance(est.model_, TabularGPT) or not hasattr(est, "classes_"):
         raise ValueError(f"needs a classifier fitted with model='gpt', got model={est.model!r}")
     return est.models_
 

@@ -100,6 +100,7 @@ _NON_PARAM_KEYS = frozenset(
         "slot_sizes",
         "field_slots",
         "slot_centers",
+        "label_bins",
     }
 )
 

@@ -39,6 +39,8 @@
   rule, or with both (`read`).
 - `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
   hardly repeat as one quantile bin and the number itself.
+- `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
+  distribution over quantile bins of the label and returns its mean.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 

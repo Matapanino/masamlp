@@ -16,7 +16,8 @@ model.predict_proba(X_test)
 
 Everything around the model works as usual: `sample_weight`, `class_weight`,
 multiclass targets, early stopping, `n_ens`, saving. It needs hard labels and the
-built-in objective, and trains with `ens_mode="loop"`. Regression is not supported.
+built-in objective, and trains with `ens_mode="loop"`. `MasaRegressor` can use it with
+the label [at any position](#the-label-at-any-position).
 
 ## How it reads a row
 
@@ -54,6 +55,11 @@ autoregressive model of the row and its label (Uria et al. 2014; Shih et al. 202
 label is read last: one pass per order, whatever the number of classes. `"first"` is
 Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
 `field_log_likelihood` always read the label first.
+
+`MasaRegressor` cuts the label into at most 64 quantile bins, fewer for a small table,
+and trains on the bin like on a class. It predicts the average of the bins' mean labels,
+weighted by `p(bin | x)`. That needs `read="last"`; `sample` and `field_log_likelihood`
+are for classifiers.
 
 ## Exact numbers
 

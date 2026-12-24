@@ -9,7 +9,8 @@ and their reverses. Its mistakes differ from those of models trained on
 
 With ``label_position="any"`` the label is one more column, read at any position:
 an any-order autoregressive model of the row and its label. One network then learns
-``p(y | x)``, ``p(x | y)`` and everything between, and predicts with the first.
+``p(y | x)``, ``p(x | y)`` and everything between, and predicts with the first. A numeric
+label is read as a quantile bin, and predicted as the average of the bins' means.
 
 Inputs are the token slots of :class:`~masamlp.data.tokenizer.FieldTokenizer`. With
 ``exact_numbers`` a slot can also hold the number that its code rounds: the number is
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -28,6 +30,23 @@ from torch import Tensor, nn
 from masamlp.data.dataset import TabularData
 
 _N_WAVES = 16  # cosines of a number, for exact_numbers
+_LABEL_BINS = 64
+
+
+def find_label_bins(y: Tensor, weight: Tensor | None) -> list[list[float]]:
+    """Quantile bins of a numeric label ``(n, 1)``: the lowest value of every bin but the
+    first, and the weighted mean of each. No bin is empty."""
+    w = np.ones(len(y)) if weight is None else weight.double().numpy()
+    y, w = y.numpy()[w > 0, 0], w[w > 0]
+    n_bins = int(np.clip(np.sqrt(len(y)), 16, _LABEL_BINS))
+    edges, distinct = np.quantile(y, np.linspace(0, 1, n_bins + 1), method="lower"), np.unique(y)
+    # A value that fills whole bins (many zeros, a cap) gets one of its own.
+    repeated = edges[1:][edges[1:] == edges[:-1]]
+    above = np.searchsorted(distinct, repeated, side="right").clip(max=len(distinct) - 1)
+    edges = np.unique(np.concatenate([edges[1:-1], distinct[above]]))
+    edges = edges[edges > distinct[0]]
+    code = np.searchsorted(edges, y, side="right")
+    return [edges.tolist(), (np.bincount(code, w * y) / np.bincount(code, w)).tolist()]
 
 
 class _Block(nn.Module):
@@ -59,7 +78,8 @@ class _Block(nn.Module):
 
 
 class TabularGPT(nn.Module):
-    """Generative classifier; ``forward`` returns log-posterior logits.
+    """Generative classifier; ``forward`` returns log-posterior logits, or the mean of a
+    numeric label.
 
     Args:
         slot_sizes: Codes per token slot, including 0 for "unseen".
@@ -82,12 +102,13 @@ class TabularGPT(nn.Module):
             number itself (the estimator prepares both).
         slot_centers: With ``exact_numbers``: per slot, the scaled number that each code
             stands for, or ``None`` for a slot without a number.
+        label_bins: For a numeric label: what :func:`find_label_bins` returns.
     """
 
     #: The estimator feeds token slots instead of scaled numerics + categories.
     embedding_kind = "fields"
     #: Models pickled by 0.16 do not hold these.
-    any_order, has_numbers, read = False, False, "first"
+    any_order, has_numbers, read, numeric_label = False, False, "first", False
     #: ``forward(x_num, x_cat, y)`` returns the per-row training loss.
     computes_loss = True
     # Counted from the training rows before the first step, then constant.
@@ -113,6 +134,7 @@ class TabularGPT(nn.Module):
         read: str | None = None,
         exact_numbers: bool = False,
         slot_centers: list[list[float] | None] | None = None,
+        label_bins: list[list[float]] | None = None,
     ) -> None:
         super().__init__()
         if d_model % n_heads:
@@ -139,6 +161,17 @@ class TabularGPT(nn.Module):
         self.gen_weight = gen_weight
         self.out_dim = out_dim
         self.n_classes = 2 if out_dim == 1 else out_dim
+        self.numeric_label = label_bins is not None
+        if label_bins is not None:
+            if self.read != "last":
+                raise ValueError(
+                    "model='gpt' is a classifier unless label_position='any' and read='last': "
+                    "a numeric label needs both"
+                )
+            edges, means = (torch.tensor(part, dtype=torch.float32) for part in label_bins)
+            self.register_buffer("bin_edges", edges, persistent=False)
+            self.register_buffer("bin_means", means, persistent=False)
+            self.n_classes = len(means)
         if self.any_order:  # the label's codes: 0 for unknown, then the classes
             slot_sizes = [*slot_sizes, self.n_classes + 1]
             field_slots = [*field_slots, 1]
@@ -221,9 +254,10 @@ class TabularGPT(nn.Module):
         w = torch.ones(len(train)) if train.weight is None else train.weight
         w = w.double()  # float32 stops counting at 16.7 million rows
         with torch.no_grad():
-            prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
+            y = self._classes(train.y)
+            prior = w.new_zeros(self.n_classes).index_add_(0, y, w)
             self.log_prior.copy_(torch.log(prior / prior.sum()))
-            codes, _ = self._with_label(train.x_cat, train.y.long())
+            codes, _ = self._with_label(train.x_cat, y)
             for slot in range(len(self.offsets)):
                 counts = w.new_zeros(self.head_bias.shape[1])
                 counts.index_add_(0, codes[:, slot], w * len(w) / w.sum())
@@ -237,6 +271,11 @@ class TabularGPT(nn.Module):
     def _slot_order(self, field_keys: Tensor) -> Tensor:
         """Columns sorted by key; the slots of one column stay together."""
         return field_keys[:, self.slot_field].argsort(dim=1, stable=True)
+
+    def _classes(self, y: Tensor) -> Tensor:
+        if not self.numeric_label:
+            return y.long()
+        return torch.bucketize(y[:, 0].contiguous(), self.bin_edges, right=True)
 
     def _with_label(self, x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
         """The slots to read, and the index of the token before them. An unknown label
@@ -325,7 +364,7 @@ class TabularGPT(nn.Module):
                 u, last = torch.rand_like(keys[:, 0]), self.p_label_last
                 keys[:, -1].masked_fill_(u < last + self.p_label_first, -1.0)
                 keys[:, -1].masked_fill_(u < last, 2.0)
-            terms = -self.log_likelihood(x_cat, y.long(), self._slot_order(keys), x_num)
+            terms = -self.log_likelihood(x_cat, self._classes(y), self._slot_order(keys), x_num)
             if self.any_order:
                 columns = terms[:, :-1].sum(1) / (self.n_fields - 1)
                 return terms[:, -1] + self.gen_weight * columns
@@ -335,6 +374,8 @@ class TabularGPT(nn.Module):
         if self.read != "first":
             direct = self.label_log_posterior(x_cat, x_num)
             joint = direct if self.read == "last" else (direct + joint.log_softmax(-1)) / 2
+        if self.numeric_label:
+            return joint.softmax(-1) @ self.bin_means.unsqueeze(-1)
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
     @torch.no_grad()

@@ -750,7 +750,8 @@ cell is shared across steps, `n_steps` adds depth without adding parameters.
 ### `gpt` — generative classifier
 
 Learns `p(x | y)` one column at a time and predicts with Bayes' rule; see
-[the guide](generative.md). `MasaClassifier` only, hard labels, `ens_mode="loop"`.
+[the guide](generative.md). Hard labels, `ens_mode="loop"`; `MasaRegressor` needs
+`label_position="any"` with `read="last"`.
 The shared embedding keys do not apply.
 
 | Parameter | Default | Meaning |

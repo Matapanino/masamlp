@@ -625,6 +625,16 @@ class BaseMasaModel(BaseEstimator):
         quantile_bins: dict[Any, Any] = {}
         found_keys: dict[Any, Any] = {}
         found_windows: dict[str, Any] = {}
+        label_bins = None
+        if reads_tokens(self.model) and not hasattr(self, "classes_"):
+            from masamlp.models.gpt import find_label_bins
+
+            if out_dim > 1:
+                raise ValueError(f"model={self.model!r} takes one target, got {out_dim}")
+            if init_model is None:
+                label_bins = find_label_bins(train.y, train.weight)
+            else:  # they belong to the network
+                label_bins = init_model.resolved_model_params_["label_bins"]
 
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
@@ -715,6 +725,8 @@ class BaseMasaModel(BaseEstimator):
                     )
                 if pre.exact_numbers:
                     params["slot_centers"] = pre.slot_centers_
+                if label_bins is not None:
+                    params["label_bins"] = label_bins
             return params
 
         resolved_params = resolve_params({})
@@ -1113,12 +1125,9 @@ class BaseMasaModel(BaseEstimator):
         return [name for name in dropped if getattr(self, name) is defaults[name]]
 
     def _check_generative(self, objective: BaseObjective) -> None:
-        """Generative models fit p(x | y), so nothing may reshape the loss on y."""
-        if not hasattr(self, "classes_") or self.objective is not None:
-            raise ValueError(
-                f"model={self.model!r} is a generative classifier: it needs MasaClassifier "
-                "with objective=None"
-            )
+        """Generative models have their own loss, so nothing may reshape the one on y."""
+        if self.objective is not None:
+            raise ValueError(f"model={self.model!r} has a loss of its own: it needs objective=None")
         if getattr(self, "_uses_soft_targets_", False):
             raise ValueError(f"model={self.model!r} does not support soft targets")
         if self.num_embedding is not None:
