@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -144,3 +146,37 @@ def test_the_start_value_is_the_prior_alone(init_mode):
     assert net.output_layer.bias.item() == pytest.approx(np.log(0.2 / 0.8))
     assert net.remainder_layer.weight.abs().min() > 0
     assert net.remainder_layer.bias.tolist() == [0.0]
+
+
+@pytest.mark.parametrize("model", ["realmlp", "hierarchical_realmlp"])
+def test_one_group_of_all_columns_takes_the_tower_widths(tmp_path, model):
+    df = pd.DataFrame(np.random.default_rng(0).normal(size=(90, 3)), columns=list("abc"))
+    levels = [{"values": [0.0, 1.0], "counts": [2, 3]}]
+
+    def fit(**towers):
+        params = {"hidden_sizes": [8, 7], "tower_groups": [[2, 0, 1]], **towers}
+        if model != "realmlp":
+            params = {"backbone_params": params, "hierarchies": [{"feature": 0, "levels": levels}]}
+        return MasaClassifier(model=model, model_params=params, num_embedding="pbld",
+                              n_epochs=1, device="cpu").fit(df, np.arange(90) % 2)
+
+    def widths(est):
+        return [m.weight.shape[1] for m in est.model_.trunk if hasattr(m, "in_features")]
+
+    assert widths(fit()) == [8, 7]
+    small = fit(tower_hidden_sizes=[4])
+    assert widths(small) == [4] and small.model_.towers is None
+    # 0.16 built the dense network with hidden_sizes and saved the unused widths beside it.
+    old = fit()
+    old.save_model(str(tmp_path / "old"))
+    manifest = json.loads((tmp_path / "old" / "manifest.json").read_text())
+    for saved in (manifest["params"]["model_params"], manifest["fitted"]["resolved_model_params"]):
+        saved.get("backbone_params", saved)["tower_hidden_sizes"] = [4]
+    (tmp_path / "old" / "manifest.json").write_text(json.dumps(manifest))
+    small.save_model(str(tmp_path / "small"))
+    for name, est, expected in (("old", old, [8, 7]), ("small", small, [4])):
+        for _ in range(2):
+            loaded = MasaClassifier.load_model(str(tmp_path / name))
+            assert widths(loaded) == expected
+            np.testing.assert_array_equal(loaded.predict_proba(df), est.predict_proba(df))
+            loaded.save_model(str(tmp_path / name))

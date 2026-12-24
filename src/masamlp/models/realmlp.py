@@ -379,7 +379,7 @@ class RealMLPNet(nn.Module):
         if self.towers is None or tower_remainder:
             # None and one full group retain the original dense construction,
             # including parameter registration order and every RNG draw.
-            for i, width in enumerate(hidden_sizes):
+            for i, width in enumerate(tower_widths if self.towers is None else hidden_sizes):
                 if i == 0 and groups is not None and len(groups) > 1:
                     layers.append(GroupedNTPLinear(d_in, width, groups))
                 else:

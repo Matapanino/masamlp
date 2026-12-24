@@ -212,6 +212,8 @@
 - With `tower_remainder=True` and `zero_init_output=False` the bias of the whole network
   starts at the prior of the target. The dense part added a random bias of its own to it.
   Such fits give other results than before.
+- `tower_hidden_sizes` with a single group of all columns in `tower_groups` gives the widths
+  of the network. It was ignored in favor of `hidden_sizes`. Saved models load unchanged.
 
 ## 0.16.1 (2026-12-23)
 

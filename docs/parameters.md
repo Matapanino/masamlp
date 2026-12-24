@@ -535,7 +535,8 @@ mixing or gate; any linear skip is added as usual. Groups in `tower_groups` and
 column: its embedding, one-hot block, missing indicator and, for the leftmost of
 `estimate_cols` in the table, the averages. `tower_groups=None` or a
 single full group (in any order) uses the original dense path, preserving
-state, RNG draws, optimizer-group ordering, and predictions exactly.
+state, RNG draws, optimizer-group ordering, and predictions exactly. The widths of a
+single full group are `tower_hidden_sizes`, if given.
 
 ### `realm` — RealM (RealMLP + full BatchEnsemble)
 
