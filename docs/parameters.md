@@ -882,7 +882,10 @@ probabilities. When `selection_rows` left out part of the table, they are first 
 again by a fit of the final size that leaves them out, which costs one more factorization.
 
 **Weights.** Only the ratios of `sample_weight` count. A row with weight 2 acts like two
-copies of it, with the ridge relative to the mean weight.
+copies of it in every solution, with the ridge relative to the mean weight. The whole fit
+equals that of repeated rows only approximately: the held-out rows, the centers of a table
+with more than `max_centers` rows and the 500 rows that measure the median distance are
+drawn without looking at the weights.
 
 **Ensembles.** Members of `n_ens` hold out different rows. If they choose the same settings,
 they are nearly the same model, so give them something to differ in, for example
