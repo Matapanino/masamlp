@@ -195,3 +195,12 @@ def test_the_search_reads_the_intervals_that_the_network_gets(monkeypatch):
     found = gnn.find_keys(a[:, None], b[:, None], y, None, params)["keys"]
     # The groups of 16 intervals hold many levels of a each, and these cancel.
     assert [0, 1] not in [columns for columns, *_ in found]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs a second kind of device")
+@pytest.mark.parametrize("model", ["gnn", "tabr", "modernnca"])
+def test_the_numbers_of_the_rows_follow_the_model_to_its_device(model):
+    X, y = interaction(300)
+    fitted = MasaRegressor(**{**SMALL, "model": model, "device": "mps"}).fit(X, y)
+    averages, _ = fitted._member_averages(X, rows=torch.arange(300))
+    assert np.isfinite(averages[0]).all()
