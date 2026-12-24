@@ -660,6 +660,12 @@ paper's strongest configuration adds PLR-lite numeric embeddings
 `sample_rate` trades step cost against gradient quality; inference always
 uses the full corpus (bound it with `candidate_budget`).
 
+**Objectives.** A regression output is a weighted mean of training targets. With a log
+link (`objective="poisson"`, or `transform="exp"` in `make_objective`) the network returns
+its logarithm, so that the prediction is that mean. A fit raises an error for other
+links, and for an objective that needs more or fewer outputs than there are targets.
+Classification needs `"softmax"` outputs, or one `"sigmoid"` output for two classes.
+
 ### `gnn` — graph network over the rows
 
 | Parameter | Default | Meaning |

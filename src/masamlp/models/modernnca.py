@@ -21,7 +21,8 @@ the invalidation rules).
 The paper's strongest configuration uses PLR-lite numeric embeddings —
 ``num_embedding="plr-lite"`` here — and trains with lr 0.01, weight decay
 2e-4. Classification outputs are log-probabilities, which plug into the
-standard cross-entropy objectives unchanged.
+standard cross-entropy objectives unchanged. For a log link (``poisson``) the
+output is the log of the weighted mean, so that the prediction is that mean.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from masamlp.models.base import FeatureEmbedding
 from masamlp.models.retrieval import RetrievalBase
 
 _EPS = 1e-7
+_MIN_MEAN = 1e-12  # of a log link, where the neighbors of a row may all have the target 0
 
 
 def _aggregate_labels(weights: Tensor, labels: Tensor) -> Tensor:
@@ -66,6 +68,7 @@ class ModernNCA(RetrievalBase):
     # set — the 0.4.0 measurement hit 50.6 GiB of 16 GiB HBM at a 276k
     # corpus — so ModernNCA keeps the strict one-barrier-per-chunk policy.
     xla_eval_sync_chunks = 1
+    transform_name = "identity"  # for models pickled before 0.17
 
     def __init__(
         self,
@@ -79,13 +82,25 @@ class ModernNCA(RetrievalBase):
         temperature: float = 1.0,
         sample_rate: float = 0.5,
         candidate_chunk_size: int = 8192,
+        transform_name: str = "identity",
     ) -> None:
         super().__init__()
         if not 0.0 < sample_rate <= 1.0:
             raise ValueError("sample_rate must be in (0, 1]")
+        if n_label_classes is None and transform_name not in ("identity", "exp"):
+            raise ValueError(
+                "model='modernnca' predicts a mean of training targets; a regression objective "
+                f"needs transform 'identity' or 'exp' for that, not {transform_name!r}"
+            )
+        if n_label_classes is not None and transform_name == "sigmoid" and out_dim > 1:
+            raise ValueError(
+                "model='modernnca' returns one log-probability per class; an objective with "
+                f"{out_dim} outputs needs transform 'softmax' for that, not 'sigmoid'"
+            )
         self.embedding = embedding
         self.n_label_classes = n_label_classes
         self.out_dim = out_dim
+        self.transform_name = transform_name
         self.temperature = temperature
         self.sample_rate = sample_rate
         self.candidate_chunk_size = candidate_chunk_size
@@ -217,8 +232,8 @@ class ModernNCA(RetrievalBase):
             weights = F.softmax(-distances, dim=-1, dtype=torch.float32)
             agg = _aggregate_labels(weights, self._label_repr(self.cand_y[idx], torch.float32))
 
-        if self.n_label_classes is None:
-            return agg  # (B, k) regression targets
+        if self.n_label_classes is None:  # (B, k) regression targets
+            return agg.clamp_min(_MIN_MEAN).log() if self.transform_name == "exp" else agg
         log_p = torch.log(agg + _EPS)  # (B, K) class probabilities
         if self.out_dim == 1:
             # Binary heads are a single logit column.

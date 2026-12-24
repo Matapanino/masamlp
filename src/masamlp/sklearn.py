@@ -610,6 +610,12 @@ class BaseMasaModel(BaseEstimator):
             self._check_generative(objective)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
+        n_targets = 1 if y_enc.ndim == 1 else y_enc.shape[1]
+        if self.model == "modernnca" and not is_classifier(self) and out_dim != n_targets:
+            raise ValueError(
+                "model='modernnca' averages the targets of training rows, one output for each; "
+                f"objective {objective.name!r} has {out_dim} output(s) for {n_targets} target(s)"
+            )
         metrics = self._resolve_metrics()
 
         if selects_epoch and not eval_set:
@@ -709,10 +715,11 @@ class BaseMasaModel(BaseEstimator):
                             train.x_num, train.x_cat, train.y, train.weight, params
                         )
                     params["found_windows"] = found_windows[key]
+            if self.model in ("gnn", "modernnca"):
+                params["transform_name"] = objective.transform_name
             if self.model == "gnn":
                 from masamlp.models.gnn import find_keys
 
-                params["transform_name"] = objective.transform_name
                 params["robust"] = objective.name in ("mae", "huber", "quantile")
                 # A network that exists has its keys; only the copies are looked for.
                 own = {} if init_model is None else {"n_keys": 0, "key_columns": None}

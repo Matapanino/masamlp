@@ -182,6 +182,10 @@
 - Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
   of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
   keeps the official start.
+- `modernnca` predicts with `objective="poisson"` and other log links the weighted mean of
+  the neighbors' targets. It used to predict the exponential of that mean. Such fits
+  change; a saved model still predicts as it did. Objectives with a link or a number of
+  outputs that a mean of targets cannot serve raise an error before the training.
 - `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
   the fit used to change the predictions.
 
