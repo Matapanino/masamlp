@@ -257,6 +257,7 @@ def fit_vectorized(
     checkpoint: FitCheckpoint | None = None,
     on_epoch: EpochHook | None = None,
     shared_epoch: bool = False,
+    batch_seed: int | None = None,
 ) -> list[TrainResult]:
     """Train ``k`` models of one architecture together.
 
@@ -272,6 +273,9 @@ def fit_vectorized(
 
     ``shared_epoch`` scores the average of the members' predictions and gives
     all of them its best epoch, instead of each member its own.
+
+    ``batch_seed`` replaces ``random_state`` for the batch order, so that several
+    calls can share their batches without sharing their dropout masks.
     """
     k = len(models)
     configs = _per_member(config, k, "config")
@@ -409,7 +413,7 @@ def fit_vectorized(
             "that supports member-indexed inputs"
         )
     inner_k = int(getattr(base, "k", 1))
-    gen = batch_generator(config.random_state)
+    gen = batch_generator(config.random_state if batch_seed is None else batch_seed)
     # drop_last (pytabkit's default) makes every step a full batch; with
     # fewer rows than one batch there is nothing to drop.
     drop_last = bool(config.drop_last) and not full_batch and n >= batch_size

@@ -45,6 +45,9 @@
   They used to fall behind and end the training before they reached their last value.
 - With `random_state=None`, every ensemble member and every fit shuffles its minibatches
   differently. They all used the same order.
+- Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
+  with different networks) no longer share their dropout masks across them. Such fits give
+  other results than before if they use dropout; a fit with one group does not change.
 
 ## 0.16.1 (2026-12-23)
 

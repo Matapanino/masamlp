@@ -899,6 +899,8 @@ class BaseMasaModel(BaseEstimator):
                     "epoch_selection='ensemble' needs members with the same network graph and "
                     "no smaller ens_chunk_size, so that all of them train together"
                 )
+            seed = self.random_state
+            batch_seed = int(torch.randint(2**63 - 1, ())) if seed is None else seed
             for group in groups:
                 fitted = fit_vectorized(
                     [members[i] for i in group],
@@ -906,13 +908,14 @@ class BaseMasaModel(BaseEstimator):
                     train,
                     eval_sets,
                     metrics,
-                    # Shared batches: every group shuffles with the same seed.
-                    [member_config(i, self.random_state) for i in group],
+                    # Every group shuffles alike, but draws its own dropout masks.
+                    [member_config(i, None if seed is None else seed + group[0]) for i in group],
                     inverse,
                     tolerate_divergence=tolerate,
                     checkpoint=checkpoints[group[0]],
                     on_epoch=epoch_hook(callbacks, group),
                     shared_epoch=shared_epoch,
+                    batch_seed=batch_seed,
                 )
                 for i, result in zip(group, fitted, strict=True):
                     results[i] = result

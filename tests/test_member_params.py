@@ -103,6 +103,27 @@ def test_minibatch_members_match_single_member_chunks(data):
     )
 
 
+@pytest.mark.parametrize("seed", [0, None])
+def test_chunks_share_their_batches_but_not_their_dropout_masks(data, seed):
+    x, y, xv, _ = data
+    rows = []
+
+    def record(batch):
+        rows.append(batch.x_num[:, 0].tolist())
+        return batch
+
+    kw = dict(batch_size=16, random_state=seed, batch_transform=record,
+              model_params={"hidden_sizes": [12], "dropout": 0.5})
+    members = [dict(random_state=0)] * 3  # they start alike
+    split = _pack(members, **kw, ens_chunk_size=1).fit(x, y).predict_proba_members(xv)
+    assert not np.allclose(split[:, 0], split[:, 1], atol=1e-3)
+    assert not np.allclose(split[:, 1], split[:, 2], atol=1e-3)
+    assert rows[:24] == rows[24:48] == rows[48:]
+    if seed is not None:  # the first chunk trains as if it were the only one
+        alone = _pack(members[:1], **kw).fit(x, y).predict_proba_members(xv)
+        np.testing.assert_array_equal(split[:, 0], alone[:, 0])
+
+
 def test_members_with_other_shapes_train_in_their_own_group(data):
     x, y, xv, _ = data
     members = [
