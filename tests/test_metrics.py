@@ -55,6 +55,11 @@ def test_logloss_clips_like_scikit_learn(dtype):
     assert logloss(y3, p3) == multi_logloss(y3, p3) == pytest.approx(log_loss(y3, p3), rel=1e-6)
 
 
+def test_multi_logloss_scores_two_classes():
+    y, p = np.array([0, 1, 1]), np.array([0.2, 0.7, 1.0], dtype=np.float32)
+    assert get_metric("multi_logloss")(y, p) == get_metric("logloss")(y, p)
+
+
 def test_logloss_of_hard_predictions():
     assert get_metric("logloss")(np.array([0, 1]), np.array([1, 1])) == pytest.approx(
         -np.log(np.finfo(np.float64).eps) / 2

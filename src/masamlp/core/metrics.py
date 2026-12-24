@@ -71,11 +71,14 @@ class LogLoss(BaseMetric):
 
 class MultiLogLoss(BaseMetric):
     """Softmax cross-entropy: y_pred is an (n_rows, n_classes) probability
-    matrix, y_true holds integer class indices."""
+    matrix, y_true holds integer class indices. With one probability per row,
+    that of class 1, the same value as ``logloss``."""
 
     name = "multi_logloss"
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+        if y_pred.ndim == 1:
+            return LogLoss()(y_true, y_pred)
         rows = np.arange(y_true.shape[0])
         p = _clip_probabilities(y_pred[rows, y_true.astype(np.int64)])
         return float(-np.mean(np.log(p)))
