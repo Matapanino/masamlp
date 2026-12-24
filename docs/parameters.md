@@ -863,7 +863,8 @@ the first thing to change when a fit takes too long. The model keeps its centers
 contains training rows.
 
 **Solved, not trained.** There are no epochs. `n_epochs`, `batch_size`, `amp` and the options
-of the optimizer have no effect, and `eval_set` is scored once.
+of the optimizer have no effect, and `eval_set` is scored once. The training loss of
+`callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the table.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,
 `num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model` and
 `ens_mode="vectorized"` are errors.

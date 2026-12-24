@@ -1134,6 +1134,11 @@ class Trainer:
         return result
 
 
+# Evenly spaced training rows that estimate the training loss of a solved model: its
+# prediction may compare every row with thousands of others.
+SOLVED_LOSS_ROWS = 10_000
+
+
 def _fit_solved(
     model: nn.Module,
     objective: BaseObjective,
@@ -1181,9 +1186,13 @@ def _fit_solved(
     elif config.stop_epoch is not None:
         result.best_iteration = 0
     if on_epoch is not None or config.verbose > 0:
-        raw = torch.from_numpy(predict(train, lambda out: out)).to(train.y.device)
-        raw = raw.reshape(len(train), -1)
-        loss = float(weighted_loss(objective, train.y, raw, train.weight))
+        weight = torch.ones(len(train)) if train.weight is None else train.weight.cpu()
+        rows = weight.nonzero()[:, 0]
+        count = min(len(rows), SOLVED_LOSS_ROWS)
+        part = train.slice(rows[torch.arange(count) * len(rows) // count].to(train.y.device))
+        raw = torch.from_numpy(predict(part, lambda out: out)).to(part.y.device)
+        raw = raw.reshape(len(part), -1)
+        loss = float(weighted_loss(objective, part.y, raw, part.weight))
         if config.verbose > 0:
             parts = [f"[0] train_loss: {loss:.5f}"]
             parts += [f"{es}-{name}: {values[0]:.5f}"

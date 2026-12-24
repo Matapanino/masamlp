@@ -616,6 +616,24 @@ def test_no_gradient_step_and_one_evaluation(monkeypatch, table, capsys):
     assert np.isfinite(est.refit(x, y).predict(x_new)).all()
 
 
+@pytest.mark.parametrize("weighted", [False, True])
+def test_the_training_loss_is_estimated_on_a_part_of_the_rows(monkeypatch, table, weighted):
+    monkeypatch.setattr(trainer_mod, "SOLVED_LOSS_ROWS", 50, raising=False)
+    seen, forward = [], xrfm.TabularXRFM.forward
+    monkeypatch.setattr(xrfm.TabularXRFM, "forward",
+                        lambda self, *inputs: seen.append(len(inputs[0])) or forward(self, *inputs))
+    x, y, _, _ = table
+    # Half of the rows without a weight must not end up as the whole estimate.
+    w = np.tile([0.0, 1.0, 0.0, 3.0], 125) if weighted else None
+    infos = []
+    est = _est(target_standardize=False).fit(x, y, w, callbacks=[infos.append])
+    assert sum(seen) == 50
+    rows = np.flatnonzero(w)[::5] if weighted else np.arange(0, 500, 10)
+    expected = np.average((est.predict(x[rows]) - y[rows]) ** 2,
+                          weights=None if w is None else w[rows])
+    assert infos[0].train_loss[0] == pytest.approx(expected, rel=1e-4)
+
+
 def test_a_checkpoint_holds_the_solution(monkeypatch, tmp_path, table):
     x, y, x_new, y_new = table
     fit = {"eval_set": [(x_new, y_new)], "checkpoint_dir": tmp_path}
