@@ -140,8 +140,8 @@ class TrainResult:
     diverged: bool = False
 
 
-# Rows per evaluation chunk on a CPU, where activations that leave the cache cost more
-# than the calls saved. ``eval_batch_size`` can only lower it.
+# Rows per evaluation chunk of the built-in models on a CPU, where activations that leave
+# the cache cost more than the calls saved. ``eval_batch_size`` can only lower it.
 CPU_EVAL_ROWS = 1024
 
 NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
@@ -314,8 +314,6 @@ def forward_in_chunks(
     whenever the GPU runs out of memory."""
     if batch_size < 1:
         raise ValueError(f"eval_batch_size must be at least 1, got {batch_size!r}")
-    if device.type == "cpu":
-        batch_size = min(batch_size, CPU_EVAL_ROWS)
     start = 0
     while start < n_rows:
         stop = min(start + batch_size, n_rows)
@@ -336,6 +334,16 @@ def forward_in_chunks(
             continue
         yield out
         start = stop
+
+
+def eval_rows(model: nn.Module, batch_size: int, device: torch.device) -> int:
+    """Rows per evaluation chunk. A registered model, or one with a registered part,
+    may look at the other rows of its chunk, so it gets exactly what was asked for."""
+    if device.type == "cpu" and all(
+        type(m).__module__.startswith(("masamlp.", "torch.")) for m in model.modules()
+    ):
+        return min(batch_size, CPU_EVAL_ROWS)
+    return batch_size
 
 
 def predict_transformed(
@@ -361,6 +369,7 @@ def predict_transformed(
     device = data.x_num.device
     barrier = xla_sync_fn() if device.type == "xla" else None
     sync_chunks = max(1, int(getattr(model, "xla_eval_sync_chunks", 1)))
+    batch_size = eval_rows(model, batch_size, device)
     # inference_mode tensors break XLA's lazy tracing ("Cannot set
     # version_counter for inference tensor"); no_grad is the XLA-safe
     # equivalent and passes the retrieval models' eval-cache gate too.

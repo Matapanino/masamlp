@@ -58,6 +58,7 @@ from masamlp.core.trainer import (
     _prediction_inputs,
     _resolve_batch_size,
     ema_decay_at,
+    eval_rows,
     forward_in_chunks,
     transform_batch,
     weighted_loss,
@@ -457,9 +458,8 @@ def fit_vectorized(
             return vmodel(final_params, buffers, *_prediction_inputs(data, start, stop))
 
         with torch.inference_mode():
-            chunks = list(
-                forward_in_chunks(forward, len(data), config.eval_batch_size, device)
-            )
+            rows = eval_rows(base, config.eval_batch_size, device)
+            chunks = list(forward_in_chunks(forward, len(data), rows, device))
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:

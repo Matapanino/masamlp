@@ -70,3 +70,34 @@ def test_cpu_evaluation_reads_small_chunks(monkeypatch, ens):
     np.testing.assert_allclose(prediction, reference, rtol=0, atol=1e-6)
     a, b = (e.evals_result_["valid_0"]["rmse"] for e in (small, whole))
     np.testing.assert_allclose(a, b, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("ens", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_a_model_that_compares_rows_keeps_the_chunks_it_was_given(ens):
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Centered(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding = embedding
+            self.output_layer = torch.nn.Linear(embedding.d_out, out_dim)
+
+        def forward(self, x_num, x_cat):
+            h = self.embedding(x_num, x_cat)
+            return self.output_layer(h - h.mean(0))
+
+    x = np.random.default_rng(0).normal(size=(1500, 3)).astype("float32")
+    register_model("centered")(Centered)
+    try:
+        est = MasaRegressor(model="centered", n_epochs=1, batch_size=500, device="cpu",
+                            random_state=0, **ens).fit(x, x[:, 0], eval_set=[(x, x[:, 0])])
+    finally:
+        del _MODEL_REGISTRY["centered"]
+    data = [torch.from_numpy(a) for a in est.preprocessor_.transform(x)]
+    with torch.no_grad():
+        whole = np.mean([m(*data).numpy() for m in est.models_], axis=0)[:, 0]
+    np.testing.assert_allclose(est.predict(x), est.target_mean_ + est.target_std_ * whole,
+                               rtol=0, atol=1e-5)
+    if not ens:
+        score = np.sqrt(np.mean((est.predict(x) - x[:, 0]) ** 2))
+        assert est.evals_result_["valid_0"]["rmse"][0] == pytest.approx(score, abs=1e-6)
