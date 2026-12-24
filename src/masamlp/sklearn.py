@@ -708,6 +708,13 @@ class BaseMasaModel(BaseEstimator):
         quantile_bins: dict[Any, Any] = {}
         found_keys: dict[Any, Any] = {}
 
+        def corpus_target(y: np.ndarray) -> torch.Tensor:
+            """Targets for a model that keeps training rows: class indices for the
+            label embedding; in regression the (standardized) float targets."""
+            if hasattr(self, "classes_"):
+                return torch.from_numpy(np.asarray(y, dtype=np.int64))
+            return objective.prepare_target(y)
+
         def resolve_params(member_model_params: dict[str, Any], member: int = 0) -> dict[str, Any]:
             params = {
                 **routing,  # what model_params says about the same option wins
@@ -734,7 +741,7 @@ class BaseMasaModel(BaseEstimator):
                 key = repr([search.get(k) for k in ("n_keys", "pair_keys", "key_columns")])
                 if key not in found_keys:
                     found_keys[key] = find_keys(
-                        train.x_num, train.x_cat, train.y, train.weight, search
+                        train.x_num, train.x_cat, corpus_target(y_enc), train.weight, search
                     )
                 params["found_keys"] = found_keys[key]
                 if init_model is not None:
@@ -889,12 +896,7 @@ class BaseMasaModel(BaseEstimator):
             for es in eval_sets:
                 if all(map(torch.equal, (es.data.x_num, es.data.x_cat), whole)):
                     es.rows = rows  # the training table: no row may read its own label
-            # Classification labels go in as class indices for the label
-            # embedding; regression uses the (standardized) float targets.
-            if hasattr(self, "classes_"):
-                cand_y = torch.from_numpy(np.asarray(y_enc, dtype=np.int64))
-            else:
-                cand_y = objective.prepare_target(y_enc)
+            cand_y = corpus_target(y_enc)
             if plan is None:  # one copy on the device, for all members and for the batches
                 device = resolve_device(self.device)
                 train, cand_y = train.to(device), cand_y.to(device)
