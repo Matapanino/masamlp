@@ -1,15 +1,20 @@
 import importlib.util
+import warnings
 
 import numpy as np
 import pytest
 import torch
 
+import masamlp.sklearn as sklearn_mod
+from masamlp import make_metric
+from masamlp.classifier import MasaClassifier
 from masamlp.core.device import (
     mps_functional,
     resolve_amp,
     resolve_device,
     resolve_predict_amp,
 )
+from masamlp.core.objectives import apply_transform
 from masamlp.core.parallel import predict_members_grouped
 from masamlp.core.trainer import predict_transformed
 from masamlp.data.dataset import TabularData
@@ -117,6 +122,45 @@ def test_amp_predict_cpu_end_to_end(reg_data):
     p16 = m.predict(X_test)
     assert np.all(np.isfinite(p16))
     np.testing.assert_allclose(p16, p32, atol=0.05, rtol=0.05)
+
+
+@pytest.mark.parametrize("name", ["identity", "sigmoid", "softmax", "exp"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_output_transforms_compute_in_float32_at_least(name, dtype):
+    raw = torch.tensor([[[7.0, -7.0], [9.0, -8.0], [1.5, 0.25]]], dtype=dtype)
+    got = apply_transform(raw, name)
+    assert got.dtype == torch.float32
+    assert torch.equal(got, apply_transform(raw.float(), name))
+    assert apply_transform(raw.double(), name).dtype == torch.float64
+
+
+@pytest.mark.parametrize("path", ["loop", "sharded", "vectorized"])
+def test_amp_predict_keeps_very_sure_probabilities_below_one(path, monkeypatch):
+    X = np.random.default_rng(0).normal(size=(60, 3))
+    y = np.arange(60) % 2
+    cpus = [torch.device("cpu")] * 2
+    if path == "sharded":
+        monkeypatch.setattr(sklearn_mod, "resolve_device_plan", lambda device, n: cpus)
+    metric = make_metric(lambda _, p: float(p.max()), name="largest", minimize=True)
+    m = MasaClassifier(
+        model="grn", model_params={"d": 8, "d_hidden": 8, "n_blocks": 1}, n_epochs=1,
+        learning_rate=0.0, n_ens=2, ens_mode="vectorized" if path == "vectorized" else "loop",
+        eval_metric=metric, amp_predict=True, device="cpu",
+    )
+    # The weights make class 1 e**8 times as likely, so the initial logits are about 8.
+    weight = np.where(y == 1, 1.0, np.exp(-8.0))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "amp_predict is ignored")  # by vectorized fits
+        m.fit(X, y, sample_weight=weight, eval_set=[(X, y)])
+    assert all(r["valid_0"]["largest"][0] < 1.0 for r in m.member_evals_results_)
+    p16 = m.predict_proba_members(X)[:, :, 0]
+    data = TabularData(*map(torch.from_numpy, m.preprocessor_.transform(X)))
+    grouped = predict_members_grouped(
+        m.models_, data, lambda raw: apply_transform(raw, m.transform_name_), amp_predict=True
+    )
+    np.testing.assert_array_equal(1.0 - np.stack(grouped, axis=1), p16)
+    p32 = m.set_params(amp_predict=False).predict_proba_members(X)[:, :, 0]
+    np.testing.assert_allclose(p16, p32, rtol=0.2)
 
 
 def test_amp_auto_model_flags():

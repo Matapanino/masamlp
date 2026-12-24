@@ -35,6 +35,8 @@ def transform_members(raw: Tensor, transform_name: str) -> Tensor:
     elementwise (softmax over the last dim), so per-member ``(n, k, out)``
     inputs keep their member dim. The hook ``predict_members`` /
     ``predict_proba_members`` build on."""
+    if raw.dtype in (torch.float16, torch.bfloat16):
+        raw = raw.float()  # in bf16, the sigmoid of 6.25 is already 1.0
     if transform_name == "identity":
         return raw
     if transform_name == "sigmoid":

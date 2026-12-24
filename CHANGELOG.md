@@ -138,6 +138,9 @@
   categories, or groups that name it.
 - Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported
   pandas; older versions raised an error.
+- With `amp_predict=True`, probabilities are computed in float32 from the network's bf16
+  outputs. In bf16 every probability above 0.998 was rounded to 1.0, so that one wrong row
+  among them could dominate the validation log loss.
 
 ## 0.16.1 (2026-12-23)
 
