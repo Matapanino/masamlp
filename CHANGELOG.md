@@ -175,6 +175,10 @@
 - A `tabm` with `first_layer_groups` can be pickled and saved with joblib. Models saved by
   earlier versions load unchanged. With `optimizer="muon"` its first layer is now updated
   by Muon, like that of a `tabm` without groups; AdamW updated it before.
+- `init_mode="std+he5"` of a `realm` with `k > 1` holds at most about 256 MiB in the
+  activations of its layers. It held `k` copies of up to 65,536 rows, about 10 GiB with
+  `k=32` and layers of 256 units. Above that limit (there more than 2,048 rows) the start
+  uses a random part of the rows, so such fits give other results than before.
 
 ## 0.16.1 (2026-12-23)
 

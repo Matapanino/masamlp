@@ -72,6 +72,10 @@ _ACTIVATIONS = {
 }
 _INIT_MODES = ("ntp", "std+he5")
 
+#: Size of the largest activation, ``(rows, k, width)``, in the ``std+he5`` start
+#: of several members. The walk holds about four of them at once.
+_INIT_BYTES = 64 * 2**20
+
 #: ``member_init`` values for the **first** adapter — the one that turns the
 #: shared embedding into k different member representations.  ``"auto"``
 #: follows masaMLP's adapter convention (random signs without a numeric embedding,
@@ -129,9 +133,9 @@ class BatchEnsembleLinear(nn.Module):
         The resulting ``(d_out,)`` bias is copied to every member.
         """
         n, k, d_in = x.shape
-        flat = (x * self.r).reshape(n * k, d_in)
         w = torch.randn_like(self.weight)
-        pre = (flat @ w) / math.sqrt(self.in_features)  # as in forward, not always d_in
+        # Divided as in forward, not always by the root of d_in.
+        pre = ((x * self.r).reshape(n * k, d_in) @ w) / math.sqrt(self.in_features)
         std = pre.std(dim=0, correction=0, keepdim=True)
         # A constant unit has no variance to normalize; keep its random weight scale.
         std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
@@ -345,9 +349,17 @@ class RealMNet(nn.Module):
     def data_init(self, x_num: Tensor, x_cat: Tensor) -> None:
         """Estimator hook: pytabkit's data-driven RealMLP-TD init, walked over
         the **member** activations (see :meth:`BatchEnsembleLinear.data_init_`).
-        A no-op under the default ``init_mode="ntp"``."""
+        A no-op under the default ``init_mode="ntp"``. Every row counts ``k``
+        times, so several members share a budget of memory and see fewer rows
+        of a large table."""
         if self.init_mode != "std+he5":
             return
+        layers = [m for m in self.trunk if isinstance(m, BatchEnsembleLinear)]
+        widest = max([self.first_adapter.shape[-1]] + [m.weight.shape[1] for m in layers])
+        take = max(1, _INIT_BYTES // (4 * self.k * widest))
+        if self.k > 1 and len(x_num) > take:
+            rows = torch.randperm(len(x_num))[:take]
+            x_num, x_cat = x_num[rows], x_cat[rows]
         was_training = self.training
         self.eval()                      # dropout must be identity during the walk
         h = self.embedding(x_num, x_cat)

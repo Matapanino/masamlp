@@ -73,7 +73,10 @@ activation `alpha` — is a single tensor.
   rows** `(n*k, d)`: one shared weight has to be fitted against all member
   representations, not one of them. The resulting bias is copied to every
   member, so at init the members differ only through the first adapter —
-  exactly as TabM's reference does.
+  exactly as TabM's reference does. The walk uses up to 65,536 rows. With
+  `k > 1` it takes a random part of them if one activation would need more
+  than 64 MiB: with a widest layer of 256, `k=8` sees 8,192 rows and `k=32`
+  sees 2,048.
 
 ## Cost — read this before raising `k`
 
