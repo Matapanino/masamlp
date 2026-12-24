@@ -438,7 +438,8 @@ class TabularGPT(nn.Module):
             direct = self.label_log_posterior(x_cat, x_num)
             joint = direct if self.read == "last" else (direct + joint.log_softmax(-1)) / 2
         if self.numeric_label:
-            return joint.softmax(-1) @ self.label_points.unsqueeze(-1)
+            # Not as a matrix product, which autocast would round to 8 bits.
+            return (joint.softmax(-1) * self.label_points).sum(-1, keepdim=True)
         return joint[:, 1:] - joint[:, :1] if self.out_dim == 1 else joint
 
     def _given_first(self, given: Tensor, generator: torch.Generator) -> Tensor:

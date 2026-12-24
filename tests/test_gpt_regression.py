@@ -119,6 +119,16 @@ def test_the_prediction_is_the_weighted_mean():
         np.testing.assert_allclose(model.fit(X, y, sample_weight=w).predict(X), 7.5, atol=0.5)
 
 
+def test_bf16_prediction_keeps_the_digits_of_the_label():
+    X, y = _table(600)
+    year = np.round(2005 + 15 * np.tanh((y - y.mean()) / y.std()))
+    model = MasaRegressor(**{**_KW, "n_epochs": 2}, target_standardize=False).fit(X, year)
+    p = model.predict(X)
+    half = model.set_params(amp_predict=True).predict(X)
+    assert len(np.unique(half)) > 100
+    np.testing.assert_allclose(half, p, atol=0.5)
+
+
 @pytest.mark.parametrize("change,match", [
     ({"model_params": {**_ANY, "label_position": "first"}}, "label_position"),
     ({"model_params": {**_ANY, "read": "both"}}, "read"),
