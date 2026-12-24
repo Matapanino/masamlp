@@ -149,6 +149,27 @@ def save_model_dir(est: Any, path: str) -> None:
         torch.save({"members": [_cpu_state(m) for m in members]}, out / _STATE)
 
 
+def _former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:
+    """Rewrite ``params`` whose network had the weights ``state`` before 0.17 as those that
+    build it now. Only for weights that do not fit: a registered model may use the same
+    names for arguments and layers of its own."""
+    if params.get("num_scaling") is False and any(
+        key.endswith("front_scale.scale") for key in state
+    ):
+        params["num_scaling"] = True  # False did not stop this layer
+    inner = params.get("backbone_params")
+    if not inner or not isinstance(inner, dict):
+        inner = params
+    widths = [
+        value.shape[1] for key, value in state.items()
+        if re.fullmatch(r"(ev\.)?trunk\.\d+\.weight", key)
+    ]
+    if widths and inner.get("tower_hidden_sizes") is not None and not any(
+        "towers." in key for key in state
+    ):
+        inner["tower_hidden_sizes"] = widths  # a single group of all columns ignored them
+
+
 def load_model_dir(path: str, cls: type) -> Any:
     src = Path(path)
     manifest = json.loads((src / _MANIFEST).read_text())
@@ -179,27 +200,8 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.resolved_member_model_params_ = member_params
     state = torch.load(src / _STATE, weights_only=True, map_location="cpu")
     states = state["members"] if n_members > 1 else [state]
-    est.models_ = []
-    for member_state, params in zip(states, member_params, strict=True):
-        if est.model == "tabm" and (params or {}).get("n_blocks") is None:
-            # The automatic depth was another one before 0.17 for a table without numbers.
-            blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
-            params = {**(params or {}), "n_blocks": len(blocks)}
-        if (params or {}).get("num_scaling") is False and any(
-            key.endswith("front_scale.scale") for key in member_state
-        ):
-            params["num_scaling"] = True  # before 0.17 False did not stop this layer
-        inner = (params or {}).get("backbone_params")
-        if not inner or not isinstance(inner, dict):  # a registered model's own argument
-            inner = params or {}
-        if inner.get("tower_hidden_sizes") is not None and not any(
-            "towers." in key for key in member_state
-        ):
-            # Before 0.17 a single group of all columns ignored these widths.
-            inner["tower_hidden_sizes"] = [
-                value.shape[1] for key, value in member_state.items()
-                if re.fullmatch(r"(ev\.)?trunk\.\d+\.weight", key)
-            ]
+
+    def build(params: dict[str, Any] | None, state: dict[str, torch.Tensor]) -> torch.nn.Module:
         model = build_model(
             est.model,
             params,
@@ -216,9 +218,22 @@ def load_model_dir(path: str, cls: type) -> Any:
                 torch.zeros(shapes["x_num"], dtype=torch.float32),
                 torch.zeros(shapes["x_cat"], dtype=torch.int64),
                 torch.zeros(shapes["y"], dtype=getattr(torch, shapes["y_dtype"])),
-                torch.ones(shapes["y"][0]) if "cand_w" in member_state else None,
+                torch.ones(shapes["y"][0]) if "cand_w" in state else None,
             )
-        model.load_state_dict(member_state)
+        model.load_state_dict(state)
+        return model
+
+    est.models_ = []
+    for member_state, params in zip(states, member_params, strict=True):
+        if est.model == "tabm" and (params or {}).get("n_blocks") is None:
+            # The automatic depth was another one before 0.17 for a table without numbers.
+            blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
+            params = {**(params or {}), "n_blocks": len(blocks)}
+        try:
+            model = build(params, member_state)
+        except RuntimeError:  # the weights do not fit: maybe a network from before 0.17
+            _former_meaning(params or {}, member_state)
+            model = build(params, member_state)
         model.eval()
         est.models_.append(model)
     est.model_ = est.models_[0]

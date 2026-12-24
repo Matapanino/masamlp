@@ -13,7 +13,7 @@ from masamlp import MasaClassifier, MasaRegressor
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 from masamlp.core.metrics import AUC, get_metric
 from masamlp.data.preprocessing import TabularPreprocessor
-from masamlp.models import _MODEL_REGISTRY, register_model
+from masamlp.models import _MODEL_REGISTRY, ScalingLayer, register_model
 from masamlp.models.realmlp import RealMLPNet
 
 KW = {"n_epochs": 1, "device": "cpu", "random_state": 0}
@@ -145,6 +145,22 @@ def test_a_registered_model_keeps_its_own_arguments(tmp_path):
         MasaRegressor.load_model(tmp_path)
     finally:
         del _MODEL_REGISTRY["widths"]
+
+
+def test_a_registered_model_is_loaded_with_the_arguments_it_was_saved_with(tmp_path, monkeypatch):
+    class Side(Plain):  # argument and layer share their names with those of realmlp
+        def __init__(self, embedding, out_dim, tower_hidden_sizes):
+            super().__init__(embedding, out_dim)
+            self.front_scale = ScalingLayer(embedding.d_out)
+            self.side = nn.Linear(embedding.d_out, tower_hidden_sizes[0])
+
+    monkeypatch.setitem(_MODEL_REGISTRY, "side", Side)
+    own = {"tower_hidden_sizes": [8], "num_scaling": False}
+    est = MasaRegressor(**KW, model="side", model_params=own).fit(X, Y)
+    est.save_model(tmp_path)
+    loaded = MasaRegressor.load_model(tmp_path)
+    assert loaded.resolved_model_params_ == own
+    np.testing.assert_array_equal(loaded.predict(X), est.predict(X))
 
 
 def test_a_skip_rate_that_the_model_cannot_take_is_an_error():
