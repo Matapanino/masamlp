@@ -106,7 +106,12 @@ from masamlp.models import (
 )
 from masamlp.models.retrieval import move_corpus
 from masamlp.utils.random import preserve_rng, seed_everything
-from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
+from masamlp.utils.validation import (
+    as_list,
+    as_sample_weight,
+    as_target,
+    check_consistent_length,
+)
 
 #: Settings that change how a fit runs but not what it learns: a checkpoint
 #: may be resumed with other values.
@@ -1169,8 +1174,7 @@ class BaseMasaModel(BaseEstimator):
         if not hasattr(init_model, "models_"):
             raise ValueError("init_model must be fitted")
         ours, theirs = (  # as lists: saving a model turns tuples into lists
-            {name: np.asarray(getattr(est, name), dtype=object).tolist()
-             for name in INIT_MODEL_PARAMS}
+            {name: as_list(getattr(est, name)) for name in INIT_MODEL_PARAMS}
             for est in (self, init_model)
         )
         other = [name for name in INIT_MODEL_PARAMS if ours[name] != theirs[name]]

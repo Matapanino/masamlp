@@ -49,15 +49,17 @@ def _cat_key(value: Any) -> str:
 
 
 def _same_number(value: Any) -> Iterator[str]:
-    """The keys of a number in columns of any dtype: ``1`` and ``1.0``."""
+    """The keys of a number in columns of any dtype: ``1`` and ``1.0``. A nullable
+    ``Float32`` writes 0.1 as "0.1", the other types as "0.10000000149011612"."""
     if not isinstance(value, _NUMBERS) or isinstance(value, bool):
         return
     if value == 0:
         yield from ("0", "0.0", "-0.0")
         return
-    for kind in (int, float):
+    for kind in (int, float, np.float32, np.float16):
         try:
-            same = kind(value)
+            with np.errstate(over="ignore"):
+                same = kind(value)
         except OverflowError:  # no int is infinite, no float holds 10**400
             continue
         if same == value:
@@ -388,6 +390,8 @@ class TabularPreprocessor:
         if isinstance(X, pd.DataFrame):
             return X
         arr = np.asarray(X)
+        if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
+            arr = np.asarray(X, dtype=object)  # rows as lists: the numbers became text
         if arr.ndim != 2:
             raise ValueError(f"X must be 2-D, got shape {arr.shape}")
         if arr.dtype == object:

@@ -49,7 +49,8 @@ DataParallel-style scatter/gather to pay off.
   devices; results are averaged on CPU. Saved models load onto CPU as
   usual.
 - Ctrl-C, or an error on one device, stops the other devices at the end of
-  their current epoch. With a `checkpoint_dir`, they save that epoch first.
+  their current epoch. With a `checkpoint_dir`, they save that epoch first. A second
+  Ctrl-C does not wait for that: the epoch then ends in the background.
 - **Opt out with an explicit device**, e.g. `device="cuda:0"`.
 - `ens_mode="vectorized"` stays single-device (vmap); loop-mode ensembles
   are the ones that shard.

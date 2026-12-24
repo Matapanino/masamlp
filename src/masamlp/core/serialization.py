@@ -22,6 +22,7 @@ import torch
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
+from masamlp.utils.validation import as_list
 
 _MANIFEST = "manifest.json"
 _PRE_JSON = "preprocessor.json"
@@ -65,7 +66,7 @@ def save_model_dir(est: Any, path: str) -> None:
         params["class_weight"] = list(params["class_weight"].items())
     columns = params["categorical_features"]
     if columns is not None and not isinstance(columns, str):  # an array or pd.Index, for example
-        params["categorical_features"] = list(columns)
+        params["categorical_features"] = as_list(columns)
     params, dropped = _json_safe_params(params)
     # A loaded model that is saved again still lacks what the first save dropped.
     dropped += [name for name in est._missing_params() if name not in dropped]

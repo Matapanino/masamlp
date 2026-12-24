@@ -38,13 +38,15 @@
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.
 - `sample` keeps every number between the smallest and the largest of its column in `fit`.
-  New combinations of digits could give 1099 in a column that ends at 1000. A model saved
-  by 0.16 has to be fitted again for this.
+  New combinations of digits could give 1099 in a column that ends at 1000. Predictions
+  read a number outside this range as the end of it, no longer as such a combination. A
+  model saved by 0.16 has to be fitted again for both.
 - `model="gpt"` splits a column of more than 65,536 categories into three tokens. With two,
   the first one had thousands of values, and every other token paid for its width.
 - `model="gpt"` gives a class without weight in `fit` (absent from the rows of an
-  `init_model` fit, or with `class_weight` 0) the share of half a row. It had probability
-  zero for every row, whatever the columns said.
+  `init_model` fit, or with `class_weight` 0) the share of half an average row. It had
+  probability zero for every row, whatever the columns said. A class with less weight than
+  that gets the same share. `sample` still draws no class without weight.
 - `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
   runs the network once per class instead of 8 times, with two twice. Same predictions.
 - The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
@@ -60,8 +62,8 @@
   numbered in `evals_result_`: `f`, `f_2`.
 - Per-step schedules also advance on batches in which every `sample_weight` is zero.
   They used to fall behind and end the training before they reached their last value.
-- With `random_state=None`, every ensemble member and every fit shuffles its minibatches
-  differently. They all used the same order.
+- With `random_state=None`, every fit shuffles its minibatches differently, and so does
+  every ensemble member of `ens_mode="loop"`. They all used the same order.
 - Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
   with different networks) no longer share their dropout masks across them. Such fits give
   other results than before if they use dropout, and so does RealPack with its default
@@ -129,13 +131,15 @@
   A single missing cell turns a column of integers into floats, and every category in it
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers
   that one column holds in several forms (`1` and `1.0`, `0.0` and `-0.0`) now share a
-  category in new fits.
+  category in new fits. The same goes for fractions in a nullable `Float32` column.
 - `categorical_features` accepts a boolean mask, negative positions, arrays and `pd.Index`,
   and rejects positions that do not exist. A mask used to be read as the positions 0 and 1,
-  and `[-1]` made the last column both a category and a number.
-- An object array, such as `df.to_numpy()` of a table with strings, gets one dtype per
-  column. Until now all of its columns, also the numbers, became categories. DataFrames
-  keep their dtypes.
+  and `[-1]` made the last column both a category and a number. One name has to be in a
+  list too: `"c"` alone used to work if it had a single letter.
+- A model with a set of `categorical_features` can be an `init_model` after `save_model`.
+- An object array, such as `df.to_numpy()` of a table with strings, or a list of rows gets
+  one dtype per column. Until now all of its columns, also the numbers, became categories.
+  DataFrames keep their dtypes.
 - A category column with only missing values no longer breaks `tabm` with one-hot
   categories, or groups that name it.
 - Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported

@@ -7,6 +7,14 @@ from typing import Any
 import numpy as np
 
 
+def as_list(value: Any) -> Any:
+    """``value`` as JSON returns it: arrays and tuples as lists. A set becomes a list in
+    one fixed order, so that it equals its saved copy."""
+    if isinstance(value, set | frozenset):
+        value = sorted(value, key=lambda item: (type(item).__name__, item))
+    return np.asarray(value, dtype=object).tolist()
+
+
 def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     """Validate per-row weights: 1-D, length ``n_rows``, finite, non-negative.
 
