@@ -131,7 +131,7 @@ class BatchEnsembleLinear(nn.Module):
         n, k, d_in = x.shape
         flat = (x * self.r).reshape(n * k, d_in)
         w = torch.randn_like(self.weight)
-        pre = (flat @ w) / math.sqrt(d_in)
+        pre = (flat @ w) / math.sqrt(self.in_features)  # as in forward, not always d_in
         std = pre.std(dim=0, correction=0, keepdim=True)
         # A constant unit has no variance to normalize; keep its random weight scale.
         std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))

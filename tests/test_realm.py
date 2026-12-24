@@ -578,3 +578,46 @@ def test_realm_module_has_no_vmap_path():
         assert not any(
             isinstance(node, ast.For | ast.While) for node in ast.walk(body)
         ), fn.__qualname__
+
+
+# --------------------------------------------------------------------- #
+# The data-driven start inside a wrapping model
+# --------------------------------------------------------------------- #
+def _shared_columns(n=400):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(n, 3))
+    ids = rng.integers(40, size=n)
+    X = np.column_stack([x, x[:, 0] + 0.1 * rng.normal(size=n), ids])
+    return X, x[:, 0] + 2 * rng.normal(size=40)[ids]
+
+
+@pytest.mark.parametrize("name", ["realm", "gnn", "cnn"])
+def test_he5_units_start_with_unit_variance_in_forward(monkeypatch, name):
+    """The first layer divides by the root of the table's own inputs, without
+    those a wrapping model adds, and its start has to divide by the same."""
+    seen = []
+    original = RealMNet.data_init
+
+    def capture(net, x_num, x_cat):
+        original(net, x_num, x_cat)
+        layers = [m for m in net.trunk if isinstance(m, BatchEnsembleLinear)]
+        hooks = [m.register_forward_hook(lambda m, _, out: seen.append((out - m.bias) / m.s))
+                 for m in layers]
+        with torch.no_grad():
+            net.eval()(x_num, x_cat)
+        for hook in hooks:
+            hook.remove()
+        seen.append(net.embedding.n_extra)
+
+    monkeypatch.setattr(RealMNet, "data_init", capture)
+    inner = {"init_mode": "std+he5", "hidden_sizes": [16, 8], "k": 3}
+    params = inner if name == "realm" else {"trunk": "realm", "trunk_params": inner}
+    X, y = _shared_columns()
+    MasaRegressor(
+        model=name, model_params=params, n_epochs=0, device="cpu", random_state=0
+    ).fit(X, y)
+    *activations, n_extra = seen
+    assert (n_extra > 0) == (name != "realm")
+    for pre in activations:
+        std = pre.flatten(0, 1).std(0, correction=0)
+        torch.testing.assert_close(std, torch.ones_like(std), atol=1e-4, rtol=0)
