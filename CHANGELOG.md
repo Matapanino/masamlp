@@ -202,6 +202,11 @@
 - The data-driven start (`init_mode="std+he5"` or `"std+negud2"`) reads only rows with a
   positive weight. The inputs of a row with weight zero used to set the scale of the first
   weights. Such fits give other results than before.
+- `num_scaling=False` leaves the learnable scale out with `scale_position="first_layer"`
+  too, in `realmlp`, `realm` and the `backbone_params` of `hierarchical_realmlp` and
+  `auxiliary_ordinal`. It was built and trained all the same. The last two models do not
+  scale by default: set `num_scaling=True` to keep the layer there. Saved models load
+  unchanged.
 
 ## 0.16.1 (2026-12-23)
 

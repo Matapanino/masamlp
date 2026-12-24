@@ -401,7 +401,7 @@ class RealMLPNet(nn.Module):
                 self.remainder_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
             d_in = len(self.towers) * tower_widths[-1]
         self.output_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
-        if scale_position == "first_layer":
+        if scale_position == "first_layer" and embedding.num_scaling:
             self.front_scale = ScalingLayer(embedding.d_out)
         # Additive linear skip (0.9.1): a linear map from a subset of the
         # model's numeric inputs straight onto the logits. Zero-initialized,

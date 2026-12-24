@@ -24,7 +24,7 @@ With embedding width `e`, hidden widths `d_1 … d_L` and `out` outputs:
 
 ```text
 z = embedding(x_num, x_cat)          # (n, e)      shared (PBLD / one-hot / routing)
-z = front_scale(z)                   # (n, e)      shared, if scale_position="first_layer"
+z = front_scale(z)                   # (n, e)      shared, if num_scaling and scale_position="first_layer"
 h = z[:, None, :] * r0               # (n, k, e)   <- one representation becomes k
 
 for each layer l:                    # BatchEnsembleLinear

@@ -183,6 +183,8 @@ def load_model_dir(path: str, cls: type) -> Any:
             # The automatic depth was another one before 0.17 for a table without numbers.
             blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
             params = {**(params or {}), "n_blocks": len(blocks)}
+        if any(key.endswith("front_scale.scale") for key in member_state):
+            params["num_scaling"] = True  # before 0.17 it could be False with this layer
         model = build_model(
             est.model,
             params,

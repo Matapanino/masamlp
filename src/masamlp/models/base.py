@@ -394,6 +394,7 @@ class FeatureEmbedding(nn.Module):
                 "num_embedding_idx routes a subset of the numeric columns through the "
                 "numeric embedding, so it needs num_embedding to be set"
             )
+        self.num_scaling = num_scaling  # also asks for a scale that sits elsewhere
         self.scaling = ScalingLayer(n_num) if num_scaling and n_num > 0 else None
         self.num_embedding: nn.Module | None = None
         # Selection runs through fixed int64 buffers: no data-dependent
