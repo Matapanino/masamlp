@@ -398,6 +398,30 @@ def test_the_backward_of_the_kernel_sums(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("sums", ["_block_sums", "_kernel_sums"])
+def test_a_column_far_from_zero_does_not_blur_the_neighborhoods(monkeypatch, sums):
+    """Years, for example: the squares of 800 leave fp32 no digits for a distance of 0.5."""
+    monkeypatch.setattr(gnn, "_block_sums", getattr(gnn, sums))  # both, on a CPU
+    monkeypatch.setattr(gnn, "_BLOCK", 2 * 40 * 32)
+    rng = torch.Generator().manual_seed(0)
+    far = torch.tensor([[[800.0, -500.0]], [[-900.0, 300.0]]])
+    z, other = (torch.randn(2, n, 2, generator=rng) + far for n in (40, 100))
+    values = torch.randn(100, 3, generator=rng)
+    mine, theirs = torch.arange(40), torch.randint(50, (100,), generator=rng)
+    results = []
+    for f, dtype in ((gnn._near_sums, torch.float32), (plain_kernel_sums, torch.float64)):
+        leaves = [x.to(dtype, copy=True).requires_grad_() for x in (z, other)]
+        out = f(*leaves, values.to(dtype), mine, theirs)
+        (out * torch.linspace(-1, 1, out.numel(), dtype=dtype).view_as(out)).sum().backward()
+        results.append([x.float() for x in (out.detach(), *(x.grad for x in leaves))])
+    for a, b in zip(*results, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
+    if sums == "_block_sums":
+        leaves = [x[:, :12].double().requires_grad_() for x in (z, other)]
+        given = values[:12].double(), mine[:12], theirs[:12]
+        assert torch.autograd.gradcheck(lambda *x: gnn._near_sums(*x, *given), leaves)
+
+
 def test_a_kernel_sum_never_sees_the_own_value():
     """Set to zero, not subtracted: a value of 1e12 would leave its rounding behind."""
     z = torch.randn(1, 6, 2)

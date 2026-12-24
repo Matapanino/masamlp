@@ -431,6 +431,16 @@ class _BlockSums(torch.autograd.Function):
         return grad_z, grad_other, None, None, None
 
 
+def _near_sums(
+    z: Tensor, other: Tensor, values: Tensor, mine: Tensor | None, theirs: Tensor | None
+) -> Tensor:
+    """:func:`_kernel_sums`, the fast way on each device. Distances ignore a
+    common shift, but squares of large numbers leave fp32 no digits for them."""
+    center = other.detach().mean(1, keepdim=True)
+    sums = _block_sums if z.device.type == "cpu" else _kernel_sums
+    return sums(z - center, other - center, values, mine, theirs)
+
+
 class TabularGNN(TrunkWrapper, RetrievalBase):
     """See the module docstring.
 
@@ -802,8 +812,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         mine = theirs = None
         if rows is not None:
             mine, theirs = self.equal[rows], self.equal[context]
-        sums = _block_sums if z.device.type == "cpu" else _kernel_sums
-        r, h = (sums(z, other, values, mine, theirs) * (size / len(context))).chunk(2, dim=-1)
+        sums = _near_sums(z, other, values, mine, theirs) * (size / len(context))
+        r, h = sums.chunk(2, dim=-1)
         return r, h
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
