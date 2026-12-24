@@ -26,6 +26,9 @@ FULL_METRIC_WIDTH = 256
 BLOCK = 2**24
 # Rows that suffice for the median distance and for scoring a setting.
 _DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
+# For a measurement: choose the ridge again where the final model has more rows than the
+# selection, instead of keeping the one of the selection.
+_RIDGE_AT_FULL_SIZE = False
 
 
 def distances(x: Tensor, z: Tensor, metric: Tensor) -> Tensor:
@@ -46,6 +49,19 @@ def kernel(distance: Tensor, bandwidth: float, exponent: float) -> Tensor:
     if exponent != 1:
         distance.pow_(exponent)
     return distance.neg_().exp_()
+
+
+def evaluate(
+    x: Tensor, z: Tensor, coef: Tensor, metric: Tensor, bandwidth: float, exponent: float
+) -> Tensor:
+    """``kernel(x, z) @ coef``, in blocks of rows."""
+    return torch.cat([kernel(distances(rows.double(), z, metric), bandwidth, exponent) @ coef
+                      for rows in x.split(max(1, BLOCK // max(1, len(z))))])
+
+
+def squared_error(guess: Tensor, y: Tensor, weight: Tensor) -> float:
+    """Weighted mean over the rows, summed over the columns."""
+    return float(weight @ (guess - y).square().sum(1) / weight.sum())
 
 
 def typical_distance(distance: Tensor, weight: Tensor, length: float) -> float:
@@ -221,7 +237,8 @@ class TabularXRFM(nn.Module):
     One path of ``n_rounds`` metric updates is followed per bandwidth on at most
     ``selection_rows`` rows. Held-out training rows choose the bandwidth, the round and
     the ridge, and the path up to there is then repeated on all rows. Classes are fitted
-    as 0/1 targets, and the same held-out rows fit the map from there to logits.
+    as 0/1 targets, and the same held-out rows fit the map from there to logits, as
+    predicted by a solution of the final size if that has more rows.
     """
 
     embedding_kind = "tokens"  # the raw codes; no trainable embedding is built
@@ -311,10 +328,7 @@ class TabularXRFM(nn.Module):
         # In two steps: torch 2.14 copies MPS float32 to CPU float64 wrongly in one.
         z, metric = self.centers.to(x.device).double(), self.metric.to(x.device).double()
         coef = self.coefficients.to(x.device).double().sum(0)
-        out = torch.cat([
-            kernel(distances(rows.double(), z, metric), float(self.bandwidth), self.exponent) @ coef
-            for rows in x.split(max(1, BLOCK // max(1, len(z))))
-        ])
+        out = evaluate(x, z, coef, metric, float(self.bandwidth), self.exponent)
         out += self.offset.to(x.device)
         if self.transform_name != "identity":
             out = soft_logits(out, self.calibration.to(x.device).double())
@@ -343,8 +357,9 @@ class TabularXRFM(nn.Module):
         if (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
                 1, 1, 0, "identity"):  # nothing to choose and nothing to calibrate
             factor, path, ridge = self.bandwidths[0], [], self.ridges[0]
+            held, guess = torch.arange(0), None
         else:
-            factor, path, ridge = self._select(x, y, weight, offset, generator)
+            factor, path, ridge, held, guess = self._select(x, y, weight, generator)
 
         z, y_z, w_z = x, y, weight
         if len(x) > self.max_centers:
@@ -365,19 +380,52 @@ class TabularXRFM(nn.Module):
         bandwidth = factor * self._scale(z, w_z, metric, generator)
         self.bandwidth = torch.full_like(self.bandwidth, bandwidth)
         setting = (metric, float(self.bandwidth), self.exponent)
+
+        # More rows shrink the predictions less. Where the selection left some out, the
+        # held-out rows are predicted again, by coefficients of the final size without them.
+        ridges = self.ridges if _RIDGE_AT_FULL_SIZE else (ridge,)
+        again = len(x) - len(held) > self.selection_rows and (
+            self.transform_name != "identity" or len(ridges) > 1)
+        rest = torch.ones(len(x), dtype=torch.bool, device=x.device)
+        rest[held] = not again
+
+        def score(centers: Tensor, fit: Callable[[float], Tensor]) -> tuple[float, Tensor]:
+            found = [(r, evaluate(x[held], centers, fit(r), *setting)) for r in ridges]
+            return min(found, key=lambda pair: squared_error(pair[1], y[held], weight[held]))
+
         if len(z) == len(x):
+            if again:
+                ridge, guess = score(z[rest], lambda r: solve_dense(
+                    z[rest], y[rest], r / weight[rest], *setting))
             coef = solve_dense(z, y, ridge / weight, *setting)
         else:  # least squares over all rows with the landmarks as centers
             normal = kernel(distances(z, z, metric), *setting[1:]).mul_(ridge)
-            target = torch.zeros_like(y_z)
-            size = max(1, BLOCK // len(z))
-            for part, y_part, w in zip(x.split(size), y.split(size), weight.split(size),
-                                       strict=True):
-                gram = kernel(distances(part.double(), z, metric), *setting[1:])
-                target += gram.T @ (w[:, None] * y_part)
-                gram *= w[:, None].sqrt()
-                normal.addmm_(gram.T, gram)
-            coef = solve_kept(normal, target)
+            target, size = torch.zeros_like(y_z), max(1, BLOCK // len(z))
+
+            def add(rows: Tensor) -> None:
+                for part in rows.split(size):
+                    gram = kernel(distances(x[part].double(), z, metric), *setting[1:])
+                    target.add_(gram.T @ (weight[part, None] * y[part]))
+                    gram *= weight[part, None].sqrt()
+                    normal.addmm_(gram.T, gram)
+
+            def fit(new: float) -> Tensor:
+                nonlocal ridge
+                if new != ridge:
+                    for rows, block in zip(z.split(size), normal.split(size), strict=True):
+                        block += kernel(distances(rows, z, metric), *setting[1:]) * (new - ridge)
+                    ridge = new
+                return solve_kept(normal, target)
+
+            add(rest.nonzero()[:, 0])
+            best = ridge
+            if again:
+                best, guess = score(z, fit)
+                add(held)
+            coef = fit(best)
+        if self.transform_name != "identity":
+            theta = calibrate(guess + offset, y[held] + offset, weight[held])
+            self.calibration = theta.to(self.calibration)
         self.centers = z.to(self.centers)
         high = coef.float()
         self.coefficients = torch.stack([high, (coef - high).float()]).to(self.coefficients)
@@ -392,10 +440,10 @@ class TabularXRFM(nn.Module):
         return order[(torch.arange(len(y)) + jitter).argsort()]
 
     def _select(
-        self, x: Tensor, y: Tensor, weight: Tensor, offset: Tensor, generator: torch.Generator
-    ) -> tuple[float, list[float], float]:
+        self, x: Tensor, y: Tensor, weight: Tensor, generator: torch.Generator
+    ) -> tuple[float, list[float], float, Tensor, Tensor]:
         """Bandwidth factor, the ridge of each metric update and the final ridge with the
-        least squared error on held-out rows, which then calibrate the probabilities."""
+        least squared error on held-out rows, these rows, and what was predicted for them."""
         order = self._spread(y, generator)
         held = torch.arange(len(order)) % 5 == 2
         test = _thin(order[held], _SCORED_ROWS).to(x.device)
@@ -414,7 +462,7 @@ class TabularXRFM(nn.Module):
                 for ridge in self.ridges:
                     coef = solve_spd(lambda k=gram, r=ridge / w_z: _with_ridge(k, r), y_z)
                     guess = cross @ coef
-                    error = float(w_test @ (guess - y_test).square().sum(1) / w_test.sum())
+                    error = squared_error(guess, y_test, w_test)
                     tried.append([factor, step, ridge, error])
                     if error < least:  # the gradients of this fit make the next metric
                         least, leader, path_ridge = error, coef, ridge
@@ -426,7 +474,4 @@ class TabularXRFM(nn.Module):
                     if metric is None:  # a constant fit has no direction to learn
                         break
         self.search = torch.tensor(tried).to(self.search)
-        if self.transform_name != "identity":
-            theta = calibrate(best_guess + offset, y_test + offset, w_test)
-            self.calibration = theta.to(self.calibration)
-        return best[1:]
+        return *best[1:], test, best_guess

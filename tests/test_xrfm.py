@@ -229,12 +229,14 @@ def test_a_kept_matrix_can_change_and_be_solved_again():
     torch.testing.assert_close(singular.diagonal(), diagonal, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("transform", ["identity", "sigmoid"])
 @pytest.mark.parametrize("max_centers", [2000, 1200])
-def test_a_fit_holds_one_matrix(monkeypatch, max_centers):
+def test_a_fit_holds_one_matrix(monkeypatch, max_centers, transform):
     monkeypatch.setattr(xrfm, "BLOCK", 2**16)
     x = _normal(1300, 3)
-    model = build_model("xrfm", {**PLAIN, "max_centers": max_centers}, 3, [], 1)
-    data = TabularData(x.float(), torch.zeros(1300, 0, dtype=torch.int64), torch.sin(x[:, :1]))
+    params = {**PLAIN, "max_centers": max_centers, "selection_rows": 50}
+    model = build_model("xrfm", {**params, "transform_name": transform}, 3, [], 1)
+    data = TabularData(x.float(), torch.zeros(1300, 0, dtype=torch.int64), x[:, :1].sigmoid())
     peak = _peak_bytes(lambda: model.solve(data, torch.Generator().manual_seed(0)))
     assert peak < 1.25 * 8 * len(model.centers) ** 2
 
@@ -360,6 +362,67 @@ def test_probabilities_follow_the_noise():
     p = _est(MasaClassifier).fit(x[:600], y[:600]).predict_proba(x[600:])[:, 1]
     assert log_loss(y[600:], p) < log_loss(y[600:], truth[600:]) + 0.05
     assert 0 < p.min() < 0.1 and 0.9 < p.max() < 1
+
+
+def _solution(x, y, z, model, ridge):
+    """The kernel of the final setting and its coefficients, by the textbook formula."""
+    def gram(a, b):
+        distances = xrfm.distances(a.float().double(), b, model.metric.double())
+        return xrfm.kernel(distances, float(model.bandwidth), 1.0)
+
+    rows = gram(x, z)
+    if len(z) == len(x):
+        return gram, torch.linalg.solve(rows + ridge * torch.eye(len(x)), y)
+    return gram, torch.linalg.solve(rows.T @ rows + ridge * gram(z, z), rows.T @ y)
+
+
+@pytest.mark.parametrize("max_centers", [1000, 80])
+@pytest.mark.parametrize("selection_rows", [50, 1000])
+def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, selection_rows):
+    """More rows shrink the predictions less, so the map of the selection would not fit."""
+    x = _normal(400, 3)
+    y = (2 * x[:, :1] + _normal(400, 1, seed=1)).sigmoid()  # every row has its own target
+    seen, calibrate = [], xrfm.calibrate
+    monkeypatch.setattr(xrfm, "calibrate", lambda *a: seen.append(a) or calibrate(*a))
+    model = _module(x, y, transform="sigmoid", max_centers=max_centers,
+                    selection_rows=selection_rows, **SMALL)
+    share, truth, _ = seen[-1]
+    ridge = float(model.search[model.search[:, 3].argmin(), 2])
+    held = (y - truth.T).abs().argmin(0)
+    torch.testing.assert_close(y[held], truth)
+    rest = torch.ones(400, dtype=torch.bool).index_fill_(0, held, False)
+    assert rest.sum() == 320
+    offset, centers = y.mean(), model.centers.double()
+    without = centers[rest] if max_centers == 1000 else centers
+    gram, coef = _solution(x[rest], y[rest] - offset, without, model, ridge)
+    error = float((share - offset - gram(x[held], without) @ coef).abs().max())
+    assert (error < 1e-5) == (selection_rows == 50)
+
+    # The model itself is fitted to all rows.
+    _, coef = _solution(x, y - offset, centers, model, ridge)
+    new = _normal(20, 3, seed=2)
+    logits = xrfm.soft_logits(gram(new, centers) @ coef + offset, model.calibration.double())
+    torch.testing.assert_close(_raw(model, new).double(), logits, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("max_centers", [1000, 80])
+def test_every_ridge_can_be_scored_at_the_final_size(monkeypatch, max_centers):
+    monkeypatch.setattr(xrfm, "_RIDGE_AT_FULL_SIZE", True)
+    x = _normal(400, 3)
+    y = 2 * x[:, :1] + _normal(400, 1, seed=1)
+    errors, squared_error = [], xrfm.squared_error
+    monkeypatch.setattr(xrfm, "squared_error",
+                        lambda *a: errors.append(squared_error(*a)) or errors[-1])
+    ridges = [1e-2, 1e-1, 1.0, 10.0]
+    model = _module(x, y, n_rounds=1, bandwidths=[3.0], ridges=ridges, selection_rows=30,
+                    max_centers=max_centers)
+    assert len(errors) == 2 * 4 + 4
+    ridge = ridges[int(np.argmin(errors[-4:]))]
+    assert ridge != pytest.approx(float(model.search[model.search[:, 3].argmin(), 2]))
+    centers, new = model.centers.double(), _normal(20, 3, seed=2)
+    gram, coef = _solution(x, y - y.mean(), centers, model, ridge)
+    torch.testing.assert_close(_raw(model, new).double(), gram(new, centers) @ coef + y.mean(),
+                               atol=1e-4, rtol=0)
 
 
 def test_calibration_keeps_the_order_and_beats_clipping():
