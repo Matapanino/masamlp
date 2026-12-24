@@ -125,3 +125,14 @@ def test_directory_save_load_restores_learned_tables_and_backoff(tmp_path):
     np.testing.assert_array_equal(model.predict_proba(query), loaded.predict_proba(query))
     for k, v in model.model_.state_dict().items():
         torch.testing.assert_close(v, loaded.model_.state_dict()[k], rtol=0, atol=0)
+
+
+def test_the_factor_of_a_linear_skip_reaches_the_inner_network():
+    from masamlp import MasaRegressor
+
+    x = np.tile([[0., 2.], [1., 3.]], (32, 1)).astype(np.float32)
+    est = MasaRegressor(model="hierarchical_realmlp", num_embedding="pbld", numeric_scaler="none",
+                        n_epochs=2, device="cpu", linear_skip_lr_factor=0.0,
+                        model_params={"hierarchies": HIERARCHIES, "backbone_params": {
+                            "hidden_sizes": [8], "linear_skip_idx": [1]}}).fit(x, x[:, 0])
+    assert not torch.count_nonzero(est.model_.skip_weight)

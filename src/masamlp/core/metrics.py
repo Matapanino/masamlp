@@ -19,6 +19,10 @@ class NonFiniteError(ValueError):
     """Training diverged: the loss or the predictions are no longer finite."""
 
 
+class UndefinedMetricError(ValueError):
+    """The labels do not define this metric, such as the AUC of a single class."""
+
+
 class BaseMetric(ABC):
     """Abstract evaluation metric computed on transformed predictions."""
 
@@ -45,6 +49,20 @@ class MAE(BaseMetric):
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         return float(np.mean(np.abs(y_true - y_pred)))
+
+
+class Pinball(BaseMetric):
+    """The loss of ``objective="quantile"`` on the original target scale, and its default
+    metric: the RMSE is best for a prediction of the mean, not of the ``alpha`` quantile."""
+
+    name = "pinball"
+
+    def __init__(self, alpha: float) -> None:
+        self.alpha = alpha
+
+    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+        error = y_true - y_pred
+        return float(np.mean(np.maximum(self.alpha * error, (self.alpha - 1.0) * error)))
 
 
 class LogLoss(BaseMetric):
@@ -127,8 +145,8 @@ class BalancedAccuracy(BaseMetric):
 class AUC(BaseMetric):
     """ROC AUC via the Mann-Whitney U statistic; ties count one half. With three
     or more classes, the unweighted mean of each class against the rest, over the
-    classes in ``y_true`` (scikit-learn's ``multi_class="ovr"``). NaN if ``y_true``
-    holds a single class.
+    classes in ``y_true`` (scikit-learn's ``multi_class="ovr"``). An error if ``y_true``
+    holds a single class; in ``evals_result_``, NaN.
 
     Sorting each class and merging is several times faster than ranking all
     rows, and ``2U`` is an integer, so the value is exactly the rank-sum one."""
@@ -148,7 +166,7 @@ class AUC(BaseMetric):
         n_pos = int(pos.sum())
         n_neg = len(y_true) - n_pos
         if n_pos == 0 or n_neg == 0:
-            return float("nan")
+            raise UndefinedMetricError("AUC is undefined when y_true contains a single class")
         scores_pos, scores_neg = np.sort(y_pred[pos]), np.sort(y_pred[~pos])
         # Negatives strictly below each positive, plus those at or below it.
         below = np.searchsorted(scores_neg, scores_pos, side="left").sum()
@@ -178,7 +196,10 @@ def evaluate_metric(metric: BaseMetric, y_true: np.ndarray, y_pred: np.ndarray) 
     undefined on a monitoring set; early stopping checks the one it uses."""
     if not np.isfinite(y_pred).all():
         raise NonFiniteError("Evaluation predictions must be finite; try a lower learning_rate")
-    return metric(y_true, y_pred)
+    try:
+        return metric(y_true, y_pred)
+    except UndefinedMetricError:
+        return float("nan")
 
 
 def history_names(metrics: Sequence[BaseMetric]) -> list[str]:

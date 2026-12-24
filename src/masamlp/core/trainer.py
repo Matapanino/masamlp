@@ -369,8 +369,9 @@ def forward_in_chunks(
             if stop - start == 1:
                 raise
         if out is None:  # outside ``except``: the traceback keeps tensors alive
-            if stop - start == batch_size:  # a short last batch says nothing about full ones
-                model._rows_that_fit = (requested, (batch_size + 1) // 2)
+            # A short last batch, after full ones that fitted, says nothing about them.
+            if start == 0 or stop - start == batch_size:
+                model._rows_that_fit = (requested, (stop - start + 1) // 2)
             batch_size = (stop - start + 1) // 2
             torch.cuda.empty_cache()
             warnings.warn(

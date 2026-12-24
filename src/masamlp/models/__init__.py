@@ -136,9 +136,6 @@ _FREE_PARAMS = frozenset(
         "robust",
         "n_bins",
         "_ple_bins",
-        "n_keys",
-        "pair_keys",
-        "key_columns",
         "found_keys",
     }
 )

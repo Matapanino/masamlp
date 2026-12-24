@@ -70,6 +70,18 @@ def test_predictions_remember_the_size_that_fitted(monkeypatch, data):
     assert sizes == [20, 20, 20, 4] * 2
 
 
+def test_a_table_shorter_than_one_batch_is_remembered_too(monkeypatch, data):
+    x, y = data
+    est = MasaClassifier(**_KW).fit(x, y)
+    sizes = _limit(monkeypatch, 40)
+    with pytest.warns(UserWarning, match="eval_batch_size"):
+        est.predict_proba(x)
+    assert sizes == [64, 32, 32]
+    sizes.clear()
+    est.predict_proba(x)
+    assert sizes == [32, 32]
+
+
 def test_a_short_last_batch_that_fails_does_not_shrink_the_others(monkeypatch, data):
     """The memory may be short for a moment, or another process may hold it."""
     x, y = data

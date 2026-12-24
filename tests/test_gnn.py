@@ -352,8 +352,9 @@ def test_columns_can_be_forced_and_forbidden_as_keys(tmp_path):
         model.save_model(tmp_path / "m")
         again = MasaRegressor.load_model(tmp_path / "m")
         np.testing.assert_allclose(again.predict(X), model.predict(X), atol=1e-6)
-    # The keys belong to the network; a fit that goes on keeps them.
-    assert keys_of(MasaRegressor(**settings).fit(X, logit, init_model=model)) == []
+    # The keys belong to the network: a fit that goes on keeps them, whatever its rows say.
+    other = X.assign(c=X["id"])
+    assert keys_of(MasaRegressor(**settings).fit(other, logit, init_model=usual)) == [("id",)]
     both = MasaRegressor(**SMALL, n_ens=2, member_params=[
         {"model_params": {"key_columns": {"forbid": ["id"]}}}, {},
     ]).fit(X, logit)  # fmt: skip

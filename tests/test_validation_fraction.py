@@ -75,7 +75,8 @@ def test_every_row_trains_when_nothing_is_selected_or_an_eval_set_is_given(table
     est = MasaClassifier(**KW, validation_fraction=0.25)
     assert len(rows_seen(est, X, y, eval_set=[(X, y)])) == 120
     assert len(rows_seen(est, X, y, method="refit")) == 120
-    assert len(rows_seen(est.set_params(restore_best=False), X, y)) == 120
+    with pytest.warns(UserWarning, match="validation_fraction"):
+        assert len(rows_seen(est.set_params(restore_best=False), X, y)) == 120
 
 
 def test_model_selection_works_with_an_early_stopping_preset(table):
@@ -129,3 +130,17 @@ def test_a_rare_class_is_held_out_too(table):
     for seed in range(5):  # 10% of 4 rows are less than one
         est.set_params(random_state=seed).fit(X, y)
         assert np.isfinite(est.best_score_)
+
+
+def test_numbers_in_a_list_of_mixed_rows_stay_numbers():
+    rng = np.random.default_rng(0)
+    rows = [[float(v), "p" if v > 0 else "q"] for v in rng.normal(size=60)]
+    est = MasaClassifier(**KW, validation_fraction=0.2).fit(rows, [row[1] for row in rows])
+    assert est.preprocessor_.numeric_idx_ == [0] and est.preprocessor_.categorical_idx_ == [1]
+
+
+def test_a_share_that_nothing_uses_warns(table):
+    X, y = table
+    est = MasaClassifier(**{**KW, "restore_best": False}, validation_fraction=0.25)
+    with pytest.warns(UserWarning, match="fraction.*early_stopping_rounds and restore_best"):
+        est.fit(X, y)
