@@ -167,6 +167,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         is_soft = is_float and not np.all(y == np.floor(y))
         self._uses_soft_targets_ = bool(is_soft)
         if is_soft:
+            if weight is not None:
+                y = np.where(weight > 0, y, 0.5)  # those labels are not read
             if np.any((y < 0.0) | (y > 1.0)):
                 raise ValueError("soft binary targets must contain values in [0, 1]")
             if self.class_weight is not None:

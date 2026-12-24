@@ -7,6 +7,7 @@ import torch
 
 from masamlp import MasaClassifier, MasaRegressor
 from masamlp.core import ensemble, trainer
+from masamlp.core.objectives import make_objective
 from masamlp.core.schedules import flat_cos
 
 KW = dict(n_epochs=2, device="cpu", random_state=0)
@@ -46,11 +47,44 @@ def test_regression_settings(params):
     np.testing.assert_array_equal(*out)
 
 
-def test_several_targets():
+@pytest.mark.parametrize("placeholder", [-1.0, 1e30])
+@pytest.mark.parametrize("params", [
+    {"objective": "poisson"}, {"target_standardize": False},
+    {"target_standardize": False, "clip_predictions": True},
+    {"objective": make_objective(lambda t, raw: (raw[:, 0] - t).abs(), transform="exp",
+                                 target_dtype="int64")},
+    {"model": "tabr", "target_standardize": False}, {"model": "cnn", "objective": "poisson"},
+])  # fmt: skip
+def test_targets_that_are_not_standardized(params, placeholder):
+    X, y, weight = table()
+    y = y.round()
+    out = [
+        MasaRegressor(**KW, **params).fit(X, t, sample_weight=weight).predict(X)
+        for t in (y, np.where(weight == 0, placeholder, y))
+    ]
+    np.testing.assert_array_equal(*out)
+
+
+@pytest.mark.parametrize("model", ["resnet", "cnn"])
+def test_soft_labels(model):
+    X, y, weight = table()
+    y = np.where(y > 50, 0.9, 0.2)
+    out = [
+        MasaClassifier(model=model, **KW).fit(X, t, sample_weight=weight).predict_proba(X)
+        for t in (y, np.where(weight == 0, -999.0, y))
+    ]
+    np.testing.assert_array_equal(*out)
+
+
+@pytest.mark.parametrize("params", [{}, {"target_standardize": False}])
+def test_several_targets(params):
     X, y, weight = table()
     Y = np.stack([y, -y], 1)
-    hidden = np.where(weight[:, None] == 0, -999.0, Y)
-    out = [MasaRegressor(**KW).fit(X, t, sample_weight=weight).predict(X) for t in (Y, hidden)]
+    hidden = np.where(weight[:, None] == 0, 1e30, Y)
+    out = [
+        MasaRegressor(**KW, **params).fit(X, t, sample_weight=weight).predict(X)
+        for t in (Y, hidden)
+    ]
     np.testing.assert_array_equal(*out)
 
 
@@ -60,7 +94,8 @@ def test_rows_with_any_weight_still_set_the_scale_alike():
     assert model.target_mean_[0] == y.mean()
     assert model.target_std_[0] == y.std()
     given = y.copy()
-    MasaRegressor(**KW).fit(X, y, sample_weight=weight)
+    for standardize in (True, False):
+        MasaRegressor(target_standardize=standardize, **KW).fit(X, y, sample_weight=weight)
     np.testing.assert_array_equal(y, given)  # the caller's array is left alone
 
 

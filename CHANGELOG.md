@@ -81,6 +81,8 @@
   estimator's own argument, which used to replace them silently.
 - `n_threads` holds for `predict` too, also after loading a model, and the process gets
   its former number of threads back. A fit used to change it for everything that followed.
+- The target of a row with weight zero can be any number with every objective, with
+  `target_standardize=False` and as a soft label. A placeholder there used to stop the fit.
 
 ## 0.16.1 (2026-12-23)
 

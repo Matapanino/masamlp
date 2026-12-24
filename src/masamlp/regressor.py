@@ -190,6 +190,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         else:
             self.target_mean_ = None
             self.target_std_ = None
+            if weight is not None:  # a placeholder may not even be a valid target
+                y_enc = y_enc.copy()
+                y_enc[weight == 0] = seen[0]
         return objective, y_enc
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
