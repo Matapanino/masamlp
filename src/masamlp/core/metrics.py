@@ -47,13 +47,6 @@ class MAE(BaseMetric):
         return float(np.mean(np.abs(y_true - y_pred)))
 
 
-def _clip_probabilities(p: np.ndarray) -> np.ndarray:
-    """Away from 0 and 1 by the eps of the dtype of ``p``, as scikit-learn's log loss
-    does. In float64, where the upper limit does not round to 1."""
-    eps = np.finfo(p.dtype if p.dtype.kind == "f" else np.float64).eps
-    return np.clip(p.astype(np.float64), eps, 1.0 - eps)
-
-
 class LogLoss(BaseMetric):
     """Log loss. ``y_pred`` holds the probability of class 1 per row, or one
     column per class (then the same value as ``multi_logloss``)."""
@@ -64,8 +57,15 @@ class LogLoss(BaseMetric):
         if y_pred.ndim == 2:
             if y_pred.shape[1] < 2:
                 raise ValueError("logloss expects one score or one probability per class")
+            # Two columns hold more than one: float32 p1 can round to 1.0 while p0
+            # still is a small, nonzero probability of the true class.
             return MultiLogLoss()(y_true, y_pred)
-        p = _clip_probabilities(np.asarray(y_pred))
+        # One column does not say how far below 1 a rounded p1 was, so p stays away from 0
+        # and 1 by the eps of its dtype, as in scikit-learn. In float64: in float32 the
+        # upper limit can round to 1.
+        p = np.asarray(y_pred)
+        eps = np.finfo(p.dtype if p.dtype.kind == "f" else np.float64).eps
+        p = np.clip(p.astype(np.float64), eps, 1.0 - eps)
         return float(-np.mean(y_true * np.log(p) + (1 - y_true) * np.log(1 - p)))
 
 
@@ -80,8 +80,8 @@ class MultiLogLoss(BaseMetric):
         if y_pred.ndim == 1:
             return LogLoss()(y_true, y_pred)
         rows = np.arange(y_true.shape[0])
-        p = _clip_probabilities(y_pred[rows, y_true.astype(np.int64)])
-        return float(-np.mean(np.log(p)))
+        p = y_pred[rows, y_true.astype(np.int64)].astype(np.float64)
+        return float(-np.mean(np.log(np.clip(p, 1e-12, 1.0))))
 
 
 class Accuracy(BaseMetric):

@@ -145,11 +145,11 @@
   back down. Its gradient was zero there, so such a row never recovered by itself.
 - `objective="poisson"` with several targets starts each of them at the logarithm of its own
   mean, as with one target. They all started at a rate of about 1. Such fits give other results.
-- `"logloss"` and `"multi_logloss"` keep probabilities away from 0 and 1 by the eps of
-  their dtype, as scikit-learn does. In float32 one row costs at most 15.9. A binary
-  model's row of class 0 predicted as exactly 1 used to cost 27.6, while the same mistake
-  on a row of class 1 was scored by its tiny probability. Validation log losses of very
-  sure models change, and with them possibly the epoch that early stopping selects.
+- The log loss of a binary fit keeps the probability away from 0 and 1 by the eps of its
+  dtype, as scikit-learn does. In float32 one row costs at most 15.9. A row of class 0
+  predicted as exactly 1 used to cost 27.6, while the same mistake on a row of class 1 was
+  scored by its tiny probability. Validation log losses of very sure models change, and
+  with them possibly the epoch that early stopping selects. Multiclass fits are as before.
 - Add `objective_params` to `MasaRegressor`, such as `{"alpha": 0.9}` for
   `objective="quantile"` and `{"delta": 2.0}` for `"huber"`. They are saved with the model.
   An objective given as an instance is not, so a loaded model cannot be refit without it.

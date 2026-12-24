@@ -46,13 +46,13 @@ def test_logloss_clips_like_scikit_learn(dtype):
     for i in range(len(y)):  # row by row, so that no large term hides a small one
         rows = np.array([0, 1, y[i]]), np.array([0.5, 0.5, p[i]], dtype=dtype)
         assert logloss(*rows) == pytest.approx(log_loss(*rows), rel=1e-6)
-        columns = np.stack([1 - rows[1], rows[1]], axis=1)
-        assert multi_logloss(rows[0], columns) == pytest.approx(logloss(*rows), rel=1e-6)
     # Exchanging the classes does not change the score.
     assert logloss(y, p) == pytest.approx(logloss(1 - y, 1 - p), rel=1e-6)
     y3 = np.array([0, 1, 2, 2])
-    p3 = np.array([[0, 0, 1], [0, 1, 0], [0.2, 0.3, 0.5], [1, 0, 0]], dtype=dtype)
-    assert logloss(y3, p3) == multi_logloss(y3, p3) == pytest.approx(log_loss(y3, p3), rel=1e-6)
+    p3 = np.array([[0.1, 0.2, 0.7], [0, 1, 0], [0.2, 0.3, 0.5], [0.9, 0.1, 0]], dtype=dtype)
+    p3[3, 2] = 1e-9  # with a column per class, a small probability is known, not rounded
+    assert logloss(y3, p3) == multi_logloss(y3, p3)
+    assert logloss(y3, p3) == pytest.approx(-np.log(p3[range(4), y3].astype(float)).mean())
 
 
 def test_multi_logloss_scores_two_classes():
