@@ -29,7 +29,14 @@ def test_a_nullable_boolean_column_comes_back(features):
     est = MasaClassifier(model="gpt", categorical_features=features, n_epochs=1, device="cpu",
                          model_params={"d_model": 16, "n_layers": 1, "n_heads": 2})
     back = sample(est.fit(x, np.arange(60) % 2), 40)["b"]
-    assert back.dtype == bool and set(back) == {True, False}
+    assert back.dtype == "boolean" and set(back) == {True, False}
+    x.loc[::4, "b"] = pd.NA
+    est.fit(x, np.arange(60) % 2)
+    back = sample(est, 200)["b"]
+    assert back.dtype == "boolean" and back.isna().any() and set(back.dropna()) == {True, False}
+    again = sample(est, 40, given=pd.DataFrame({"b": back[:40]}))["b"]
+    known = back[:40].notna()
+    assert (again[known] == back[:40][known]).all()
 
 
 def test_a_boolean_column_read_as_a_number_comes_back():

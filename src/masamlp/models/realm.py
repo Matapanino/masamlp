@@ -299,7 +299,7 @@ class RealMNet(nn.Module):
             layers[0].in_features = getattr(embedding, "fan_in", embedding.d_out)
         self.trunk = nn.Sequential(*layers)
         self.output_layer = EnsembleNTPHead(d_in, out_dim, k, zero_init=zero_init_output)
-        if scale_position == "first_layer" and embedding.num_scaling:
+        if scale_position == "first_layer" and getattr(embedding, "num_scaling", True):
             self.front_scale = ScalingLayer(embedding.d_out)
         if linear_skip_idx is not None:
             self.linear_skip = LinearSkip(

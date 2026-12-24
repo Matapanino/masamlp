@@ -227,14 +227,15 @@ def reads_tokens(name: str) -> bool:
     return embedding_kind(name) == "fields"
 
 
-def model_accepts(name: str, param: str) -> bool:
+def model_accepts(name: str, param: str, by_name: bool = False) -> bool:
     """Whether the registered model ``name`` accepts ``param`` in
     ``model_params`` — used to reject an estimator-level option a model does
-    not implement with a message naming the option the user actually typed."""
+    not implement with a message naming the option the user actually typed.
+    With ``by_name``, a model's ``**kwargs`` do not count."""
     if name not in _MODEL_REGISTRY:
         raise ValueError(f"Unknown model {name!r}. Available: {sorted(_MODEL_REGISTRY)}")
     signature = inspect.signature(_MODEL_REGISTRY[name]).parameters
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()):
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()) and not by_name:
         return True
     return param in signature
 
@@ -330,8 +331,10 @@ def build_trunk(
         problem = "reads one token per column; a trunk reads one vector per row"
     elif hasattr(builder, "set_candidates"):
         problem = "retrieves training rows itself"
-    elif hasattr(builder, "fit_init"):
+    elif wraps_trunk(name):
         problem = "is itself wrapped around a trunk"
+    elif hasattr(builder, "fit_init"):
+        problem = "prepares itself on the training rows (fit_init), which a trunk cannot"
     elif (
         hasattr(builder, "training_terms")
         or getattr(builder, "computes_loss", False)

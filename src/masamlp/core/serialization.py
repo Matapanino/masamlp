@@ -189,7 +189,9 @@ def load_model_dir(path: str, cls: type) -> Any:
             key.endswith("front_scale.scale") for key in member_state
         ):
             params["num_scaling"] = True  # before 0.17 False did not stop this layer
-        inner = (params or {}).get("backbone_params") or params or {}
+        inner = (params or {}).get("backbone_params")
+        if not inner or not isinstance(inner, dict):  # a registered model's own argument
+            inner = params or {}
         if inner.get("tower_hidden_sizes") is not None and not any(
             "towers." in key for key in member_state
         ):

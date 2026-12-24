@@ -171,7 +171,7 @@ Faster and leaner:
 Fixed:
 
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
-  as it was, not as `False` in every row, and one of pandas' `boolean` type as booleans
+  as it was, not as `False` in every row, and one of pandas' `boolean` type with that type
   instead of the words "True" and "False" or numbers.
 - `sample` keeps every number between the smallest and the largest of its column in `fit`.
   New combinations of digits could give 1099 in a column that ends at 1000. Predictions

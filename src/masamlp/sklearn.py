@@ -77,7 +77,14 @@ from masamlp.core.device import (
     resolve_device_plan,
     resolve_predict_amp,
 )
-from masamlp.core.metrics import AUC, BaseMetric, NonFiniteError, get_metric, make_metric
+from masamlp.core.metrics import (
+    AUC,
+    BaseMetric,
+    NonFiniteError,
+    evaluate_metric,
+    get_metric,
+    make_metric,
+)
 from masamlp.core.objectives import (
     BaseObjective,
     BinaryLogistic,
@@ -396,6 +403,7 @@ class BaseMasaModel(BaseEstimator):
                     "additive linear skip is implemented on 'realmlp', 'realm' and 'tabm'"
                 )
             params["linear_skip_idx"] = skip_idx
+            params["linear_skip_lr_factor"] = self.linear_skip_lr_factor
         est_idx = self._resolve_numeric_cols(self.estimate_cols, pre, "estimate_cols")
         rel_idx = self._resolve_numeric_cols(self.reliability_cols, pre, "reliability_cols")
         if est_idx is None and rel_idx is not None:
@@ -497,7 +505,7 @@ class BaseMasaModel(BaseEstimator):
                 whose weights this fit starts from, such as one trained on
                 auxiliary rows. Its preprocessing (scales, categories, PLE bins),
                 class order, target scale and the keys that ``gnn`` found
-                in the data are kept, whatever ``model_params`` says,
+                in the data are kept,
                 because the weights depend on them; the optimizer and the schedule
                 start anew. ``model_params`` may change dropout rates, learning-rate
                 factors, initialization and loss terms, but nothing else that the
@@ -579,12 +587,14 @@ class BaseMasaModel(BaseEstimator):
                     "checkpoint_dir with validation_fraction needs a random_state: without "
                     "one, every fit holds out other rows"
                 )
-            X, y_arr, sample_weight, eval_set = self._hold_out(X, y_arr, sample_weight)
+            X, y_arr, sample_weight, eval_set = self._hold_out(
+                X, y_arr, sample_weight, init_model
+            )
         elif self.validation_fraction is not None and not eval_set:
             warnings.warn(
                 "validation_fraction holds out nothing: only early_stopping_rounds and "
                 "restore_best use validation rows",
-                stacklevel=2,
+                stacklevel=3,
             )
 
         if init_model is not None:
@@ -745,15 +755,20 @@ class BaseMasaModel(BaseEstimator):
                 **routing,  # what model_params says about the same option wins
                 **self._with_model_defaults(member_model_params),
             }
-            nets = [params]
-            for inner in ("trunk_params", "backbone_params"):  # copies: they may be the caller's
-                if params.get(inner):
-                    params[inner] = dict(params[inner])
-                    nets.append(params[inner])
-            if not model_accepts(self.model, "linear_skip_lr_factor"):
-                del nets[0]
-            for net in nets:
-                if net.get("linear_skip_idx") is not None:
+            nets, inner = [(self.model, params)], None
+            if wraps_trunk(self.model):
+                inner, name = "trunk_params", params.get("trunk", "realmlp")
+            elif self.model == "hierarchical_realmlp":
+                inner, name = "backbone_params", "realmlp"
+            if inner and params.get(inner):
+                params[inner] = dict(params[inner])  # a copy: it may be the caller's
+                nets.append((name, params[inner]))
+            for name, net in nets:
+                # A model without the argument rejects any other rate than the usual one.
+                if net.get("linear_skip_idx") is not None and (
+                    self.linear_skip_lr_factor != 1.0
+                    or model_accepts(name, "linear_skip_lr_factor", by_name=True)
+                ):
                     net.setdefault("linear_skip_lr_factor", self.linear_skip_lr_factor)
             if self.model == "gnn":
                 names = [str(name) for name in pre.numeric_sources()]
@@ -848,7 +863,7 @@ class BaseMasaModel(BaseEstimator):
             for i, o in enumerate(overrides)
         ]
         fresh = None
-        if self.random_state is None and any(seed is not None for seed in seeds):
+        if self.random_state is None and len({seed is None for seed in seeds}) == 2:
             fresh = int(torch.randint(2**31, ()))  # for what follows the seeded members
         if any(seed is not None for seed in seeds):  # which would seed the members without one
             seeds = [int(torch.randint(2**31, ())) if seed is None else seed for seed in seeds]
@@ -1176,6 +1191,7 @@ class BaseMasaModel(BaseEstimator):
         copied = clone(self).set_params(
             early_stopping_rounds=None,
             restore_best=False,
+            validation_fraction=None,
             batch_size=getattr(self, "batch_size_", self.batch_size),
         )
         if self.n_ens == 1 and self.member_params is None:
@@ -1344,7 +1360,7 @@ class BaseMasaModel(BaseEstimator):
         return metrics
 
     def _hold_out(
-        self, X: Any, y: np.ndarray, sample_weight: Any
+        self, X: Any, y: np.ndarray, sample_weight: Any, init_model: BaseMasaModel | None = None
     ) -> tuple[Any, np.ndarray, np.ndarray | None, list[tuple[Any, np.ndarray]]]:
         """The training rows and an ``eval_set`` of ``validation_fraction`` of them."""
         fraction = self.validation_fraction
@@ -1371,7 +1387,11 @@ class BaseMasaModel(BaseEstimator):
         kept = _stratified_draw(rows, labels, n_train, self.random_state, spare_one=True)
         held = np.setdiff1d(rows, kept)
         train = np.setdiff1d(np.arange(len(y)), held)
-        take = X.iloc if isinstance(X, pd.DataFrame) else as_matrix(X)
+        if isinstance(X, pd.DataFrame):
+            take = X.iloc
+        else:  # as the preprocessing will read all of it
+            former = init_model is not None and not init_model.preprocessor_.times_in_seconds_
+            take = np.asarray(X) if former else as_matrix(X)
         return (
             take[train], y[train], None if weight is None else weight[train],
             [(take[held], y[held])],
@@ -1561,8 +1581,12 @@ def _check_auc_is_defined(
     """Warn about every eval set that holds a single class, and raise if its AUC is
     needed to select the epoch."""
     for es in eval_sets:
-        undefined = [metric for metric in metrics if isinstance(metric, AUC)]
-        if not undefined or len(np.unique(es.y_metric)) > 1:
+        flat = np.zeros((len(es.y_metric), out_dim))  # the labels alone decide it
+        undefined = [
+            metric for metric in metrics
+            if isinstance(metric, AUC) and np.isnan(evaluate_metric(metric, es.y_metric, flat))
+        ]
+        if not undefined:
             continue
         problem = (
             f"eval_metric {undefined[0].name!r} is undefined on {es.name}, whose labels hold "
