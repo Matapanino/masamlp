@@ -479,8 +479,10 @@ def test_a_class_with_very_few_rows():
 # --------------------------------------------------------------------- weights
 
 
-def test_weights_are_repeated_rows():
-    x, y, counts = _normal(50, 3), _normal(50, 1, seed=1), torch.randint(1, 4, (50,))
+@pytest.mark.parametrize("seed", [0, 26, 55])  # 26, 55: half of the weight ends on a pair
+def test_weights_are_repeated_rows(seed):
+    x, y = _normal(50, 3), _normal(50, 1, seed=1)
+    counts = torch.randint(1, 4, (50,), generator=torch.Generator().manual_seed(seed))
     mean = float(counts.double().mean())
     # Only the ratios of weights count, so the ridge is relative to the mean weight.
     weighted = _module(x, y, counts.float(), **{**PLAIN, "ridges": [0.1]})

@@ -71,7 +71,8 @@ def typical_distance(distance: Tensor, weight: Tensor, length: float) -> float:
     values, order = distance.flatten().sort()
     pairs = pairs[order]
     total = pairs.cumsum(0)
-    median = float(values[torch.searchsorted(total, total[-1] / 2)])
+    half = total[-1] / 2 * (1 - 1e-9)  # rounding does not decide where a pair ends on it
+    median = float(values[torch.searchsorted(total, half)])
     mean = float(values @ pairs / total[-1])
     typical = median if median > 1e-6 * mean else mean
     return typical if typical > 1e-6 * length else length or 1.0
