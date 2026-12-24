@@ -617,6 +617,11 @@ class BaseMasaModel(BaseEstimator):
         weight = as_sample_weight(sample_weight, n_rows)
 
         objective, y_enc = self._setup_target(y_arr, init_model, weight)
+        if init_model is not None and init_model.transform_name_ != objective.transform_name:
+            raise ValueError(
+                f"init_model was trained with the output transform {init_model.transform_name_!r}; "
+                f"this objective has {objective.transform_name!r}"
+            )
         if self.model in ("tabr", "modernnca", "gnn") and getattr(
             self, "_uses_soft_targets_", False
         ):
