@@ -163,6 +163,20 @@ def test_amp_predict_keeps_very_sure_probabilities_below_one(path, monkeypatch):
     np.testing.assert_allclose(p16, p32, rtol=0.2)
 
 
+def test_members_on_several_devices_leave_a_training_row_out_of_its_prediction():
+    rng = np.random.default_rng(0)
+    X, y = rng.normal(size=(120, 3)), rng.normal(size=120)
+    m = MasaRegressor(model="modernnca", n_epochs=1, device="cpu", random_state=0).fit(X, y)
+    data = TabularData(*map(torch.from_numpy, m.preprocessor_.transform(X)))
+    rows, alone = torch.arange(120), {}
+    for given in (rows, None):
+        want = predict_transformed(m.model_, data, lambda raw: raw, rows=given)
+        grouped = predict_members_grouped(m.models_, data, lambda raw: raw, rows=given)[0]
+        np.testing.assert_allclose(grouped, want, rtol=1e-5, atol=1e-6)
+        alone[given is None] = grouped
+    assert np.abs(alone[True] - alone[False]).max() > 0.1  # the rows were read
+
+
 def test_amp_auto_model_flags():
     from masamlp.models import FTTransformer, ModernNCA, TabR
 

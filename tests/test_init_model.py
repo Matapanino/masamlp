@@ -208,6 +208,15 @@ def test_weights_of_the_same_shape_that_mean_something_else(name, ours, theirs):
         MasaRegressor(**{**base, **theirs}).fit(x, y, init_model=first)
 
 
+def test_an_output_is_not_read_as_its_logarithm():
+    x, y = table(0)
+    first = MasaRegressor(**settings("realmlp"), target_standardize=False).fit(x, np.exp(y))
+    with pytest.raises(ValueError, match="output transform"):
+        MasaRegressor(**settings("realmlp"), objective="poisson").fit(
+            x, np.exp(y), init_model=first
+        )
+
+
 def test_what_only_steers_the_training_may_change(tmp_path):
     x, y = table(0)
     base = {**settings("realmlp"), "num_embedding": "ple", "linear_skip_cols": ["a"]}

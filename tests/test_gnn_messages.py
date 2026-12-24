@@ -32,7 +32,8 @@ def network(transform="sigmoid", n=60, targets=1, trunk="realmlp", **params):
     torch.manual_seed(0)
     classes = {"sigmoid": 2, "softmax": targets}.get(transform)
     own = {"n_label_classes": classes, "transform_name": transform, "trunk": trunk, **params}
-    found = {"keys": [[[2], 0.7], [[1], 2.0], [[1, 2], 1.3]], "shrinkage": 3.0}
+    keys = [[[2], 0.7, [None]], [[1], 2.0, [None]], [[1, 2], 1.3, gnn._intervals((1, 2), x_num)]]
+    found = {"keys": keys, "shrinkage": 3.0}
     net = build_model("gnn", {"id_min_count": 3, "found_keys": found, **own}, 2, [9], targets)
     net.data_init(x_num, x_cat)
     with torch.no_grad():
@@ -138,7 +139,7 @@ def test_values_without_peers_have_no_node():
 def test_two_pairs_never_share_a_node():
     x_num = torch.arange(300.0).repeat_interleave(300)[:, None]
     x_cat = torch.arange(1, 301).repeat(300)[:, None]
-    key = gnn._Key((0, 1), x_num[:60000], x_cat[:60000])
+    key = gnn._Key((0, 1), x_num[:60000], x_cat[:60000], [None, None])
     assert key.n_values == 60000 and len(key(x_num[:60000], x_cat[:60000]).unique()) == 60000
 
 
@@ -302,11 +303,10 @@ def test_rows_without_weight_count_nowhere(monkeypatch, copies, neighbor_rows):
         assert torch.isfinite(net(x_num, x_cat)).all()
 
 
-def test_the_rows_keep_their_weights_when_they_move_to_a_device():
+def test_a_new_corpus_brings_its_own_weights():
     net = network()
-    weight = net.cand_w.clone()
     net.set_candidates(net.cand_x_num, net.cand_x_cat, net.cand_y)
-    torch.testing.assert_close(net.cand_w, weight)
+    torch.testing.assert_close(net.cand_w, torch.ones(60))
 
 
 def test_gradients_of_a_prediction():
@@ -343,7 +343,7 @@ def test_a_table_without_keys_trains_the_plain_trunk():
 
 def test_a_missing_category_joins_no_group():
     x_cat = torch.tensor([[1], [0], [0], [1]])
-    key = gnn._Key((0,), torch.empty(4, 0), x_cat)
+    key = gnn._Key((0,), torch.empty(4, 0), x_cat, [None])
     assert key(torch.empty(4, 0), x_cat).tolist() == [0, key.n_values, key.n_values, 0]
 
 
