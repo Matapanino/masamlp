@@ -61,6 +61,7 @@ import numpy as np
 import torch
 from sklearn.base import BaseEstimator, clone
 from sklearn.exceptions import NotFittedError
+from sklearn.utils import check_random_state
 from sklearn.utils.validation import check_is_fitted
 
 from masamlp.core.callbacks import EpochInfo, epoch_hook
@@ -1239,6 +1240,13 @@ class BaseMasaModel(BaseEstimator):
             if len(rows) <= budget:
                 return rows
         stratify = y_enc[rows] if hasattr(self, "classes_") else None
+        if stratify is not None:
+            counts = np.unique(stratify, return_counts=True)[1]
+            # train_test_split wants two rows of a class, and one of each class left over.
+            if budget >= len(counts) and (
+                counts.min() == 1 or len(rows) - budget < len(counts)
+            ):
+                return _stratified_draw(rows, stratify, budget, self.random_state)
         idx, _ = train_test_split(
             rows,
             train_size=budget,
@@ -1355,6 +1363,18 @@ class BaseMasaModel(BaseEstimator):
         from masamlp.core import serialization
 
         return serialization.load_model_dir(path, cls)
+
+
+def _stratified_draw(
+    rows: np.ndarray, labels: np.ndarray, size: int, random_state: int | None
+) -> np.ndarray:
+    """``size`` of ``rows``, sorted: the classes in proportion, at least one row of each."""
+    order = check_random_state(random_state).permutation(len(rows))
+    _, codes, counts = np.unique(labels[order], return_inverse=True, return_counts=True)
+    by_class = np.argsort(codes, kind="stable")
+    place = np.empty(len(rows))  # of a row among those of its class, from 0 to below 1
+    place[by_class] = np.concatenate([np.arange(count) / count for count in counts])
+    return np.sort(rows[order[np.argsort(place, kind="stable")[:size]]])
 
 
 def _same_training(start: torch.nn.Module, a: torch.nn.Module, b: torch.nn.Module) -> bool:
