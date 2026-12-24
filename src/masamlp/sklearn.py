@@ -53,6 +53,7 @@ from __future__ import annotations
 import copy
 import inspect
 import os
+import re
 import warnings
 from collections.abc import Callable, Iterator, Sequence
 from numbers import Real
@@ -107,6 +108,7 @@ from masamlp.models import (
     reads_tokens,
     wraps_trunk,
 )
+from masamlp.models.retrieval import move_corpus
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
 
@@ -471,6 +473,9 @@ class BaseMasaModel(BaseEstimator):
                 The first metric on ``valid_0`` drives early stopping. With
                 soft binary training targets, validation labels must still be
                 hard 0/1 labels; validation metrics remain unweighted.
+                ``tabr``, ``modernnca`` and ``gnn`` find a training row among their
+                training rows, label included. Only the whole training table, in its
+                order, is recognized and scored without that; pass other rows.
                 Without it, ``validation_fraction`` can hold out training rows.
             ple_bins: Optional mapping from every embedded numeric column name
                 to finite, strictly increasing bin edges in raw input coordinates.
@@ -624,6 +629,13 @@ class BaseMasaModel(BaseEstimator):
             self._check_solved(objective, init_model)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
+        n_targets = 1 if y_enc.ndim == 1 else y_enc.shape[1]
+        retrieves = self.model in ("tabr", "modernnca")
+        if retrieves and not is_classifier(self) and out_dim != n_targets:
+            raise ValueError(
+                f"model={self.model!r} reads the targets of training rows, one output for each; "
+                f"objective {objective.name!r} has {out_dim} output(s) for {n_targets} target(s)"
+            )
         metrics = self._resolve_metrics()
 
         if selects_epoch and not eval_set:
@@ -723,12 +735,11 @@ class BaseMasaModel(BaseEstimator):
                             train.x_num, train.x_cat, train.y, train.weight, params
                         )
                     params["found_windows"] = found_windows[key]
-            if self.model == "xrfm":
+            if self.model in ("gnn", "modernnca", "xrfm"):
                 params["transform_name"] = objective.transform_name
             if self.model == "gnn":
                 from masamlp.models.gnn import find_keys
 
-                params["transform_name"] = objective.transform_name
                 params["robust"] = objective.name in ("mae", "huber", "quantile")
                 # A network that exists has its keys; only the copies are looked for.
                 own = {} if init_model is None else {"n_keys": 0, "key_columns": None}
@@ -826,9 +837,12 @@ class BaseMasaModel(BaseEstimator):
                 # does not consumes no RNG here and stays byte-identical to
                 # pre-0.9.0. A capped random subsample keeps the extra
                 # forward pass cheap: it only feeds per-unit std estimates
-                # and the he+5 row draws.
-                take = min(n_rows, DATA_INIT_ROWS)
-                rows = torch.randperm(n_rows)[:take].numpy() if take < n_rows else slice(None)
+                # and the he+5 row draws. Rows without weight do not count.
+                used = np.arange(n_rows) if weight is None else np.flatnonzero(weight > 0)
+                if len(used) > DATA_INIT_ROWS:
+                    rows = used[torch.randperm(len(used))[:DATA_INIT_ROWS].numpy()]
+                else:
+                    rows = used if 0 < len(used) < n_rows else slice(None)
                 model.data_init(torch.from_numpy(x_num[rows]), torch.from_numpy(x_cat[rows]))
             if (
                 hasattr(model, "output_layer")
@@ -854,6 +868,15 @@ class BaseMasaModel(BaseEstimator):
 
             check_vectorizable(members[0], self.model)
 
+        plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
+        if plan is not None and objective.torch_modules():
+            warnings.warn(
+                "objectives with torch modules share state across members and "
+                "cannot train sharded; training sequentially on one device",
+                stacklevel=3,
+            )
+            plan = None
+
         if hasattr(members[0], "set_candidates"):
             # Retrieval models (TabR/ModernNCA) keep the training set as their
             # retrieval corpus. ``candidate_budget`` bounds that corpus with a
@@ -869,12 +892,23 @@ class BaseMasaModel(BaseEstimator):
                     )
                 train = train.slice(torch.from_numpy(cand_idx))
                 y_enc = y_enc[cand_idx]
+            rows = torch.arange(n_rows)
+            if cand_idx is not None:
+                rows = torch.full((n_rows,), -1)
+                rows[cand_idx] = torch.arange(len(cand_idx))
+            whole = torch.from_numpy(x_num), torch.from_numpy(x_cat)
+            for es in eval_sets:
+                if all(map(torch.equal, (es.data.x_num, es.data.x_cat), whole)):
+                    es.rows = rows  # the training table: no row may read its own label
             # Classification labels go in as class indices for the label
             # embedding; regression uses the (standardized) float targets.
             if hasattr(self, "classes_"):
                 cand_y = torch.from_numpy(np.asarray(y_enc, dtype=np.int64))
             else:
                 cand_y = objective.prepare_target(y_enc)
+            if plan is None:  # one copy on the device, for all members and for the batches
+                device = resolve_device(self.device)
+                train, cand_y = train.to(device), cand_y.to(device)
             for model in members:
                 model.set_candidates(train.x_num, train.x_cat, cand_y, train.weight)
 
@@ -957,14 +991,6 @@ class BaseMasaModel(BaseEstimator):
             ]
         results: list[Any] = [None] * self.n_ens
         groups = [[member] for member in range(self.n_ens)]
-        plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
-        if plan is not None and objective.torch_modules():
-            warnings.warn(
-                "objectives with torch modules share state across members and "
-                "cannot train sharded; training sequentially on one device",
-                stacklevel=3,
-            )
-            plan = None
         if vectorized:
             from masamlp.core.ensemble import fit_vectorized
 
@@ -1407,6 +1433,8 @@ class BaseMasaModel(BaseEstimator):
             device = torch.device("mps", 0)
         autocast_dtype = resolve_predict_amp(self.amp_predict, device)
         preds = []
+        if any(module_device(model) != device for model in members):
+            move_corpus(members, device)
         with preserve_threads(self.n_threads if device.type == "cpu" else None):
             for model in members:
                 if module_device(model) != device:
@@ -1542,14 +1570,22 @@ def _same_training(start: torch.nn.Module, a: torch.nn.Module, b: torch.nn.Modul
     return all(distance <= limit for distance in distances(a, b))
 
 
+def _without_numbers(name: str) -> str:
+    return re.sub(r"\d+", "", name)
+
+
 def _copy_weights(source: torch.nn.Module, target: torch.nn.Module) -> None:
     """Everything ``source`` learned; ``target`` keeps what its own rows define."""
     own = getattr(target, "static_state_keys", ())
     state = {name: value for name, value in source.state_dict().items() if name not in own}
-    expected = set(target.state_dict()) - set(own)
+    expected = [name for name in target.state_dict() if name not in own]
     try:
-        if set(state) != expected:
-            raise RuntimeError(f"only one of them has {sorted(set(state) ^ expected)}")
+        if set(state) != set(expected):
+            # Layers without weights, such as dropout, count in the names: match by order.
+            a, b = (sorted(names, key=_without_numbers) for names in (state, expected))
+            if list(map(_without_numbers, a)) != list(map(_without_numbers, b)):
+                raise RuntimeError(f"only one of them has {sorted(set(state) ^ set(expected))}")
+            state = {name: state[known] for known, name in zip(a, b, strict=True)}
         target.load_state_dict(state, strict=False)
     except RuntimeError as err:
         raise ValueError(f"init_model has another network: {err}") from err

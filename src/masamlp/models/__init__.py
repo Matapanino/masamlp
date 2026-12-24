@@ -341,7 +341,11 @@ def build_trunk(
         problem = "retrieves training rows itself"
     elif hasattr(builder, "fit_init"):
         problem = "is itself wrapped around a trunk"
-    elif hasattr(builder, "training_terms") or params.get("mixture_alpha"):
+    elif (
+        hasattr(builder, "training_terms")
+        or getattr(builder, "computes_loss", False)
+        or params.get("mixture_alpha")
+    ):
         problem = "brings a loss of its own"
     if problem:
         raise ValueError(f"trunk={name!r} does not work here: it {problem}")

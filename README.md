@@ -288,7 +288,7 @@ import numpy as np
 from masamlp import MasaClassifier, make_metric
 
 def f1(y_true, y_proba):
-    pred = y_proba >= 0.5
+    pred = y_proba > 0.5
     tp = np.sum(pred & (y_true == 1))
     return 2 * tp / max(pred.sum() + (y_true == 1).sum(), 1)
 

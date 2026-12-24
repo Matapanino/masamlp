@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp import sklearn as estimators
 from masamlp.core import ensemble, trainer
 from masamlp.core.objectives import make_objective
 from masamlp.core.schedules import flat_cos
@@ -127,3 +128,38 @@ def test_schedules_do_not_wait_for_a_batch_without_weight(monkeypatch, ens):
     MasaRegressor(model="realmlp", batch_size=8, learning_rate=0.01, lr_scheduler="flat_cos",
                   **KW, **ens).fit(X, y, sample_weight=weight)
     assert rates == pytest.approx([0.01 * flat_cos(t / 8) for t in (0, 1, 2, 4, 5, 6)])
+
+
+@pytest.mark.parametrize("limit", [65536, 100])
+@pytest.mark.parametrize("model", ["realmlp", "realm", "auxiliary_ordinal", "cnn", "gnn"])
+def test_the_data_driven_start_reads_only_the_rows_that_count(monkeypatch, model, limit):
+    monkeypatch.setattr(estimators, "DATA_INIT_ROWS", limit)
+    start = {"init_mode": "std+he5", "zero_init_output": False}
+    params = {
+        "cnn": {"trunk_params": start}, "gnn": {"trunk_params": start},
+        "auxiliary_ordinal": dict(
+            parent_num_idx=[0], parent_cat_idx=[], excluded_num_idx=[1, 2], excluded_cat_idx=[0],
+            auxiliary_target_cat_idx=0, auxiliary_class_order=list(range(1, 13)),
+            backbone_params=start),
+    }.get(model, start)  # fmt: skip
+    X, y, weight = table()
+    networks = []
+    for placeholder in (0.0, 1000.0):
+        given = X.copy()
+        given.loc[weight == 0, list("abc")] = placeholder
+        est = MasaClassifier(model=model, model_params=params, numeric_scaler="none",
+                             cat_encoding="embedding", learning_rate=0.0, **KW)
+        networks.append(est.fit(given, y > 50, sample_weight=weight).model_)
+    for (name, a), b in zip(networks[0].named_parameters(), networks[1].parameters(), strict=True):
+        assert torch.equal(a, b), name
+
+
+def test_the_data_driven_start_is_that_of_the_table_without_them():
+    X, y, weight = table()
+    kept = weight > 0
+    kw = dict(model_params={"init_mode": "std+he5"}, numeric_scaler="none", learning_rate=0.0,
+              cat_encoding="embedding", categorical_features=["d"], model="realmlp", **KW)
+    a = MasaRegressor(**kw).fit(X, y, sample_weight=weight).model_
+    b = MasaRegressor(**kw).fit(X[kept], y[kept], sample_weight=weight[kept]).model_
+    assert torch.equal(a.trunk[0].weight, b.trunk[0].weight)
+    assert torch.equal(a.trunk[0].bias, b.trunk[0].bias)

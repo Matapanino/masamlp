@@ -132,9 +132,12 @@ class EvalSet:
     name: str
     data: TabularData
     y_metric: np.ndarray
+    # For a retrieval model: the corpus row that each row is (-1: none), if it is known.
+    rows: Tensor | None = None
 
     def to(self, device: torch.device) -> EvalSet:
-        return EvalSet(self.name, self.data.to(device), self.y_metric)
+        rows = None if self.rows is None else self.rows.to(device)
+        return EvalSet(self.name, self.data.to(device), self.y_metric, rows)
 
 
 @dataclass
@@ -378,6 +381,7 @@ def predict_transformed(
     transform: Callable[[Tensor], Tensor],
     batch_size: int = 8192,
     autocast_dtype: torch.dtype | None = None,
+    rows: Tensor | None = None,
 ) -> np.ndarray:
     """Batched inference -> prediction-scale NumPy array; ``(n,)`` when the
     output has a single column. ``data`` can stay on the host: its chunks move to
@@ -390,7 +394,8 @@ def predict_transformed(
     at 1 — while models whose eval graphs are HBM-light (TabR) fuse several
     chunks to win back cross-chunk optimization. The transfer stays batched
     either way. ``autocast_dtype`` wraps the forward in autocast (bf16
-    prediction, opt-in via ``amp_predict``); outputs are always fp32."""
+    prediction, opt-in via ``amp_predict``); outputs are always fp32.
+    ``rows``: see :class:`EvalSet`."""
     model.eval()
     outs: list[Tensor] = []
     device = module_device(model)
@@ -402,10 +407,20 @@ def predict_transformed(
     # equivalent and passes the retrieval models' eval-cache gate too.
     no_autograd = torch.no_grad() if device.type == "xla" else torch.inference_mode()
 
+    network = getattr(model, "_orig_mod", model)  # inside torch.compile
+
     def forward(start: int, stop: int) -> Tensor:
         x_num, x_cat = (x.to(device) for x in _prediction_inputs(data, start, stop))
-        with torch.autocast(device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None):
-            return transform(model(x_num, x_cat)).float()
+        if rows is not None:
+            network.query_rows = rows[start:stop]
+        try:
+            with torch.autocast(
+                device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
+            ):
+                return transform(model(x_num, x_cat)).float()
+        finally:
+            if rows is not None:
+                network.query_rows = None
 
     with no_autograd:
         for chunk, out in enumerate(
@@ -826,6 +841,7 @@ class Trainer:
                     objective.transform,
                     config.eval_batch_size,
                     autocast_dtype=predict_dtype,
+                    rows=es.rows,
                 )
                 if inverse_target is not None:
                     pred = inverse_target(pred)
@@ -1213,12 +1229,14 @@ def fit_member(
     stop: threading.Event | None = None,
 ) -> TrainResult:
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
-    puts the initial weights back instead of raising."""
+    puts the initial weights back instead of raising. Training changes no static buffer
+    (the rows of a retrieval model), so the backup does without them."""
     if not tolerate_divergence:
         return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
-    initial = copy.deepcopy(model.state_dict())
+    static = getattr(model, "static_state_keys", ())
+    initial = copy.deepcopy({k: v for k, v in model.state_dict().items() if k not in static})
     try:
         return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
     except NonFiniteError:
-        model.load_state_dict(initial)
+        model.load_state_dict(initial, strict=not static)
         return TrainResult(diverged=True)

@@ -38,8 +38,10 @@ class _Mish(torch.autograd.Function):
         (x,) = ctx.saved_tensors
         x = x.clamp(max=20.0)
         e = x.exp()
-        rest = 2 / (e * (e + 2) + 2)  # 1 - tanh
-        slope = 1 - rest + x * rest * (2 - rest) * (e / (e + 1))
+        t = e * (e + 2)
+        rest = 1 / (t + 2)
+        # Far below zero this is e (1 + x): 1 - 2 * rest would round the first part away.
+        slope = rest * (t + 4 * x * rest * e * (e + 1))
         return grad * slope
 
 

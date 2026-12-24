@@ -231,7 +231,8 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
 
     def predict(self, X: Any) -> np.ndarray:
         """Predict on the original target scale; ``(n,)`` for single-output,
-        ``(n, k)`` for multi-output."""
+        ``(n, k)`` for multi-output. ``tabr``, ``modernnca`` and ``gnn`` retrieve
+        training rows: for one of those, the prediction reads its own target."""
         pred = self._predict_transformed(X)
         inverse = self._inverse_target()
         return inverse(pred) if inverse is not None else pred

@@ -38,8 +38,8 @@
 - The `mish` activation of `realmlp` and `realm` takes one exponential on a CPU instead
   of three functions: on the same machine a training step of a `realmlp` regression takes
   17% less time, and 7 to 9% less with a TD-style network. This too is a change by
-  rounding, but a long training can amplify rounding into visible differences between
-  single predictions.
+  rounding, in the last bits of values and gradients, but a long training can amplify
+  rounding into visible differences between single predictions.
 - `model="gpt"` draws new rows several times faster.
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row.
@@ -188,6 +188,36 @@
 - Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
   of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
   keeps the official start.
+- An `eval_set` that is the training table no longer shows `tabr` and `modernnca` the label
+  of the row that they score: each row is left out of its own prediction, as in
+  training. `modernnca` could reach an accuracy of 0.99 there on random labels, and early
+  stopping believed it. Such fits may stop at another epoch. `predict` does not know its
+  training rows; `docs/parameters.md` says what to use instead.
+- `modernnca` predicts with `objective="poisson"` and other log links the weighted mean of
+  the neighbors' targets. It used to predict the exponential of that mean. Such fits
+  change; a saved model still predicts as it did. Objectives with a link or a number of
+  outputs that a mean of targets cannot serve raise an error before the training.
+- `modernnca` names `sample_rate` when it leaves a batch of one row without any other row to
+  retrieve. That was reported as a loss that is not finite.
+- `tabr` fits several regression targets at once.
+- On one GPU, the members of a `tabr` or `modernnca` ensemble share one copy of the training
+  rows, also after loading the ensemble or moving it to another device. Each
+  member had its own there, and the fit kept one more.
+- `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
+  the fit used to change the predictions.
+- The data-driven start (`init_mode="std+he5"` or `"std+negud2"`) reads only rows with a
+  positive weight. The inputs of a row with weight zero used to set the scale of the first
+  weights. Such fits give other results than before.
+- `num_scaling=False` leaves the learnable scale out with `scale_position="first_layer"`
+  too, in `realmlp`, `realm` and the `backbone_params` of `hierarchical_realmlp` and
+  `auxiliary_ordinal`. It was built and trained all the same. Saved models load unchanged.
+- `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
+  `auxiliary_ordinal` take effect. They were accepted and ignored.
+- With `tower_remainder=True` and `zero_init_output=False` the bias of the whole network
+  starts at the prior of the target. The dense part added a random bias of its own to it.
+  Such fits give other results than before.
+- `tower_hidden_sizes` with a single group of all columns in `tower_groups` gives the widths
+  of the network. It was ignored in favor of `hidden_sizes`. Saved models load unchanged.
 
 ## 0.16.1 (2026-12-23)
 

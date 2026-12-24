@@ -23,6 +23,12 @@ def test_values_and_slopes_are_those_of_torch(dtype, tolerance):
         torch.testing.assert_close(ours.double(), truth, rtol=tolerance, atol=tolerance)
 
 
+def test_the_slope_is_exact_far_below_zero():
+    x = torch.linspace(-80, -3, 10001)
+    ours, truth = value_and_slope(mish, x)[1], value_and_slope(F.mish, x.double())[1]
+    torch.testing.assert_close(ours.double(), truth, rtol=1e-6, atol=0)
+
+
 def test_the_gradients_check_twice():
     x = torch.linspace(-4, 4, 9, dtype=torch.float64, requires_grad=True)
     assert torch.autograd.gradcheck(mish, x)

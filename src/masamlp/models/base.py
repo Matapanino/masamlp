@@ -359,7 +359,7 @@ class FeatureEmbedding(nn.Module):
         n_frequencies: int = 16,
         sigma: float = 0.1,
         cat_emb_dim: int | None = None,
-        num_scaling: bool = False,
+        num_scaling: bool | None = None,
         num_embedding_idx: list[int] | None = None,
         ple_bins: list[list[float]] | list[Tensor] | None = None,
         num_input_chunks: list[int] | None = None,
@@ -394,6 +394,8 @@ class FeatureEmbedding(nn.Module):
                 "num_embedding_idx routes a subset of the numeric columns through the "
                 "numeric embedding, so it needs num_embedding to be set"
             )
+        # None: no scale here, but one that sits elsewhere is not refused.
+        self.num_scaling = num_scaling is None or bool(num_scaling)
         self.scaling = ScalingLayer(n_num) if num_scaling and n_num > 0 else None
         self.num_embedding: nn.Module | None = None
         # Selection runs through fixed int64 buffers: no data-dependent
@@ -761,6 +763,14 @@ class TrunkWrapper:
     @property
     def pytabkit_decay(self) -> bool:
         return getattr(self.trunk, "pytabkit_decay", False)
+
+    @property
+    def supports_vectorized(self) -> bool:
+        return getattr(self.trunk, "supports_vectorized", True)
+
+    @property
+    def amp_auto(self) -> bool | str | dict:
+        return getattr(self.trunk, "amp_auto", True)
 
     def set_schedule_t(self, t: float) -> None:
         if hasattr(self.trunk, "set_schedule_t"):

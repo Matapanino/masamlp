@@ -151,6 +151,28 @@ def test_a_weighted_regression_averages_with_the_weights():
     assert model.predict(rng.normal(size=(200, 3))).mean() == pytest.approx(0.8, abs=0.08)
 
 
+@pytest.mark.parametrize("name", ["gnn", *MODELS])
+@pytest.mark.parametrize("kind", ["class", "number", "count"])
+def test_the_arrays_of_a_fit_stay_with_the_caller(name, kind):
+    """What the caller writes into X, y and sample_weight later changes no prediction."""
+    rng = np.random.default_rng(0)
+    X, new = rng.normal(size=(2, 60, 3)).astype(np.float32)
+    y = rng.poisson(3.0, 60).astype(np.float64) if kind == "count" else rng.normal(size=60)
+    y = (y > 0).astype(np.int64) if kind == "class" else y
+    weight = np.linspace(0.5, 1.5, 60, dtype=np.float32)
+    kw = dict(model=name, model_params=PARAMS.get(name), numeric_scaler="none", n_epochs=1,
+              device="cpu", random_state=0)  # fmt: skip
+    if kind == "class":
+        model = MasaClassifier(**kw)
+    else:
+        model = MasaRegressor(**kw, target_standardize=False)
+    model.fit(X, y, sample_weight=weight)
+    before = model.predict_proba(new) if kind == "class" else model.predict(new)
+    X[:], y[:], weight[:] = 0, 0, np.arange(60) == 0
+    after = model.predict_proba(new) if kind == "class" else model.predict(new)
+    np.testing.assert_array_equal(before, after)
+
+
 @pytest.mark.parametrize("name", ["gnn", "modernnca"])
 def test_members_on_several_devices_get_the_weights(name, clf_data, monkeypatch):
     X, y, X_test, _ = clf_data
