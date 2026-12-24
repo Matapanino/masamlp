@@ -211,6 +211,28 @@ def test_what_only_steers_the_training_may_change(tmp_path):
         np.testing.assert_allclose(kept.predict(x), first.predict(x), atol=1e-5)
 
 
+@pytest.mark.parametrize(("model", "extra"), [
+    ("realmlp", {}),
+    ("realmlp", {"tower_groups": [["a"], ["b", "c"]], "tower_remainder": True}),
+    ("realm", {"k": 2}),
+    ("cnn", {}),
+])
+def test_dropout_may_be_switched_on_and_off(tmp_path, model, extra):
+    x, y = table(0)
+
+    def with_rate(rate, **more):
+        own = {"hidden_sizes": [16, 16, 8], "dropout": rate, **extra}
+        own = {"trunk_params": own} if model == "cnn" else own
+        return MasaRegressor(**{**SETTINGS, "model": model, "model_params": own, **more})
+
+    for before, after in ((0.0, 0.2), (0.2, 0.0)):
+        first = with_rate(before).fit(x, y)
+        first.save_model(str(tmp_path / "m"))
+        for start in (first, MasaRegressor.load_model(str(tmp_path / "m"))):
+            kept = with_rate(after, **STILL).fit(x, y, init_model=start)
+            np.testing.assert_allclose(kept.predict(x), first.predict(x), atol=1e-5)
+
+
 def test_refit_and_checkpoints_need_the_same_start(tmp_path):
     x, y = table(0)
     new_x, new_y = table(1)

@@ -53,6 +53,7 @@ from __future__ import annotations
 import copy
 import inspect
 import os
+import re
 import warnings
 from collections.abc import Callable, Iterator, Sequence
 from numbers import Real
@@ -1532,14 +1533,22 @@ def _same_training(start: torch.nn.Module, a: torch.nn.Module, b: torch.nn.Modul
     return all(distance <= limit for distance in distances(a, b))
 
 
+def _without_numbers(name: str) -> str:
+    return re.sub(r"\d+", "", name)
+
+
 def _copy_weights(source: torch.nn.Module, target: torch.nn.Module) -> None:
     """Everything ``source`` learned; ``target`` keeps what its own rows define."""
     own = getattr(target, "static_state_keys", ())
     state = {name: value for name, value in source.state_dict().items() if name not in own}
-    expected = set(target.state_dict()) - set(own)
+    expected = [name for name in target.state_dict() if name not in own]
     try:
-        if set(state) != expected:
-            raise RuntimeError(f"only one of them has {sorted(set(state) ^ expected)}")
+        if set(state) != set(expected):
+            # Layers without weights, such as dropout, count in the names: match by order.
+            a, b = (sorted(names, key=_without_numbers) for names in (state, expected))
+            if list(map(_without_numbers, a)) != list(map(_without_numbers, b)):
+                raise RuntimeError(f"only one of them has {sorted(set(state) ^ set(expected))}")
+            state = {name: state[known] for known, name in zip(a, b, strict=True)}
         target.load_state_dict(state, strict=False)
     except RuntimeError as err:
         raise ValueError(f"init_model has another network: {err}") from err
