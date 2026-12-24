@@ -60,6 +60,7 @@ def fitted(n=200, n_ids=40, **params):
     X, _, y = id_table(n, n_ids)
     model = MasaClassifier(**SMALL, model_params=params).fit(X, y)
     model.predict_proba(X)
+    torch.manual_seed(0)  # the tests draw residuals next
     return network(model)
 
 
@@ -104,6 +105,7 @@ def test_the_copies_of_a_row_are_left_out_with_it():
     model.predict_proba(X)
     net = network(model)
     assert net.keys
+    torch.manual_seed(0)
     for row in (0, 7, 101):
         keep = torch.arange(400) % 200 != row
         x_num, x_cat = net.cand_x_num[[row]], net.cand_x_cat[[row]]
