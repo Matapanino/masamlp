@@ -738,12 +738,14 @@ weight of a key starts at 0.5, so read it only after a fit that has converged.
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
 epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
 step and four times that in prediction, which also runs after every epoch if there is an
-`eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there
-for large tables, or score less often with `eval_every`. New rows that bring new ids gain nothing from the old ones; validate
-with grouped folds in that case.
+`eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there for large tables,
+or score less often with `eval_every`. New rows that bring new ids gain nothing from the old
+ones; validate with grouped folds in that case.
 
-**Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred
-rows. Pass an `eval_set` and stop early, or set `neighbor_heads=0`.
+**Small tables.** With a few hundred rows the messages can fit the noise of the labels,
+those of shared values as well as the neighborhoods, and the model can be worse than its
+trunk. Pass an `eval_set` and stop early, and compare it with the trunk alone on validation
+rows.
 
 ### `gandalf` — GANDALF
 
