@@ -198,6 +198,10 @@ GROUPS = {"hidden_sizes": [16], "tower_hidden_sizes": [16]}
     ("activation", {"model_params": {"activation": "relu"}}, {}),
     ("trunk_params", {"model": "gnn", "model_params": {"trunk_params": {"activation": "relu"}}},
      {"model": "gnn"}),
+    ("n_keys", {"model": "gnn"}, {"model": "gnn", "model_params": {"n_keys": 0}}),
+    ("pair_keys", {"model": "gnn"}, {"model": "gnn", "model_params": {"pair_keys": False}}),
+    ("key_columns", {"model": "gnn"},
+     {"model": "gnn", "model_params": {"key_columns": {"forbid": ["c"]}}}),
 ])
 def test_weights_of_the_same_shape_that_mean_something_else(name, ours, theirs):
     x, y = table(0)

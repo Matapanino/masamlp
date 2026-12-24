@@ -296,7 +296,7 @@ class RealMNet(nn.Module):
                 )
             d_in = width
         if layers:
-            layers[0].in_features = embedding.fan_in
+            layers[0].in_features = getattr(embedding, "fan_in", embedding.d_out)
         self.trunk = nn.Sequential(*layers)
         self.output_layer = EnsembleNTPHead(d_in, out_dim, k, zero_init=zero_init_output)
         if scale_position == "first_layer" and embedding.num_scaling:

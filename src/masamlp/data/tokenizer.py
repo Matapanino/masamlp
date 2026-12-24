@@ -50,9 +50,9 @@ class FieldTokenizer(TabularPreprocessor):
     # Fitting
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> FieldTokenizer:
+        self.times_in_seconds_ = True
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
-        self.times_in_seconds_ = True
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
         self.dtypes_ = [str(dtype) for dtype in df.dtypes]
@@ -167,7 +167,7 @@ class FieldTokenizer(TabularPreprocessor):
                 if observed:
                     level += np.asarray(observed)[np.clip(part - 1, 0, len(observed) - 1)] * scale
             values = _value(spec, level, missing, rng)
-            if not missing.any() and dtype == "bool":
+            if not missing.any() and dtype in ("bool", "boolean"):
                 values = values == "True" if spec["kind"] == "category" else values != 0
             elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
                 # In a model of 0.16, new digits can lie outside the range of a small type.

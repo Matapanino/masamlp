@@ -23,6 +23,15 @@ def _every_code(tok):
     return np.stack(np.meshgrid(*[np.arange(1, n + 1) for n in sizes]), -1).reshape(-1, len(sizes))
 
 
+@pytest.mark.parametrize("features", ["auto", []])
+def test_a_nullable_boolean_column_comes_back(features):
+    x = pd.DataFrame({"a": np.arange(60.0), "b": pd.array([True, False, True] * 20, "boolean")})
+    est = MasaClassifier(model="gpt", categorical_features=features, n_epochs=1, device="cpu",
+                         model_params={"d_model": 16, "n_layers": 1, "n_heads": 2})
+    back = sample(est.fit(x, np.arange(60) % 2), 40)["b"]
+    assert back.dtype == bool and set(back) == {True, False}
+
+
 def test_a_boolean_column_read_as_a_number_comes_back():
     flag = np.arange(200) % 3 == 0
     frame = pd.DataFrame({"flag": flag})

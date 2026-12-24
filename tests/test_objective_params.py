@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from sklearn.base import clone
 
-from masamlp import Huber, MasaRegressor, Quantile
+from masamlp import Huber, MasaRegressor, Quantile, RealPackRegressor
 
 _KW = dict(n_epochs=30, learning_rate=0.01, device="cpu", random_state=0,
            model_params={"d": 16, "n_blocks": 1})
@@ -62,3 +62,20 @@ def test_params_that_do_not_apply_raise(reg_data, objective, params, message):
     X, y, _, _ = reg_data
     with pytest.raises(ValueError, match=message):
         MasaRegressor(objective=objective, objective_params=params, **_KW).fit(X, y)
+
+
+@pytest.mark.parametrize("objective", ["quantile", Quantile(0.9)])
+def test_a_quantile_fit_is_scored_by_its_own_loss(reg_data, objective):
+    """The root mean square error is best for a prediction of the mean."""
+    X, y, X_val, y_val = reg_data
+    params = {"alpha": 0.9} if objective == "quantile" else None
+    est = MasaRegressor(objective=objective, objective_params=params, restore_best=True, **_KW)
+    est.fit(X, y, eval_set=[(X_val, y_val)])
+    scores = est.evals_result_["valid_0"]["pinball"]
+    error = y_val - est.predict(X_val)
+    assert np.maximum(0.9 * error, -0.1 * error).mean() == pytest.approx(min(scores), rel=1e-5)
+    pack = RealPackRegressor(est, n_members=2, top_k=1, search_space={"learning_rate": [0.01, 0.02]})
+    pack.fit(X, y, eval_set=(X_val, y_val))
+    assert list(pack.estimator_.evals_result_["valid_0"]) == ["pinball"]
+    named = clone(est).set_params(eval_metric="rmse").fit(X, y, eval_set=[(X_val, y_val)])
+    assert list(named.evals_result_["valid_0"]) == ["rmse"]

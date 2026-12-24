@@ -155,6 +155,14 @@ def _column_quantiles(x: np.ndarray, m: int) -> np.ndarray:
     return np.where(share < 0.5, low + (high - low) * share, high - (high - low) * (1 - share))
 
 
+def as_matrix(X: Any) -> np.ndarray:
+    """``X`` as an array in which the numbers of mixed rows are still numbers."""
+    arr = np.asarray(X)
+    if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
+        arr = np.asarray(X, dtype=object)  # rows as lists: the numbers became text
+    return arr
+
+
 class TabularPreprocessor:
     """Fit on train data; transform any split to ``(x_num, x_cat)`` arrays."""
 
@@ -204,9 +212,9 @@ class TabularPreprocessor:
     # Fitting
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> TabularPreprocessor:
+        self.times_in_seconds_ = True
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
-        self.times_in_seconds_ = True
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
 
@@ -385,16 +393,14 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     # Internals
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _as_frame(X: Any) -> pd.DataFrame:
+    def _as_frame(self, X: Any) -> pd.DataFrame:
         if isinstance(X, pd.DataFrame):
             return X
-        arr = np.asarray(X)
-        if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
-            arr = np.asarray(X, dtype=object)  # rows as lists: the numbers became text
+        former = not self.times_in_seconds_  # fitted before 0.17, on columns read this way
+        arr = np.asarray(X) if former else as_matrix(X)
         if arr.ndim != 2:
             raise ValueError(f"X must be 2-D, got shape {arr.shape}")
-        if arr.dtype == object:
+        if arr.dtype == object and not former:
             # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
             # pd.NA among numbers would prevent that.
             return pd.DataFrame(np.where(pd.isna(arr), None, arr)).infer_objects()

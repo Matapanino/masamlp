@@ -62,7 +62,7 @@ def test_plain_callable_metric_is_wrapped(reg_data):
 @pytest.mark.parametrize("direction", [True, False])
 def test_explicit_direction_is_kept_without_a_warning(direction, recwarn):
     metric = make_metric(lambda y, p: 0.5, minimize=direction)
-    assert MasaRegressor(eval_metric=metric)._resolve_metrics()[0].minimize is direction
+    assert MasaRegressor(eval_metric=metric)._resolve_metrics(None)[0].minimize is direction
     assert len(recwarn) == 0
 
 

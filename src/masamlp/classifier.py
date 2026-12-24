@@ -160,8 +160,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
     def _setup_target(
         self,
         y: np.ndarray,
-        init_model: BaseMasaModel | None = None,
         weight: np.ndarray | None = None,
+        init_model: BaseMasaModel | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
         # Before self.classes_ changes: a model may continue from itself.
         fitted = None if init_model is None else init_model.classes_
@@ -295,7 +295,8 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
     def _default_metric_name(self) -> str:
         return "logloss" if len(self.classes_) == 2 else "multi_logloss"
 
-    def _model_param_defaults(self, model: str) -> dict[str, Any]:
+    def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
+        model = model or self.model
         if model in ("realmlp", "realm"):
             # RealMLP-TD-S uses SELU for classification.
             return {"num_scaling": True, "activation": "selu"}

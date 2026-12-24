@@ -8,7 +8,8 @@ from typing import Any
 import numpy as np
 from sklearn.base import RegressorMixin
 
-from masamlp.core.objectives import BaseObjective, get_objective
+from masamlp.core.metrics import BaseMetric, Pinball
+from masamlp.core.objectives import BaseObjective, Quantile, get_objective
 from masamlp.data.dataset import TabularData
 from masamlp.sklearn import BaseMasaModel, resolve_custom_objective
 
@@ -147,8 +148,8 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     def _setup_target(
         self,
         y: np.ndarray,
-        init_model: BaseMasaModel | None = None,
         weight: np.ndarray | None = None,
+        init_model: BaseMasaModel | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
         if y.dtype == object:
             raise ValueError("regression targets must be numeric")
@@ -207,7 +208,13 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     def _default_metric_name(self) -> str:
         return "rmse"
 
-    def _model_param_defaults(self, model: str) -> dict[str, Any]:
+    def _default_metric(self, objective: BaseObjective) -> BaseMetric:
+        if isinstance(objective, Quantile):
+            return Pinball(objective.alpha)
+        return super()._default_metric(objective)
+
+    def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
+        model = model or self.model
         if model == "realmlp":
             # RealMLP-TD-S uses Mish for regression.
             return {"num_scaling": True, "activation": "mish"}
