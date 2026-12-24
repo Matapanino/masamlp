@@ -184,6 +184,8 @@
   keeps the official start.
 - An `eval_set` that is the training table no longer shows `tabr`, `modernnca` and `gnn` the
   label of the row that they score: each row is left out of its own prediction, as in
+- An `eval_set` that is the training table no longer shows `tabr` and `modernnca` the label
+  of the row that they score: each row is left out of its own prediction, as in
   training. `modernnca` could reach an accuracy of 0.99 there on random labels, and early
   stopping believed it. Such fits may stop at another epoch. `predict` does not know its
   training rows; `docs/parameters.md` says what to use instead.
@@ -196,8 +198,8 @@
 - `tabr` fits several regression targets at once.
 - `tabr` predicts with the cached keys of the retrieved rows instead of encoding those rows
   again. Predictions can differ by rounding.
-- On one GPU, the members of a `tabr`, `modernnca` or `gnn` ensemble share one copy of the
-  training rows, also after loading the ensemble or moving it to another device. Each
+- On one GPU, the members of a `tabr` or `modernnca` ensemble share one copy of the training
+  rows, also after loading the ensemble or moving it to another device. Each
   member had its own there, and the fit kept one more.
 - `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
   the fit used to change the predictions.
