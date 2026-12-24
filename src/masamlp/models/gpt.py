@@ -174,15 +174,16 @@ class TabularGPT(nn.Module):
         """Class prior and each slot's marginal distribution, from weighted counts."""
         w = torch.ones(len(train)) if train.weight is None else train.weight
         w = w.double()  # float32 stops counting at 16.7 million rows
+        w = w * (w > 0).sum() / w.sum()  # an average row weighs 1
         with torch.no_grad():
             prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
             self.has_weight.copy_(prior > 0)
             # At least half a row for each class, also for one without weight.
-            prior = prior.clamp(min=0.5 * w.sum() / (w > 0).sum())
+            prior = prior.clamp(min=0.5)
             self.log_prior.copy_(torch.log(prior / prior.sum()))
             for slot in range(len(self.offsets)):
                 counts = w.new_zeros(self.head_bias.shape[1])
-                counts.index_add_(0, train.x_cat[:, slot], w * len(w) / w.sum())
+                counts.index_add_(0, train.x_cat[:, slot], w)
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
 

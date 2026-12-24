@@ -47,6 +47,7 @@
   `init_model` fit, or with `class_weight` 0) the share of half an average row. It had
   probability zero for every row, whatever the columns said. A class with less weight than
   that gets the same share. `sample` still draws no class without weight.
+- Rows without weight no longer change the values that the bias of `model="gpt"` starts from.
 - `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
   runs the network once per class instead of 8 times, with two twice. Same predictions.
 - The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
