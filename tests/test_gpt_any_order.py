@@ -170,13 +170,22 @@ def test_weights_members_classes_and_files(tmp_path):
     np.testing.assert_allclose(
         MasaClassifier.load_model(str(tmp_path / "m")).predict_proba(X), p, atol=1e-6
     )
-    # Rows without weight leave the starting marginals alone.
-    X2 = pd.concat([X, X], ignore_index=True)
-    y2, w2 = np.r_[y, np.full(400, "yes")], np.r_[np.ones(400), np.zeros(400)]
-    whole = {**kw, "batch_size": None, "n_ens": 1}
-    weighted = MasaClassifier(**{**whole, "n_epochs": 1, "learning_rate": 0.0}).fit(X2, y2, w2)
-    plain = MasaClassifier(**{**whole, "n_epochs": 1, "learning_rate": 0.0}).fit(X, y)
-    np.testing.assert_allclose(weighted.predict_proba(X), plain.predict_proba(X), atol=1e-3)
+
+
+@pytest.mark.parametrize("est", [MasaClassifier, MasaRegressor])
+def test_rows_without_weight_leave_the_start_alone(est):
+    X, y, _ = _known(400)
+    y[y == 1] = 2
+    y[:3] = 1  # a class without weight
+    if est is MasaRegressor:
+        y = y + np.random.default_rng(0).random(400)
+    weight = np.r_[0.0, 0.0, 0.0, np.random.default_rng(0).random(397) + 0.5]
+    start = est(**{**_KW, "n_epochs": 0}).fit(X, y, weight)
+    longer = est(**{**_KW, "n_epochs": 0}).fit(
+        pd.concat([X, X, X], ignore_index=True), np.r_[y, y, y], np.r_[weight, np.zeros(800)]
+    )
+    state = start.model_.state_dict()
+    torch.testing.assert_close(longer.model_.state_dict(), state, rtol=0, atol=1e-6)
 
 
 def test_weights_move_the_direct_reading():
