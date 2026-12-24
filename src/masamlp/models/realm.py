@@ -56,7 +56,7 @@ from torch import Tensor, nn
 
 from masamlp.core.trainer import flat_cos
 from masamlp.models.base import FeatureEmbedding, LinearSkip
-from masamlp.models.layers import ScalingLayer
+from masamlp.models.layers import Mish, ScalingLayer, mish
 from masamlp.models.realmlp import (
     ParametricActivation,
     ScheduledDropout,
@@ -66,7 +66,7 @@ from masamlp.models.realmlp import (
 # RealM owns its BatchEnsemble activation/initialization paths. Its supported
 # surface must not grow when the separate RealMLP implementation adds options.
 _ACTIVATIONS = {
-    "mish": torch.nn.functional.mish,
+    "mish": mish,
     "selu": torch.selu,
     "relu": torch.relu,
 }
@@ -276,7 +276,7 @@ class RealMNet(nn.Module):
             self._init_first_adapter(k, embedding.d_out, member_init, adapter_std)
         )
         fn = _ACTIVATIONS[activation]
-        act_cls = {"mish": nn.Mish, "selu": nn.SELU, "relu": nn.ReLU}[activation]
+        act_cls = {"mish": Mish, "selu": nn.SELU, "relu": nn.ReLU}[activation]
         layers: list[nn.Module] = []
         d_in = embedding.d_out
         for width in hidden_sizes:

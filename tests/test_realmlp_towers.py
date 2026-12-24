@@ -11,6 +11,7 @@ from torch import nn
 from masamlp import MasaClassifier
 from masamlp.core import trainer
 from masamlp.models.base import FeatureEmbedding
+from masamlp.models.layers import Mish
 from masamlp.models.realmlp import NTPLinear, ParametricActivation, RealMLPNet, ScheduledDropout
 from masamlp.utils.random import seed_everything
 
@@ -130,7 +131,7 @@ def test_each_hidden_layer_is_source_isolated(inputs, activation, parametric, sc
                                + x[:, [0, 3]] @ model.skip_weight + model.skip_bias)
     for g, tower in enumerate(model.towers):
         expected_act = ParametricActivation if parametric else {
-            "mish": nn.Mish, "selu": nn.SELU, "relu": nn.ReLU,
+            "mish": Mish, "selu": nn.SELU, "relu": nn.ReLU,
         }[activation]
         expected_drop = ScheduledDropout if schedule == "flat_cos" else nn.Dropout
         assert [type(layer) for layer in tower.trunk] == [

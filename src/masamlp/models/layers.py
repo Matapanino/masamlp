@@ -10,6 +10,53 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
+
+
+class _Mish(torch.autograd.Function):
+    """``x tanh(log(1 + e^x)) = x t / (t + 2)`` with ``t = e^x (e^x + 2)``.
+
+    The fraction is 1 to the last bit of a float64 from x = 20 on, long before
+    ``t`` overflows. The backward reads ``x`` alone, so that autograd can
+    differentiate it again.
+    """
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(x):
+        e = x.clamp(max=20.0).exp_()
+        t = (e + 2).mul_(e)
+        return (t / (t + 2)).mul_(x)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.save_for_backward(*inputs)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (x,) = ctx.saved_tensors
+        x = x.clamp(max=20.0)
+        e = x.exp()
+        rest = 2 / (e * (e + 2) + 2)  # 1 - tanh
+        slope = 1 - rest + x * rest * (2 - rest) * (e / (e + 1))
+        return grad * slope
+
+
+def mish(x: Tensor) -> Tensor:
+    """``torch.nn.functional.mish``, with one exponential on a CPU, where torch
+    computes an exponential, a logarithm and a hyperbolic tangent."""
+    plain = x.device.type != "cpu" or x.dtype not in (torch.float32, torch.float64)
+    if plain or torch.compiler.is_compiling():
+        return F.mish(x)
+    return _Mish.apply(x)
+
+
+class Mish(nn.Mish):
+    """``nn.Mish`` that calls :func:`mish`."""
+
+    def forward(self, x: Tensor) -> Tensor:
+        return mish(x)
 
 
 class ScalingLayer(nn.Module):
