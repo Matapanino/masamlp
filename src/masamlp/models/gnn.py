@@ -558,6 +558,23 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             std = self.near(self.trunk.embedding(x_num, x_cat)).std(0, correction=0)
             self.near.weight.mul_((spread / std.clamp_min(1e-6))[:, None])
 
+    @torch.no_grad()
+    def continue_from(self, start: TabularGNN) -> None:
+        """A category that was too rare among the rows of ``start`` read as
+        unknown there. Its own embedding was never trained, and other rows may
+        let the trunk read it: it begins as the unknown one."""
+        if not start._corpus_ready:
+            start._read_corpus()
+        embedding, device = self.trunk.embedding, start.cand_y.device
+        for column, table in enumerate(embedding.cat_embeddings):
+            codes = torch.arange(len(table.weight), device=device)
+            x_num = torch.zeros(len(codes), self.n_num, device=device)
+            x_cat = torch.zeros_like(codes)[:, None].repeat(1, len(embedding.cat_embeddings))
+            x_cat[:, column] = codes
+            read = start._inputs(x_num, x_cat, start._nodes(x_num, x_cat), None)[1][:, column]
+            unknown = 0.0 if embedding.unknown_category_zero else table.weight[0].clone()
+            table.weight[(read != codes).to(table.weight.device)] = unknown
+
     # ------------------------------------------------------------------ #
     # The corpus: keys, value numbers, counts
     # ------------------------------------------------------------------ #

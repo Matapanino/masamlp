@@ -768,6 +768,8 @@ class BaseMasaModel(BaseEstimator):
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
                 _copy_weights(start, model)
+                if hasattr(model, "continue_from"):
+                    model.continue_from(start)
             members.append(model)
 
         if vectorized:

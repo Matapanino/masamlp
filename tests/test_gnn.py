@@ -225,6 +225,27 @@ def test_a_fitted_model_as_the_start():
     np.testing.assert_allclose(second.predict_proba(X), first.predict_proba(X), atol=1e-6)
 
 
+@pytest.mark.parametrize("params", [{}, {"unknown_category_zero": True}])
+def test_a_category_that_was_too_rare_starts_as_the_unknown_one(tmp_path, params):
+    """Its own embedding was never trained, and more rows would let the trunk read it."""
+    X, _, y = id_table(800, 20)
+    few = (X["id"] != "v3") | (X.groupby("id").cumcount() < 5)
+    first = MasaClassifier(**SMALL, model_params=params).fit(X[few], y[few])
+    first.save_model(tmp_path / "m")
+    code = int(first.preprocessor_.transform(X[X["id"] == "v3"])[1][0, 0])
+    before = network(first).trunk.embedding.cat_embeddings[0].weight
+    for start in (first, MasaClassifier.load_model(tmp_path / "m")):
+        second = MasaClassifier(**{**SMALL, "n_epochs": 0}, model_params=params)
+        net = network(second.fit(X, y, init_model=start))
+        after = net.trunk.embedding.cat_embeddings[0].weight
+        torch.testing.assert_close(after[code], torch.zeros_like(after[0]) if params else before[0])
+        others = torch.arange(len(before)) != code
+        assert torch.equal(after[others], before[others])
+        second.predict_proba(X)
+        row = torch.zeros(1, 2), torch.tensor([[code]])
+        assert net._inputs(*row, net._nodes(*row), None)[1][0, 0] == code  # the trunk reads it
+
+
 @pytest.mark.parametrize("columns", [["a", "b"], ["id"]])
 def test_only_numeric_or_only_categorical_columns(columns):
     X, _, y = id_table()
