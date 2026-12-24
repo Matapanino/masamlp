@@ -746,7 +746,8 @@ class Trainer:
             # torch.manual_seed does not reach the XLA device generator
             # (dropout, rand_like); seed it under both seed scopes.
             xla_seed(config.random_state)
-        if device.type == "cpu":
+        # A solved model may compute on the CPU for a device without float64.
+        if device.type == "cpu" or getattr(model, "solved", False):
             set_threads(config.n_threads)
 
         model.to(device)
@@ -1209,12 +1210,9 @@ def _fit_solved(
     result = TrainResult(evals_result={es.name: {} for es in eval_sets})
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is None:
-        generator = torch.Generator()
-        if config.random_state is None:
-            generator.seed()
-        else:
-            generator.manual_seed(config.random_state)
-        model.solve(train, generator)
+        model.solve(train, batch_generator(config.random_state))
+        if checkpoint is not None:
+            checkpoint.save({"epochs": 1, "model": model.state_dict()})
     else:
         model.load_state_dict(saved["model"])
     predict_dtype = resolve_predict_amp(config.amp_predict, train.x_num.device)
@@ -1228,10 +1226,8 @@ def _fit_solved(
         pred = predict(es.data, objective.transform)
         if inverse_target is not None:
             pred = inverse_target(pred)
-        for metric in metrics:
-            result.evals_result[es.name][metric.name] = [evaluate_metric(metric, es.y_metric, pred)]
-    if checkpoint is not None and saved is None:
-        checkpoint.save({"epochs": 1, "model": model.state_dict()})
+        for name, metric in zip(history_names(metrics), metrics, strict=True):
+            result.evals_result[es.name][name] = [evaluate_metric(metric, es.y_metric, pred)]
     if config.early_stopping_rounds is not None and eval_sets:
         score = result.evals_result[eval_sets[0].name][metrics[0].name][0]
         if not np.isfinite(score):
@@ -1239,7 +1235,8 @@ def _fit_solved(
         result.best_iteration, result.best_score = 0, float(score)
     elif config.stop_epoch is not None:
         result.best_iteration = 0
-    if on_epoch is not None or config.verbose > 0:
+    # A fit that continues a checkpoint has no epoch left to report.
+    if saved is None and (on_epoch is not None or config.verbose > 0):
         weight = torch.ones(len(train)) if train.weight is None else train.weight.cpu()
         rows = weight.nonzero()[:, 0]
         count = min(len(rows), SOLVED_LOSS_ROWS)

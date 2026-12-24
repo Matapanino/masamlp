@@ -344,23 +344,21 @@ class TabularXRFM(nn.Module):
         x = self._inputs(train.x_num[kept], train.x_cat[kept])
         if len(x) < 10:
             raise ValueError("model='xrfm' needs at least 10 rows with a positive weight")
-        y = train.y[kept].to(x.device)
-        y = (F.one_hot(y, self.out_dim) if self.transform_name == "softmax" else y).double()
-        y = y.reshape(len(x), self.out_dim)
+        truth = train.y[kept].to(x.device)
+        if self.transform_name == "softmax" and not truth.is_floating_point():
+            truth = F.one_hot(truth, self.out_dim)
+        truth = truth.double().reshape(len(x), self.out_dim)
         # Only the ratios of weights count, as in the loss of the trained models.
         weight = (torch.ones(len(x), dtype=torch.float64, device=x.device)
                   if train.weight is None else train.weight[kept].to(x.device).double())
         weight = weight / weight.mean()
-        offset = weight @ y / len(x)
-        self.offset = offset.to(self.offset)
-        y = y - offset
 
         if (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
                 1, 1, 0, "identity"):  # nothing to choose and nothing to calibrate
             factor, path, ridge = self.bandwidths[0], [], self.ridges[0]
             clean, held, guess = None, torch.arange(0), None
         else:
-            factor, path, ridge, clean, held, guess = self._select(x, y, weight, generator)
+            factor, path, ridge, clean, held, guess = self._select(x, truth, weight, generator)
 
         # More rows shrink the predictions less. Where the selection left some out, the
         # held-out rows are predicted again, by coefficients of the final size without them.
@@ -369,11 +367,15 @@ class TabularXRFM(nn.Module):
             self.transform_name != "identity" or len(ridges) > 1)
         rest = torch.ones(len(x), dtype=torch.bool, device=x.device)
         rest[held] = not again
+        level = weight[rest] @ truth[rest] / weight[rest].sum()
+        y = truth - level
+        shift = weight @ y / len(x)  # what the held-out rows add to the level
+        self.offset = (level + shift).to(self.offset)
 
-        z, y_z, w_z = x, y, weight
+        z, y_z, w_z = x, y - shift, weight
         if len(x) > self.max_centers:  # the metric learns from these rows: only from the rest
             rows = rest.nonzero()[:, 0]
-            order = self._spread(y[rows], generator).to(x.device)
+            order = self._spread(truth[rows], generator).to(x.device)
             rows = _thin(rows[order], self.max_centers)
             z, y_z, w_z = x[rows], y[rows], weight[rows]
         z = z.double()
@@ -395,24 +397,26 @@ class TabularXRFM(nn.Module):
         def score(
             centers: Tensor, fit: Callable[[float], Tensor], setting: tuple[Tensor, float, float]
         ) -> tuple[float, Tensor]:
-            found = [(r, evaluate(x[held], centers, fit(r), *setting)) for r in ridges]
-            return min(found, key=lambda pair: squared_error(pair[1], y[held], weight[held]))
+            found = [(r, evaluate(x[held], centers, fit(r), *setting) + level) for r in ridges]
+            return min(found, key=lambda pair: squared_error(pair[1], truth[held], weight[held]))
 
         if len(z) == len(x):
             if again:  # the final metric has seen the held-out rows, the selected one has not
-                width = factor * self._scale(z, w_z, clean, generator)
+                width = factor * self._scale(z[rest], weight[rest], clean, generator)
                 unseen = (clean, width, self.exponent)
                 ridge, guess = score(z[rest], lambda r: solve_dense(
                     z[rest], y[rest], r / weight[rest], *unseen), unseen)
-            coef = solve_dense(z, y, ridge / weight, *setting)
+            coef = solve_dense(z, y_z, ridge / weight, *setting)
         else:  # least squares over all rows with the landmarks as centers
             normal = kernel(distances(z, z, metric), *setting[1:]).mul_(ridge)
-            target, size = torch.zeros_like(y_z), max(1, BLOCK // len(z))
+            size = max(1, BLOCK // len(z))
+            target, ones = torch.zeros_like(y_z), torch.zeros_like(y_z[:, 0])
 
             def add(rows: Tensor) -> None:
                 for part in rows.split(size):
                     gram = kernel(distances(x[part].double(), z, metric), *setting[1:])
                     target.add_(gram.T @ (weight[part, None] * y[part]))
+                    ones.add_(gram.T @ weight[part])
                     gram *= weight[part, None].sqrt()
                     normal.addmm_(gram.T, gram)
 
@@ -429,9 +433,10 @@ class TabularXRFM(nn.Module):
             if again:
                 best, guess = score(z, fit, setting)
                 add(held)
+                target -= ones[:, None] * shift
             coef = fit(best)
         if self.transform_name != "identity":
-            theta = calibrate(guess + offset, y[held] + offset, weight[held])
+            theta = calibrate(guess, truth[held], weight[held])
             self.calibration = theta.to(self.calibration)
         self.centers = z.to(self.centers)
         high = coef.float()
@@ -456,8 +461,10 @@ class TabularXRFM(nn.Module):
         held = torch.arange(len(order)) % 5 == 2
         test = _thin(order[held], _SCORED_ROWS).to(x.device)
         rows = _thin(order[~held], self.selection_rows).to(x.device)
-        z, y_z, w_z = x[rows].double(), y[rows], weight[rows]
-        x_test, y_test, w_test = x[test].double(), y[test], weight[test]
+        z, w_z = x[rows].double(), weight[rows]
+        level = w_z @ y[rows] / w_z.sum()
+        x_test, y_test, w_test = x[test].double(), y[test] - level, weight[test]
+        y_z = y[rows] - level
 
         tried, best, best_guess = [], (math.inf,), None
         for factor in self.bandwidths:
@@ -482,4 +489,4 @@ class TabularXRFM(nn.Module):
                     if metric is None:  # a constant fit has no direction to learn
                         break
         self.search = torch.tensor(tried).to(self.search)
-        return *best[1:], test, best_guess
+        return *best[1:], test, best_guess + level

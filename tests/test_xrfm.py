@@ -19,7 +19,7 @@ import masamlp.models.xrfm as xrfm
 import masamlp.sklearn as sklearn_mod
 from masamlp import MasaClassifier, MasaRegressor
 from masamlp.core.device import mps_functional
-from masamlp.core.metrics import NonFiniteError
+from masamlp.core.metrics import NonFiniteError, make_metric
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY, build_model, register_model
 from masamlp.presets import xrfm_params
@@ -384,6 +384,8 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     y = (2 * x[:, :1] + _normal(400, 1, seed=1)).sigmoid()  # every row has its own target
     seen, calibrate = [], xrfm.calibrate
     monkeypatch.setattr(xrfm, "calibrate", lambda *a: seen.append(a) or calibrate(*a))
+    # The median distance is that of the rows in each fit: the same one here.
+    monkeypatch.setattr(xrfm.TabularXRFM, "_scale", lambda *_: 1.7)
     # Without landmarks a learned metric would be another one here: see the next test.
     rounds = 0 if max_centers == 1000 else 2
     model = _module(x, y, transform="sigmoid", max_centers=max_centers,
@@ -394,21 +396,24 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     torch.testing.assert_close(y[held], truth)
     rest = torch.ones(400, dtype=torch.bool).index_fill_(0, held, False)
     assert rest.sum() == 320
-    offset, centers = y.mean(), model.centers.double()
+    offset, centers = y[rest].mean(), model.centers.double()
     without = centers[rest] if max_centers == 1000 else centers
     gram, coef = _solution(x[rest], y[rest] - offset, without, model, ridge)
     error = float((share - offset - gram(x[held], without) @ coef).abs().max())
-    assert (error < 1e-5) == (selection_rows == 50)
+    # A selection from all rows without landmarks already was that fit.
+    assert (error < 1e-5) == (selection_rows == 50 or max_centers == 1000)
 
     # The model itself is fitted to all rows.
+    offset = y.mean()
     _, coef = _solution(x, y - offset, centers, model, ridge)
     new = _normal(20, 3, seed=2)
     logits = xrfm.soft_logits(gram(new, centers) @ coef + offset, model.calibration.double())
     torch.testing.assert_close(_raw(model, new).double(), logits, atol=1e-4, rtol=0)
 
 
+@pytest.mark.parametrize("change", ["order", "level"])
 @pytest.mark.parametrize("max_centers", [1000, 330, 80])
-def test_what_calibrates_has_not_seen_the_held_out_rows(monkeypatch, max_centers):
+def test_what_calibrates_has_not_seen_the_held_out_rows(monkeypatch, max_centers, change):
     """Their targets reach neither the coefficients nor the metric that predict them."""
     x = _normal(400, 3)
     y = (2 * x[:, :1] * x[:, 1:2] + _normal(400, 1, seed=1)).sigmoid()
@@ -427,10 +432,23 @@ def test_what_calibrates_has_not_seen_the_held_out_rows(monkeypatch, max_centers
         if held is None:
             path, held = picked[0][1], picked[0][4]
             assert len(path) > 0 and len(held) == 80
-            y = y.index_copy(0, held, y[held.flip(0)])
+            y = y.index_copy(0, held, y[held.flip(0)] if change == "order" else y[held] + 1)
     (before, truth, _), (after, other, _) = seen
     assert (truth - other).abs().max() > 0.1
     torch.testing.assert_close(before, after, atol=1e-6, rtol=0)  # the metric is float32
+
+
+def test_the_selection_has_not_seen_the_level_of_the_held_out_rows(monkeypatch):
+    monkeypatch.setattr(xrfm.TabularXRFM, "_spread", lambda self, y, _: torch.arange(len(y)))
+    x, y = _normal(100, 3), _normal(100, 1, seed=1)
+    held, guesses = torch.arange(100) % 5 == 2, []
+    select = xrfm.TabularXRFM._select
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select",
+                        lambda *a: guesses.append(select(*a)) or guesses[-1])
+    for target in (y, y + 3.0 * held[:, None]):
+        _module(x, target, transform="sigmoid", bandwidths=[1.5], ridges=[0.1], n_rounds=0)
+    assert guesses[0][4].equal(held.nonzero()[:, 0]) and len(guesses) == 2
+    torch.testing.assert_close(guesses[0][5], guesses[1][5])
 
 
 @pytest.mark.parametrize("max_centers", [1000, 80])
@@ -460,6 +478,14 @@ def test_calibration_keeps_the_order_and_beats_clipping():
     assert (logits.diff(dim=0) > 0).all()  # no ties where clipping would make them
     ours = F.binary_cross_entropy_with_logits(logits, y)
     assert ours < F.binary_cross_entropy(raw.clamp(1e-3, 1 - 1e-3), y)
+
+
+def test_soft_multiclass_targets(table):
+    x, y, x_new, y_new = table
+    soft, soft_new = (np.exp(np.column_stack([-t, 0 * t, t])) for t in (y, y_new))
+    soft, soft_new = (p / p.sum(1, keepdims=True) for p in (soft, soft_new))
+    p = _est(MasaClassifier).fit(x, soft).predict_proba(x_new)
+    assert ((p - soft_new) ** 2).mean() < 0.5 * soft_new.var(0).mean()
 
 
 def test_soft_binary_targets(table):
@@ -770,3 +796,58 @@ def test_the_preset_is_a_copy_and_fits_by_itself(table):
     assert (params["model"], params["numeric_scaler"]) == ("xrfm", "standard")
     est = MasaRegressor(**params, device="cpu", random_state=0).fit(x, y)
     assert np.mean((est.predict(x_new) - y_new) ** 2) < 0.3 * np.var(y_new)
+
+
+def test_two_metrics_of_one_name_keep_their_scores(table):
+    x, y, x_new, y_new = table
+    metrics = [make_metric(lambda t, p, k=k: k, "m", minimize=False) for k in (1.0, 2.0)]
+    est = _est(eval_metric=metrics, restore_best=True).fit(x, y, eval_set=[(x_new, y_new)])
+    assert est.evals_result_["valid_0"] == {"m": [1.0], "m_2": [2.0]} and est.best_score_ == 1.0
+
+
+def test_without_a_seed_the_process_decides(table):
+    x, y, x_new, _ = table
+    runs = []
+    for seed in (0, 0, 1):
+        torch.manual_seed(seed)
+        runs.append(_est(random_state=None).fit(x, y).model_.search.numpy())
+    np.testing.assert_array_equal(runs[0], runs[1])
+    assert np.abs(runs[0][:, 3] - runs[2][:, 3]).max() > 0
+
+
+def test_a_solution_survives_a_metric_that_fails(table, tmp_path, monkeypatch):
+    x, y, x_new, y_new = table
+    calls, solve = [], xrfm.TabularXRFM.solve
+    monkeypatch.setattr(xrfm.TabularXRFM, "solve", lambda *a: calls.append(0) or solve(*a))
+    broken = tmp_path / "broken"
+    broken.touch()
+
+    def metric(truth, pred):
+        if broken.exists():
+            raise RuntimeError("no")
+        return 0.0
+
+    epochs, est = [], _est(eval_metric=make_metric(metric, "m", minimize=False))
+    settings = {"eval_set": [(x_new, y_new)], "checkpoint_dir": tmp_path / "fit",
+                "callbacks": [lambda info: epochs.append(info.epoch)]}
+    with pytest.raises(RuntimeError, match="no"):
+        est.fit(x, y, **settings)
+    broken.unlink()
+    est.fit(x, y, **settings)
+    est.fit(x, y, **settings)
+    assert len(calls) == 1 and len(epochs) <= 1
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_threads_are_limited_wherever_the_cpu_computes(table, monkeypatch, device):
+    if device == "mps" and not mps_functional():
+        pytest.skip("no Apple GPU")
+    x, y, x_new, _ = table
+    seen, before = [], torch.get_num_threads()
+    n_threads = 2 if before == 1 else 1
+    for name in ("solve", "forward"):
+        own = getattr(xrfm.TabularXRFM, name)
+        monkeypatch.setattr(xrfm.TabularXRFM, name, lambda *a, own=own: seen.append(
+            torch.get_num_threads()) or own(*a))
+    _est(device=device, n_threads=n_threads).fit(x, y).predict(x_new)
+    assert set(seen) == {n_threads} and len(seen) >= 2 and torch.get_num_threads() == before

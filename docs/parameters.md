@@ -880,9 +880,14 @@ then fitted to all rows; time grows with rows × `max_centers`². A smaller `max
 the first thing to change when a fit takes too long. The model keeps its centers, so it
 contains training rows.
 
-**Solved, not trained.** There are no epochs. `n_epochs`, `batch_size`, `amp` and the options
-of the optimizer have no effect, and `eval_set` is scored once. The training loss of
-`callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the table.
+**Solved, not trained.** There are no epochs, and `eval_set` is scored once. The options of
+the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoch`,
+`batch_size`, `drop_last`, `share_training_batches`, `learning_rate`, `weight_decay`,
+`optimizer`, `lr_scheduler` and their variants, `label_smoothing_schedule`, `grad_clip`,
+`amp`, `compile`, `eval_every` and `xla_fuse_steps`. `early_stopping_rounds` and `restore_best`
+choose nothing, so a `validation_fraction` for them only takes rows away. The training loss
+of `callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the
+table; a fit that finds its solution in `checkpoint_dir` does not report it again.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,
 `num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model` and
 `ens_mode="vectorized"` are errors.
