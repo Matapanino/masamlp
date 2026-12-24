@@ -47,6 +47,8 @@ DataParallel-style scatter/gather to pay off.
 - Prediction after a sharded fit also runs on the members' resident
   devices; results are averaged on CPU. Saved models load onto CPU as
   usual.
+- Ctrl-C, or an error on one device, stops the other devices at the end of
+  their current epoch. With a `checkpoint_dir`, they save that epoch first.
 - **Opt out with an explicit device**, e.g. `device="cuda:0"`.
 - `ens_mode="vectorized"` stays single-device (vmap); loop-mode ensembles
   are the ones that shard.
@@ -162,8 +164,9 @@ enough. Design record: ADR 0002/0003/0004; survey:
 
 ## CPU
 
-- `n_threads` sets `torch.set_num_threads`. `amp=True` opts into bf16
-  autocast on CPUs that benefit; default is float32.
+- `n_threads` sets `torch.set_num_threads` for the duration of a `fit` or a
+  `predict`. `amp=True` opts into bf16 autocast on CPUs that benefit; default
+  is float32.
 
 ## Reproducibility
 

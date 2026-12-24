@@ -229,6 +229,35 @@ def test_no_row_with_weight_is_an_error():
         net.set_candidates(net.cand_x_num, net.cand_x_cat, net.cand_y, torch.zeros(60))
 
 
+@pytest.mark.parametrize("copies", [False, True])
+@pytest.mark.parametrize("neighbor_rows", [5, 1024])  # drawn or all
+def test_rows_without_weight_count_nowhere(monkeypatch, copies, neighbor_rows):
+    """A corpus that holds them and one that does not give the same answers."""
+    monkeypatch.setattr(gnn, "_MAX_LEVELS", 4)  # the pair cuts its number into bins
+    net = network(neighbor_rows=neighbor_rows, id_min_count=5)
+    net.copies = copies
+    x_num, x_cat, y, weight = (net.cand_x_num, net.cand_x_cat, net.cand_y, net.cand_w)
+    x_num[50:], x_cat[50:] = x_num[:10], x_cat[:10]  # equal rows
+    weight[::3] = 0.0
+    x_num[:30:3, 1], x_cat[:30:3] = 99.0, 5  # a value of their own, and a common one
+    used = weight.nonzero().flatten()
+    part = copy.deepcopy(net)
+    net.set_candidates(x_num, x_cat, y, weight)
+    part.set_candidates(x_num[used], x_cat[used], y[used], weight[used])
+    new = torch.tensor([[0.3, 2.0], [0.1, 99.0], [0.2, 5.0]]), torch.tensor([[5], [5], [1]])
+    with torch.no_grad():
+        torch.testing.assert_close(net.eval()(*new), part.eval()(*new))
+        assert (weight[net.context] > 0).all()
+        out = []
+        for member, rows in ((net.train(), used), (part.train(), torch.arange(len(used)))):
+            member.current_batch_indices = rows
+            torch.manual_seed(0)
+            out.append(member(member.cand_x_num[rows], member.cand_x_cat[rows]))
+        torch.testing.assert_close(*out)
+        net.current_batch_indices = torch.arange(60)
+        assert torch.isfinite(net(x_num, x_cat)).all()
+
+
 def test_the_rows_keep_their_weights_when_they_move_to_a_device():
     net = network()
     weight = net.cand_w.clone()
@@ -367,6 +396,30 @@ def test_the_backward_of_the_kernel_sums(monkeypatch):
     assert torch.autograd.gradcheck(
         lambda z, other: gnn._block_sums(z, other, values, mine, theirs), (z, other)
     )
+
+
+@pytest.mark.parametrize("sums", ["_block_sums", "_kernel_sums"])
+def test_a_column_far_from_zero_does_not_blur_the_neighborhoods(monkeypatch, sums):
+    """Years, for example: the squares of 800 leave fp32 no digits for a distance of 0.5."""
+    monkeypatch.setattr(gnn, "_block_sums", getattr(gnn, sums))  # both, on a CPU
+    monkeypatch.setattr(gnn, "_BLOCK", 2 * 40 * 32)
+    rng = torch.Generator().manual_seed(0)
+    far = torch.tensor([[[800.0, -500.0]], [[-900.0, 300.0]]])
+    z, other = (torch.randn(2, n, 2, generator=rng) + far for n in (40, 100))
+    values = torch.randn(100, 3, generator=rng)
+    mine, theirs = torch.arange(40), torch.randint(50, (100,), generator=rng)
+    results = []
+    for f, dtype in ((gnn._near_sums, torch.float32), (plain_kernel_sums, torch.float64)):
+        leaves = [x.to(dtype, copy=True).requires_grad_() for x in (z, other)]
+        out = f(*leaves, values.to(dtype), mine, theirs)
+        (out * torch.linspace(-1, 1, out.numel(), dtype=dtype).view_as(out)).sum().backward()
+        results.append([x.float() for x in (out.detach(), *(x.grad for x in leaves))])
+    for a, b in zip(*results, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
+    if sums == "_block_sums":
+        leaves = [x[:, :12].double().requires_grad_() for x in (z, other)]
+        given = values[:12].double(), mine[:12], theirs[:12]
+        assert torch.autograd.gradcheck(lambda *x: gnn._near_sums(*x, *given), leaves)
 
 
 def test_a_kernel_sum_never_sees_the_own_value():

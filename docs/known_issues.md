@@ -15,9 +15,12 @@
   error (documented, not fixable). The same applies to multi-GPU sharded
   ensembles (0.3.0): reproducible for a fixed GPU topology, expected — but
   not guaranteed — to match a single-device run on identical GPU models.
-- **KI-005 — categorical values are keyed by `str(value)`.** `1` and `"1"`
-  in the same column collide into one category. Consistent across fit and
-  transform, but a semantic surprise for mixed-type columns.
+- **KI-005 — a number and its text are one category.** `1` and `"1"` in the
+  same column collide. Consistent across fit and transform, but a semantic
+  surprise for mixed-type columns. Equal numbers are one category whatever the
+  dtype (`1`, `1.0`). Integers beyond 2**53 lose digits when pandas turns their
+  column into floats, for example because a cell is missing, and are then
+  unknown: keep such ids as strings or in an `Int64` column.
 - **KI-007 — virtualized macOS reports MPS but cannot allocate.** GitHub
   Actions macos-14 runners return `mps.is_available() == True` yet fail on
   the first allocation. `resolve_device` probes with a real allocation

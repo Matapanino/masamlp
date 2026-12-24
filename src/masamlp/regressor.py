@@ -32,7 +32,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
+        validation_fraction: float | None = None,
         epoch_selection: str = "member",
+        eval_every: int = 1,
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -54,6 +56,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
+        cat_missing: str = "unknown",
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
@@ -69,6 +72,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         ema_decay: float | None = None,
         ema_debias: bool = False,
         candidate_budget: int | None = None,
+        objective_params: dict[str, Any] | None = None,
         target_standardize: bool = True,
         clip_predictions: bool = False,
         device: str = "auto",
@@ -87,7 +91,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
             restore_best=restore_best,
+            validation_fraction=validation_fraction,
             epoch_selection=epoch_selection,
+            eval_every=eval_every,
             n_epochs=n_epochs,
             stop_epoch=stop_epoch,
             batch_size=batch_size,
@@ -109,6 +115,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             categorical_features=categorical_features,
             cat_encoding=cat_encoding,
             onehot_max_categories=onehot_max_categories,
+            cat_missing=cat_missing,
             optimizer_betas=optimizer_betas,
             n_ens=n_ens,
             ens_mode=ens_mode,
@@ -133,6 +140,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             verbose=verbose,
             random_state=random_state,
         )
+        self.objective_params = objective_params
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions
 
@@ -144,11 +152,11 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     ) -> tuple[BaseObjective, np.ndarray]:
         if y.dtype == object:
             raise ValueError("regression targets must be numeric")
-        spec = self.objective
-        if spec is None:
-            objective = get_objective("squared_error")
-        elif isinstance(spec, str):
-            objective = get_objective(spec)
+        spec = "squared_error" if self.objective is None else self.objective
+        if isinstance(spec, str):
+            objective = get_objective(spec, **(self.objective_params or {}))
+        elif self.objective_params:
+            raise ValueError("objective_params needs a built-in objective given by its name")
         else:
             objective = resolve_custom_objective(
                 spec, transform="identity", out_dim=None, target_dtype="float32"
@@ -188,6 +196,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         else:
             self.target_mean_ = None
             self.target_std_ = None
+            if weight is not None:  # a placeholder may not even be a valid target
+                y_enc = y_enc.copy()
+                y_enc[weight == 0] = seen[0]
         return objective, y_enc
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:

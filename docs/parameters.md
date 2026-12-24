@@ -40,12 +40,17 @@ floating 1-D `y` containing fractional values is instead a **soft binary
 target**: every value must be finite and in `[0, 1]`, `classes_` is `[0, 1]`,
 and the default objective is BCE-with-logits against those probabilities.
 Hard `{0, 1}` targets keep the pre-0.10.0 label-encoding and training path
-byte-for-byte. Multiclass probability matrices are not supported, and
-`class_weight` is not defined for soft targets; use `sample_weight` for
-per-row weighting.
+byte-for-byte. A floating `(n, n_classes)` matrix whose rows sum to 1 holds one
+**probability per class**, such as the predictions of another model. Its columns
+are the classes `0, 1, ...` in `classes_`, and the default objective is the
+cross-entropy against those probabilities. Two columns are the same as the
+second one alone, and a one-hot matrix is the same as hard labels.
+`class_weight` and the retrieval models (`tabr`, `modernnca`, `gnn`) do not
+support soft targets; use `sample_weight` for per-row weighting.
 
 Every `eval_set` remains an unweighted `(X, y)` pair. In particular, a soft
-binary training target still requires **hard 0/1 validation labels**. Thus
+training target still requires **hard validation labels** (0/1, or the column
+numbers of a matrix). Thus
 the configured validation metric (`auc`, `logloss`, and so on), best-epoch
 selection, and early stopping have exactly their hard-label semantics.
 
@@ -60,7 +65,7 @@ skipped; the full vector must still contain at least one positive weight.
 In `tabr`, `modernnca` and `gnn`, which answer from training rows, a weight also scales
 what a row passes on: a weight of 2 counts like two copies of the row. The same holds for
 `class_weight`. The label of a row with weight zero is never read, so any number can stand
-in its place (in classification: any label that also occurs elsewhere); its features still
+in its place (as a class label: any that also occurs elsewhere); its features still
 enter the scaling of the inputs.
 
 ### Model and objective
@@ -69,8 +74,8 @@ enter the scaling of the inputs.
 |---|---|---|
 | `model` | `"resnet"` | Architecture name (see [per-architecture tables](#per-architecture-parameters)). Third-party models plug in via `register_model`. |
 | `model_params` | `None` | Dict of architecture kwargs + shared embedding keys; merged over per-model defaults (e.g. the classifier sets RealMLP's `activation="selu"`, and retrieval models get `n_label_classes` injected automatically). The resolved dict is stored as `resolved_model_params_` after `fit`. |
-| `objective` | `None` | Training loss. `None` picks the task default; a string picks a built-in (table below); a callable / `BaseObjective` is a custom per-sample torch loss (returns an `(n,)` tensor — the trainer owns the weighted reduction, so `sample_weight` works for free). |
-| `eval_metric` | `None` | Metric(s) computed on each `eval_set` after every epoch: a string (table below), a `make_metric(...)` result, or a list of these; wrap plain NumPy callables with explicit `minimize=True/False`. The first metric on `valid_0` drives early stopping. `None` = task default (`rmse` / `logloss` / `multi_logloss`). |
+| `objective` | `None` | Training loss. `None` picks the task default; a string picks a built-in (table below); a callable / `BaseObjective` is a custom per-sample torch loss (returns an `(n,)` tensor — the trainer owns the weighted reduction, so `sample_weight` works for free). A custom loss gets the batch of one ensemble member per call, also from the `k` inner members of `tabm`, `realm` and `ft_transformer`, so it may compare the rows of a batch. |
+| `eval_metric` | `None` | Metric(s) computed on each `eval_set` after every epoch (see `eval_every`): a string (table below), a `make_metric(...)` result, or a list of these; wrap plain NumPy callables with explicit `minimize=True/False`. The first metric on `valid_0` drives early stopping. In `evals_result_`, further metrics of the same name are numbered: `f`, `f_2`. `None` = task default (`rmse` / `logloss` / `multi_logloss`). |
 
 Built-in objectives (string values; regression unless noted):
 
@@ -78,8 +83,8 @@ Built-in objectives (string values; regression unless noted):
 |---|---|
 | `"squared_error"` (aliases `"l2"`, `"mse"`) | Squared error — regressor default. |
 | `"mae"` (alias `"l1"`) | Absolute error. |
-| `"huber"` | Huber loss; for a custom `delta` pass an instance: `masamlp.core.objectives.Huber(delta=2.0)`. |
-| `"quantile"` | Pinball loss; pass `masamlp.core.objectives.Quantile(alpha=0.9)` for other quantiles. |
+| `"huber"` | Huber loss with `delta=1.0`; `objective_params={"delta": 2.0}` or an instance, `masamlp.core.objectives.Huber(delta=2.0)`, sets another one. `delta` is on the scale of the training target, standard deviations with `target_standardize=True`. |
+| `"quantile"` | Pinball loss for the median; `objective_params={"alpha": 0.9}` or `masamlp.core.objectives.Quantile(alpha=0.9)` predicts another quantile. |
 | `"poisson"` | Poisson deviance with log link (predictions come out through `exp`; target standardization is skipped). |
 | `"binary_logistic"` | Logistic loss — classifier default for 2 classes. |
 | `"multiclass_softmax"` | Softmax cross-entropy — classifier default for 3+ classes. |
@@ -88,26 +93,28 @@ Built-in metrics (string values):
 
 | Value | Task | Notes |
 |---|---|---|
-| `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. |
-| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). `"logloss"` also scores multiclass fits. |
-| `"accuracy"`, `"balanced_accuracy"` | classification | Thresholded / argmax predictions. |
-| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. |
+| `"rmse"`, `"mae"` | regression | Computed on the original (un-standardized) target scale. Several targets are pooled into one mean over all rows and targets, so `"rmse"` is not scikit-learn's average of one RMSE per target, and the target with the largest scale counts most. |
+| `"logloss"`, `"multi_logloss"` | classification | Task defaults (binary / multiclass). Either name scores fits with any number of classes. The probability of class 1 in a binary fit is clipped to `[eps, 1 - eps]` with the eps of its dtype, as in scikit-learn (at most 15.9 per row in float32). With a column per class, a small probability of the true class counts in full. |
+| `"accuracy"`, `"balanced_accuracy"` | classification | Score the class that `predict` returns: the most probable one, class 0 at a binary probability of exactly 0.5. |
+| `"auc"` | classification | Rank-based (Mann–Whitney U), tie-aware. With 3+ classes, the mean AUC of each class against the rest. On an `eval_set` whose labels hold a single class it is undefined: `nan` in `evals_result_`, with one warning, or an error before training if it is to select the epoch there. |
 
 ### Training loop
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. Requires `eval_set`. |
-| `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set`. `early_stopping_rounds` alone already restores the best epoch. |
+| `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. Requires `eval_set` or `validation_fraction`. |
+| `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
+| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds` or `restore_best` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
+| `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
 | `stop_epoch` | `None` | Optional number of epochs to execute, an integer from 1 through `n_epochs`. Keeps every schedule on the original `n_epochs` horizon. For a refit selected at epoch 5 (`best_iteration_=4`) of a 6-epoch search, use `n_epochs=6, stop_epoch=5`. Early stopping, when enabled, may stop earlier. This does not select an epoch or refit automatically. |
-| `batch_size` | `"auto"` | `"auto"`: full-batch when the training set has ≤ 4096 rows, else minibatches of 1024. `None`: always full-batch. An int is used as-is (capped at the row count). |
-| `eval_batch_size` | `8192` | Forward-pass batch for evaluation and `predict`; a pure memory knob with no effect on results. On a CPU, the built-in models take at most 1,024 rows at a time, which is faster. Lower it on models whose per-call memory scales with a model-internal axis (e.g. `ft_transformer`'s inner `k`, which folds members into the batch dim — see its sizing notes). |
+| `batch_size` | `"auto"` | `"auto"`: full-batch when the training set has ≤ 4096 rows, else minibatches of 1024. `None`: always full-batch. An int is used as-is (capped at the row count). Batch normalization cannot train on one row, so in a model that has it, a single row left at the end of an epoch joins the batch before it. |
+| `eval_batch_size` | `8192` | Forward-pass batch for evaluation and `predict`; a pure memory knob with no effect on results. `predict` moves that many rows at a time to the device, so the table itself need not fit there. On a CPU, the built-in models take at most 1,024 rows at a time, which is faster. Lower it on models whose per-call memory scales with a model-internal axis (e.g. `ft_transformer`'s inner `k`, which folds members into the batch dim — see its sizing notes). |
 | `learning_rate` | `1e-3` | Optimizer learning rate. Models may scale it per parameter group (RealMLP does). |
 | `weight_decay` | `0.0` | Decoupled weight decay (AdamW-style). |
 | `optimizer` | `"adamw"` | `"adamw"`, `"adam"`, `"sgd"`, or opt-in `"schedulefree_adamw"` / `"muon"`. Schedule-free requires the optional `optimizers` extra, `lr_scheduler="none"`, and no EMA; Muon requires native `torch.optim.Muon` and uses AdamW for non-hidden-matrix parameters. Both reject coupled decay. See [optional optimizers](optimizers.md). |
-| `optimizer_fused` | `False` | Opt into fused Adam/AdamW on CUDA (including vectorized ensembles). A CPU always uses it; XLA, MPS and SGD keep their original path. Weight-decay mode, betas and parameter-group factors are preserved; floating-point rounding may differ. |
+| `optimizer_fused` | `False` | Opt into fused Adam/AdamW on CUDA (including vectorized ensembles, unless `member_params` gives their members other learning rates or weight decays: those share an optimizer without a fused kernel, with a warning). Otherwise a CPU always uses it; XLA, MPS and SGD keep their original path. Weight-decay mode, betas and parameter-group factors are preserved; floating-point rounding may differ. |
 | `optimizer_betas` | `None` | `(beta1, beta2)` for adam/adamw (`None` = torch defaults). The RealMLP recipe uses `(0.9, 0.95)`. |
 | `lr_scheduler` | `"none"` | `"none"`, `"cosine"` (per-epoch cosine annealing), or any [shared per-step schedule](#shared-per-step-schedules). |
 | `weight_decay_schedule` | `"none"` | `"none"` or any [shared per-step schedule](#shared-per-step-schedules). Parameter groups retain their weight-decay factors, including zero for opted-out groups. |
@@ -154,8 +161,9 @@ returns it or a changed copy. Evaluation and prediction never see it. The batch
 has four tensors:
 
 - `x_num` — the numeric inputs after imputation and scaling, in the column order
-  of `X`, followed by one-hot and missing-value indicator columns if those are on
-- `x_cat` — category codes; `0` means unknown or missing
+  of `X` (dates [after the others](#preprocessing-and-numeric-embeddings)), followed by
+  one-hot and missing-value indicator columns if those are on
+- `x_cat` — category codes; `0` means unknown or missing (see `cat_missing`)
 - `y` — class indices, or the standardized regression target
 - `weight` — row weights, or `None`
 
@@ -203,8 +211,9 @@ without it, and `refit` asks for it again.
 
 The LR, weight-decay, label-smoothing and RealMLP dropout controls accept the
 following names. A schedule multiplies its configured base value at progress
-`t = completed_optimizer_steps / (n_epochs * steps_per_epoch)`, starting at
-zero. `stop_epoch` limits execution without changing this denominator. With
+`t = completed_batches / (n_epochs * steps_per_epoch)`, starting at
+zero. A batch without any weight counts although it makes no optimizer step.
+`stop_epoch` limits execution without changing this denominator. With
 an explicit stop and no early stopping, `best_iteration_` records the last
 executed **zero-based** epoch; the default no-stop behavior is unchanged.
 
@@ -228,19 +237,37 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 |---|---|---|
 | `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1, one-hot or count column has its largest value at 5.2 and an imputed value its highest rank), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. |
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
-| `categorical_features` | `"auto"` | `"auto"` detects categorical columns from DataFrame dtypes; or pass a list of column names/indices. |
+| `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
 | `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. |
+| `cat_missing` | `"unknown"` | `"unknown"` encodes a missing category like one that `fit` never saw, so what the model learned about missing cells it also applies to every new category. `"category"` makes missing a category of its own in the columns that had missing cells in `fit`: the last code, or one more one-hot input. It counts towards `onehot_max_categories`, and a column with two categories and missing cells gets three one-hot inputs instead of one ±1. |
 | `num_embedding` | `None` | Numeric-feature embedding: `None` (raw), `"ple"` (quantile-bin PLE-vB from the TabM paper), `"periodic"`, or the Fourier/periodic PLR family `"pl"` / `"plr"` / `"plr-lite"` / `"pbld"` (arXiv:2203.05556 + PBLD per pytabkit). Token models accept `"ple"` and the PLR family, but not `"periodic"`, as their tokenizer. Tune the embedding via the [shared embedding keys](#shared-embedding-keys-inside-model_params). |
 | `num_embedding_cols` | `None` | Input routing: apply `num_embedding` to **these numeric columns only** (a list of column names). Every other numeric column bypasses the embedding and enters the first layer linearly, still under `num_scaling`. `None` embeds all of them. Requires `num_embedding`. On `ft_transformer` (0.9.4) the unlisted columns become plain linear tokens instead — every numeric column still gets exactly one token — since there is no flat first layer to bypass into; on `tab_transformer`, whose numerics never become tokens at all, only `"ple"` accepts it. |
 | `linear_skip_cols` | `None` | Input routing: add a linear map from these (scaled) numeric columns straight onto the output — `raw = trunk(x) + x_skip @ W_skip + b_skip`. `W_skip`/`b_skip` are zero-initialized, so the fit starts exactly where it would without the skip, and they train in their own param group with **zero weight decay**. Available on `realmlp`, `realm` and `tabm`; the last two share one map between their members. |
-| `linear_skip_lr_factor` | `1.0` | Learning-rate factor for the `linear_skip_cols` parameters. `0.0` freezes them at zero (an exact no-op control). |
+| `linear_skip_lr_factor` | `1.0` | Learning-rate factor for the parameters of `linear_skip_cols`, or of a skip given as `linear_skip_idx` in `model_params`. `0.0` freezes them at zero (an exact no-op control). |
 | `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
+**Dates and durations.** A `datetime64` or `timedelta64` column is one numeric
+input, in seconds: since 1970 in UTC for a date (one without a time zone counts
+as UTC), its length for a duration. `NaT` is a missing number. All dates after
+the last one in `fit` look the same to the default `"quantile"` scaler;
+`numeric_scaler="standard"` keeps them apart. Seasons, weekdays and hours are
+hard to read from one number, so add the ones that may matter:
+
+```python
+X["month"] = X["date"].dt.month.astype("category")
+X["weekday"] = X["date"].dt.dayofweek.astype("category")
+X["hour"] = X["date"].dt.hour
+```
+
+A date listed in `categorical_features` is a category per time stamp instead, and
+new time stamps are then unknown.
+
 **Input routing.** Both options take column **names**, resolved at `fit`
 against the numeric block the model sees: the non-categorical columns in
-their original order, followed by the one-hot block `cat_encoding` produces
+their original order, but dates that `categorical_features="auto"` found after
+the other numbers, followed by the one-hot block `cat_encoding` produces
 (so a one-hot column never shifts a named column's position, and is not
 itself addressable). Naming a categorical or unknown column raises. A plain
 ndarray works too — pandas' positional names `"0"`, `"1"`, … Note that with
@@ -248,9 +275,11 @@ ndarray works too — pandas' positional names `"0"`, `"1"`, … Note that with
 numeric block, so naming only the real numerics in `num_embedding_cols`
 deliberately keeps the one-hots out of the embedding. Positions can be given
 directly instead via `num_embedding_idx` / `linear_skip_idx` in
-`model_params`. Typical use: a target-encoded log-odds column is a monotone
-score whose linear use is the point, while a raw measurement benefits from
-the periodic embedding's flexible 1-D response.
+`model_params`; there, or in the `model_params` of one member, they and
+`linear_skip_lr_factor` win over the estimator's options. Typical use: a
+target-encoded log-odds column is a monotone score whose linear use is the
+point, while a raw measurement benefits from the periodic embedding's flexible
+1-D response.
 
 `ft_transformer`'s tokenizer accepts `num_embedding_idx` on the same terms —
 listed columns keep going through `num_embedding` as PLR tokens, the rest
@@ -268,7 +297,7 @@ which embeds the listed columns inside that vector.
 | `n_ens` | `1` | Seed-ensemble size: members train with seeds `random_state + i` and predictions are averaged on the probability/value scale. |
 | `ens_mode` | `"loop"` | `"loop"` trains members sequentially (sharded across GPUs when several are visible). `"vectorized"` trains all members in one vmapped forward/backward (`torch.func`) — BatchNorm-free models only (`grn`, `realmlp`, `ft_transformer`, `gandalf`, `lnn`). All members of a vectorized fit see the same batches (shuffled by `random_state`). `ema_decay`, `grad_clip` (per member), every `optimizer` and an explicit `amp=True` work in both modes; `amp="auto"` trains vectorized ensembles in float32. In fp16 (GPUs without bf16) the members share one loss scale, so an overflow in one skips that step for all. |
 | `member_params` | `None` | One dict per member (length `n_ens`) of settings that replace the estimator's for that member: `learning_rate`, `weight_decay`, `label_smoothing` (classifier), `stop_epoch`, `random_state` and `model_params` (merged over the shared ones, and so are the `trunk_params` in it unless the member has another `trunk`). In vectorized mode, members whose networks compute the same graph train together and the rest in their own group (`ens_groups_`); learning rate, decay, smoothing and stop epoch never split a group, and neither do `realmlp`'s initialization, optimizer factors and scheduled dropout rate. `best_iterations_`, `best_scores_` and `member_evals_results_` report every member. |
-| `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. |
+| `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. The parts see the same batches but draw their own dropout masks, so with dropout the split changes the result. |
 | `candidate_budget` | `None` | For `tabr` / `modernnca` / `gnn`: bounds the retrieval corpus with a seeded, class-stratified subsample of at most this many training rows (memory/compute control on large data). This also removes those rows from training, for every epoch, to keep self-exclusion indices aligned. No-op for other models. |
 
 `model="tabm"` adds a second, **inner** ensemble axis: `k` weight-shared
@@ -283,10 +312,11 @@ Member-level predictions are exposed on both axes:
 n_classes)`, ordered outer-major (the `k` inner members of `models_[0]`
 first), on the prediction scale — probabilities for classification, the
 original target scale for regression. The mean over the member axis
-reproduces `predict` / `predict_proba`; the per-member spread is the usual
-deep-ensemble uncertainty signal. With `clip_predictions=True` members are
-clipped individually, so the mean-equality holds only where clipping does
-not bind.
+reproduces `predict` / `predict_proba`, also if `member_params` gives the
+outer members different `k`: each then counts as `k` members. The per-member
+spread is the usual deep-ensemble uncertainty signal. With
+`clip_predictions=True` members are clipped individually, so the
+mean-equality holds only where clipping does not bind.
 
 ### Hardware and execution
 
@@ -297,21 +327,44 @@ not bind.
 | `amp_predict` | `False` | Opt-in bf16 autocast for evaluation and `predict` (training `amp` never covers them). `True`/`"on"` casts on XLA/TPU, bf16-capable CUDA, and CPU; warns and stays fp32 elsewhere. fp16 is never used. Expect prediction-scale differences at bf16 precision (~3 significant decimal digits); metrics and early stopping see the bf16 predictions when enabled. Measured on TPU v5e: rmse-equivalent, speed neutral (fp32 prediction is already fast there) — a memory/marginal knob. |
 | `xla_fuse_steps` | `1` | XLA/TPU only (no effect on other devices): optimizer steps per XLA graph barrier. `K > 1` fuses `K` steps into one XLA program. **Measured on TPU v5e: keep 1** — compile time grows super-linearly with the fused graph and outweighs the ~20% steady-state dispatch saving at realistic fit lengths (see devices.md); an escape hatch for very long fits only. Deterministic for a fixed `K` (same seed + same `K` ⇒ same model); models whose training step draws device RNG (dropout, retrieval sampling) draw a different — equally random — stream under a different `K`, like changing `batch_size` does. RNG-free training is `K`-invariant. |
 | `compile` | `False` | Opt-in `torch.compile` with eager fallback. Refused (warning) on XLA — the openxla backend trained inaccurately in TPU verification; lazy-tensor mode is the XLA path. |
-| `n_threads` | `None` | Caps torch CPU threads (`None` = torch default). |
+| `n_threads` | `None` | Number of torch CPU threads that `fit` and `predict` use on a CPU (`None` = as many as the process uses). Afterwards the process has its former number again. |
 | `verbose` | `0` | `0` is silent; `k > 0` logs the metrics every `k` epochs. |
-| `random_state` | `42` | Seed for init, shuffling, and subsampling; same seed ⇒ same model. `None` leaves the RNGs unseeded. |
+| `random_state` | `42` | Seed for init, shuffling, and subsampling; same seed ⇒ same model. A seeded `fit` leaves the global generators of Python, NumPy and torch as it found them. `None` leaves the RNGs unseeded: fits differ and draw from the global generators. |
 
 ### MasaClassifier only
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft binary targets. |
+| `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft targets. |
 | `label_smoothing` | `0.0` | Label smoothing for the built-in logistic/softmax objectives. |
+
+#### Probabilities for a log loss
+
+With `label_smoothing=s` the training loss is lowest at `(1 - s) * p + s / n_classes`, not at the
+true probability `p`: good for accuracy, but a floor for the log loss where the classes are easy to
+tell apart. `realmlp_td_params("classification")` sets 0.1; pass `label_smoothing=0.0` if the log
+loss counts.
+
+A fitted network is often too sure of itself. scikit-learn 1.8 or newer corrects that with one
+number, a temperature, fitted on rows that were not used for training. The order of the classes
+in a row stays the same:
+
+```python
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.frozen import FrozenEstimator
+
+calibrated = CalibratedClassifierCV(FrozenEstimator(model), method="temperature")
+calibrated.fit(X_valid, y_valid)
+calibrated.predict_proba(X_test)
+```
+
+The mean of several members (`n_ens`) needs it less.
 
 ### MasaRegressor only
 
 | Parameter | Default | Meaning |
 |---|---|---|
+| `objective_params` | `None` | Parameters of a built-in `objective` given by its name: `{"alpha": 0.9}` for `"quantile"`, `{"delta": 2.0}` for `"huber"`. Unlike an instance, they are saved with the model, so a loaded one can be refit. A name that the objective does not have is an error. |
 | `target_standardize` | `True` | Standardize the target for training; predictions are transformed back, and metrics are computed on the original scale. Skipped for log-link objectives (`"poisson"`). |
 | `clip_predictions` | `False` | Clip predictions to the observed target range (RealMLP-style). |
 
@@ -324,7 +377,7 @@ Accepted in `model_params` for **every** model; they configure the
 |---|---|---|
 | `d_num_embedding` | `16` | Output dim per numeric feature for `"ple"` and the PLR-family embeddings. This is the shared embedding-width key used by TabM†. Token models ignore it in favor of the token width. |
 | `n_frequencies` | `16` | Number of random frequencies for `"periodic"`/PLR embeddings. |
-| `n_bins` | `48` | Quantile-bin count for `num_embedding="ple"`. Boundaries are fitted on training rows only at `linspace(0, 1, n_bins + 1)`, duplicate quantiles are removed, a constant column gets one bin, and the fitted boundaries are serialized with the estimator. |
+| `n_bins` | `48` | Quantile-bin count for `num_embedding="ple"`. Boundaries are fitted on training rows only at `linspace(0, 1, n_bins + 1)`, duplicate quantiles are removed, a constant column gets one bin, `n` rows get at most `n - 1` bins, and the fitted boundaries are serialized with the estimator. |
 | `sigma` | `0.1` | Scale of the initial frequencies (`c ~ N(0, sigma²)`); the most sensitive periodic-embedding knob in arXiv:2203.05556. |
 | `cat_emb_dim` | `None` | Per-column categorical embedding dim; `None` = auto (`min(32, max(2, round(1.6 · cardinality^0.56)))`). Token models ignore it (tokens are `d_token`/`d_block` wide). |
 | `num_scaling` | `False` | Learnable per-feature scale on numeric inputs before embedding (RealMLP's scaling layer, trained at 6× lr there). Defaults to `True` when `model="realmlp"`. |
@@ -362,9 +415,10 @@ defaults.
 | `variant` | `"mini"` | `"mini"` preserves masaMLP 0.9.2 byte for byte: one input adapter, shared plain MLP, independent heads. `"full"` is headline TabM: every backbone linear has shared `W` plus member-specific `r`, `s`, and bias, with an independent head. |
 | `k` | `32` | Inner-ensemble members, vectorized on a static `(n, k, d)` axis. |
 | `d` | `512` | Backbone width. |
-| `n_blocks` | automatic | Plain `Linear → ReLU → Dropout` depth. Mini stays at 3. Full defaults to 3 with raw numerics and 2 when a numeric embedding is configured, matching `TabM.make`. |
+| `n_blocks` | automatic | Plain `Linear → ReLU → Dropout` depth. Mini stays at 3. Full defaults to 3 with raw numerics and 2 when a numeric embedding is configured, matching `TabM.make`. A table without numeric columns has nothing to embed and gets 3. |
 | `dropout` | `0.1` | Dropout after every backbone activation. |
-| `adapter_std` | `0.5` | Mini-only std of its legacy input adapter `N(1, adapter_std)`. Full uses the official initialization: chunk-shared first `r` is random ±1 for raw input or `N(0,1)` with a numeric embedding; every later `r` and every `s` starts at one. |
+| `adapter_std` | `0.5` | Mini-only std of its legacy input adapter `N(1, adapter_std)`. Full uses the official initialization: chunk-shared first `r` is random ±1 for raw input (and a table without numeric columns) or `N(0,1)` with a numeric embedding; every later `r` and every `s` starts at one. |
+| `preserve_output_bias_init` | automatic | Keep the biases the head was built with instead of starting it at the optimum of the target (class log odds, or the log mean for `"poisson"`). Automatic is `True` for full, whose official start has independent random biases near zero, and `False` for mini. Set it to `False` for full if the target is not standardized and far from zero, as with `"poisson"` and large counts: the head has to learn that offset otherwise. |
 | `first_layer_groups` | `None` | Full-only integer group ID per `embedding.feature_chunk_sizes` entry; `-1` is shared across groups. Hidden units cycle through sorted nonnegative groups, with all other first-layer connections fixed to zero. Initial active weights are rescaled for their effective fan-in. |
 | `member_feature_mask` | `None` | Full-only `k` lists of booleans, one per embedding feature chunk. False removes that entire chunk from the member in training and prediction. Each member must retain at least one chunk. Fixed masks are saved with the model. |
 | `brier_coefficient` | `0.0` | Full-only nonnegative auxiliary squared probability error for **binary classification**, added to the primary objective through trainer-weighted per-row terms. Requires one logit; use only with binary targets in `[0,1]`. Soft targets and independent member weights are supported. Zero creates no term tensors. |
@@ -407,7 +461,8 @@ state-dict tensors, and never affects `predict_proba` or `predict_proba_members`
 
 Full layers initialize shared weights and initially equal member biases from
 `U(-1/sqrt(fan_in), 1/sqrt(fan_in))`; the independent head initializes both
-member weights and biases from the same fan-in bounds. PLE-vB uses the fixed
+member weights and biases from the same fan-in bounds, unless
+`preserve_output_bias_init=False` sets the biases. PLE-vB uses the fixed
 `[1, …, 1, fraction-in-current-bin, 0, …, 0]` encoding, a zero-initialized
 per-feature PLE projection, and a linear residual embedding with no
 activation. Thus `model="tabm"`, `model_params={"variant": "full"}` plus
@@ -613,7 +668,8 @@ uses the full corpus (bound it with `candidate_budget`).
 | `trunk_params` | `None` | Its own `model_params`. The options of the shared embedding (`cat_emb_dim`, `num_scaling`, ...) may be given here or in `model_params`. |
 | `n_keys` | `16` | Columns and pairs of columns whose equal values connect rows, at most. `0`: none. |
 | `pair_keys` | `True` | Whether pairs may connect rows. |
-| `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. `0`: never. |
+| `key_columns` | `None` | Columns that must or must not connect rows, by name: `{"force": ["store", ["store", "item"]], "forbid": ["week"]}`. A forced key (a column or a pair) needs no evidence and is never cut by `n_keys`, but counts towards it: with `n_keys=0` only the forced ones connect rows. A forbidden column joins no pair either. `None`: the training rows decide. |
+| `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. A later fit from this one (`init_model`) with more rows of it starts from the embedding of the unknown category. `0`: never. |
 | `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
 | `neighbor_rows` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads four times as many. |
@@ -635,7 +691,9 @@ the number of columns, and it is higher for pairs. One-hot columns have two valu
 connect nothing: use `cat_encoding="embedding"` or `"hybrid"`. That includes
 `realmlp_params()`, which sets `"onehot"`. In a pair, a number with many values is first cut
 into 16 quantile bins, so a pair can also be an interaction of two continuous columns. If
-nothing passes, only the neighborhoods are left.
+nothing passes, only the neighborhoods are left. `key_columns` overrules the choice, for an
+id whose effect is too weak to be found, or a column whose groups will not come back, such
+as a date; the inner network and the neighborhoods still read a forbidden column.
 Values are compared after preprocessing: a missing number counts as the value it was
 imputed with, and the default scaler moves numbers beyond the training range onto its ends.
 
@@ -643,11 +701,14 @@ imputed with, and the default scaler moves numbers beyond the training range ont
 layer with weights that cannot be negative, so the network cannot recover a row's target
 from its group's total. Copies of a row carry its target, so a training row does not
 receive theirs either, and in the number of rows that share a value copies count once.
-Rows with equal inputs are copies if nearly all of them also hold the same target, beyond
-what chance explains; otherwise they inform each other like any rows. A column that numbers
-the rows (a row number, a saved index, a time stamp) makes every row different and hides
-the copies: drop it. Prediction does not know which rows it was trained on: for a training
-row it includes the row's own residual, so use other rows as `eval_set` and for scores.
+Rows with equal inputs are copies if they also hold the same target, beyond what chance
+explains: nearly all of them for classes, which agree where the inputs predict them, but a
+tenth for a target whose values rarely repeat. Then a row leaves out all rows equal to it,
+repeated measurements among them; otherwise they inform each other like any rows. A column
+that numbers the rows (a row number, a saved index, a time stamp) makes every row different
+and hides the copies: drop it. Prediction does not know which rows it was trained on: for a
+training row it includes the row's own residual, so use other rows as `eval_set` and for
+scores.
 
 `est.model_.connections()` lists what connects rows and the weight each message got. The
 weight of a key starts at 0.5, so read it only after a fit that has converged.
@@ -656,7 +717,7 @@ weight of a key starts at 0.5, so read it only after a fit that has converged.
 epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
 step and four times that in prediction, which also runs after every epoch if there is an
 `eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there
-for large tables. New rows that bring new ids gain nothing from the old ones; validate
+for large tables, or score less often with `eval_every`. New rows that bring new ids gain nothing from the old ones; validate
 with grouped folds in that case.
 
 **Small tables.** The neighborhoods are fitted to the labels and can overfit a few hundred
@@ -760,7 +821,7 @@ The shared embedding keys do not apply.
 | `n_heads` | `8` | Attention heads. |
 | `ff_factor` | `4.0` | Feed-forward width relative to `d_model`. |
 | `dropout` | `0.1` | Dropout on attention weights and both residual branches. |
-| `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. |
+| `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. Can change [after the fit](generative.md#how-it-reads-a-row). |
 | `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
 
 ### `xrfm` — kernel regression with a learned metric
@@ -900,7 +961,8 @@ explicit rejection of vectorized outer ensembles.
 raw-coordinate **edges including endpoints**, with `num_embedding="ple"`.
 Use `num_embedding_cols=["income"]` to restrict the embedded block. The mapping
 must cover exactly the embedded original numeric columns; categorical/one-hot
-columns and duplicate input names are rejected. Arrays and lists are accepted.
+columns and duplicate input names are rejected. Arrays and lists are accepted; the
+edges of a date or duration column are seconds, or a `datetime64`/`timedelta64` array.
 Each column may have a different edge count; `model_params["n_bins"]` controls
 only the default quantile path, not explicit resolution.
 
@@ -931,7 +993,7 @@ inside the training boundary.
   primary input. At inference supply a missing carrier column; its value is ignored.
 - `auxiliary_class_order`: all nonmissing category codes `1..K` in ordinal order.
   Resolve against the fitted preprocessor vocabulary. Code 0 is unknown/missing
-  and has zero auxiliary row loss, with the ordinary primary-weight denominator.
+  (keep the default `cat_missing`) and has zero auxiliary row loss, with the ordinary primary-weight denominator.
 - `auxiliary_weight` (0.1): nonnegative multiplier of the proper cumulative-logit
   category negative log likelihood. Zero returns empty WP2 terms before auxiliary
   likelihood computation and reproduces the same architecture without the hook.
@@ -976,7 +1038,7 @@ All are off by default and leave existing fits unchanged.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `preserve_output_bias_init` | `False` | RealMLP/RealM `model_params`: retain the model-initialized head bias instead of replacing it with class priors. Use with `init_mode="std+he5"`, `zero_init_output=False` to preserve the PyTabKit he+5 rule. |
+| `preserve_output_bias_init` | `False` | RealMLP/RealM `model_params` (TabM has [its own default](#tabm--tabm-parameter-efficient-deep-ensemble)): retain the model-initialized head bias instead of replacing it with class priors. Use with `init_mode="std+he5"`, `zero_init_output=False` to preserve the PyTabKit he+5 rule. |
 
 For numeric-only PBLD on hybrid data, use the existing estimator option
 `num_embedding_cols=[...original numeric column names...]`. One-hot columns

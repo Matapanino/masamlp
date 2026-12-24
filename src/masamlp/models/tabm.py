@@ -9,7 +9,7 @@ by an independent head. Both variants keep a static ``(n, k, d)`` member axis.
 
 Contract notes (masaMLP, ADR 0005):
 - ``forward`` always returns per-member outputs ``(n, k, out_dim)``. The
-  trainer flattens members into rows for the loss (``weighted_loss``), so
+  trainer hides the member dim from the loss (``weighted_loss``), so
   every objective — including customs — works unchanged; ``apply_transform``
   averages members on the prediction scale at eval/predict time.
 - ``output_layer`` is the per-member head; its ``(k, out_dim)`` bias receives
@@ -22,21 +22,9 @@ import math
 
 import torch
 from torch import Tensor, nn
-from torch.nn.utils import parametrize
 
 from masamlp.core.training_terms import RowTerm, TrainingTerms
 from masamlp.models.base import LinearSkip
-
-
-class _GroupMask(nn.Module):
-    """Fixed connectivity of a shared first-layer weight, saved as a buffer."""
-
-    def __init__(self, mask: Tensor) -> None:
-        super().__init__()
-        self.register_buffer("mask", mask)
-
-    def forward(self, weight: Tensor) -> Tensor:
-        return weight * self.mask
 
 
 class EnsembleHead(nn.Module):
@@ -73,7 +61,11 @@ def _init_chunked_(tensor: Tensor, chunks: list[int], distribution: str) -> None
 
 
 class BatchEnsembleLinear(nn.Module):
-    """Plain TabM linear: ``s * W(r * x) + b`` with one shared ``W``."""
+    """Plain TabM linear: ``s * W(r * x) + b`` with one shared ``W``.
+
+    A buffer ``group_mask`` of the shape of ``W``, if registered, fixes which
+    inputs a unit is connected to.
+    """
 
     def __init__(
         self,
@@ -111,8 +103,17 @@ class BatchEnsembleLinear(nn.Module):
             self.bias.copy_(initial_bias)
 
     def forward(self, x: Tensor) -> Tensor:
-        x = (x * self.r) @ self.weight.T
+        weight = self.weight * self.group_mask if hasattr(self, "group_mask") else self.weight
+        x = (x * self.r) @ weight.T
         return x * self.s + self.bias
+
+    def _load_from_state_dict(self, state_dict, prefix, *args) -> None:
+        # Names of a masked layer up to 0.16.
+        for old, new in (("original", "weight"), ("0.mask", "group_mask")):
+            old = f"{prefix}parametrizations.weight.{old}"
+            if old in state_dict:
+                state_dict[prefix + new] = state_dict.pop(old)
+        super()._load_from_state_dict(state_dict, prefix, *args)
 
 
 class FullEnsembleHead(nn.Module):
@@ -163,6 +164,7 @@ class TabM(nn.Module):
         official_adapter_init: bool = False,
         linear_skip_idx: list[int] | None = None,
         linear_skip_lr_factor: float = 1.0,
+        preserve_output_bias_init: bool | None = None,
     ) -> None:
         super().__init__()
         if variant not in ("mini", "full"):
@@ -221,9 +223,11 @@ class TabM(nn.Module):
             )
             self.dropout = nn.Dropout(dropout)
             self.output_layer = FullEnsembleHead(d, out_dim, k)
-            # The official head begins with independent uniform biases rather
-            # than the estimator's optional target-prior bias initialization.
-            self.preserve_output_bias_init = True
+        # The official full head begins with independent uniform biases rather
+        # than the estimator's optional target-prior bias initialization.
+        self.preserve_output_bias_init = (
+            variant == "full" if preserve_output_bias_init is None else preserve_output_bias_init
+        )
 
         # Opt-in restrictions are applied after the ordinary initialization:
         # omitted options preserve the exact original RNG and state-dict paths.
@@ -251,7 +255,7 @@ class TabM(nn.Module):
             # Keep fan-in scale comparable to the unrestricted first layer.
             with torch.no_grad():
                 self.backbone[0].weight.mul_((embedding.d_out / mask.sum(1)).sqrt()[:, None])
-            parametrize.register_parametrization(self.backbone[0], "weight", _GroupMask(mask))
+            self.backbone[0].register_buffer("group_mask", mask)
         if member_feature_mask is not None:
             if (len(member_feature_mask) != k or
                     any(len(row) != len(chunks) or not any(row) or

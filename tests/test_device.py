@@ -1,15 +1,23 @@
 import importlib.util
+import warnings
 
 import numpy as np
 import pytest
 import torch
 
+import masamlp.sklearn as sklearn_mod
+from masamlp import make_metric
+from masamlp.classifier import MasaClassifier
 from masamlp.core.device import (
     mps_functional,
     resolve_amp,
     resolve_device,
     resolve_predict_amp,
 )
+from masamlp.core.objectives import apply_transform
+from masamlp.core.parallel import predict_members_grouped
+from masamlp.core.trainer import predict_transformed
+from masamlp.data.dataset import TabularData
 from masamlp.regressor import MasaRegressor
 
 _KW = dict(n_epochs=10, random_state=0, model_params={"d": 32, "n_blocks": 1})
@@ -116,6 +124,45 @@ def test_amp_predict_cpu_end_to_end(reg_data):
     np.testing.assert_allclose(p16, p32, atol=0.05, rtol=0.05)
 
 
+@pytest.mark.parametrize("name", ["identity", "sigmoid", "softmax", "exp"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_output_transforms_compute_in_float32_at_least(name, dtype):
+    raw = torch.tensor([[[7.0, -7.0], [9.0, -8.0], [1.5, 0.25]]], dtype=dtype)
+    got = apply_transform(raw, name)
+    assert got.dtype == torch.float32
+    assert torch.equal(got, apply_transform(raw.float(), name))
+    assert apply_transform(raw.double(), name).dtype == torch.float64
+
+
+@pytest.mark.parametrize("path", ["loop", "sharded", "vectorized"])
+def test_amp_predict_keeps_very_sure_probabilities_below_one(path, monkeypatch):
+    X = np.random.default_rng(0).normal(size=(60, 3))
+    y = np.arange(60) % 2
+    cpus = [torch.device("cpu")] * 2
+    if path == "sharded":
+        monkeypatch.setattr(sklearn_mod, "resolve_device_plan", lambda device, n: cpus)
+    metric = make_metric(lambda _, p: float(p.max()), name="largest", minimize=True)
+    m = MasaClassifier(
+        model="grn", model_params={"d": 8, "d_hidden": 8, "n_blocks": 1}, n_epochs=1,
+        learning_rate=0.0, n_ens=2, ens_mode="vectorized" if path == "vectorized" else "loop",
+        eval_metric=metric, amp_predict=True, device="cpu",
+    )
+    # The weights make class 1 e**8 times as likely, so the initial logits are about 8.
+    weight = np.where(y == 1, 1.0, np.exp(-8.0))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "amp_predict is ignored")  # by vectorized fits
+        m.fit(X, y, sample_weight=weight, eval_set=[(X, y)])
+    assert all(r["valid_0"]["largest"][0] < 1.0 for r in m.member_evals_results_)
+    p16 = m.predict_proba_members(X)[:, :, 0]
+    data = TabularData(*map(torch.from_numpy, m.preprocessor_.transform(X)))
+    grouped = predict_members_grouped(
+        m.models_, data, lambda raw: apply_transform(raw, m.transform_name_), amp_predict=True
+    )
+    np.testing.assert_array_equal(1.0 - np.stack(grouped, axis=1), p16)
+    p32 = m.set_params(amp_predict=False).predict_proba_members(X)[:, :, 0]
+    np.testing.assert_allclose(p16, p32, rtol=0.2)
+
+
 def test_amp_auto_model_flags():
     from masamlp.models import FTTransformer, ModernNCA, TabR
 
@@ -143,6 +190,57 @@ def test_n_threads_runs(reg_data):
     X, y, _, _ = reg_data
     m = MasaRegressor(device="cpu", n_threads=1, **_KW).fit(X, y)
     assert np.isfinite(m.predict(X)).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.skipif(
+    not mps_available, reason="MPS not available"))])  # fmt: skip
+@pytest.mark.parametrize("model", ["resnet", "modernnca"])
+def test_predict_moves_one_block_at_a_time(device, model, reg_data, monkeypatch):
+    X, y, X_test, _ = reg_data
+    m = MasaRegressor(model=model, device=device, n_ens=2, n_epochs=1, batch_size=64).fit(X, y)
+    x_num, x_cat = m.preprocessor_.transform(X_test)
+    host = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
+    resident = host.to(torch.device(device))
+    want = [predict_transformed(net, resident, lambda raw: raw, 7) for net in m.models_]
+    blocks = []
+    m.model_.register_forward_pre_hook(lambda _, args: blocks.append(args[0]))
+    monkeypatch.setattr(TabularData, "to", lambda *_: pytest.fail("the whole table was moved"))
+    got = m.set_params(eval_batch_size=7).predict(X_test)
+    np.testing.assert_array_equal(got, m._inverse_target()(np.mean(want, axis=0)))
+    assert max(len(block) for block in blocks) == 7
+    assert {block.device.type for block in blocks} == {device}
+    # In a thread of its own, a matrix product may round its last bit another way.
+    grouped = predict_members_grouped(m.models_, host, lambda raw: raw, 7)
+    np.testing.assert_allclose(grouped, want, rtol=1e-5, atol=1e-6)
+
+
+def test_n_threads_holds_for_fit_and_predict_and_for_nothing_else(tmp_path, reg_data):
+    X, y, _, _ = reg_data
+    used = []
+
+    class Watched(torch.nn.Identity):
+        def forward(self, x):
+            used.append(torch.get_num_threads())
+            return x
+
+    before = torch.get_num_threads()
+    try:
+        torch.set_num_threads(3)
+        m = MasaRegressor(device="cpu", n_threads=2, model_params={"d": 8}, n_epochs=1).fit(
+            X, y, callbacks=[lambda info: used.append(torch.get_num_threads())]
+        )
+        assert used == [2] and torch.get_num_threads() == 3
+        m.save_model(tmp_path / "m")
+        for est in (m, MasaRegressor.load_model(tmp_path / "m")):
+            est.model_.head_norm = torch.nn.Sequential(est.model_.head_norm, Watched())
+            used.clear()
+            est.predict(X)
+            assert used == [2] and torch.get_num_threads() == 3
+        with pytest.raises(ValueError, match="eval_set"):
+            m.set_params(restore_best=True).fit(X, y)
+        assert torch.get_num_threads() == 3
+    finally:
+        torch.set_num_threads(before)
 
 
 def test_compile_flag_smoke(reg_data):

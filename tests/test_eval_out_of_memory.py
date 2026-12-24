@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pickle
+from contextlib import nullcontext
+
 import numpy as np
 import pytest
 import torch
@@ -42,11 +45,29 @@ def test_halves_the_batch_and_gives_the_same_predictions(monkeypatch, data, kw):
     sizes = _limit(monkeypatch, 20)
     with pytest.warns(UserWarning, match="eval_batch_size"):
         est = MasaClassifier(**_KW, **kw).fit(x, y, eval_set=[(x, y)])
-    assert sizes[:6] == [64, 32, 16, 16, 16, 16]
-    with pytest.warns(UserWarning, match="eval_batch_size"):
+    # The second epoch starts with the size that fitted in the first.
+    assert sizes == [64, 32, 16, 16, 16, 16] + [16, 16, 16, 16]
+    # A pack that did not fit says little about its members, which predict one by one.
+    with pytest.warns(UserWarning, match="eval_batch_size") if kw else nullcontext():
         np.testing.assert_allclose(est.predict_proba(x), expected, atol=1e-6)
     np.testing.assert_allclose(est.evals_result_["valid_0"]["logloss"],
                                plain.evals_result_["valid_0"]["logloss"], atol=1e-6)
+
+
+def test_predictions_remember_the_size_that_fitted(monkeypatch, data):
+    x, y = data
+    est = MasaClassifier(**_KW, n_ens=2).fit(x, y)
+    sizes = _limit(monkeypatch, 20)
+    with pytest.warns(UserWarning, match="eval_batch_size"):
+        est.predict_proba(x)
+    assert sizes == [64, 32, 16, 16, 16, 16] * 2  # each member may be on another GPU
+    sizes.clear()
+    est = pickle.loads(pickle.dumps(est))
+    est.predict_proba(x)
+    assert sizes == [16] * 8
+    sizes.clear()
+    est.set_params(eval_batch_size=20).predict_proba(x)  # another request starts over
+    assert sizes == [20, 20, 20, 4] * 2
 
 
 def test_a_single_row_that_does_not_fit_is_an_error(monkeypatch, data):

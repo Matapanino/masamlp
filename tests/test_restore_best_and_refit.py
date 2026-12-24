@@ -171,3 +171,16 @@ def test_a_batch_size_without_rows_is_an_error(data, size):
                          device="cpu").fit(x, y)
     with pytest.raises(ValueError, match="eval_batch_size"):
         est.set_params(eval_batch_size=size).predict_proba(x)
+
+
+@pytest.mark.parametrize("model", ["realmlp", "resnet"])
+@pytest.mark.parametrize("batch_size, updates", [(80, 1), (256, 1), ("auto", 1), (40, 4), (64, 3)])
+def test_validation_rows_do_not_split_a_full_batch(data, model, batch_size, updates):
+    x, y, xv, yv = data
+    calls = []
+    est = MasaClassifier(model=model, n_epochs=4, batch_size=batch_size, restore_best=True,
+                         batch_transform=lambda batch: calls.append(len(batch)) or batch,
+                         device="cpu").fit(x, y, eval_set=[(xv, yv)])  # fmt: skip
+    calls.clear()
+    est.refit(np.concatenate([x, xv]), np.concatenate([y, yv]))
+    assert len(calls) == updates * (est.best_iteration_ + 1)

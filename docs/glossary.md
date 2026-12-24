@@ -12,7 +12,7 @@ the TPU/XLA design session (ADR 0002/0003); grows as designs do.
 - **Inner ensemble (the `(n, k, out)` contract)** — a weight-shared
   ensemble living *inside one model* (ADR 0005): `forward` returns
   per-member outputs `(n, k, out)`; the trainer flattens members into rows
-  for the loss (`weighted_loss`), and `apply_transform` averages members on
+  for a built-in loss and calls a custom one per member (`weighted_loss`), and `apply_transform` averages members on
   the prediction scale. Orthogonal to the outer `n_ens` axis; the two
   compose to `n_ens·k` members. `tabm` is the built-in example; any
   registered model opts in by shape alone.

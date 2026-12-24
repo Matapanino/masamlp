@@ -58,7 +58,14 @@ def save_model_dir(est: Any, path: str) -> None:
     out = Path(path)
     out.mkdir(parents=True, exist_ok=True)
 
-    params, dropped = _json_safe_params(est.get_params())
+    params = est.get_params()
+    if isinstance(params.get("class_weight"), dict):
+        # As pairs: the keys of a JSON object are strings, class labels need not be.
+        params["class_weight"] = list(params["class_weight"].items())
+    columns = params["categorical_features"]
+    if columns is not None and not isinstance(columns, str):  # an array or pd.Index, for example
+        params["categorical_features"] = list(columns)
+    params, dropped = _json_safe_params(params)
     # A loaded model that is saved again still lacks what the first save dropped.
     dropped += [name for name in est._missing_params() if name not in dropped]
     if "model_params" in dropped:
@@ -151,7 +158,10 @@ def load_model_dir(path: str, cls: type) -> Any:
             f"load it with {manifest['estimator']}.load_model"
         )
 
-    est = cls(**manifest["params"])
+    params = manifest["params"]
+    if isinstance(params.get("class_weight"), list):  # a dict in files from before 0.17
+        params["class_weight"] = dict(params["class_weight"])
+    est = cls(**params)
     fitted = manifest["fitted"]
 
     pre_meta = json.loads((src / _PRE_JSON).read_text())
@@ -169,6 +179,10 @@ def load_model_dir(path: str, cls: type) -> Any:
     states = state["members"] if n_members > 1 else [state]
     est.models_ = []
     for member_state, params in zip(states, member_params, strict=True):
+        if est.model == "tabm" and (params or {}).get("n_blocks") is None:
+            # The automatic depth was another one before 0.17 for a table without numbers.
+            blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
+            params = {**(params or {}), "n_blocks": len(blocks)}
         model = build_model(
             est.model,
             params,

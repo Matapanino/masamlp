@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Collection
 
 import torch
 import torch.nn.functional as F
@@ -60,6 +61,8 @@ _MESSAGE_LR = 30.0  # times the trunk's: a handful of scalars that a short fit m
 _PAIR_COLUMNS = 24
 _PAIR_EVIDENCE = 5.0  # standard errors; the largest of 45 noise pairs reaches 4.9
 _COPIES = 0.9  # agreement of equal rows' targets beyond chance from which they are copies
+_MEASURED_COPIES = 0.1  # the same where two random rows share a target less often than
+_RARE_MATCH = 0.05  # this: measurements do not agree unless they were copied
 _ROBUST_LIMIT = 5.0  # robust standard deviations a residual may count for
 _SELECTION_ROWS = 200_000
 _EVAL_CONTEXTS = 4  # prediction reads this many times ``neighbor_rows``
@@ -165,8 +168,11 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
     """Whether equal rows also hold the same target, more often than rows
     drawn at random would: copies do, separate observations of a table with
     few columns do not. Groups count alike, so a few rows that contradict each
-    other decide nothing. One decision for the table: leaving out the rows
-    that agree would show a row its target."""
+    other decide nothing. Classes also agree where the inputs predict them, so
+    nearly all groups must; of measurements a few are enough, since a table can
+    hold copies next to repeated measurements. One decision for the table:
+    leaving out the rows that agree would show a row its target."""
+    is_class = not y.is_floating_point()
     y = y.reshape(len(y), -1).float()
     n = torch.bincount(equal)
     if not bool((n > 1).any()):
@@ -181,13 +187,19 @@ def _are_copies(equal: Tensor, y: Tensor) -> bool:
         return float((low == high).all(1)[n > 1].double().mean())
 
     draw = torch.Generator().manual_seed(0)
-    chance = sum(agree(y[torch.randperm(len(y), generator=draw)]) for _ in range(4)) / 4
-    return agree(y) - chance > _COPIES * (1.0 - chance)
+    chance = matches = 0.0  # of a whole group, whatever its size, and of two rows
+    for _ in range(4):
+        shuffled = y[torch.randperm(len(y), generator=draw)]
+        chance += agree(shuffled) / 4
+        matches += float((shuffled == shuffled.roll(1, 0)).all(1).double().mean()) / 4
+    needed = _COPIES if is_class or matches >= _RARE_MATCH else _MEASURED_COPIES
+    return agree(y) - chance > needed * (1.0 - chance)
 
 
 def choose_keys(
-    x_num: Tensor, x_cat: Tensor, r: Tensor, n_keys: int, pair_keys: bool
-) -> list[tuple[tuple[int, ...], float]]:
+    x_num: Tensor, x_cat: Tensor, r: Tensor, n_keys: int, pair_keys: bool,
+    forbidden: Collection[int] = (),
+) -> list[tuple[tuple[int, ...], float]]:  # fmt: skip
     """The columns and pairs whose equal values connect rows, with the
     variance between their groups, strongest evidence first.
 
@@ -202,12 +214,12 @@ def choose_keys(
         rows = torch.randperm(n, generator=torch.Generator().manual_seed(0))[:_SELECTION_ROWS]
         x_num, x_cat, r, n = x_num[rows], x_cat[rows], r[rows], _SELECTION_ROWS
     r = r.double()
-    n_columns = n_num + x_cat.shape[1]
-    needed = 1.0 + math.sqrt(2.0 * math.log(max(n_columns, 1)))
+    columns = [c for c in range(n_num + x_cat.shape[1]) if c not in forbidden]
+    needed = 1.0 + math.sqrt(2.0 * math.log(max(len(columns), 1)))
     found: list[tuple[float, tuple[int, ...], float]] = []
     coarse: list[tuple[float, int, Tensor, int]] = []
     held: dict[int, Tensor | None] = {}  # rows with a category, where some have none
-    for column in range(n_columns):
+    for column in columns:
         x = x_num[:, column] if column < n_num else x_cat[:, column - n_num]
         values, codes, counts = x.unique(return_inverse=True, return_counts=True)
         if len(values) < 2:
@@ -274,6 +286,38 @@ def _check_int(name: str, value: object, low: int) -> None:
         raise ValueError(f"{name} must be an int of at least {low}, got {value!r}")
 
 
+def _requested_keys(wanted: object, names: list[str]) -> tuple[list[tuple[int, ...]], set[int]]:
+    """The option ``key_columns`` as positions: keys to have, columns to leave out."""
+    wanted = {} if wanted is None else wanted
+    if not isinstance(wanted, dict) or wanted.keys() - {"force", "forbid"}:
+        raise ValueError(
+            f"key_columns must be a dict with the lists 'force' and 'forbid', got {wanted!r}"
+        )
+    force, forbid = (wanted.get(option, []) for option in ("force", "forbid"))
+    if not isinstance(force, list | tuple) or not isinstance(forbid, list | tuple):
+        raise ValueError(f"key_columns needs a list of column names, got {wanted!r}")
+
+    def positions(name: object) -> list[int]:
+        found = [j for j, other in enumerate(names) if other == str(name)]
+        if not found:
+            raise ValueError(f"key_columns names {name!r}, which is no column of the table")
+        return found
+
+    forbidden = {j for name in forbid for j in positions(name)}
+    forced: list[tuple[int, ...]] = []
+    for item in force:
+        inputs = [positions(name) for name in (item if isinstance(item, list | tuple) else [item])]
+        if any(len(found) > 1 for found in inputs):
+            raise ValueError(f"key_columns cannot force {item!r}: the network reads it one-hot")
+        key = tuple(sorted({found[0] for found in inputs}))
+        if len(key) != len(inputs) or len(key) not in (1, 2):
+            raise ValueError(f"key_columns forces a column or a pair of columns, got {item!r}")
+        if forbidden & set(key):
+            raise ValueError(f"key_columns both forces and forbids {item!r}")
+        forced.append(key)
+    return list(dict.fromkeys(forced)), forbidden
+
+
 @torch.no_grad()
 def find_keys(
     x_num: Tensor, x_cat: Tensor, y: Tensor, weight: Tensor | None, params: dict
@@ -283,6 +327,8 @@ def find_keys(
     from the answer, so a table without such values trains the plain trunk."""
     n_keys = params.get("n_keys", _N_KEYS)
     _check_int("n_keys", n_keys, 0)
+    names = params.get("column_names") or range(x_num.shape[1] + x_cat.shape[1])
+    forced, forbidden = _requested_keys(params.get("key_columns"), list(map(str, names)))
     name = params["transform_name"]
     if weight is not None and bool((weight > 0).any()):
         used = weight.reshape(-1) > 0
@@ -296,7 +342,15 @@ def find_keys(
         first = _first_rows(equal)
         x_num, x_cat, r = x_num[first], x_cat[first], r[first]
     r = r - r.mean(0)
-    keys = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True)) if n_keys else []
+    keys = []
+    for columns in forced:
+        key = _Key(columns, x_num, x_cat)
+        codes = key(x_num, x_cat)
+        tau2 = _group_statistics(codes, key.n_values, r.double(), codes < key.n_values)[0]
+        keys.append((columns, tau2))
+    if n_keys > len(forced):
+        found = choose_keys(x_num, x_cat, r, n_keys, params.get("pair_keys", True), forbidden)
+        keys = (keys + [key for key in found if key[0] not in forced])[:n_keys]
     slopes = {"sigmoid": mean * (1 - mean), "softmax": mean * (1 - mean), "exp": mean}
     slope = float(slopes.get(name, torch.ones(1)).mean().clamp_min(1e-6))
     variance = max(float(r.var(0, correction=0).sum()), 1e-12)
@@ -421,13 +475,24 @@ class _BlockSums(torch.autograd.Function):
         return grad_z, grad_other, None, None, None
 
 
+def _near_sums(
+    z: Tensor, other: Tensor, values: Tensor, mine: Tensor | None, theirs: Tensor | None
+) -> Tensor:
+    """:func:`_kernel_sums`, the fast way on each device. Distances ignore a
+    common shift, but squares of large numbers leave fp32 no digits for them."""
+    center = other.detach().mean(1, keepdim=True)
+    sums = _block_sums if z.device.type == "cpu" else _kernel_sums
+    return sums(z - center, other - center, values, mine, theirs)
+
+
 class TabularGNN(TrunkWrapper, RetrievalBase):
     """See the module docstring.
 
     ``trunk`` is any registered model that reads one vector per row
     (``"realmlp"``, ``"tabm"``, ``"resnet"``, ...), with ``trunk_params``.
     ``n_keys`` bounds the columns and pairs whose shared values become edges
-    (0: none), ``pair_keys`` admits pairs. A category with at most
+    (0: none), ``pair_keys`` admits pairs, and ``key_columns`` names columns
+    that must or must not be among them. A category with at most
     ``id_min_count`` rows reads as unknown in the trunk when its column
     is an edge: an embedding fitted on a handful of rows absorbs their
     level, and then no residual is left to pass on. ``neighbor_heads`` (0:
@@ -449,6 +514,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         trunk_params: dict | None = None,
         n_keys: int = _N_KEYS,
         pair_keys: bool = True,
+        key_columns: dict | None = None,  # find_keys has read it: found_keys is the answer
         id_min_count: int = 20,
         neighbor_heads: int = 4,
         neighbor_dim: int = 4,
@@ -548,6 +614,23 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             std = self.near(self.trunk.embedding(x_num, x_cat)).std(0, correction=0)
             self.near.weight.mul_((spread / std.clamp_min(1e-6))[:, None])
 
+    @torch.no_grad()
+    def continue_from(self, start: TabularGNN) -> None:
+        """A category that was too rare among the rows of ``start`` read as
+        unknown there. Its own embedding was never trained, and other rows may
+        let the trunk read it: it begins as the unknown one."""
+        if not start._corpus_ready:
+            start._read_corpus()
+        embedding, device = self.trunk.embedding, start.cand_y.device
+        for column, table in enumerate(embedding.cat_embeddings):
+            codes = torch.arange(len(table.weight), device=device)
+            x_num = torch.zeros(len(codes), self.n_num, device=device)
+            x_cat = torch.zeros_like(codes)[:, None].repeat(1, len(embedding.cat_embeddings))
+            x_cat[:, column] = codes
+            read = start._inputs(x_num, x_cat, start._nodes(x_num, x_cat), None)[1][:, column]
+            unknown = 0.0 if embedding.unknown_category_zero else table.weight[0].clone()
+            table.weight[(read != codes).to(table.weight.device)] = unknown
+
     # ------------------------------------------------------------------ #
     # The corpus: keys, value numbers, counts
     # ------------------------------------------------------------------ #
@@ -575,22 +658,25 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         a loaded model rebuilds it instead of carrying it in its file."""
         x_num, x_cat, device = self.cand_x_num.cpu(), self.cand_x_cat.cpu(), self.cand_y.device
         self.uses_targets = self._targets().shape[1] == self.out_dim
-        self.keys = nn.ModuleList([_Key(key, x_num, x_cat) for key in self.key_columns])
+        used = (self.cand_w > 0).nonzero().flatten().cpu()  # a row without weight counts nowhere
+        self.keys = nn.ModuleList([_Key(k, x_num[used], x_cat[used]) for k in self.key_columns])
         self.n_nodes = sum(key.n_values for key in self.keys)
         nodes = self._nodes(x_num, x_cat)
         equal = _number_equal_rows(x_num, x_cat) if self.copies else torch.arange(len(x_num))
+        self.n_distinct = int(equal.max()) + 1
         # Copies count once: how often a row was copied may well be its target.
-        once = nodes[_first_rows(equal)]
-        counts = torch.bincount(once.flatten(), minlength=self.n_nodes + 1).float()
+        once = used[_first_rows(equal[used].unique(return_inverse=True)[1])]
+        counts = torch.bincount(nodes[once].flatten(), minlength=self.n_nodes + 1).float()
         counts[self.n_nodes] = 0.0  # the rows without a value have nothing in common
-        rows = torch.arange(len(x_num))
-        if len(rows) > _EVAL_CONTEXTS * self.neighbor_rows:
+        counted = torch.zeros(self.n_distinct).index_fill_(0, equal[once], 1.0)[equal]
+        context = used
+        if len(used) > _EVAL_CONTEXTS * self.neighbor_rows:
             draw = torch.Generator().manual_seed(0)
-            rows = torch.randperm(len(rows), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
-        self.n_distinct = len(once)
+            drawn = torch.randperm(len(used), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
+            context = used[drawn]
         for name, value in (
-            ("nodes", nodes.int()), ("node_counts", counts), ("context", rows),
-            ("equal", equal),
+            ("nodes", nodes.int()), ("node_counts", counts), ("counted", counted),
+            ("used", used), ("context", context), ("equal", equal),
         ):  # fmt: skip
             self.register_buffer(name, value.to(device), persistent=False)
         self.keys.to(device)
@@ -633,7 +719,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         total = self.node_counts[nodes]
         counts = total
         if rows is not None:
-            counts = (total - 1.0).clamp_min(0.0)
+            counts = (total - self.counted[rows][:, None]).clamp_min(0.0)
         counts = (0.2 * torch.log1p(counts)).to(x_num.dtype)
         if self.id_min_count:
             x_cat = x_cat.clone()
@@ -753,7 +839,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         """``(heads, B, K)`` kernel sums. Training draws ``neighbor_rows``
         rows; prediction reads more and scales down to as many, so that one
         shrinkage fits both."""
-        n = len(self.cand_y)
+        n = len(self.used)
         size = min(self.neighbor_rows, n)
         if rows is None:
             context = self.context
@@ -764,17 +850,16 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
                 if cached:
                     tables["z"] = other
         else:
-            context = (
-                torch.arange(n, device=z.device) if size == n
-                else torch.randint(n, (size,), device=z.device)
-            )
+            context = self.used
+            if size < n:
+                context = context[torch.randint(n, (size,), device=z.device)]
             other = self._project(self._corpus_inputs(context))
         values = torch.cat([tables["r"][context], tables["h"][context]], dim=1)
         mine = theirs = None
         if rows is not None:
             mine, theirs = self.equal[rows], self.equal[context]
-        sums = _block_sums if z.device.type == "cpu" else _kernel_sums
-        r, h = (sums(z, other, values, mine, theirs) * (size / len(context))).chunk(2, dim=-1)
+        sums = _near_sums(z, other, values, mine, theirs) * (size / len(context))
+        r, h = sums.chunk(2, dim=-1)
         return r, h
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:

@@ -12,6 +12,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core.device import module_device
+from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models.gpt import TabularGPT
 
 
@@ -22,11 +23,30 @@ def _members(est: MasaClassifier) -> list[TabularGPT]:
     return est.models_
 
 
+def _given_codes(pre: FieldTokenizer, given: pd.DataFrame) -> np.ndarray:
+    """``given`` as :meth:`TabularGPT.sample` takes it. A missing cell is drawn, but not
+    as missing."""
+    names = pre.feature_names_in_
+    wrong = [name for name in given.columns if names.count(name) != 1]
+    if wrong:
+        raise ValueError(f"given has columns that are unknown or repeated in fit: {wrong}")
+    frame = given.reindex(columns=names)
+    _, codes = pre.transform(frame)
+    missing = [
+        len(part) + 1 if spec["missing"] and part and name in given else 0
+        for name, spec in zip(names, pre.columns_, strict=True)
+        for part in spec["parts"]
+    ]
+    known = np.repeat(frame.notna().to_numpy(), pre.field_slots_, axis=1)
+    return np.where(known, codes, -1 - np.array(missing))
+
+
 def sample(
     est: MasaClassifier,
     n: int,
     label: Any = None,
     *,
+    given: Any = None,
     temperature: float = 1.0,
     return_labels: bool = False,
     random_state: int | None = None,
@@ -37,29 +57,54 @@ def sample(
     ``label`` fixes the class; otherwise labels follow the fitted class prior.
     ``temperature`` below 1 stays closer to typical rows. An ensemble's members
     each draw an equal share. Generated rows can repeat training rows.
+
+    ``given`` holds some of the columns for ``n`` rows. They stay as they are, and
+    the other columns are drawn from ``p(others | given, label)``, without ``label``
+    after a label from ``p(label | given)``. A missing cell in ``given`` is drawn as
+    well, and never as missing.
     """
-    members = _members(est)
+    members, pre = _members(est), est.preprocessor_
     if not temperature > 0:
         raise ValueError(f"temperature must be positive, got {temperature!r}")
     rng = np.random.default_rng(random_state)
     generator = torch.Generator().manual_seed(int(rng.integers(2**63)))
-    if label is None:
-        prior = members[0].log_prior.cpu().double().exp().numpy()
-        y = rng.choice(len(prior), size=n, p=prior / prior.sum())
+    if given is None:
+        codes = np.full((n, len(members[0].offsets)), -1, dtype=np.int64)
     else:
+        given = pre._as_frame(given)
+        given = given.set_axis([str(c) for c in given.columns], axis=1)
+        if len(given) != n:
+            raise ValueError(f"given has {len(given)} rows, but n={n}")
+        codes = _given_codes(pre, given)
+    if label is not None:
         index = np.flatnonzero(est.classes_ == label)
         if len(index) == 0:
             raise ValueError(f"unknown label {label!r}; the classes are {est.classes_.tolist()}")
         y = np.full(n, index[0])
-    codes = []
-    for model, share in zip(members, np.array_split(y, len(members)), strict=True):
+    elif given is None:
+        prior = members[0].log_prior.cpu().double().exp().numpy()
+        y = rng.choice(len(prior), size=n, p=prior / prior.sum())
+    else:
+        y = np.zeros(n, dtype=np.int64)  # drawn below
+    for model, share in zip(members, np.array_split(np.arange(n), len(members)), strict=True):
         model.eval()
         for start in range(0, len(share), batch_size):
-            batch = torch.from_numpy(share[start : start + batch_size]).to(module_device(model))
-            codes.append(model.sample(batch, generator, temperature).cpu().numpy())
-    empty = np.zeros((0, len(members[0].offsets)), dtype=np.int64)
-    rows = est.preprocessor_.decode(np.concatenate(codes) if codes else empty, rng)
-    return (rows, est.classes_[y]) if return_labels else rows
+            rows = share[start : start + batch_size]
+            keep = torch.from_numpy(codes[rows]).to(module_device(model))
+            if label is None and given is not None:
+                y[rows] = model.sample_labels(keep, generator).cpu().numpy()
+            labels = torch.from_numpy(y[rows]).to(keep.device)
+            codes[rows] = model.sample(labels, generator, temperature, keep).cpu().numpy()
+    out = pre.decode(codes, rng)
+    if given is not None:
+        out.index = given.index
+        for name, column in given.items():
+            known = column.notna().to_numpy()
+            if not known.all():
+                filled = np.where(known, column.to_numpy(object), out[name].to_numpy(object))
+                column = pd.Series(filled, given.index).infer_objects()
+            out[name] = column
+    return (out, est.classes_[y]) if return_labels else out
 
 
 def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) -> np.ndarray:

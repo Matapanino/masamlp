@@ -21,12 +21,15 @@ built-in objective, and trains with `ens_mode="loop"`. Regression is not support
 ## How it reads a row
 
 Columns become tokens directly from the raw values, so `numeric_scaler`,
-`cat_encoding` and `num_embedding` have no effect or are rejected.
+`cat_encoding`, `cat_missing` and `num_embedding` have no effect or are rejected.
 
-- Categories, and numbers with few distinct values, are one token each.
+- Categories, and numbers with few distinct values, are one token each. A column with
+  more than 256 categories takes several: the first tells which stretch of the
+  alphabetical list a category is in, the last which one it is.
 - Numbers with a short decimal form are split into digit groups: 37.4 may become
   `37 | 4`. Rows that share leading digits share what was learned about them.
 - Other numbers become a quantile bin and a sub-bin inside it.
+- Dates and durations are read as numbers of seconds.
 - Missing is a value like any other. A category never seen in `fit` is skipped, and a
   number never seen in `fit` is read as a close one that was.
 
@@ -35,8 +38,23 @@ the log-likelihood over `n_orders` fixed orders, each paired with its reverse, a
 runs the network once per order and class. During `fit`, `eval_set` scores use
 `n_fit_orders` orders to save time, so they differ slightly from the final model's.
 
-`log p(y)` comes from the weighted class frequencies of the training rows. If the
-classes are distributed differently at prediction time, adjust the probabilities.
+An average of log-likelihoods is a geometric mean of the probabilities that the orders
+give to a row. Unlike each of them, it sums to less than one over all possible rows where
+the orders disagree, and nothing corrects for that: a class whose orders disagree more
+scores lower for it. `sample` does not use the average. It draws each batch of rows from
+the distribution of one random order.
+
+The number of orders can change without a new fit, for a faster or a steadier prediction.
+The same number always gives the same output. `save_model` does not keep it:
+
+```python
+for net in model.models_:
+    net.n_orders = 2          # 1 or an even number
+```
+
+`log p(y)` comes from the weighted class frequencies of the training rows; a class without
+any weight counts as half a row. If the classes are distributed differently at prediction
+time, adjust the probabilities.
 
 ## Rows and evidence
 
@@ -54,9 +72,34 @@ is the model's logit. The separate columns can be useful features for a second-s
 model. Compute them out of fold for the rows the second stage trains on: a model has seen
 its own training rows with their labels and scores them too well.
 
-Generated categories come back as text, and integer columns with missing values
-as floats. Generated rows are not anonymous: a model that has overfitted repeats its
-training rows.
+Generated categories come back as text, also those of numbers and booleans, and integer
+columns with missing values as floats. Generated rows are not anonymous: a model that has
+overfitted repeats its training rows.
+
+## Filling in the rest of a row
+
+`sample` can start from what is known about each row. It reads those cells first, keeps
+them as they are, and draws the others from `p(others | given, label)`:
+
+```python
+given = X_test[["age", "city"]]
+sample(model, len(given), given=given)                 # draws the other columns
+filled = sample(model, len(X_test), given=X_test)      # draws the missing cells
+```
+
+A missing cell of `given` always gets a value, if the column had any in `fit`. A column
+that `given` does not have can come out missing, as often as the model finds likely. Without `label`, each row first gets
+one from `p(label | given)`. Rows with known labels are better filled one class at a time:
+
+```python
+parts = [sample(model, sum(y == c), label=c, given=X[y == c]) for c in model.classes_]
+filled = pd.concat(parts).loc[X.index]
+```
+
+A filled cell is one plausible value, not the most likely one. Results that depend on such
+cells are best computed for several `random_state`s. The model fills a cell as if it were
+missing by chance: values that are missing because of what they are, such as undisclosed
+high incomes, come out like the ones that were seen.
 
 ## Settings
 

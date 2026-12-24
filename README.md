@@ -104,7 +104,7 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `model_params` | `None` | Architecture knobs, e.g. `{"n_blocks": 5, "d": 384}` — per-model tables in [docs/parameters.md](docs/parameters.md). |
 | `objective` | `None` | Training loss: task default, a built-in name (`"huber"`, `"quantile"`, ...), or a custom per-sample torch loss. |
 | `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name or `make_metric(fn, minimize=True/False)`; the first one drives early stopping. |
-| `early_stopping_rounds` | `None` | Patience in epochs; restores the best epoch's weights. |
+| `early_stopping_rounds` | `None` | Patience in epochs; restores the best epoch's weights. Needs an `eval_set`, or `validation_fraction` to hold out training rows. |
 | `n_epochs` | `256` | Planned training length used by the schedules. |
 | `stop_epoch` | `None` | Stop after this many epochs while keeping the original schedule. |
 | `batch_size` | `"auto"` | Full-batch ≤ 4096 rows, else minibatches of 1024. |
@@ -140,7 +140,8 @@ final = search.refit(X_all, y_all)
 `refit` trains a copy on all rows and stops it at the epoch that validated best,
 member by member for an ensemble. The learning-rate schedule keeps its original
 length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
-100-epoch schedule. With more rows, each epoch has more optimizer steps.
+100-epoch schedule. With more rows, each epoch has more optimizer steps, unless
+all rows were one batch in the original fit: then they are in `refit` too.
 `batch_size="auto"` keeps the size it chose for the original fit.
 
 ### Start from a fitted model
@@ -206,7 +207,8 @@ model.fit(X, y, eval_set=[(X_valid, y_valid)], callbacks=[log])
 `info.train_loss` and `info.evals_result` are keyed by ensemble member, and
 `info.state_dict(member)` copies a member's current weights. Read them during the
 call; what a callback returns is ignored. A fit that a callback stopped continues
-with the same call if it had a `checkpoint_dir`.
+with the same call if it had a `checkpoint_dir`. That also holds when the call was
+interrupted later: members stopped before then train on until the callback stops them again.
 
 ### RealMLP insights are composable options
 

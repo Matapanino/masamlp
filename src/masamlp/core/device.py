@@ -5,6 +5,8 @@ from __future__ import annotations
 import functools
 import os
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import torch
 
@@ -286,3 +288,15 @@ def maybe_compile(model: torch.nn.Module, enable: bool, device: torch.device) ->
 def set_threads(n_threads: int | None) -> None:
     if n_threads is not None:
         torch.set_num_threads(int(n_threads))
+
+
+@contextmanager
+def preserve_threads(n_threads: int | None = None) -> Iterator[None]:
+    """Use ``n_threads`` CPU threads inside, and whatever the process used before after it."""
+    before = torch.get_num_threads()
+    set_threads(n_threads)
+    try:
+        yield
+    finally:
+        if torch.get_num_threads() != before:
+            torch.set_num_threads(before)

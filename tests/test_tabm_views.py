@@ -1,12 +1,16 @@
 """Opt-in TabM full source structure, member views, and weighted Brier terms."""
+import io
+import pickle
 from types import SimpleNamespace
 
+import joblib
 import numpy as np
 import pytest
 import torch
 
 from masamlp import MasaClassifier
 from masamlp.core.objectives import BinaryLogistic
+from masamlp.core.optimizers import muon_param_groups
 from masamlp.core.trainer import weighted_loss
 from masamlp.models.base import FeatureEmbedding
 from masamlp.models.tabm import TabM
@@ -123,3 +127,40 @@ def test_structural_options_keep_outer_vectorized_support():
                           member_feature_mask=[[True]*4, [False, True, True, True]]))
     model.fit(x, y)
     assert np.isfinite(model.predict_proba(x)).all()
+
+
+def test_a_grouped_first_layer_survives_pickle_and_joblib():
+    x = np.random.default_rng(3).normal(size=(80, 4))
+    model = MasaClassifier(
+        model="tabm", n_epochs=2, random_state=0, device="cpu",
+        model_params=dict(variant="full", k=2, d=8, n_blocks=1, first_layer_groups=[0, 0, 1, -1]),
+    ).fit(x, (x[:, 0] > 0).astype(int))
+    file = io.BytesIO()
+    joblib.dump(model, file)
+    file.seek(0)
+    for restored in (pickle.loads(pickle.dumps(model)), joblib.load(file)):
+        np.testing.assert_array_equal(model.predict_proba(x), restored.predict_proba(x))
+
+
+def test_a_grouped_first_layer_loads_the_state_of_0_16():
+    groups = [0, 0, 1, -1]
+    model, state = make(first_layer_groups=groups), {}
+    old_names = {"backbone.0.weight": "backbone.0.parametrizations.weight.original",
+                 "backbone.0.group_mask": "backbone.0.parametrizations.weight.0.mask"}
+    for name, value in model.state_dict().items():
+        state[old_names.pop(name, name)] = value + (name == "backbone.0.weight")
+    assert not old_names
+    before = list(state)
+    model.load_state_dict(state)
+    assert list(state) == before  # the caller's
+    new = model.state_dict()
+    for name, old in (("weight", "weight.original"), ("group_mask", "weight.0.mask")):
+        assert torch.equal(new[f"backbone.0.{name}"], state[f"backbone.0.parametrizations.{old}"])
+
+
+def test_muon_updates_a_grouped_first_layer_too():
+    for groups in (None, [0, 0, 1, -1]):
+        model = make(first_layer_groups=groups)
+        chosen = [p for g in muon_param_groups(model, model.param_groups()) if g["use_muon"]
+                  for p in g["params"]]
+        assert {id(p) for p in chosen} == {id(layer.weight) for layer in model.backbone}

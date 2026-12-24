@@ -1,12 +1,13 @@
-"""Category encoding works on unique values, and its output is unchanged.
+"""Category encoding works on unique values, and gives what a loop over cells gives.
 
-``_reference_*`` is the pre-0.16 per-cell implementation, kept as the oracle.
+``_reference_*`` is that loop.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
+from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -21,13 +22,25 @@ from masamlp.data.preprocessing import (
 )
 
 
-def _reference_categories(col: pd.Series) -> list[str]:
-    return sorted({_cat_key(v) for v in col} - {_MISSING})
+def _reference_categories(name: str) -> list[str]:
+    # Equal numbers share a category, so these have fewer than str() gives.
+    merged = {"signed_zero": ["0.0", "1.0"], "object_signed_zero": ["0.0", "1.0"],
+              "mixed_bool_int": ["0", "1", "True"]}
+    return merged.get(name) or sorted({_cat_key(v) for v in COLUMNS[name]} - {_MISSING})
+
+
+def _reference_code(value: object, categories: list[str]) -> int:
+    if _cat_key(value) in categories:
+        return categories.index(_cat_key(value)) + 1
+    if isinstance(value, Real) and not isinstance(value, bool):
+        for k, key in enumerate(categories):
+            if key[-1].isdigit() and float(key) == value:
+                return k + 1
+    return 0
 
 
 def _reference_codes(col: pd.Series, categories: list[str]) -> np.ndarray:
-    mapping = {key: k + 1 for k, key in enumerate(categories)}
-    return np.array([mapping.get(_cat_key(v), 0) for v in col], dtype=np.int64)
+    return np.array([_reference_code(v, categories) for v in col], dtype=np.int64)
 
 
 COLUMNS = {
@@ -60,7 +73,7 @@ def test_encoding_matches_the_per_cell_reference(name):
     col = COLUMNS[name]
     frame = pd.DataFrame({"c": col})
     pre = TabularPreprocessor("none", ["c"]).fit(frame)
-    expected = _reference_categories(col)
+    expected = _reference_categories(name)
     assert pre.categories_ == [expected]
 
     # Unseen values, a permuted order and a non-default index at transform time.
@@ -85,7 +98,7 @@ def test_onehot_matches_the_per_cell_reference(name):
     frame = pd.DataFrame({"c": col})
     pre = TabularPreprocessor("none", ["c"], cat_encoding="onehot").fit(frame)
     x_num, _ = pre.transform(frame)
-    codes = _reference_codes(col, _reference_categories(col))
+    codes = _reference_codes(col, _reference_categories(name))
     n_cats = len(pre.categories_[0])
     onehot = np.eye(n_cats + 1, dtype=np.float32)[codes][:, 1:]
     if n_cats == 2:

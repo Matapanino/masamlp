@@ -60,6 +60,7 @@ def fitted(n=200, n_ids=40, **params):
     X, _, y = id_table(n, n_ids)
     model = MasaClassifier(**SMALL, model_params=params).fit(X, y)
     model.predict_proba(X)
+    torch.manual_seed(0)  # the tests draw residuals next
     return network(model)
 
 
@@ -104,6 +105,7 @@ def test_the_copies_of_a_row_are_left_out_with_it():
     model.predict_proba(X)
     net = network(model)
     assert net.keys
+    torch.manual_seed(0)
     for row in (0, 7, 101):
         keep = torch.arange(400) % 200 != row
         x_num, x_cat = net.cand_x_num[[row]], net.cand_x_cat[[row]]
@@ -225,6 +227,27 @@ def test_a_fitted_model_as_the_start():
     np.testing.assert_allclose(second.predict_proba(X), first.predict_proba(X), atol=1e-6)
 
 
+@pytest.mark.parametrize("params", [{}, {"unknown_category_zero": True}])
+def test_a_category_that_was_too_rare_starts_as_the_unknown_one(tmp_path, params):
+    """Its own embedding was never trained, and more rows would let the trunk read it."""
+    X, _, y = id_table(800, 20)
+    few = (X["id"] != "v3") | (X.groupby("id").cumcount() < 5)
+    first = MasaClassifier(**SMALL, model_params=params).fit(X[few], y[few])
+    first.save_model(tmp_path / "m")
+    code = int(first.preprocessor_.transform(X[X["id"] == "v3"])[1][0, 0])
+    before = network(first).trunk.embedding.cat_embeddings[0].weight
+    for start in (first, MasaClassifier.load_model(tmp_path / "m")):
+        second = MasaClassifier(**{**SMALL, "n_epochs": 0}, model_params=params)
+        net = network(second.fit(X, y, init_model=start))
+        after = net.trunk.embedding.cat_embeddings[0].weight
+        torch.testing.assert_close(after[code], torch.zeros_like(after[0]) if params else before[0])
+        others = torch.arange(len(before)) != code
+        assert torch.equal(after[others], before[others])
+        second.predict_proba(X)
+        row = torch.zeros(1, 2), torch.tensor([[code]])
+        assert net._inputs(*row, net._nodes(*row), None)[1][0, 0] == code  # the trunk reads it
+
+
 @pytest.mark.parametrize("columns", [["a", "b"], ["id"]])
 def test_only_numeric_or_only_categorical_columns(columns):
     X, _, y = id_table()
@@ -301,6 +324,74 @@ def test_connections_are_named_whatever_the_order_of_the_columns():
             model = MasaRegressor(**SMALL, numeric_missing="indicator", cat_encoding=encoding)
             net = network(model.fit(X[columns].assign(flag=X.index % 2 == 0), logit))
             assert net.connections()[0]["columns"] == ("id",)
+
+
+def keys_of(model, member=0):
+    return [c["columns"] for c in network(model, member).connections() if c["columns"]]
+
+
+def test_columns_can_be_forced_and_forbidden_as_keys(tmp_path):
+    X, logit, _ = id_table()
+    X["c"] = [f"c{i}" for i in np.random.default_rng(3).integers(25, size=400)]  # noise
+    X["n"] = np.random.default_rng(4).integers(20, size=400) * 1.0
+    settings = {**SMALL, "model_params": {"key_columns": None}}
+    usual = MasaRegressor(**settings).fit(X, logit)
+    assert keys_of(usual) == [("id",)]
+    np.testing.assert_array_equal(usual.predict(X), MasaRegressor(**SMALL).fit(X, logit).predict(X))
+    for wanted, n_keys, expected in [
+        ({"force": ["c"]}, 16, [("c",), ("id",)]),
+        ({"force": ["c", ("n", "c"), "id"]}, 1, [("c",), ("n", "c"), ("id",)]),
+        ({"force": [["c", "n"]], "forbid": ["id"]}, 16, [("n", "c")]),
+        ({"force": ["n"]}, 0, [("n",)]),
+        ({"forbid": ["id", "a"]}, 16, []),
+    ]:
+        params = {"key_columns": wanted, "n_keys": n_keys}
+        model = MasaRegressor(**SMALL, model_params=params).fit(X, logit)
+        assert keys_of(model) == expected
+        assert np.isfinite(model.predict(X)).all()
+        model.save_model(tmp_path / "m")
+        again = MasaRegressor.load_model(tmp_path / "m")
+        np.testing.assert_allclose(again.predict(X), model.predict(X), atol=1e-6)
+    # The keys belong to the network; a fit that goes on keeps them.
+    assert keys_of(MasaRegressor(**settings).fit(X, logit, init_model=model)) == []
+    both = MasaRegressor(**SMALL, n_ens=2, member_params=[
+        {"model_params": {"key_columns": {"forbid": ["id"]}}}, {},
+    ]).fit(X, logit)  # fmt: skip
+    assert keys_of(both) == [] and keys_of(both, 1) == [("id",)]
+
+
+def test_a_forbidden_column_joins_no_pair_and_a_forced_level_sets_the_shrinkage():
+    rng = torch.Generator().manual_seed(0)
+    x_cat = torch.randint(1, 31, (3000, 3), generator=rng)
+    level = 3 * torch.randn(31, 31, generator=rng)
+    y = (level[x_cat[:, 0], x_cat[:, 1]] + torch.randn(3000, generator=rng))[:, None]
+
+    def keys(**wanted):
+        params = {"transform_name": "identity", "robust": False, "key_columns": wanted}
+        return gnn.find_keys(torch.empty(3000, 0), x_cat, y, None, params)["keys"]
+
+    assert [0, 1] in [k for k, _ in keys()]
+    assert not any(1 in k for k, _ in keys(forbid=["1"]))
+    given = {tuple(k): shrinkage for k, shrinkage in keys(force=[["0", "1"], "2"])}
+    assert list(given)[:2] == [(0, 1), (2,)]
+    assert given[0, 1] == pytest.approx(10 / 9, rel=0.3)  # the variance over that of the levels
+    assert given[2,] > 20  # noise
+
+
+def test_key_columns_that_cannot_be_used_are_reported():
+    X, _, y = id_table()
+    for wanted, words in [
+        (["id"], "dict"), ({"force": "id"}, "list"), ({"allow": ["id"]}, "allow"),
+        ({"force": ["ids"]}, "'ids'"), ({"forbid": ["ids"]}, "'ids'"),
+        ({"force": [["id", "a", "b"]]}, "pair"), ({"force": [["id", "id"]]}, "pair"),
+        ({"force": [["id", "a"]], "forbid": ["id"]}, "both"),
+    ]:  # fmt: skip
+        with pytest.raises(ValueError, match=words):
+            MasaClassifier(**SMALL, model_params={"key_columns": wanted}).fit(X, y)
+    X["few"] = X["id"].str[-1]
+    with pytest.raises(ValueError, match="one-hot"):
+        MasaClassifier(**SMALL, cat_encoding="onehot",
+                       model_params={"key_columns": {"force": ["few"]}}).fit(X[["a", "few"]], y)
 
 
 def test_one_hot_ids_are_reported():

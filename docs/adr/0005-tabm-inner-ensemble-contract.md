@@ -4,6 +4,9 @@ Status: accepted (2026-07-16)
 Related: [[ADR-0001]] (the docs gate this lands under), `docs/roadmap.md`
 (the ftt-`k` and `predict_members` follow-ups), KI-014 (measurement
 coverage).
+Amended in 0.17: decision 1's flattening is for built-in objectives. A custom
+one may couple the rows of a batch (ranking losses), so `weighted_loss` calls it
+once per member, as the outer vectorized ensemble does.
 
 ## Context
 
