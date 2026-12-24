@@ -41,6 +41,8 @@
 - Several metrics with the same name (two `functools.partial`s, say) no longer share one
   history, and the first of them selects the epoch instead of the last. The others are
   numbered in `evals_result_`: `f`, `f_2`.
+- Per-step schedules also advance on batches in which every `sample_weight` is zero.
+  They used to fall behind and end the training before they reached their last value.
 
 ## 0.16.1 (2026-12-23)
 

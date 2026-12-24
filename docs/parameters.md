@@ -203,8 +203,9 @@ without it, and `refit` asks for it again.
 
 The LR, weight-decay, label-smoothing and RealMLP dropout controls accept the
 following names. A schedule multiplies its configured base value at progress
-`t = completed_optimizer_steps / (n_epochs * steps_per_epoch)`, starting at
-zero. `stop_epoch` limits execution without changing this denominator. With
+`t = completed_batches / (n_epochs * steps_per_epoch)`, starting at
+zero. A batch without any weight counts although it makes no optimizer step.
+`stop_epoch` limits execution without changing this denominator. With
 an explicit stop and no early stopping, `best_iteration_` records the last
 executed **zero-based** epoch; the default no-stop behavior is unchanged.
 

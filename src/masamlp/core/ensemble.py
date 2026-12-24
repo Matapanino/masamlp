@@ -536,6 +536,8 @@ def fit_vectorized(
         )
         for idx in batches:
             batch = train if idx is None else train.slice(idx)
+            t = global_step / total_steps
+            global_step += 1
             # Match Trainer.fit: an all-zero-weight minibatch has no training
             # objective, so skip its optimizer step instead of dividing by 0.
             if check_zero_weight and not torch.any(batch.weight > 0):
@@ -543,7 +545,6 @@ def fit_vectorized(
             n_batch = len(batch)
             if config.batch_transform is not None:
                 batch = transform_batch(config.batch_transform, batch, whole=idx is None)
-            t = global_step / total_steps
             if per_step_schedule is not None:
                 factor = per_step_schedule(t)
                 for group in optimizer.param_groups:
@@ -561,7 +562,6 @@ def fit_vectorized(
             if ls_schedule is not None:
                 for obj, ls_base in zip(objectives, ls_bases, strict=True):
                     obj.label_smoothing = ls_base * ls_schedule(t)
-            global_step += 1
 
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled):
                 raw = vmodel(params, buffers, batch.x_num, batch.x_cat)  # (k, n, out)

@@ -3,8 +3,11 @@
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from masamlp import MasaClassifier, MasaRegressor
+from masamlp.core import ensemble, trainer
+from masamlp.core.schedules import flat_cos
 
 KW = dict(n_epochs=2, device="cpu", random_state=0)
 
@@ -68,3 +71,24 @@ def test_balanced_classes_are_counted_on_the_rows_that_count():
     a = MasaClassifier(**kw).fit(X, y, sample_weight=weight)
     b = MasaClassifier(**kw).fit(X, np.where(weight == 0, 1, y), sample_weight=weight)
     np.testing.assert_array_equal(a.predict_proba(X), b.predict_proba(X))
+
+
+@pytest.mark.parametrize("ens", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_schedules_do_not_wait_for_a_batch_without_weight(monkeypatch, ens):
+    X, y, _ = table(32)
+    weight = np.linspace(1, 2, 32)
+    weight[24:] = 0  # the last of four batches
+    for module in (trainer, ensemble):
+        monkeypatch.setattr(
+            module, "_make_epoch_batches", lambda **_: list(torch.arange(32).split(8))
+        )
+    rates, step = [], torch.optim.AdamW.step
+
+    def record(optimizer, *args, **kwargs):
+        rates.append(optimizer.param_groups[-1]["lr"] / optimizer.param_groups[-1]["lr_factor"])
+        return step(optimizer, *args, **kwargs)
+
+    monkeypatch.setattr(torch.optim.AdamW, "step", record)
+    MasaRegressor(model="realmlp", batch_size=8, learning_rate=0.01, lr_scheduler="flat_cos",
+                  **KW, **ens).fit(X, y, sample_weight=weight)
+    assert rates == pytest.approx([0.01 * flat_cos(t / 8) for t in (0, 1, 2, 4, 5, 6)])

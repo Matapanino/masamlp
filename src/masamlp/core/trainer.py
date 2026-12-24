@@ -883,10 +883,13 @@ class Trainer:
             )
             for idx in batches:
                 batch = train if idx is None else train.slice(idx)
+                t = global_step / total_steps
+                global_step += 1
                 # A zero weight removes a row's training contribution. If an
                 # entire shuffled minibatch has zero weight, there is no
                 # objective to optimize and the normalized reduction would
                 # divide by zero, so skip that optimizer step altogether.
+                # The schedules move on: their horizon counts every batch.
                 if check_zero_weight and not torch.any(batch.weight > 0):
                     continue
                 n_batch = len(batch)
@@ -897,7 +900,6 @@ class Trainer:
                             "batch_transform cannot change the number of rows for a model that "
                             "retrieves training rows"
                         )
-                t = global_step / total_steps
                 if per_step_schedule is not None:
                     factor = per_step_schedule(t)
                     for group in optimizer.param_groups:
@@ -913,7 +915,6 @@ class Trainer:
                     objective.label_smoothing = ls_base * ls_schedule(t)
                 if wants_batch_indices:
                     model.current_batch_indices = idx if idx is not None else full_idx
-                global_step += 1
                 if first_step and run_model is not model:
                     # torch.compile backends fail lazily, on the first real
                     # step — recover by dropping to eager (same parameters).
