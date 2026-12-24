@@ -21,7 +21,7 @@ built-in objective, and trains with `ens_mode="loop"`. Regression is not support
 ## How it reads a row
 
 Columns become tokens directly from the raw values, so `numeric_scaler`,
-`cat_encoding` and `num_embedding` have no effect or are rejected.
+`cat_encoding`, `cat_missing` and `num_embedding` have no effect or are rejected.
 
 - Categories, and numbers with few distinct values, are one token each.
 - Numbers with a short decimal form are split into digit groups: 37.4 may become

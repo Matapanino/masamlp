@@ -99,6 +99,8 @@
   was at least the number of rows. The added validation rows used to make a second batch
   and so double the updates up to the chosen epoch. Results of such a `refit` change.
 - `predict` moves `eval_batch_size` rows at a time to the GPU instead of the whole table.
+- `cat_missing="category"` gives missing categories a code of their own, so that a category
+  first seen at prediction time is not read as a missing one.
 - A category is its value, not the dtype of its column: `1` and `1.0` are the same one.
   A single missing cell turns a column of integers into floats, and every category in it
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers

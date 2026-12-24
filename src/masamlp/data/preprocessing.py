@@ -5,7 +5,9 @@ input: numeric scaling, median imputation, and one of two categorical
 encodings — index encoding for embeddings (index 0 reserved for
 unknown/missing) or RealMLP-style one-hot (binary columns become a single
 ±1 feature; unknown/missing rows are all-zeros) appended to the numeric
-block *before* scaling, exactly like the RealMLP-TD pipeline.
+block *before* scaling, exactly like the RealMLP-TD pipeline. With
+``cat_missing="category"``, missing is the last category of a column that had
+missing values in ``fit``, and only unknown stays 0.
 
 Scalers: ``"quantile"`` (rank -> normal), ``"standard"``, ``"robust"``,
 ``"rssc"`` (RealMLP's robust-scale-smooth-clip: interquartile scaling with
@@ -29,6 +31,7 @@ _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
+_CAT_MISSING = ("unknown", "category")
 #: Bound on common-scale values, in standard deviations.
 _COMMON_LIMIT = 1e4
 # Categories are stored as the str() of their values, which JSON can hold. The same
@@ -114,11 +117,11 @@ def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
 
 
 def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.ndarray:
-    """The code in ``mapping`` of every cell; ``default`` for unknown/missing."""
+    """The code in ``mapping`` of every cell; ``default`` if it has none."""
     codes, values = _factorize(col)
     # The extra last slot is what code -1 (missing) indexes.
-    table = np.array([_find(mapping, v, default) for v in values] + [default], dtype=np.int64)
-    return table[codes]
+    table = [_find(mapping, value, default) for value in [*values, None]]
+    return np.array(table, dtype=np.int64)[codes]
 
 
 def _normal_ppf(u: np.ndarray) -> np.ndarray:
@@ -150,6 +153,7 @@ class TabularPreprocessor:
     # unchecked, and they have no missing indicators or common scale.
     fitted_dataframe_ = False
     numeric_missing = "impute"
+    cat_missing = "unknown"
     missing_pos_: list[int] = []
     common_idx_: list[int] = []
 
@@ -162,6 +166,7 @@ class TabularPreprocessor:
         onehot_max_categories: int = 9,
         numeric_missing: str = "impute",
         common_scale_cols: list[str] | None = None,
+        cat_missing: str = "unknown",
     ) -> None:
         if numeric_missing not in ("impute", "indicator"):
             raise ValueError(
@@ -171,6 +176,8 @@ class TabularPreprocessor:
             raise ValueError(f"numeric_scaler must be one of {_SCALERS}")
         if cat_encoding not in _CAT_ENCODINGS:
             raise ValueError(f"cat_encoding must be one of {_CAT_ENCODINGS}")
+        if cat_missing not in _CAT_MISSING:
+            raise ValueError(f"cat_missing must be one of {_CAT_MISSING}, got {cat_missing!r}")
         self.numeric_scaler = numeric_scaler
         self.categorical_features = categorical_features
         self.max_quantiles = max_quantiles
@@ -180,6 +187,7 @@ class TabularPreprocessor:
         # These columns estimate the same quantity: one center and scale for
         # all of them keeps their differences meaningful.
         self.common_scale_cols = common_scale_cols
+        self.cat_missing = cat_missing
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -196,7 +204,9 @@ class TabularPreprocessor:
 
         self.categories_: list[list[str]] = []
         for i in self.categorical_idx_:
-            keys, _ = _fit_categories(df.iloc[:, i])
+            keys, missing = _fit_categories(df.iloc[:, i])
+            if missing and self.cat_missing == "category":
+                keys.append(_MISSING)  # last, so that the other codes stay the same
             self.categories_.append(keys)
         self._resolve_cat_split()
         num = self._matrix(df)
@@ -351,7 +361,7 @@ class TabularPreprocessor:
             ]
         onehot = set(self.onehot_pos_)
         self.embed_pos_ = [pos for pos in range(n_cats) if pos not in onehot]
-        # +1 reserves index 0 for unknown/missing.
+        # +1 reserves index 0 for unknown (and missing, unless it is a category).
         self.cat_cardinalities_ = [
             len(self.categories_[pos]) + 1 for pos in self.embed_pos_
         ]
@@ -446,7 +456,7 @@ class TabularPreprocessor:
             mapping = {key: k for k, key in enumerate(cats)}
             idx = _lookup_codes(df.iloc[:, i], mapping, default=-1)
             onehot = np.zeros((n, len(cats)), dtype=np.float64)
-            known = idx >= 0  # unknown/missing stay all-zeros
+            known = idx >= 0  # the rest stays all-zeros
             onehot[np.nonzero(known)[0], idx[known]] = 1.0
             if len(cats) == 2:
                 # Binary: one ±1 feature; 0 keeps encoding missing/unknown.
@@ -470,6 +480,7 @@ class TabularPreprocessor:
             "cat_encoding": self.cat_encoding,
             "onehot_max_categories": self.onehot_max_categories,
             "numeric_missing": self.numeric_missing,
+            "cat_missing": self.cat_missing,
             "missing_pos": self.missing_pos_,
             "common_idx": self.common_idx_,
             "common_center": self.common_center_ if self.common_idx_ else 0.0,
@@ -503,6 +514,7 @@ class TabularPreprocessor:
             cat_encoding=meta.get("cat_encoding", "embedding"),
             onehot_max_categories=meta.get("onehot_max_categories", 9),
             numeric_missing=meta.get("numeric_missing", "impute"),
+            cat_missing=meta.get("cat_missing", "unknown"),
         )
         pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
         pre.common_idx_ = [int(i) for i in meta.get("common_idx", [])]

@@ -120,6 +120,7 @@ INIT_MODEL_PARAMS = (
     "categorical_features",
     "cat_encoding",
     "onehot_max_categories",
+    "cat_missing",
     "estimate_cols",
 )
 #: One-hot inputs above which the expansion is worth a warning.
@@ -185,6 +186,7 @@ class BaseMasaModel(BaseEstimator):
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
+        cat_missing: str = "unknown",
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
@@ -239,6 +241,7 @@ class BaseMasaModel(BaseEstimator):
         self.categorical_features = categorical_features
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
+        self.cat_missing = cat_missing
         self.optimizer_betas = optimizer_betas
         self.n_ens = n_ens
         self.ens_mode = ens_mode
@@ -563,6 +566,7 @@ class BaseMasaModel(BaseEstimator):
                 cat_encoding=self.cat_encoding,
                 onehot_max_categories=self.onehot_max_categories,
                 numeric_missing=self.numeric_missing,
+                cat_missing=self.cat_missing,
                 common_scale_cols=(
                     None if self.estimate_cols is None else [str(c) for c in self.estimate_cols]
                 ),
