@@ -152,17 +152,32 @@ def test_an_output_that_cannot_tell_has_no_say():
     y[:40, 0], y[:40, 2] = torch.randn(40, generator=draw), torch.randint(2, (40,), generator=draw)
     assert gnn._are_copies(torch.arange(100).repeat(2), y)
     assert not gnn._are_copies(torch.arange(100).repeat(2), y[:, 1:])
+    # Copies of a class, beside a constant.
+    assert gnn._are_copies(torch.arange(100).repeat(2), y[:100, 1:].repeat(2, 1))
 
 
-def test_an_outlier_does_not_hide_the_unit():
-    """Its float32 error is larger than the unit of the other rows."""
-    rng = np.random.default_rng(0)
-    level = 0.5 * np.repeat(rng.normal(size=5000), 2)
-    y = np.exp(4 + level + 0.3 * rng.normal(size=10_000)).round()
-    y[0] = 1e10
-    y = torch.tensor((y - y.mean()) / y.std()).float().repeat(2)
-    equal = torch.arange(5000).repeat_interleave(2).repeat(2)
-    assert gnn._copied_share(equal, y) == pytest.approx(1 / 3, abs=0.02)
+def test_rows_that_differ_in_one_output_are_no_copies():
+    y = torch.tensor([[0.1, 0.0], [0.5, 0.0], [0.9, 0.0], [0.1, 1.0], [0.5, 1.0], [0.9, 1.0]])
+    assert not gnn._are_copies(torch.arange(3).repeat(2), y)
+    assert gnn._are_copies(torch.arange(3).repeat(2), y[:3].repeat(2, 1))
+
+
+@pytest.mark.parametrize("change", ["none", "offset", "outlier"])
+def test_the_unit_does_not_depend_on_the_size_of_the_values(change):
+    y, equal = 10.0 * torch.arange(100), torch.arange(100).repeat(2)
+    more = torch.tensor([0.0, 1.0, 2.0, 3.0]).repeat_interleave(torch.tensor([50, 30, 15, 5]))
+    y = torch.cat([y, y + more]) + (2e6 if change == "offset" else 0.0)
+    if change == "outlier":
+        y[[0, 100]] = 1e18
+    assert gnn._are_copies(equal, y)
+
+
+def test_large_values_are_rounded_too():
+    """In float32 the units of the large values are less exact than those of the others."""
+    row = torch.arange(10_000)
+    y = 5.0 * (row // 10 % 20) + 10_000.0 * (row // 10 % 5 < 2)
+    more = torch.tensor([0.0, 0, 0, 1, 1, 1, 1, 1, 2, 2])[row % 10]
+    assert not gnn._are_copies(row.repeat(2), torch.cat([y, y + more]) / 10)
 
 
 def test_rounded_measurements_of_an_id_are_no_copies():

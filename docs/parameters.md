@@ -722,11 +722,13 @@ Equal inputs with equal targets may be copies or repeated measurements, so one d
 for the table. For classes, and targets with few values, nearly all groups of equal rows must
 agree. For other targets the equal rows are copies if on average more than 5% of the mean of
 a row's equals is its own target, beyond the agreement that rounding explains; values that
-many rows share, such as zeros, are not counted. Then a row leaves out all rows equal to it,
-repeated measurements among them; otherwise they inform each other like any rows. A column
-that numbers the rows (a row number, a saved index, a time stamp) makes every row different
-and hides the copies: drop it. `predict` does not know which rows it was trained on: for a
-training row it includes the row's own residual, so use other rows for scores.
+many groups of equal rows share, such as zeros, are not counted. Then a row leaves out all
+rows equal to it, repeated measurements among them; otherwise they inform each other like any
+rows. Repeated measurements can pass for copies where one part of the table is rounded more
+than the rest. A column that numbers the rows (a row number, a saved index, a time stamp)
+makes every row different and hides the copies: drop it. `predict` does not know which rows
+it was trained on: for a training row it includes the row's own residual, so use other rows
+for scores.
 
 `est.model_.connections()` lists what connects rows and the weight each message got. The
 weight of a key starts at 0.5, so read it only after a fit that has converged.
