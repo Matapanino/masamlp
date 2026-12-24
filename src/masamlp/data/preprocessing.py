@@ -316,13 +316,15 @@ class TabularPreprocessor:
         Raw numeric features occupy one coordinate each. A one-hot categorical
         feature occupies its full block (or one coordinate for the binary
         +/-1 representation), which lets TabM initialize one shared adapter
-        scalar for the whole feature representation.
+        scalar for the whole feature representation. A category column with
+        only missing values occupies none and is left out.
         """
         onehot = [
             1 if len(self.categories_[pos]) == 2 else len(self.categories_[pos])
             for pos in self.onehot_pos_
         ]
-        return [1] * len(self.numeric_idx_) + onehot + [1] * len(self.missing_pos_)
+        sizes = [size for size in onehot if size]
+        return [1] * len(self.numeric_idx_) + sizes + [1] * len(self.missing_pos_)
 
     def numeric_sources(self) -> list[str]:
         """The input column behind every coordinate of ``x_num``."""

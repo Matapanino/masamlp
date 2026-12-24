@@ -410,16 +410,20 @@ class BaseMasaModel(BaseEstimator):
         chunks += [pre.feature_names_in_[pre.categorical_idx_[pos]] for pos in pre.embed_pos_]
         if "_estimate_idx" in params:  # the averages join their first estimate
             chunks.append(sources[params["_estimate_idx"][0]])
-        unknown = {n for g in groups for n in g if isinstance(n, str)} - set(chunks)
+        # A one-hot column with only missing values has no chunk; it leaves its group.
+        known = {*chunks, *pre.feature_names_in_}
+        unknown = {n for g in groups for n in g if isinstance(n, str)} - known
         if unknown:
             raise ValueError(f"column groups name unknown columns {sorted(unknown)}")
-        return [
+        found = [
             [i for item in group for i in (
                 [j for j, name in enumerate(chunks) if name == item]
                 if isinstance(item, str) else [item]
             )]
             for group in groups
         ]
+        return [positions for positions, group in zip(found, groups, strict=True)
+                if positions or not group]
 
     # ------------------------------------------------------------------ #
     # Fitting

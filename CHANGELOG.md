@@ -110,6 +110,8 @@
 - An object array, such as `df.to_numpy()` of a table with strings, gets one dtype per
   column. Until now all of its columns, also the numbers, became categories. DataFrames
   keep their dtypes.
+- A category column with only missing values no longer breaks `tabm` with one-hot
+  categories, or groups that name it.
 - Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported
   pandas; older versions raised an error.
 
