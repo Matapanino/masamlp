@@ -183,8 +183,7 @@ class TabR(RetrievalBase):
             raise ValueError("TabR needs at least 2 training rows for retrieval")
 
         # Search without gradients; only the selected context is re-encoded
-        # with gradients below (the original repo's memory_efficient path);
-        # without gradients its keys are read from the cache.
+        # with gradients below (the original repo's memory_efficient path).
         # The cache gate is evaluated outside no_grad so a grad-enabled eval
         # forward never touches (or creates) the cache.
         cache_usable = self._eval_cache_usable()
@@ -200,11 +199,8 @@ class TabR(RetrievalBase):
 
         batch_size = k.shape[0]
         flat = context_idx.reshape(-1)
-        if cache_usable:
-            ctx_k = cand_k[context_idx]
-        else:
-            ctx_k = self._encode(self.cand_x_num[flat], self.cand_x_cat[flat])[1]
-            ctx_k = ctx_k.reshape(batch_size, m, -1)
+        ctx_k = self._encode(self.cand_x_num[flat], self.cand_x_cat[flat])[1]
+        ctx_k = ctx_k.reshape(batch_size, m, -1)
 
         similarities = -((k[:, None, :] - ctx_k) ** 2).sum(dim=-1)  # (B, m)
         log_weight = self._log_weight()

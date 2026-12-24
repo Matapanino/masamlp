@@ -196,8 +196,6 @@
 - `modernnca` names `sample_rate` when it leaves a batch of one row without any other row to
   retrieve. That was reported as a loss that is not finite.
 - `tabr` fits several regression targets at once.
-- `tabr` predicts with the cached keys of the retrieved rows instead of encoding those rows
-  again. Predictions can differ by rounding.
 - On one GPU, the members of a `tabr` or `modernnca` ensemble share one copy of the training
   rows, also after loading the ensemble or moving it to another device. Each
   member had its own there, and the fit kept one more.
