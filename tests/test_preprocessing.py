@@ -201,3 +201,15 @@ def test_rssc_keeps_its_bound_for_huge_values(value):
     z, _ = TabularPreprocessor(numeric_scaler="rssc").fit_transform(x)
     np.testing.assert_allclose(z[:2, 0], [3.0, -3.0])
     assert np.abs(z[2:]).max() < 3.0
+
+
+@pytest.mark.parametrize("numeric_missing", ["impute", "indicator"])
+@pytest.mark.parametrize("with_floats", [False, True])
+def test_missing_values_of_nullable_columns(numeric_missing, with_floats):
+    df = pd.DataFrame({"n": pd.array([1, None, 3, 7], dtype="Int64")})
+    if with_floats:
+        df["x"] = [0.5, 1.5, None, 2.5]
+        df["y"] = pd.array([0.5, None, 1.5, None], dtype="Float64")
+    pre = TabularPreprocessor("standard", numeric_missing=numeric_missing).fit(df)
+    same = TabularPreprocessor("standard", numeric_missing=numeric_missing).fit(df.astype(float))
+    np.testing.assert_array_equal(pre.transform(df)[0], same.transform(df.astype(float))[0])

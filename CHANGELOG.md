@@ -110,6 +110,8 @@
 - An object array, such as `df.to_numpy()` of a table with strings, gets one dtype per
   column. Until now all of its columns, also the numbers, became categories. DataFrames
   keep their dtypes.
+- Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported
+  pandas; older versions raised an error.
 
 ## 0.16.1 (2026-12-23)
 

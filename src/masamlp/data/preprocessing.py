@@ -199,12 +199,12 @@ class TabularPreprocessor:
             keys, _ = _fit_categories(df.iloc[:, i])
             self.categories_.append(keys)
         self._resolve_cat_split()
+        num = self._matrix(df)
         self.missing_pos_ = []
         if self.numeric_missing == "indicator" and self.numeric_idx_:
-            raw = df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64)
+            raw = num[:, : len(self.numeric_idx_)]
             self.missing_pos_ = np.flatnonzero(~np.isfinite(raw).all(axis=0)).tolist()
 
-        num = self._matrix(df)
         self.medians_ = np.zeros(num.shape[1], dtype=np.float64)
         for j in range(num.shape[1]):
             col = num[:, j]
@@ -427,7 +427,8 @@ class TabularPreprocessor:
         — appended before scaling so the scaler sees them, like RealMLP."""
         parts: list[np.ndarray] = []
         if self.numeric_idx_:
-            parts.append(df.iloc[:, self.numeric_idx_].to_numpy(dtype=np.float64, copy=True))
+            numbers = df.iloc[:, self.numeric_idx_]
+            parts.append(numbers.to_numpy(dtype=np.float64, copy=True, na_value=np.nan))
         if self.onehot_pos_:
             parts.append(self._onehot_block(df))
         if not parts:
