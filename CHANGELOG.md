@@ -88,6 +88,8 @@
   joins the batch before it.
 - `candidate_budget` works with a class of one row and with a budget just below the number
   of rows.
+- `class_weight={0: 1.0, 1: 5.0}` survives `save_model` and `load_model`. The labels came
+  back as strings, which the next fit or `refit` rejected.
 
 ## 0.16.1 (2026-12-23)
 
