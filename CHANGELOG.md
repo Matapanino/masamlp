@@ -182,8 +182,6 @@
 - Add `preserve_output_bias_init` to `tabm`. `False` starts `variant="full"` at the optimum
   of the target, like `"mini"`, which matters for `"poisson"` with large counts. The default
   keeps the official start.
-- An `eval_set` that is the training table no longer shows `tabr`, `modernnca` and `gnn` the
-  label of the row that they score: each row is left out of its own prediction, as in
 - An `eval_set` that is the training table no longer shows `tabr` and `modernnca` the label
   of the row that they score: each row is left out of its own prediction, as in
   training. `modernnca` could reach an accuracy of 0.99 there on random labels, and early
