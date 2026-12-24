@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from masamlp import MasaClassifier
 from masamlp.data.tokenizer import FieldTokenizer
 
 
@@ -76,3 +77,30 @@ def test_a_tokenizer_saved_by_0_16_still_loads():
     pd.testing.assert_frame_equal(
         old.decode(old.transform(frame)[1], np.random.default_rng(0)), frame, check_dtype=False
     )
+
+
+_TINY = dict(
+    model="gpt", model_params={"d_model": 16, "n_layers": 1, "n_heads": 2, "dropout": 0.0},
+    n_epochs=2, batch_size=64, learning_rate=0.01, device="cpu", n_threads=1, random_state=0,
+)
+
+
+def _table(n=300, seed=0):
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"a": rng.normal(size=n), "b": rng.integers(0, 5, n)})
+    return X, np.digitize(X["a"], [-0.5, 0.5])
+
+
+def test_a_class_without_weight_keeps_a_small_probability():
+    X, y = _table()
+    first = MasaClassifier(**_TINY).fit(X, y)
+    known = y < 2
+    n, counts = known.sum(), np.bincount(y[known])
+    tuned = MasaClassifier(**_TINY).fit(X[known], y[known], init_model=first)
+    want = np.array([*counts, 0.5]) / (n + 0.5)
+    np.testing.assert_allclose(tuned.model_.log_prior.exp(), want, rtol=1e-5)
+
+    ignored = MasaClassifier(**_TINY, class_weight={0: 1, 1: 1, 2: 0}).fit(X, y)
+    binary = MasaClassifier(**_TINY, class_weight={False: 1, True: 0}).fit(X, y == 2)
+    for est in (tuned, ignored, binary):
+        assert (est.predict_proba(X)[:, -1] > 0).all()

@@ -42,6 +42,9 @@
   by 0.16 has to be fitted again for this.
 - `model="gpt"` splits a column of more than 65,536 categories into three tokens. With two,
   the first one had thousands of values, and every other token paid for its width.
+- `model="gpt"` gives a class without weight in `fit` (absent from the rows of an
+  `init_model` fit, or with `class_weight` 0) the share of half a row. It had probability
+  zero for every row, whatever the columns said.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device.
 - `selection="greedy"` of RealPack ranked the members by a meaningless number when

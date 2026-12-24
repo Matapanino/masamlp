@@ -149,6 +149,8 @@ class TabularGPT(nn.Module):
         w = w.double()  # float32 stops counting at 16.7 million rows
         with torch.no_grad():
             prior = w.new_zeros(self.n_classes).index_add_(0, train.y.long(), w)
+            # Half a row for a class without weight; the others keep their shares.
+            prior = torch.where(prior > 0, prior, 0.5 * w.sum() / len(w))
             self.log_prior.copy_(torch.log(prior / prior.sum()))
             for slot in range(len(self.offsets)):
                 counts = w.new_zeros(self.head_bias.shape[1])

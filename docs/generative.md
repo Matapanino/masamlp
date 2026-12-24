@@ -38,8 +38,9 @@ the log-likelihood over `n_orders` fixed orders, each paired with its reverse, a
 runs the network once per order and class. During `fit`, `eval_set` scores use
 `n_fit_orders` orders to save time, so they differ slightly from the final model's.
 
-`log p(y)` comes from the weighted class frequencies of the training rows. If the
-classes are distributed differently at prediction time, adjust the probabilities.
+`log p(y)` comes from the weighted class frequencies of the training rows; a class without
+any weight counts as half a row. If the classes are distributed differently at prediction
+time, adjust the probabilities.
 
 ## Rows and evidence
 
