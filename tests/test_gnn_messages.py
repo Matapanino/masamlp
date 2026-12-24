@@ -235,6 +235,18 @@ def test_an_extreme_shrinkage_keeps_the_gradients_finite(log_shrinkage):
     net(net.cand_x_num[rows], net.cand_x_cat[rows]).square().sum().backward()
     for name, p in net.named_parameters():
         assert p.grad is None or p.grad.isfinite().all(), name
+    if log_shrinkage < 0:  # and it finds the way back
+        assert (net.message_shrinkage.grad != 0).any()
+
+
+@pytest.mark.parametrize("mean", [1e-6, 1e9])
+def test_the_shrinkage_starts_inside_its_range(mean):
+    """Under a log link it is measured in the mean of the target."""
+    rng = np.random.default_rng(0)
+    x, y = rng.normal(size=(200, 2)), mean * rng.uniform(0.5, 1.5, size=200)
+    est = MasaRegressor(**{**SMALL, "n_epochs": 1, "objective": "poisson"}, learning_rate=1e-9)
+    shrinkage = [message["shrinkage"] for message in est.fit(x, y).model_.connections()]
+    np.testing.assert_allclose(shrinkage, 10.0 * y.mean(), rtol=1e-3)
 
 
 def test_no_row_with_weight_is_an_error():

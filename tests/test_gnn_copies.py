@@ -162,6 +162,18 @@ def test_rows_that_differ_in_one_output_are_no_copies():
     assert gnn._are_copies(torch.arange(3).repeat(2), y[:3].repeat(2, 1))
 
 
+def test_an_output_that_equal_rows_share_is_no_evidence():
+    """It follows from the inputs, or is zero nearly everywhere."""
+    group = torch.arange(100)
+    measured = 10.0 * group.repeat(2)
+    measured[100:] += (group >= 40).float() + (group >= 88)
+    given, rare = 1000.0 * group.repeat(2), torch.zeros(200)
+    rare[[0, 100]], rare[[1, 101]] = 1.5, 2.5
+    assert not gnn._are_copies(group.repeat(2), measured)
+    for other in (given, rare):
+        assert not gnn._are_copies(group.repeat(2), torch.stack([measured, other], 1))
+
+
 @pytest.mark.parametrize("change", ["none", "offset", "outlier"])
 def test_the_unit_does_not_depend_on_the_size_of_the_values(change):
     y, equal = 10.0 * torch.arange(100), torch.arange(100).repeat(2)
