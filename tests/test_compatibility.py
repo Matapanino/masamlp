@@ -56,6 +56,18 @@ def test_a_subclass_with_few_arguments_can_be_saved(tmp_path):
     np.testing.assert_array_equal(Fixed.load_model(tmp_path).predict(X), est.predict(X))
 
 
+def test_a_subclass_that_lists_the_arguments_of_0_16_can_be_refit():
+    class Listed(MasaRegressor):
+        def __init__(self, *, restore_best=True, early_stopping_rounds=None, batch_size="auto",
+                     stop_epoch=None):
+            super().__init__(**KW, restore_best=restore_best, batch_size=batch_size,
+                             early_stopping_rounds=early_stopping_rounds, stop_epoch=stop_epoch)
+            self.validation_fraction = 0.2  # refit trains on all rows, wherever this comes from
+
+    again = Listed().fit(X, Y).refit(X, Y)
+    assert again.stop_epoch == 1 and not again.evals_result_
+
+
 def test_hooks_with_their_former_signatures():
     seen = []
 

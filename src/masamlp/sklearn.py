@@ -1177,9 +1177,9 @@ class BaseMasaModel(BaseEstimator):
         copied = clone(self).set_params(
             early_stopping_rounds=None,
             restore_best=False,
-            validation_fraction=None,
             batch_size=getattr(self, "batch_size_", self.batch_size),
         )
+        copied.validation_fraction = None  # a subclass need not list it among its arguments
         if self.n_ens == 1 and self.member_params is None:
             copied.set_params(stop_epoch=best[0] + 1)
         else:
