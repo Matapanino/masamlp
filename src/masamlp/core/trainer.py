@@ -746,8 +746,8 @@ class Trainer:
             # torch.manual_seed does not reach the XLA device generator
             # (dropout, rand_like); seed it under both seed scopes.
             xla_seed(config.random_state)
-        # A solved model may compute on the CPU for a device without float64.
-        if device.type == "cpu" or getattr(model, "solved", False):
+        # A solved model computes on the CPU for a device without float64.
+        if device.type == "cpu" or (getattr(model, "solved", False) and device.type != "cuda"):
             set_threads(config.n_threads)
 
         model.to(device)

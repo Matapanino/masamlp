@@ -1447,7 +1447,8 @@ class BaseMasaModel(BaseEstimator):
         preds = []
         if any(module_device(model) != device for model in members):
             move_corpus(members, device)
-        on_cpu = device.type == "cpu" or is_solved(self.model)  # see Trainer.fit
+        # See Trainer.fit.
+        on_cpu = device.type == "cpu" or (is_solved(self.model) and device.type != "cuda")
         with preserve_threads(self.n_threads if on_cpu else None):
             for model in members:
                 if module_device(model) != device:

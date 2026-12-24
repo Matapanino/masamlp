@@ -383,7 +383,7 @@ class TabularXRFM(nn.Module):
             z, y_z, w_z = x[rows], y[rows], weight[rows]
         z = z.double()
         metric = self._identity(x.device)
-        if _METRIC_OF_SELECTION and len(x) - len(held) > self.selection_rows:
+        if _METRIC_OF_SELECTION and path and len(x) - len(held) > self.selection_rows:
             metric, path = clean, []
         for path_ridge in path:
             bandwidth = factor * self._scale(z, w_z, metric, generator)

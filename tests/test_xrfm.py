@@ -385,7 +385,9 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     seen, calibrate = [], xrfm.calibrate
     monkeypatch.setattr(xrfm, "calibrate", lambda *a: seen.append(a) or calibrate(*a))
     # The median distance is that of the rows in each fit: the same one here.
-    monkeypatch.setattr(xrfm.TabularXRFM, "_scale", lambda *_: 1.7)
+    measured = []
+    monkeypatch.setattr(xrfm.TabularXRFM, "_scale",
+                        lambda self, z, *_: measured.append(len(z)) or 1.7)
     # Without landmarks a learned metric would be another one here: see the next test.
     rounds = 0 if max_centers == 1000 else 2
     model = _module(x, y, transform="sigmoid", max_centers=max_centers,
@@ -402,6 +404,9 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     error = float((share - offset - gram(x[held], without) @ coef).abs().max())
     # A selection from all rows without landmarks already was that fit.
     assert (error < 1e-5) == (selection_rows == 50 or max_centers == 1000)
+
+    # Its distance is measured on its own rows.
+    assert (320 in measured) == (selection_rows == 1000 or max_centers == 1000)
 
     # The model itself is fitted to all rows.
     offset = y.mean()
@@ -860,6 +865,8 @@ def test_the_metric_of_the_selection_can_be_kept(monkeypatch):
     monkeypatch.setattr(xrfm.TabularXRFM, "_select",
                         lambda *a: picked.append(select(*a)) or picked[-1])
     monkeypatch.setattr(xrfm, "_METRIC_OF_SELECTION", True)
+    _module(x, y, selection_rows=50, **PLAIN)  # nothing is selected
+    assert not picked
     for rows, kept in ((50, True), (1000, False)):
         model = _module(x, y, transform="sigmoid", selection_rows=rows, bandwidths=[1.5],
                         ridges=[1e-2], n_rounds=2)
