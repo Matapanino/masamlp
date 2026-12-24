@@ -74,7 +74,8 @@ def test_a_quantile_fit_is_scored_by_its_own_loss(reg_data, objective):
     scores = est.evals_result_["valid_0"]["pinball"]
     error = y_val - est.predict(X_val)
     assert np.maximum(0.9 * error, -0.1 * error).mean() == pytest.approx(min(scores), rel=1e-5)
-    pack = RealPackRegressor(est, n_members=2, top_k=1, search_space={"learning_rate": [0.01, 0.02]})
+    rates = {"learning_rate": [0.01, 0.02]}
+    pack = RealPackRegressor(est, n_members=2, top_k=1, search_space=rates)
     pack.fit(X, y, eval_set=(X_val, y_val))
     assert list(pack.estimator_.evals_result_["valid_0"]) == ["pinball"]
     named = clone(est).set_params(eval_metric="rmse").fit(X, y, eval_set=[(X_val, y_val)])
