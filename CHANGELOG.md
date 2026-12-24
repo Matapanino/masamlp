@@ -186,6 +186,8 @@
   the neighbors' targets. It used to predict the exponential of that mean. Such fits
   change; a saved model still predicts as it did. Objectives with a link or a number of
   outputs that a mean of targets cannot serve raise an error before the training.
+- `modernnca` names `sample_rate` when it leaves a batch of one row without any other row to
+  retrieve. That was reported as a loss that is not finite.
 - `tabr` and `modernnca` keep a copy of `sample_weight`. Writing into a float32 array after
   the fit used to change the predictions.
 

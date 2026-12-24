@@ -132,6 +132,11 @@ class ModernNCA(RetrievalBase):
         # rand() draw, so they can never be selected (k <= n - B).
         keys = torch.rand(n, device=device).index_fill(0, batch_idx, 2.0)
         k = int((n - batch_idx.shape[0]) * self.sample_rate)
+        if batch_idx.shape[0] + k < 2:
+            raise ValueError(
+                f"sample_rate={self.sample_rate} of {n} training row(s) leaves a batch of one row "
+                "nothing to retrieve; raise sample_rate or change batch_size"
+            )
         sampled = keys.topk(k, largest=False).indices
         return torch.cat([batch_idx, sampled])
 

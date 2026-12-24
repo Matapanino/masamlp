@@ -74,6 +74,15 @@ def test_invalid_sample_rate_rejected():
         build_model("modernnca", {"sample_rate": 0.0}, 4, [], 1, None)
 
 
+@pytest.mark.parametrize("n, sample_rate", [(51, 0.01), (1, 1.0)])
+def test_a_step_without_a_candidate_names_the_reason(rng, n, sample_rate):
+    X = rng.normal(size=(n, 3))
+    m = MasaRegressor(model="modernnca", model_params={"sample_rate": sample_rate}, n_epochs=1,
+                      batch_size=50, device="cpu", random_state=0)  # fmt: skip
+    with pytest.raises(ValueError, match=f"sample_rate={sample_rate} of {n} training row"):
+        m.fit(X, X[:, 0])
+
+
 def test_forward_without_candidates_raises():
     model = build_model("modernnca", dict(_PARAMS), 4, [], 1, None)
     with pytest.raises(RuntimeError, match="candidates"):
