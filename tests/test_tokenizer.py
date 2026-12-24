@@ -197,6 +197,15 @@ def test_exact_numbers_one_slot_where_values_do_not_repeat():
     np.testing.assert_array_equal(tok.transform(back)[1][:, kept], codes[:, kept])
 
 
+@pytest.mark.parametrize("zeros,tail", [(0.6, 0.25), (0.8, 0.1), (0.92, 0.05)])
+def test_the_scale_of_exact_numbers_where_one_value_fills_the_quartiles(zeros, tail):
+    x = np.random.default_rng(0).lognormal(0, 3, 4000)
+    x[: int(4000 * zeros)] = 0.0
+    z = FieldTokenizer(exact_numbers=True).fit_transform(pd.DataFrame({"x": x}))[0][:, 0]
+    width = np.quantile(x, 1 - tail) - np.quantile(x, tail)
+    np.testing.assert_allclose(z, x / width / np.sqrt(1 + (x / width / 3) ** 2), rtol=1e-5)
+
+
 def test_exact_numbers_outside_the_fitted_range():
     df = pd.DataFrame({"x": np.random.default_rng(0).normal(size=500)})
     tok = FieldTokenizer(exact_numbers=True).fit(df)

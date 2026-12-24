@@ -133,9 +133,7 @@ class FieldTokenizer(TabularPreprocessor):
         spec.update(kind="cells", edges=edges.tolist(), bases=bases,
                     parts=[np.unique(p).tolist() for p in _split(cells, bases)])
         if exact:
-            low, middle, high = np.quantile(seen, (0.25, 0.5, 0.75))
-            width = high - low if high > low else 0.5 * (distinct[-1] - distinct[0])
-            spec["scale"] = [float(middle), float(width)]
+            spec["scale"] = _scale(seen)
             level = _level(spec, seen)
             counts = np.bincount(level, minlength=len(cells))
             total = np.bincount(level, _scaled(spec, seen), minlength=len(cells))
@@ -325,6 +323,14 @@ def _level(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
         return np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"]).astype(np.int64)
     edges = np.asarray(spec["edges"])
     return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
+
+
+def _scale(seen: np.ndarray) -> list[float]:
+    """The median, and the width of the middle half of the rows; of the middle 80, 90, 98 or
+    100% where one value fills the smaller ranges."""
+    tail = np.array([0.25, 0.1, 0.05, 0.01, 0.0])
+    width = np.quantile(seen, 1 - tail) - np.quantile(seen, tail)
+    return [float(np.median(seen)), float(width[width > 0][0])]
 
 
 def _scaled(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
