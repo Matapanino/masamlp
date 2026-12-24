@@ -819,6 +819,8 @@ class BaseMasaModel(BaseEstimator):
             o.get("random_state", None if self.random_state is None else self.random_state + i)
             for i, o in enumerate(overrides)
         ]
+        if any(seed is not None for seed in seeds):  # which would seed the members without one
+            seeds = [int(torch.randint(2**31, ())) if seed is None else seed for seed in seeds]
         for member, seed in enumerate(seeds):
             seed_everything(seed)
             model = build_model(

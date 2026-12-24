@@ -92,3 +92,16 @@ def test_unseeded_fits_keep_differing(reg_data):
         MasaRegressor(**{**KW, "random_state": None}).fit(X, y).predict(X_test) for _ in range(2)
     )
     assert not np.array_equal(a, b)
+
+
+def test_a_member_without_a_seed_differs_next_to_a_seeded_one(reg_data):
+    """Seeding one member used to fix the random numbers of all that follow it."""
+    X, y, *_ = reg_data
+    kw = {**KW, "random_state": None, "n_ens": 4}
+    kw["member_params"] = [{"random_state": 0}, {}, {"random_state": 0}, {}]
+    first, second = (
+        [next(model.parameters()) for model in MasaRegressor(**kw).fit(X, y).models_]
+        for _ in range(2)
+    )
+    assert first[0].equal(second[0]) and first[0].equal(first[2])
+    assert not first[1].equal(second[1]) and not first[1].equal(first[3])
