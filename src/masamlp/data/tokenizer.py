@@ -20,12 +20,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from masamlp.data.preprocessing import (
-    _MISSING,
-    TabularPreprocessor,
-    _factorize_keys,
-    _lookup_codes,
-)
+from masamlp.data.preprocessing import TabularPreprocessor, _fit_categories, _lookup_codes
 
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
@@ -74,8 +69,7 @@ class FieldTokenizer(TabularPreprocessor):
         ]
 
     def _fit_categorical(self, col: pd.Series) -> dict[str, Any]:
-        codes, keys = _factorize_keys(col)
-        keys = sorted(set(keys) - {_MISSING})
+        keys, missing = _fit_categories(col)
         # Neighbouring keys share a first slot, so common prefixes stay together.
         base = self.max_tokens if len(keys) > self.max_tokens else None
         ranks = np.arange(len(keys))
@@ -84,7 +78,7 @@ class FieldTokenizer(TabularPreprocessor):
             "keys": keys,
             "bases": [base] if base else [],
             "parts": [np.unique(p).tolist() for p in _split(ranks, [base] if base else [])],
-            "missing": bool((codes < 0).any()),
+            "missing": missing,
         }
 
     def _fit_numeric(self, values: np.ndarray) -> dict[str, Any]:

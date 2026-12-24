@@ -18,6 +18,7 @@ State is plain JSON + arrays — no pickle — so saved models load with
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -30,9 +31,10 @@ _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
 #: Bound on common-scale values, in standard deviations.
 _COMMON_LIMIT = 1e4
-# Category values are keyed by str() at fit and transform time: consistent,
-# JSON-serializable, and independent of the input container's dtype.
+# Categories are stored as the str() of their values, which JSON can hold. The same
+# number has other strings in columns of other dtypes; _same_number lists them.
 _MISSING = "__nan__"
+_NUMBERS = (int, float, np.integer, np.floating)
 
 
 def _cat_key(value: Any) -> str:
@@ -43,9 +45,33 @@ def _cat_key(value: Any) -> str:
     return str(value)
 
 
+def _same_number(value: Any) -> Iterator[str]:
+    """The keys of a number in columns of any dtype: ``1`` and ``1.0``."""
+    if not isinstance(value, _NUMBERS) or isinstance(value, bool):
+        return
+    if value == 0:
+        yield from ("0", "0.0", "-0.0")
+        return
+    for kind in (int, float):
+        try:
+            same = kind(value)
+        except OverflowError:  # no int is infinite, no float holds 10**400
+            continue
+        if same == value:
+            yield str(same)
+
+
+def _find(mapping: dict[str, int], value: Any, default: int) -> int:
+    """The code of a value, which may have been fitted as another dtype."""
+    key = _cat_key(value)
+    if key in mapping or key == _MISSING:
+        return mapping.get(key, default)
+    return next((mapping[key] for key in _same_number(value) if key in mapping), default)
+
+
 # Object columns whose equal values always share one ``str()``. Anything else
 # (``1``/``True``/``1.0`` in one column, ``Decimal("1.0")``/``Decimal("1.00")``)
-# hashes equal but must keep separate keys.
+# hashes equal but has separate keys.
 _HASH_SAFE_OBJECTS = frozenset({"string", "integer", "boolean", "bytes", "date", "empty"})
 
 
@@ -57,33 +83,41 @@ def _hash_matches_key(col: pd.Series) -> bool:
     if types.is_object_dtype(col.dtype):
         return types.infer_dtype(col, skipna=True) in _HASH_SAFE_OBJECTS
     if types.is_float_dtype(col.dtype):
-        # 0.0 == -0.0, but their keys are "0.0" and "-0.0".
+        # 0.0 == -0.0, but models from before 0.17 can hold both "0.0" and "-0.0".
         values = col.to_numpy(dtype=np.float64, na_value=np.nan)
         return not np.signbit(values[values == 0.0]).any()
     return True
 
 
-def _factorize_keys(col: pd.Series) -> tuple[np.ndarray, list[str]]:
-    """``(codes, keys)`` with ``keys[codes[i]] == _cat_key(col.iloc[i])`` and
-    code -1 for missing. ``_cat_key`` runs once per unique value: calling it
-    per cell dominated preprocessing on wide categorical tables."""
+def _factorize(col: pd.Series) -> tuple[np.ndarray, list[Any]]:
+    """``(codes, values)``: ``values[codes[i]]`` has the type and key of cell ``i``, and
+    code -1 is missing. What follows then runs once per value: once per cell, it
+    dominated preprocessing on wide categorical tables."""
     if _hash_matches_key(col):
         codes, uniques = pd.factorize(col)
-        # Iterate through a Series so values are boxed as in the column.
-        return codes, [_cat_key(v) for v in pd.Series(uniques)]
-    keys = [_cat_key(v) for v in col]
-    codes, uniques = pd.factorize(np.array(keys, dtype=object))
-    missing = np.flatnonzero(uniques == _MISSING)
-    if missing.size:
-        codes = np.where(codes == missing[0], -1, codes)
-    return codes, list(uniques)
+        # Through a Series, so that values are boxed as in the column.
+        return codes, list(pd.Series(uniques))
+    cells = list(col)
+    kinds = list(zip(map(type, cells), map(_cat_key, cells), strict=True))
+    values = {kind: v for kind, v in zip(kinds, cells, strict=True) if kind[1] != _MISSING}
+    index = {kind: k for k, kind in enumerate(values)}
+    return np.array([index.get(k, -1) for k in kinds], dtype=np.int64), list(values.values())
+
+
+def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
+    """The sorted keys of a column's categories, and whether cells are missing."""
+    codes, values = _factorize(col)
+    keys = {_cat_key(v) for v in values} - {_MISSING}
+    if not _hash_matches_key(col):  # 1 and 1.0 in one column are one category
+        keys = {next((k for k in _same_number(v) if k in keys), _cat_key(v)) for v in values}
+    return sorted(keys), bool((codes < 0).any())
 
 
 def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.ndarray:
-    """``mapping[_cat_key(v)]`` per cell; ``default`` for unknown/missing."""
-    codes, keys = _factorize_keys(col)
+    """The code in ``mapping`` of every cell; ``default`` for unknown/missing."""
+    codes, values = _factorize(col)
     # The extra last slot is what code -1 (missing) indexes.
-    table = np.array([mapping.get(key, default) for key in keys] + [default], dtype=np.int64)
+    table = np.array([_find(mapping, v, default) for v in values] + [default], dtype=np.int64)
     return table[codes]
 
 
@@ -162,9 +196,8 @@ class TabularPreprocessor:
 
         self.categories_: list[list[str]] = []
         for i in self.categorical_idx_:
-            col = df.iloc[:, i]
-            _, keys = _factorize_keys(col)
-            self.categories_.append(sorted(set(keys) - {_MISSING}))
+            keys, _ = _fit_categories(df.iloc[:, i])
+            self.categories_.append(keys)
         self._resolve_cat_split()
         self.missing_pos_ = []
         if self.numeric_missing == "indicator" and self.numeric_idx_:
