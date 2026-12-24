@@ -273,3 +273,23 @@ def test_roundtrip_predictions_survive_cache(tmp_path, name, clf_data):
     # 1-ulp tolerance: the loaded corpus buffers live at a different memory
     # alignment, which can flip the last bit of BLAS results.
     np.testing.assert_allclose(before, loaded.predict_proba(X_test), rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("chunk", [7, 8192])
+def test_tabr_predicts_from_the_cached_keys(weighted, chunk, monkeypatch):
+    torch.manual_seed(0)
+    params = {"d_main": 16, "context_size": 9, "candidate_chunk_size": chunk, "encoder_n_blocks": 1}
+    model = build_model("tabr", params, 4, [5], 1, None).eval()
+    x_num, x_cat = torch.randn(80, 4), torch.randint(0, 5, (80, 1))
+    model.set_candidates(x_num, x_cat, torch.randn(80), torch.rand(80) if weighted else None)
+    query = torch.randn(13, 4), torch.randint(0, 5, (13, 1))
+    with_autograd = model(*query).detach()  # encodes the context rows, for their gradients
+    encoded = []
+    encode = model._encode
+    monkeypatch.setattr(model, "_encode", lambda a, b: encoded.append(len(a)) or encode(a, b))
+    with torch.inference_mode():
+        first, second = model(*query), model(*query)
+    assert sum(encoded) == 13 + 80 + 13
+    torch.testing.assert_close(first, with_autograd, atol=1e-6, rtol=0)
+    assert torch.equal(first, second)
