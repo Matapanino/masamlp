@@ -194,8 +194,8 @@ class PoissonRegression(BaseObjective):
         return (torch.exp(raw) * (1.0 + above) - y_true * raw).mean(dim=1)
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        mean = float(np.atleast_1d(_weighted_mean(y, weight))[0])
-        return np.asarray([np.log(max(mean, 1e-12))], dtype=np.float32)
+        mean = np.atleast_1d(_weighted_mean(y, weight))
+        return np.log(np.maximum(mean, 1e-12)).astype(np.float32)
 
 
 class BinaryLogistic(BaseObjective):

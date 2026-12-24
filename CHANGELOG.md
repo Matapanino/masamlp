@@ -143,6 +143,8 @@
   among them could dominate the validation log loss.
 - `objective="poisson"` pushes a raw output above 30, the log of the largest prediction,
   back down. Its gradient was zero there, so such a row never recovered by itself.
+- `objective="poisson"` with several targets starts each of them at the logarithm of its own
+  mean, as with one target. They all started at a rate of about 1. Such fits give other results.
 - `"logloss"` and `"multi_logloss"` keep probabilities away from 0 and 1 by the eps of
   their dtype, as scikit-learn does. In float32 one row costs at most 15.9. A binary
   model's row of class 0 predicted as exactly 1 used to cost 27.6, while the same mistake
