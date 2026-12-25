@@ -170,17 +170,21 @@ The estimators are in `estimators_`, their rows in `splits_`.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. For
-  one series, sort the rows by time and give `cv=TimeSeriesSplit(5)`. It counts rows, so with
-  several rows per time, split the times instead, as below. The last fold learns from the most
-  rows: for new ones, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all.
+  one series, sort the rows by time and give `cv=TimeSeriesSplit(5, gap=gap)`. If the target
+  tells what happens up to `h` rows later, such as the sales of the next `h` days, `gap` has to
+  be at least `h - 1`: else the last training rows know a part of the first held-out targets.
+  It counts rows, not days. With several rows per time, split the times instead, as below. The
+  last fold learns from the most rows: for new ones, prefer `fitted.estimators_[-1].refit(X, y)`
+  to the mean of all.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
-  `i` chose. Give it the `sample_weight` and `ple_bins` that `cross_fit` got. Without
-  `restore_best` or `early_stopping_rounds` no epoch was chosen: use `clone(estimator).fit(X, y)`.
+  `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
+  `clone(estimator).fit(X, y)`. Give either one all that `cross_fit` got for the fit, such as
+  `sample_weight`, `ple_bins` and `init_model`.
 
 ```python
 from sklearn.model_selection import TimeSeriesSplit
 
-# rows of several series, or several per time; `gap`: times between training and validation
+# rows of several series, or several per time; `gap` counts different times
 times = np.unique(time)
 folds = TimeSeriesSplit(5, gap=gap).split(times)
 cv = [tuple(np.flatnonzero(np.isin(time, times[part])) for part in fold) for fold in folds]

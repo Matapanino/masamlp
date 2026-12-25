@@ -607,28 +607,44 @@ def test_checkpoints_whose_random_folds_are_lost(table, tmp_path):
         cross_fit(MasaRegressor(**KW), X, y, **call, callbacks=[lambda _: pytest.fail("trained")])
 
 
-def test_random_folds_are_missed_before_the_first_fold_is_trained_again(table, no_fit, tmp_path):
+@pytest.mark.parametrize("gone", ["member000.pt", "*.pt"])
+@pytest.mark.parametrize("listed", [False, True])
+def test_lost_random_folds_are_missed_before_the_first_one_is_trained_again(
+    table, tmp_path, gone, listed
+):
     """Its checkpoint is gone too, as after a call that said to delete it."""
     X, y = table
-    (tmp_path / "fold1").mkdir()
-    (tmp_path / "fold1" / "member0.pt").touch()
-    with pytest.raises(ValueError, match="draws others on every call. Delete the folder"):
-        cross_fit(MasaRegressor(**KW), X, y, cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path)
-    assert not (tmp_path / "folds.npz").exists()
+    est, call = MasaRegressor(**KW, n_ens=2), dict(checkpoint_dir=tmp_path)
+    cross_fit(est, X, y, cv=KFold(3, shuffle=True), **call)
+    for path in (tmp_path / "folds.npz", *(tmp_path / "fold0").glob(gone)):
+        path.unlink()
+    cv = KFold(3, shuffle=True)
+    with pytest.raises(ValueError, match=f"fold 1.* another fit.* delete all of {tmp_path}"):
+        cross_fit(est, X, y, cv=cv.split(X) if listed else cv, **call,
+                  callbacks=[lambda _: pytest.fail("trained")])
 
 
-def test_folds_that_only_a_new_process_draws_again_go_on_without_their_file(table, tmp_path):
+@pytest.mark.parametrize("gone", [[], [0], [1], [0, 2]])
+def test_folds_that_a_new_process_draws_again_go_on_without_their_file(table, tmp_path, gone):
     X, y = table
+    seen = []
 
     def call():  # as in a script that sets the seed once
         np.random.seed(0)
-        return cross_fit(
-            MasaRegressor(**KW), X, y, cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path
-        )
+        return cross_fit(MasaRegressor(**KW, n_ens=2), X, y, cv=KFold(3, shuffle=True),
+                         checkpoint_dir=tmp_path, callbacks=[seen.append])
 
     whole = call()
-    (tmp_path / "folds.npz").unlink()
-    np.testing.assert_array_equal(whole.oof_prediction_, call().oof_prediction_)
+    for path in (tmp_path / "folds.npz", *(p for i in gone for p in tmp_path.glob(f"fold{i}/*"))):
+        path.unlink()
+    seen.clear()
+    again = call()
+    assert len(seen) == len(gone) * 2 * 4  # members and epochs
+    np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
+    np.testing.assert_array_equal(whole.fold_scores_, again.fold_scores_)
+    for one, other in zip(whole.estimators_, again.estimators_, strict=True):
+        assert one.random_state == other.random_state
+        np.testing.assert_array_equal(one.predict(X), other.predict(X))
 
 
 def test_a_number_of_folds_is_drawn_once(table, tmp_path, monkeypatch):

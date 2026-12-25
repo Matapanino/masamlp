@@ -22,6 +22,7 @@ from sklearn.model_selection import (
 )
 from sklearn.utils.metaestimators import available_if
 
+from masamlp.core.checkpoint import AnotherFit
 from masamlp.core.metrics import AUC, evaluate_metric, get_metric
 from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
@@ -177,36 +178,43 @@ def cross_fit(
 
     take = X.iloc if isinstance(X, pd.DataFrame) else X
     fitted = CrossFitted()
-    fitted.estimators_, fitted.splits_ = [], splits
-    total, count, scores = None, np.zeros(len(y)), []
-    members = estimator.member_params or [{}] * estimator.n_ens
-    taken = {member["random_state"] for member in members if "random_state" in member}
-    follow = [j for j, member in enumerate(members) if "random_state" not in member]
-    seed = estimator.random_state
-    for i, (train, held) in enumerate(splits):
-        est = clone(estimator)
-        if seed is not None:
-            while any(seed + j in taken for j in follow):  # two members would be the same network
-                seed += 1
-            est.set_params(random_state=seed)
-            seed += est.n_ens
+    estimators, scores = [None] * len(splits), np.empty(len(splits))
+    total, count = None, np.zeros(len(y))
+    seeds, folders, order = _seeds(estimator, len(splits)), None, range(len(splits))
+    if checkpoint_dir is not None:
+        folders = [Path(checkpoint_dir) / f"fold{i}" for i in order]
+        # Without the file of folds, a fold that has a checkpoint finds out before anything is
+        # trained whether its rows are the same.
+        begun = [(folder / "member000.pt").exists() for folder in folders]
+        order = sorted(order, key=lambda i: not begun[i])
+    for i in order:
+        train, held = splits[i]
+        est = estimators[i] = clone(estimator)
+        if seeds is not None:
+            est.set_params(random_state=seeds[i])
         chosen = held if weight is None else held[weight[held] > 0]
         extra = dict(fit_params)
-        if checkpoint_dir is not None:
-            extra["checkpoint_dir"] = Path(checkpoint_dir) / f"fold{i}"
-        est.fit(
-            take[train], y[train], None if weight is None else weight[train],
-            eval_set=[(take[chosen], y[chosen])], **extra,
-        )
+        if folders is not None:
+            extra["checkpoint_dir"] = folders[i]
+        try:
+            est.fit(
+                take[train], y[train], None if weight is None else weight[train],
+                eval_set=[(take[chosen], y[chosen])], **extra,
+            )
+        except AnotherFit as err:
+            raise ValueError(
+                f"fold {i}: {err}. All folds have to be of one call: to begin anew, delete all of "
+                f"{checkpoint_dir}"
+            ) from err
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         if total is None:
             total = np.zeros((len(y), *pred.shape[1:]))
         total[held] += pred
         count[held] += 1
-        fitted.estimators_.append(est)
         scored = slice(None) if weight is None else weight[held] > 0
-        scores.append(_score(est, y[held][scored], pred[scored]))
+        scores[i] = _score(est, y[held][scored], pred[scored])
 
+    fitted.estimators_, fitted.splits_, fitted.fold_scores_ = estimators, splits, scores
     each = count.reshape(-1, *[1] * (total.ndim - 1))
     with np.errstate(invalid="ignore"):
         fitted.oof_prediction_ = total / each  # 0 / 0: held out by no fold
@@ -216,8 +224,23 @@ def cross_fit(
     fitted.oof_score_ = _score(
         fitted.estimators_[0], y[scored], fitted.oof_prediction_[scored].astype(pred.dtype)
     )
-    fitted.fold_scores_ = np.array(scores)
     return fitted
+
+
+def _seeds(estimator: BaseMasaModel, n_folds: int) -> list[int] | None:
+    """One ``random_state`` per fold, so that no two members are the same network."""
+    if (seed := estimator.random_state) is None:
+        return None
+    members = estimator.member_params or [{}] * estimator.n_ens
+    taken = {member["random_state"] for member in members if "random_state" in member}
+    follow = [j for j, member in enumerate(members) if "random_state" not in member]
+    seeds = []
+    for _ in range(n_folds):
+        while any(seed + j in taken for j in follow):
+            seed += 1
+        seeds.append(seed)
+        seed += estimator.n_ens
+    return seeds
 
 
 def _splits(cv: Any, X: Any, y: Any, groups: Any, classes: np.ndarray | None) -> Splits:
@@ -252,15 +275,7 @@ def _first_splits(
     them; whatever gives the same folds on every call (``split`` is None if that is known) has
     to give those."""
     if not path.exists():
-        # Next to checkpoints, the first fit finds out whether they are the same.
-        first_gone = _has_checkpoints(path.parent) and not any(path.parent.glob("fold0/*.pt"))
-        if first_gone and split is not None and _random(splits, split):
-            raise ValueError(
-                f"{path.parent} holds checkpoints of later folds, but not of the first one, nor "
-                f"the file {path.name}, and cv draws others on every call. Delete the folder, or "
-                "use another one"
-            )
-        return splits
+        return splits  # next to checkpoints, the first fit finds out whether they are the same
     try:
         with np.load(path) as kept:
             first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
