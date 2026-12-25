@@ -68,7 +68,7 @@ def cox_steps(time, event, ratio):
     steps = {}
     for s in np.unique(time[event == 1]):
         died, at_risk = ratio[(time == s) & (event == 1)], ratio[time >= s]
-        whole = at_risk.sum() * (1 if (time > s).any() else 1 + 0.5 / len(at_risk))
+        whole = at_risk.sum() * (1 if len(died) < len(at_risk) else 1 + 0.5 / len(at_risk))
         low, high = 0.0, 1e6
         for _ in range(200):
             middle = (low + high) / 2
@@ -345,17 +345,27 @@ def test_the_brier_score_equals_plain_loops(grid):
     np.testing.assert_allclose(metric(pair(new_time, new_event), hazard), area / edges[-1])
 
 
-def test_the_brier_score_ends_with_the_scored_rows():
-    """Where all scored rows are gone, a curve at 0 would be the best."""
+def test_the_brier_score_ends_where_no_scored_row_can_be_observed():
     metric = IntegratedBrier(np.array([1.0, 2.0, 3.0]))
-    y = pair([1.0, 2.0, 2.0], [1.0, 1.0, 1.0])
-    a, b = np.array([[0.4, 0.9, 1.0]] * 3), np.array([[0.4, 50.0, 60.0]] * 3)
+    y = pair([1.0, 2.0, 2.0], [1.0, 1.0, 0.0])
+    a, b = np.array([[0.4, 0.9, 1.0]] * 3), np.array([[0.4, 0.9, 60.0]] * 3)
     assert metric(y, a) == metric(y, b)
-    with pytest.raises(UndefinedMetricError, match="outlives the first"):
-        metric(pair([0.5, 1.0], [1.0, 1.0]), a[:2])
+    with pytest.raises(UndefinedMetricError, match="censored before the first"):
+        metric(pair([0.5, 0.9], [1.0, 0.0]), a[:2])
     for time, event in ([1.5, 2.5], [0.0, 0.0]), ([3.5, 4.0], [1.0, 0.0]):
         with pytest.raises(UndefinedMetricError, match="needs an event"):
             metric(pair(time, event), np.zeros(2))
+
+
+def test_no_curve_beats_the_true_one_in_expectation():
+    """99 rows have left before 7, when the last one dies in half of all samples."""
+    metric = IntegratedBrier(np.array([1.0, 10.0]))
+    first, left = np.r_[np.ones(50), np.full(49, 4.0)], np.r_[np.ones(50), np.zeros(49)]
+    samples = pair(np.r_[first, 7.0], np.r_[left, 1.0]), pair(np.r_[first, 11.0], np.r_[left, 0.0])
+    def expected(last):
+        curve = np.tile(-np.log([0.5, last]), (100, 1))
+        return np.mean([metric(y, curve) for y in samples])
+    assert min((expected(last), last) for last in (0.05, 0.15, 0.25, 0.35, 0.45))[1] == 0.25
 
 
 def test_a_shorter_follow_up_does_not_reward_a_curve_that_falls_too_low():
@@ -428,6 +438,21 @@ def test_weights_count_as_copies_in_the_baseline():
     one = cox_baseline(time, event, score, copies.astype(float), times)
     many = cox_baseline(*(np.repeat(v, copies) for v in (time, event, score)), None, times)
     np.testing.assert_allclose(one[inside], many[inside], rtol=1e-9)
+
+
+def test_a_row_censored_at_the_last_event_outlives_it():
+    time, event = np.array([1.0, 2.0, 2.0]), np.array([1.0, 1.0, 0.0])
+    base = np.exp(cox_baseline(time, event, np.zeros(3), None, np.array([1.0, 2.0])))
+    np.testing.assert_allclose(np.exp(-base), [2 / 3, 1 / 3])
+
+
+def test_the_baseline_of_scores_that_lie_far_apart():
+    time, event = np.array([1.0, 1.0, 2.0]), np.array([1.0, 1.0, 0.0])
+    for far in (-40.0, -400.0):  # the second row and the third one: 1 of 2 has the event
+        log_base = cox_baseline(time, event, np.array([0.0, far, far]), None, np.array([1.0]))
+        assert np.exp(-np.exp(far + log_base[0])) == pytest.approx(0.5)
+    log_base = cox_baseline(time, event, np.array([600.0, 600.0, 0.0]), None, np.array([1.0]))
+    assert np.exp(-np.exp(log_base[0])) == pytest.approx(1.0)  # the third row lives
 
 
 def test_the_baseline_stands_extreme_scores():
@@ -923,6 +948,18 @@ def test_the_last_event_does_not_decide_the_order_of_the_rows():
     assert ConcordanceIndex()(np.array([[1.0, 1], [2.0, 0]]), hazard) == 1.0
 
 
+def test_rows_that_die_at_once_are_still_ordered():
+    """1 - S is 1 for all of them in float64."""
+    hazard = np.outer([60.0, 50.0, 40.0], [1.0, 2.0])
+    assert ConcordanceIndex()(pair([1.0, 2.0, 3.0], np.ones(3)), hazard) == 1.0
+    X, time, event, _ = table(60)
+    model = MasaSurvival(n_intervals=1, **UNTRAINED).fit(X, (time, event))
+    model._predict_members_transformed = lambda X: np.exp(np.asarray(X)[:, :1, None] + 6)
+    high = np.linspace(0, 1, 5)[:, None]
+    assert (model.predict(high) == 1).sum() > 1
+    assert model.score(high, (np.arange(5.0, 0, -1), np.ones(5))) == 1.0
+
+
 @pytest.mark.parametrize("objective", OBJECTIVES)
 def test_the_risk_is_the_mean_probability_of_the_event(objective):
     X, time, event, _ = table(200)
@@ -960,6 +997,24 @@ def test_a_loaded_model_refits_with_the_number_of_intervals_it_chose(tmp_path):
     assert len(model.times_) < chosen < int(event.sum()) // 10
     loaded = MasaSurvival.load_model(str(tmp_path / "m"))
     assert loaded.refit(X, (time, event)).n_intervals == chosen
+
+
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_a_refitted_model_is_a_start_too(objective):
+    X, time, event, _ = table(300)
+    model = MasaSurvival(objective=objective, validation_fraction=0.4, restore_best=True, **STILL)
+    final = model.fit(X, (time, event)).refit(X, (time, event))
+    MasaSurvival(objective=objective, **STILL).fit(X, (time, event), init_model=final)
+    with pytest.raises(ValueError, match="n_intervals"):
+        MasaSurvival(objective=objective, n_intervals=3, **STILL).fit(
+            X, (time, event), init_model=final)
+
+
+def test_a_start_whose_curve_is_in_a_longer_unit():
+    X, time, event, _ = table(200)
+    start = MasaSurvival(**STILL).fit(X, (time, event))
+    with pytest.warns(UserWarning, match="first interval"):
+        MasaSurvival(**STILL).fit(X, (time / 365, event), init_model=start)
 
 
 def test_a_start_whose_curve_ends_before_the_events():

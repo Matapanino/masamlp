@@ -32,9 +32,10 @@ split a tuple, so give them another form.
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `init_model`, `refit` and saving work
 as for the other estimators. Weights also count in the curves of the training rows.
 `validation_fraction` keeps the share of events. A row of weight 0 still needs a valid time and
-event. An `init_model` needs the same `objective` and `n_intervals`. Except with `"cox"`, its
-`times_` and curve are kept, so the times must be in the same unit, and events after its last
-one count as censored there (with a warning).
+event. An `init_model` needs the same `objective`, and the intervals of the new model are
+those of `init_model`: leave `n_intervals` at `None`. Except with `"cox"`, its `times_` and
+curve are kept, so the times must be in the same unit, and events after its last one count as
+censored there (with a warning).
 
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
@@ -75,9 +76,10 @@ Several members, also the inner ones of `tabm`, average `S`.
 `n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The
 intervals end at event times and hold the same share of the events, because the events of an
 interval decide how well its factor can be learned. Ends on the same time are merged, so with
-few distinct times there are fewer intervals. `times_` holds the ends. One interval is not
-a proportional-hazards model: rows at high risk have their events early, when the common steps
-are small, so a single factor per row makes the rows look more alike than they are.
+few distinct times there are fewer intervals. `times_` holds the ends. With one
+interval the hazards of the rows are proportional, but the baseline is the curve of all rows,
+which is not that of a row with factor 1: rows at high risk have their events early, when the
+common steps are small, so the factors make the rows look more alike than they are.
 
 `"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets
 `times_`, over which `predict` averages and `"ibs"` integrates.
@@ -93,8 +95,8 @@ transformation to positive times, gives the same network, unless `"ibs"` selects
 | `eval_metric` | |
 |---|---|
 | `"survival_nll"` | Default. The training loss of `"hazard"`. With `"cox"`, the partial likelihood of the rows of the `eval_set`: there is no baseline before the training has ended, and unlike the concordance index it also sees whether the hazard ratios have the right size. |
-| `"c_index"` | Harrell's concordance index of `predict`; larger is better. Only risks that are exactly equal count as ties. |
-| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the scored rows, from 0 to the last of `times_` at which one of them is known to be alive. With `"cox"`, the baseline is that of the scored rows. |
+| `"c_index"` | Harrell's concordance index of `predict`; larger is better. Only risks that are exactly equal count as ties. It sees the order of the rows and nothing else, and where the true curves cross and many rows are censored, a wrong order can score higher than the right one. So look at it, but select epochs by one of the other two. |
+| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the scored rows, from 0 to the last of `times_` that one of them could reach. With `"cox"`, the baseline is that of the scored rows; if these are few, that favors hazard ratios that are too large. |
 
 `"ibs"` differs from `integrated_brier_score` of scikit-survival. The time from 0 to the first
 of `times_` counts. The censoring distribution is that of the scored rows, so they may have
@@ -105,7 +107,8 @@ A metric of your own gets the two columns time and event as `y_true`. `y_pred` i
 cumulative hazard at `times_`, one column for each; with `"cox"` it is the log hazard ratio.
 With `"cox"` and several members that share an epoch (`tabm`, or
 `epoch_selection="ensemble"`), metrics see the mean of their log ratios, while predictions
-average their curves.
+average their curves. With `"hazard"` such members average their curves at `times_`, and
+`"survival_nll"` takes the mean to rise between these like the curve of all training rows.
 
 Without an event in the `eval_set`, `"c_index"` is undefined and becomes `nan`, and so do the
 other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises before it trains.

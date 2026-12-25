@@ -22,6 +22,7 @@ from masamlp.core.survival import (
     cox_baseline,
     cox_hazard,
     hazard_from_probabilities,
+    mean_log_odds,
 )
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
@@ -214,9 +215,11 @@ class MasaSurvival(BaseMasaModel):
         for name in ("brier_coefficient", "mixture_alpha"):
             if any((params or {}).get(name) for params in (self.model_params, *members)):
                 raise ValueError(f"{name} is for classes, not for MasaSurvival")
-        for name in ("objective", "n_intervals"):
-            if init_model is not None and getattr(init_model, name) != getattr(self, name):
-                raise ValueError(f"init_model was fitted with other values of [{name!r}]")
+        if init_model is not None:
+            if init_model.objective != self.objective:
+                raise ValueError("init_model was fitted with other values of ['objective']")
+            if n_intervals not in (None, init_model._n_intervals):
+                raise ValueError("init_model was fitted with other values of ['n_intervals']")
 
         time, event = y.T
         seen = np.ones(len(y), dtype=bool) if weight is None else weight > 0
@@ -242,6 +245,13 @@ class MasaSurvival(BaseMasaModel):
                 if late == events:
                     raise ValueError(message)
                 warnings.warn(message, stacklevel=3)
+            cuts = self._curve.cuts
+            if len(cuts) > 1 and (rows[0][rows[1] > 0] <= cuts[0]).all():
+                warnings.warn(
+                    f"all {events} events happened in the first interval of init_model, up to "
+                    f"{cuts[0]:g}; times need the same unit",
+                    stacklevel=3,
+                )
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
@@ -349,13 +359,15 @@ class MasaSurvival(BaseMasaModel):
     def predict(self, X: Any) -> np.ndarray:
         """Risk, ``(n,)``: the probability that the event has happened by then, averaged over
         ``times_``. The sooner a row is likely to have its event, the larger. If hazards are
-        proportional it orders the rows as their hazard ratio does."""
+        proportional it orders the rows as their hazard ratio does. It rounds to 1 for rows
+        that are all but sure to have had their event; :meth:`score` still orders those."""
         return -np.expm1(-self.predict_cumulative_hazard(X)).mean(axis=1)
 
     def score(self, X: Any, y: Any) -> float:
         """Harrell's concordance index of :meth:`predict`."""
         time, event = as_survival_target(y).T
-        return concordance_index(time, event, self.predict(X))
+        risk = mean_log_odds(self.predict_cumulative_hazard(X))
+        return concordance_index(time, event, risk)
 
     # ------------------------------------------------------------------ #
     # Serialization

@@ -128,12 +128,6 @@ def _log_at_risk(time: np.ndarray, score: np.ndarray, weight: np.ndarray | None)
     return total[np.searchsorted(-time[order], -time, side="right") - 1]
 
 
-def _over_probability(x: np.ndarray) -> np.ndarray:
-    """``x / (1 - exp(-x))`` for ``x >= 0``."""
-    small = x < 1e-5
-    return np.where(small, 1.0 + x / 2, x / -np.expm1(-np.where(small, 1.0, x)))
-
-
 def cox_baseline(
     time: np.ndarray,
     event: np.ndarray,
@@ -145,33 +139,48 @@ def cox_baseline(
     ``cuts``. ``weight`` must be positive.
 
     It rises at each event time by the ``h`` that makes the rows most likely (Kalbfleisch and
-    Prentice), the solution of ``sum of w * f / (1 - exp(-h * f)) = sum of w * f``, on the
-    left over the events at that time, on the right over the rows at risk, with
-    ``f = exp(score)``. Breslow's ``h`` is the first step of Newton's method below. It is too
-    small where many of the rows at risk have their event at once. For equal scores the
-    result is the :class:`PopulationCurve`."""
+    Prentice), the solution of ``sum of w * f / (exp(h * f) - 1) = sum of w * f``, on the left
+    over the events at that time, on the right over the rows that outlive it, with
+    ``f = exp(score)``. For equal scores the result is the :class:`PopulationCurve`."""
     weight = np.ones(len(time)) if weight is None else weight.astype(np.float64)
-    rows = np.flatnonzero(event > 0)
-    steps, first, place = np.unique(time[rows], return_index=True, return_inverse=True)
-    log_risk = _log_at_risk(time, score, weight)[rows[first]]
-    if steps[-1] == time.max():  # half a row outlives it, as in PopulationCurve
-        log_risk[-1] += np.log1p(0.5 * weight.mean() / weight[time == steps[-1]].sum())
-    part = np.exp(score[rows].astype(np.float64) - log_risk[place])
-    weight = weight[rows]
-    size = np.bincount(place, weight)  # h times the sum at risk
-    for _ in range(100):  # from the left on a falling convex function: never too far
-        x = part * size[place]
-        ratio = _over_probability(x)
-        excess = np.bincount(place, weight * ratio) / size - 1.0
-        slope = np.bincount(place, weight * ratio**2 * np.exp(-x)) / size**2
-        change = np.where(excess > 1e-14, excess / np.maximum(slope, _TINY), 0.0)
-        size += change
-        if (change <= 1e-12 * size).all():
+    # Latest first, and the rows censored at a time before the events there, so that all rows
+    # in front of the events of a time outlive it.
+    order = np.lexsort((event > 0, -time))
+    rows = np.flatnonzero(event[order] > 0)
+    time, score, log_weight = time[order], score[order].astype(np.float64), np.log(weight[order])
+    first = np.flatnonzero(np.diff(time[rows], prepend=np.inf))
+    steps, in_front = time[rows[first]], rows[first]
+    log_outlive = np.logaddexp.accumulate(score + log_weight)[in_front - 1]
+    score, log_weight = score[rows], log_weight[rows]
+    log_events = np.log(np.add.reduceat(np.exp(log_weight), first))
+    log_died = np.logaddexp.reduceat(score + log_weight, first)
+    if in_front[0] == 0:  # half a row outlives the last event, as in PopulationCurve
+        log_outlive[0] = log_died[0] + np.log(0.5 * weight.mean()) - log_events[0]
+    # Newton's method for log(h) on the log of the equation. Between Breslow's h and the h
+    # for tiny hazard ratios there is one solution; halve this range where Newton is slow.
+    low, high = log_events - np.logaddexp(log_outlive, log_died), log_events - log_outlive
+    place = np.repeat(np.arange(len(first)), np.diff(first, append=len(rows)))
+    log_h, change, done = low, high - low, np.zeros(len(first), dtype=bool)
+    for _ in range(200):
+        log_x = np.minimum(score + log_h[place], 690.0)
+        x = np.exp(np.maximum(log_x, -30.0))
+        share = score + log_weight - np.where(log_x < -30.0, log_x, x + np.log(-np.expm1(-x)))
+        total = np.logaddexp.reduceat(share, first)
+        slope = np.add.reduceat(np.exp(share - total[place]) * x / -np.expm1(-x), first)
+        excess = total - log_outlive
+        low, high = np.where(excess > 0, log_h, low), np.where(excess > 0, high, log_h)
+        better = log_h + excess / slope
+        slow = (better < low) | (better > high) | (np.abs(better - log_h) > change / 2)
+        better = np.where(done, log_h, np.where(slow, (low + high) / 2, better))
+        change = np.abs(better - log_h)
+        log_h = better
+        done |= change <= 1e-12 * np.maximum(1.0, np.abs(log_h))
+        if done.all():
             break
     interval = np.searchsorted(cuts, steps)
     inside = interval < len(cuts)
     increase = np.full(len(cuts), -np.inf)
-    np.logaddexp.at(increase, interval[inside], (np.log(size) - log_risk)[inside])
+    np.logaddexp.at(increase, interval[inside], log_h[inside])
     return np.logaddexp.accumulate(increase)
 
 
@@ -223,7 +232,10 @@ class SurvivalNLL(BaseMetric):
     With ``objective="cox"`` it is the Cox partial likelihood of the scored rows. Unless
     many events share a time, that is their full likelihood, up to a constant, with the
     baseline that suits them best. So it needs no baseline before the training has ended, and
-    it is a proper loss where the concordance index only sees the order of the rows."""
+    it is a proper loss where the concordance index only sees the order of the rows.
+
+    Of a mean of several curves only the values at the cuts are known. In between it is taken
+    to rise like the curve of all training rows."""
 
     name = "survival_nll"
 
@@ -244,6 +256,15 @@ class SurvivalNLL(BaseMetric):
         return float(loss.sum(axis=1).mean())
 
 
+def mean_log_odds(hazard: np.ndarray) -> np.ndarray:
+    """The log odds that the event has happened, by its probability averaged over the last axis
+    of the cumulative ``hazard``. They order rows like that average, but do not round to one
+    value where all probabilities are close to 0 or to 1."""
+    with np.errstate(divide="ignore"):
+        happened = np.log(-np.expm1(-hazard).sum(axis=-1))
+    return happened - np.logaddexp.reduce(-hazard, axis=-1)
+
+
 class ConcordanceIndex(BaseMetric):
     """Harrell's C of the risk that ``MasaSurvival.predict`` returns. With ``"cox"`` and
     members that share an epoch, it is that of their mean score."""
@@ -252,7 +273,7 @@ class ConcordanceIndex(BaseMetric):
     minimize = False
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-        risk = y_pred if y_pred.ndim == 1 else -np.expm1(-y_pred).mean(axis=1)
+        risk = y_pred if y_pred.ndim == 1 else mean_log_odds(y_pred.astype(np.float64))
         return concordance_index(y_true[:, 0], y_true[:, 1], risk)
 
 
@@ -260,8 +281,8 @@ class IntegratedBrier(BaseMetric):
     """Integrated Brier score: the squared error of the survival curve against 1 (still
     without the event) or 0, averaged over the time from 0 to the last cut by the trapezoidal
     rule on the cuts. A row censored before a time does not count there; the censoring curve
-    of the scored rows gives its weight to the others (Graf et al. 1999). Only cuts at which a
-    scored row is known to be alive count: no other could show that a curve fell too low.
+    of the scored rows gives its weight to the others (Graf et al. 1999). It ends before the
+    first cut that no scored row could reach, because the last one was censored earlier.
 
     With ``objective="cox"``, the baseline is that of the scored rows."""
 
@@ -274,20 +295,24 @@ class IntegratedBrier(BaseMetric):
         time, event = y_true.T
         # At a common time events come first: a row censored there has lived until then.
         alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > self.times
-        kept = alive.any(axis=0)
+        censoring = censoring_curve(time, event)
+        # Which cuts are kept must not depend on who has the event: a cut that only counts if
+        # somebody is seen alive there rewards curves that are too high.
+        kept = read_steps(censoring, self.times, 1.0, before=True) > 0
         if not kept.any():
-            raise UndefinedMetricError("no scored row outlives the first interval")
+            raise UndefinedMetricError(
+                "the last of the scored rows is censored before the first of times_"
+            )
         if y_pred.ndim == 1:
             if not (event * (time <= self.times[kept][-1])).any():
                 raise UndefinedMetricError(
                     "the baseline of the scored rows needs an event before the last of times_ "
-                    "that one of them outlives"
+                    "that one of them could reach"
                 )
             base = cox_baseline(time, event, y_pred, None, self.times)
             y_pred = cox_hazard(y_pred[:, None], base)
         times = self.times[kept]
         survival = np.exp(-y_pred[:, kept])
-        censoring = censoring_curve(time, event)
         own = np.maximum(read_steps(censoring, time, 1.0, before=True), _TINY)
         observed = read_steps(censoring, times, 1.0, before=True)
         gone = (time[:, None] <= times) & (event[:, None] > 0)

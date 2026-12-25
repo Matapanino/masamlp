@@ -66,7 +66,8 @@ In `tabr`, `modernnca` and `gnn`, which answer from training rows, a weight also
 what a row passes on: a weight of 2 counts like two copies of the row (in `gnn` relative to
 the mean weight, so the unit of the weights does not matter). The same holds for
 `class_weight`. The label of a row with weight zero is never read, so any number can stand
-in its place (as a class label: any that also occurs elsewhere); its features still
+in its place (as a class label: any that also occurs elsewhere; for `MasaSurvival`: a valid
+time and event); its features still
 enter the scaling of the inputs.
 
 `tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
