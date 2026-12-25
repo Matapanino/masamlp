@@ -337,6 +337,36 @@ def test_a_metric_of_ones_own_without_the_events_it_needs_says_so_first():
     assert "fewest" not in str(given[0].message) and trained
 
 
+def test_a_metric_of_ones_own_is_tried_before_the_first_cause_is_trained():
+    """It gets predictions like those of a model: positive, not all the same, rising in time."""
+    X, time, event = table()
+
+    def pairs(y, pred):  # a c-index that knows nothing of rows without a pair
+        first = [(a, b) for a in range(len(y)) for b in range(len(y))
+                 if y[a, 1] and y[a, 0] < y[b, 0]]
+        return sum(pred[a, -1] > pred[b, -1] for a, b in first) / len(first)
+
+    trained = []
+    estimator = MasaSurvival(**TRAINED, eval_metric=make_metric(pairs, name="pairs"))
+    held = X[:4], (np.r_[1.0, 2, 3, 4], np.r_[1, 0, 1, 2])  # the last row has the only event 2
+    with pytest.raises(ValueError, match="'pairs' fails on valid_0 for the cause 2, with made-up"):
+        CompetingRisks(estimator, causes=[1, 2]).fit(
+            X, (time, event), eval_set=[held], callbacks=[trained.append])
+    assert not trained
+
+    def exponential(y, pred):  # 0 log 0 at a prediction of 0, which no model gives
+        assert (np.diff(pred, axis=1) > 0).all() and len(np.unique(pred[:, 0])) > 1
+        rate = pred[:, -1] / y[:, 0].max()
+        return float(np.mean(rate * y[:, 0] - y[:, 1] * np.log(rate)))
+
+    estimator = MasaSurvival(
+        **TRAINED, eval_metric=make_metric(exponential, name="exponential"), restore_best=True)
+    only = event != 2
+    with pytest.warns(UserWarning, match="valid_0 has no event 2"):
+        CompetingRisks(estimator, causes=[1, 2]).fit(
+            X, (time, event), eval_set=[(X[only], (time[only], event[only]))])
+
+
 def test_a_brier_score_that_few_rows_of_a_cause_reach_says_so_first():
     """Its curve has steps only at times that hardly any validation row could reach."""
     rng = np.random.default_rng(0)
@@ -412,11 +442,51 @@ def test_a_cause_that_a_callback_leaves_less_time_than_the_others(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         fit([4, 3, 8])  # no cause has less than half of what one before it had
+    both = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2, 3])
+    total = []
+    with pytest.warns(UserWarning, match="cause 2 after 5 of 8 .* before it got 8. If") as given:
+        both.fit(X, (time, event),  # more than half, but its clock began with the first cause
+                 callbacks=[lambda info: total.append(1) or (len(total) >= 13 and info.stop())])
+    assert "cause 3 after 1 of 8" in str(given[1].message) and len(given) == 2
+    with pytest.warns(UserWarning, match="cause 3 after 2 of 8 .* before it got 8. If"):
+        both.fit(X, (time, event), callbacks={3: [lambda info: info.epoch == 1 and info.stop()]})
+    early = clone(both).set_params(estimator__early_stopping_rounds=1, estimator__n_epochs=60,
+                                   estimator__learning_rate=1.0)
+    held = X[:50], (time[:50], event[:50])
+    with warnings.catch_warnings():  # the first stopped by itself, long before the 20
+        warnings.simplefilter("error")
+        early.fit(X, (time, event), eval_set=[held], callbacks={
+            3: [lambda info: info.epoch == 19 and info.stop()]})
     fit([8, 8, 8], checkpoint_dir=tmp_path)
     first = [path for path in (tmp_path / "cause2").rglob("*") if path.is_file()]
     assert first
     with pytest.warns(UserWarning, match="cause 2 after 2 of 8 epochs"):
         fit([8, 2, 8])
+    for name in ("cause2", "cause3"):  # as if the first cause had been all until the time was up
+        for path in (tmp_path / name).rglob("*.pt"):
+            path.unlink()
+    with pytest.warns(UserWarning, match="cause 2 after 2 of 8 .* before it got 8. If"):
+        fit([8, 2, 8], checkpoint_dir=tmp_path)
+
+
+def test_a_refit_with_other_settings():
+    X, time, event = table()
+    kw = {**TRAINED, "n_epochs": 6, "batch_size": "auto"}
+    model = CompetingRisks(MasaSurvival(**kw, restore_best=True, validation_fraction=0.25),
+                           causes=[1, 2]).fit(X, (time, event))
+    kept = model.estimators_[0].batch_size_, model.estimators_[0]._n_intervals
+    same = model.refit(X, (time, event)).estimators_[0]
+    assert (same.batch_size_, same._n_intervals) == kept
+    model.set_params(estimator__batch_size=32, estimator__n_intervals=4)
+    for est in model.refit(X, (time, event)).estimators_:
+        assert est.batch_size_ == 32 and est._n_intervals == 4
+    model.set_params(estimator__batch_size="auto", estimator__n_intervals=None)
+    for name, value in (("n_epochs", 9), ("n_ens", 3), ("lr_scheduler", "cosine")):
+        other = clone(model.estimator)
+        model.estimator.set_params(**{name: value})
+        with pytest.raises(ValueError, match=f"chosen with {name}=.*, not {value!r}: fit again"):
+            model.refit(X, (time, event))
+        model.estimator = other
 
 
 def test_a_refit_trains_every_cause_to_its_epoch_on_all_rows(tmp_path):
@@ -604,8 +674,11 @@ def test_auc_of_each_cause():
     with pytest.raises(ValueError, match="Unknown metric 'c_index'.*'ibs', 'auc'"):
         model.evaluate(X, (time, event), "c_index")
     only = np.where(event == 2, 0, event)
-    with pytest.raises(UndefinedMetricError, match="no row has its event 2 until 1.0"):
-        model.evaluate(X, (time, only), "auc", times=1.0)
+    with pytest.warns(UserWarning, match="no row has its event 2 until 1.0: nan") as given:
+        some = model.evaluate(X, (time, only), "auc", times=1.0)
+    assert some[0] > 0.65 and np.isnan(some[1]) and given[0].filename == __file__
+    with pytest.raises(UndefinedMetricError, match="no row has its event 1 until 1.0"):
+        model.evaluate(X, (time, np.zeros(300)), "auc", times=1.0)
 
 
 def test_times_of_the_brier_score():

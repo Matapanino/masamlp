@@ -17,7 +17,7 @@ from sklearn.base import BaseEstimator, clone
 from sklearn.utils.validation import check_is_fitted
 
 from masamlp.core.callbacks import EpochInfo
-from masamlp.core.metrics import BaseMetric, evaluate_metric
+from masamlp.core.metrics import BaseMetric, UndefinedMetricError, evaluate_metric
 from masamlp.core.serialization import _MANIFEST, _json_default, _json_safe_params
 from masamlp.core.survival import ConcordanceIndex, IntegratedBrier, SurvivalNLL, event_auc
 from masamlp.survival import (
@@ -109,26 +109,36 @@ class CompetingRisks(BaseEstimator):
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
         planned = estimator.n_epochs if estimator.stop_epoch is None else estimator.stop_epoch
-        most, estimators = 0, []
+        shared, estimators = not isinstance(callbacks, dict), []
+        most = freely = 0  # epochs of the causes before: of all, and of those no callback stopped
         for k, cause in enumerate(causes):
-            last: list[int] = []  # epochs after which a callback stopped a member
-            own = callbacks.get(cause) if isinstance(callbacks, dict) else callbacks
-            own = own and [_noting_stops(callback, last) for callback in own]
+            ran: list[int] = []  # the epochs
+            last: list[int] = []  # those after which a callback stopped a member
+            own = callbacks if shared else callbacks.get(cause, [])
+            if own is not None:
+                own = [lambda info, ran=ran: ran.append(info.epoch + 1),
+                       *(_noting_stops(callback, last) for callback in own)]  # fmt: skip
             estimators.append(clone(estimator).fit(
                 X, _only(y, cause), weight,
                 eval_set=[(X_other, _only(other, cause)) for X_other, other in sets] or None,
                 callbacks=own, **_of_cause(k, cause, init_model, checkpoint_dir), **fit_params,
             ))  # fmt: skip
-            if last and 2 * min(last) < most:
+            # Callbacks that all share may count the time from the first cause on.
+            if last and (2 * min(last) < most or shared and min(last) < freely):
                 each = ", ".join(f"{c}: [...]" for c in causes)
                 warnings.warn(
                     f"a callback stopped the training for the cause {cause} after {min(last)} of "
                     f"{planned} epochs. The causes are trained one after the other, and one before "
-                    "it got more than twice as many. If time is up, give each cause a callback "
-                    f"that starts its clock when it is first called: callbacks={{{each}}}",
+                    f"it got {most}. If time is up, give each cause a callback that starts its "
+                    f"clock when it is first called: callbacks={{{each}}}",
                     stacklevel=2,
                 )
-            most = max(most, max(last, default=planned))
+            if not ran:  # maybe all was in a checkpoint. It got the best epoch at least.
+                best = estimators[-1].best_iterations_
+                ran = [planned if epoch is None else epoch + 1 for epoch in best]
+            epochs = max(ran, default=0)
+            most = max(most, epochs)
+            freely = freely if last else max(freely, epochs)
         return self._keep(causes, estimators, y, weight)
 
     def refit(
@@ -143,15 +153,28 @@ class CompetingRisks(BaseEstimator):
     ) -> CompetingRisks:
         """Train a copy on ``X``, stopping every cause at its best epoch: the usual last step,
         on all rows, after the epochs were chosen on validation rows. Settings of ``estimator``
-        that were changed since then count, such as another ``random_state``. The other
-        arguments go to every ``refit``."""
+        that were changed since then count, such as another ``random_state``, but the epochs
+        need the ``n_epochs``, ``lr_scheduler`` and members with which they were chosen. The
+        other arguments go to every ``refit``."""
         check_is_fitted(self, "estimators_")
         causes = self.causes_
         self._check_init_model(init_model, causes)
         y, weight = _read(y, sample_weight, causes)
         settings, estimators = self.estimator.get_params(deep=False), []
+        for name in ("n_epochs", "lr_scheduler", "n_ens"):
+            if settings[name] != (was := getattr(self.estimators_[0], name)):
+                raise ValueError(
+                    f"the best epochs were chosen with {name}={was!r}, not {settings[name]!r}: "
+                    "fit again, or set it back for the refit"
+                )
         for k, (cause, est) in enumerate(zip(causes, self.estimators_, strict=True)):
+            before = est.batch_size, est.n_intervals
             est = copy.copy(est).set_params(**settings)
+            # A refit keeps what the fit made of "auto" and None, unless these were changed.
+            if est.batch_size != before[0]:
+                est.batch_size_ = est.batch_size
+            if est.n_intervals != before[1]:
+                est._n_intervals = est.n_intervals
             estimators.append(est.refit(
                 X, _only(y, cause), weight,
                 **_of_cause(k, cause, init_model, checkpoint_dir), **refit_params,
@@ -216,16 +239,20 @@ class CompetingRisks(BaseEstimator):
         advice = "validate on rows with more events or longer times"
         why = probe._why_undefined(metric, y, 1)
         built_in = isinstance(metric, SurvivalNLL | ConcordanceIndex | IntegratedBrier)
-        if not built_in and not y[:, 1].any():
-            shape = len(y) if probe.objective == "cox" else (len(y), len(probe.times_))
+        if not built_in:
+            log_risk = np.random.default_rng(0).uniform(-0.7, 0.7, len(y))  # as a model gives
+            made_up = log_risk
+            if probe.objective != "cox":
+                made_up = np.exp(log_risk)[:, None] * np.cumsum(probe._curve.hazard)
+            events = "" if y[:, 1].any() else f", which has no event {cause}"
             try:
-                value = evaluate_metric(metric, y, np.zeros(shape))
+                value = evaluate_metric(metric, y, made_up)
             except Exception as err:
                 raise ValueError(
-                    f"eval_metric {metric.name!r} fails on {name}, which has no event {cause}: "
-                    f"{err}; {advice}"
+                    f"eval_metric {metric.name!r} fails on {name} for the cause {cause}{events}, "
+                    f"with made-up predictions: {err}; {advice}"
                 ) from err
-            why = ("because there is no such event", advice) if np.isnan(value) else None
+            why = (f"with made-up predictions{events}", advice) if np.isnan(value) else None
         if not selects:
             return  # a value of nan does no harm
         if why is not None:
@@ -326,15 +353,23 @@ class CompetingRisks(BaseEstimator):
         else:
             brier = brier_score(grid, y, seen, "the Brier score", given=times is not None)
         each, _ = self._probabilities(X, grid, 0.0)
-        out = []
+        out, missing = [], []
         for k, cause in enumerate(causes):
             own = y.copy()
             own[:, 1] = np.where(y[:, 1] == cause, 1, 2 * (y[:, 1] != 0))
-            if metric == "auc":
-                out.append(event_auc(own, each[:, k, 0], float(grid[0]), f"event {cause}"))
+            if metric == "ibs":
+                with np.errstate(divide="ignore"):
+                    out.append(brier(own, -np.log1p(-each[:, k])))
                 continue
-            with np.errstate(divide="ignore"):
-                out.append(brier(own, -np.log1p(-each[:, k])))
+            try:
+                out.append(event_auc(own, each[:, k, 0], float(grid[0]), f"event {cause}"))
+            except UndefinedMetricError as err:
+                out.append(np.nan)
+                missing.append(str(err))
+        if len(missing) == len(causes):
+            raise UndefinedMetricError(missing[0])
+        for text in missing:
+            warnings.warn(f"{text}: nan for this cause", stacklevel=2)
         return np.array(out)
 
     def _probabilities(self, X: Any, times: Any, alive_at: Any) -> tuple[np.ndarray, np.ndarray]:
