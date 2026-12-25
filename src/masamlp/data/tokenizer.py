@@ -37,6 +37,7 @@ from masamlp.data.preprocessing import (
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
 _FINE_BINS = 16
+_TAIL_POINTS = 64
 _ROWS_PER_VALUE = 20  # with fewer, a column's values do not repeat enough to be tokens
 _INTEGER = re.compile(r"u?int\d+", re.IGNORECASE)  # not Sparse[int64] or int64[pyarrow]
 
@@ -137,7 +138,10 @@ class FieldTokenizer(TabularPreprocessor):
         bases = [fine] if fine > 1 else []
         spec.update(kind="cells", edges=edges.tolist(), bases=bases,
                     parts=[np.unique(p).tolist() for p in _split(cells, bases)])
-        spec["quantiles"] = _inside(spec, np.sort(seen), max(4, _FINE_BINS // fine)).tolist()
+        ordered = np.sort(seen)
+        spec["quantiles"] = _inside(spec, ordered, max(4, _FINE_BINS // fine)).tolist()
+        level = _level(spec, ordered)
+        spec["tails"] = [_tail(ordered[level == 0]), _tail(ordered[level == cells[-1]][::-1])]
         if self.exact_numbers and fine == 1:
             spec["scale"] = _scale(seen)
             level = _level(spec, seen)
@@ -209,10 +213,12 @@ class FieldTokenizer(TabularPreprocessor):
                 if dtype == "boolean":  # a type that can hold missing cells
                     values = pd.array(values, dtype="boolean")
                     values[missing] = pd.NA
-            elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
+            elif spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
                 # In a model of 0.16, new digits can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())
-                values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
+                values = np.clip(np.rint(values), limits.min, limits.max)
+                if not missing.any():
+                    values = values.astype(dtype.lower())
             elif (
                 self.times_in_seconds_
                 and spec["kind"] != "category"
@@ -355,6 +361,14 @@ def _inside(spec: dict[str, Any], ordered: np.ndarray, n_steps: int) -> np.ndarr
     return np.clip(values, edges[:-1, None], edges[1:, None])
 
 
+def _tail(values: np.ndarray) -> list[list[Any]]:
+    """Some of the values of an outer bin, given from its outer end inwards, and their places
+    in it. The first ones are all there, the others ever further apart: evenly spaced ones
+    would spread a single outlier over many rows."""
+    places = np.unique(np.rint(np.geomspace(1, len(values), _TAIL_POINTS)).astype(np.int64)) - 1
+    return [places.tolist(), values[places].tolist()]
+
+
 def _scale(seen: np.ndarray) -> list[float]:
     """The median, and the width of the middle half of the rows; of the middle 80, 90, 98 or
     100% where one value fills the smaller ranges."""
@@ -393,10 +407,17 @@ def _value(
         edges = np.asarray(spec["edges"])
         level = np.clip(level, 0, len(edges) - 2)
         low, high = edges[level], edges[level + 1]
-        single, at = high == np.nextafter(low, np.inf), rng.random(len(level))
+        single = high == np.nextafter(low, np.inf)
+        at = drawn = rng.random(len(level))
         if "quantiles" in spec:  # not in models of 0.16, which draw evenly from the bin
             quantiles = np.asarray(spec["quantiles"])
             step, at = np.divmod(at * (quantiles.shape[1] - 1), 1)
             low, high = (quantiles[level, step.astype(np.int64) + i] for i in (0, 1))
         out = np.where(single, low, low + at * (high - low))
+        if "tails" in spec:
+            for end, (places, values) in zip((0, len(edges) - 2), spec["tails"], strict=True):
+                # Half a row beyond the outermost value counts as that value. Without it, an
+                # outlier would have half of its share in the mean.
+                place = drawn[level == end] * (places[-1] + 0.5) - 0.5
+                out[level == end] = np.interp(place, places, values)
     return np.where(missing, np.nan, out)

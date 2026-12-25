@@ -31,8 +31,9 @@ Columns become tokens directly from the raw values, so `numeric_scaler`,
   `37 | 4`. Rows that share leading digits share what was learned about them.
 - Other numbers become a quantile bin and a sub-bin inside it.
 - Dates and durations are read as numbers of seconds.
-- Missing is a value like any other. A category never seen in `fit` is skipped, and a
-  number never seen in `fit` is read as a close one that was.
+- Missing is a value like any other, if the column had missing cells in `fit`. Otherwise it is
+  skipped, like a category never seen in `fit`: the row is read without this column. A number
+  never seen in `fit` is read as a close one that was.
 
 In training, each row reads its columns in a new random order. A prediction averages
 the log-likelihood over `n_orders` fixed orders, each paired with its reverse, and
@@ -57,7 +58,8 @@ With `snapshots`, this reaches the networks of the best epochs only.
 
 `log p(y)` comes from the weighted class frequencies of the training rows; a class without
 any weight counts as half an average row, but `sample` never draws it. If the classes are
-distributed differently at prediction time, adjust the probabilities.
+distributed differently at prediction time, adjust the probabilities. `class_weight` counts
+here, but not in `sample`, which draws the classes as often as the rows had them.
 
 ## The label at any position
 
@@ -71,10 +73,9 @@ The preset sets `label_position="any"` in `model_params`, which makes the label 
 column, turns on [exact numbers](#exact-numbers), and scales the network and the number
 of updates to the table.
 
-A training row reads its label last with probability `p_label_last`, first with
-`p_label_first`, and otherwise at a random position, both ends included. So the share of
-the rows that read it last is `p_label_last + (1 - p_label_last - p_label_first) /
-(columns + 1)`: with the defaults 62.5% for a single column, and close to 50% for many.
+A training row reads its label last with probability `p_label_last`. Of the other rows, half
+read it first and half at a random position, both ends included. So with the default 0.5, the
+label comes last in 62.5% of the rows for a single column, and in close to 50% for many.
 The loss is the label's own term plus `gen_weight` times the mean term of the columns. One
 network then holds `p(y | x)`, `p(x | y)` and what lies between: an any-order
 autoregressive model of the row and its label (Uria et al. 2014; Shih et al. 2022).
@@ -84,7 +85,8 @@ label is read last: one pass per order, whatever the number of classes. `"first"
 Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
 `field_log_likelihood` always read the label first. A reading that no row was trained for
 is an error: with `p_label_last=1` or `gen_weight=0`, no column learns to follow the
-label, and with `p_label_first=1` the label never follows the columns.
+label. With `p_label_last=1`, a skipped column still takes its place before the label, as an
+empty one: the network never learned to predict the label after some of the columns.
 
 `MasaRegressor` learns a distribution over about 64 points of the label, fewer for a small
 table, and predicts its mean. The points are the smallest and the largest label and the
@@ -130,9 +132,9 @@ rows the second stage trains on: a model has seen its own training rows with the
 and scores them too well.
 
 Generated categories come back as text, also those of numbers. A column of integers or
-booleans keeps its dtype unless a generated cell of it is missing: then integers are floats
-and booleans text. pandas' `boolean` type can hold missing cells and stays. Generated rows are not anonymous: a model that has
-overfitted repeats its training rows.
+booleans keeps its dtype unless a generated cell of it is missing: then integers are whole
+floats, such as 412.0, and booleans text. pandas' `boolean` type can hold missing cells and
+stays. Generated rows are not anonymous: a model that has overfitted repeats its training rows.
 
 ## Filling in the rest of a row
 
@@ -145,9 +147,11 @@ sample(model, len(given), given=given)                 # draws the other columns
 filled = sample(model, len(X_test), given=X_test)      # draws the missing cells
 ```
 
-A missing cell of `given` always gets a value, if the column had any in `fit`. A column
-that `given` does not have can come out missing, as often as the model finds likely. Without `label`, each row first gets
-one from `p(label | given)`. Rows with known labels are better filled one class at a time:
+A missing cell of `given` always gets a value, if the column had any in `fit`. A category that
+is drawn into a column of numbers, booleans or dates is one too, not text. A column
+that `given` does not have can come out missing, as often as the model finds likely. Without
+`label`, each row first gets one from `p(label | given)`. Rows with known labels are better
+filled one class at a time:
 
 ```python
 parts = [sample(model, sum(y == c), label=c, given=X[y == c]) for c in model.classes_]

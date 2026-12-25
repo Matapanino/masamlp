@@ -69,6 +69,19 @@ def find_label_bins(
     return [edges.tolist(), points.tolist()]
 
 
+def _in_average_rows(weight: Tensor | None, n: int) -> Tensor:
+    """The weights in units of an average row that has one."""
+    w = torch.ones(n) if weight is None else weight
+    w = w.double()  # float32 stops counting at 16.7 million rows
+    return w * (w > 0).sum() / w.sum()
+
+
+def _log_share(rows: Tensor) -> Tensor:
+    """At least half a row for each class, also for one without weight."""
+    rows = rows.clamp(min=0.5)
+    return torch.log(rows / rows.sum())
+
+
 def _mean(score: Callable[[Tensor], Tensor], orders: Tensor) -> Tensor:
     """The mean of ``score(order)``. One or two columns have fewer orders than
     ``orders`` has rows; equal rows are scored once."""
@@ -126,8 +139,8 @@ class TabularGPT(nn.Module):
         n_fit_orders: Orders used for ``eval_set`` scores during ``fit``.
         label_position: ``"first"``: the label is given before the columns and never
             predicted. ``"any"``: it is a column of its own, which a training row reads
-            last with probability ``p_label_last``, first with ``p_label_first`` and
-            else at a random position, both ends included.
+            last with probability ``p_label_last``. Half of the other rows read it first,
+            half at a random position, both ends included.
         gen_weight: Weight of the mean negative log-likelihood of the columns, next to
             that of the label (``"any"`` only).
         read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
@@ -153,7 +166,7 @@ class TabularGPT(nn.Module):
     #: are the first of its own, more are its own and then always the same others.
     n_orders: int | None = None
     # Counted from the training rows before the first step, then constant.
-    static_state_keys = ("log_prior", "has_weight")
+    static_state_keys = ("log_prior", "has_weight", "log_share")
     supports_vectorized = False
 
     def __init__(
@@ -170,7 +183,6 @@ class TabularGPT(nn.Module):
         n_fit_orders: int = 2,
         label_position: str = "first",
         p_label_last: float = 0.5,
-        p_label_first: float = 0.25,
         gen_weight: float = 1.0,
         read: str | None = None,
         exact_numbers: bool = False,
@@ -191,11 +203,11 @@ class TabularGPT(nn.Module):
         self.read = read or ("last" if self.any_order else "first")
         if self.read not in (("last", "first", "both") if self.any_order else ("first",)):
             raise ValueError(
-                f"read must be 'last', 'first' or 'both', the first and the last with "
-                f"label_position='any' only; got {read!r}"
+                "read must be 'last', 'first' or 'both', and 'last' and 'both' need "
+                f"label_position='any'; got read={read!r}"
             )
-        if min(p_label_last, p_label_first) < 0 or p_label_last + p_label_first > 1:
-            raise ValueError("p_label_last and p_label_first must be shares of the rows")
+        if not 0 <= p_label_last <= 1:
+            raise ValueError(f"p_label_last must be a share of the rows, got {p_label_last}")
         if gen_weight < 0:
             raise ValueError(f"gen_weight must be >= 0, got {gen_weight}")
         if self.any_order:
@@ -205,13 +217,7 @@ class TabularGPT(nn.Module):
                     f"read={self.read!r} needs p_label_last < 1 and gen_weight > 0: otherwise no "
                     "column is trained to follow the label"
                 )
-            if self.read != "first" and p_label_first == 1:
-                raise ValueError(
-                    f"read={self.read!r} needs p_label_first < 1: otherwise the label is never "
-                    "trained to follow the columns"
-                )
-        self.p_label_last, self.p_label_first = p_label_last, p_label_first
-        self.gen_weight = gen_weight
+        self.p_label_last, self.gen_weight = p_label_last, gen_weight
         self.out_dim = out_dim
         self.n_classes = 2 if out_dim == 1 else out_dim
         self.numeric_label = label_bins is not None
@@ -243,6 +249,8 @@ class TabularGPT(nn.Module):
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
         # A class without weight has a prior, but nothing taught its rows: none are drawn.
         self.register_buffer("has_weight", torch.ones(self.n_classes, dtype=torch.bool))
+        # The prior that labels are drawn from: without class_weight.
+        self.register_buffer("log_share", self.log_prior.clone())
         self.register_buffer("eval_orders", self._random_orders(n_orders))
 
         # What stands before the first column: the label, or one token for every row.
@@ -298,12 +306,15 @@ class TabularGPT(nn.Module):
             # In 0.16 a class without weight had no prior at all.
             prior = state_dict[f"{prefix}log_prior"]
             state_dict.setdefault(f"{prefix}has_weight", prior.isfinite())
+            state_dict.setdefault(f"{prefix}log_share", prior)
         super()._load_from_state_dict(state_dict, prefix, *args)
 
     def __setstate__(self, state: dict) -> None:
         super().__setstate__(state)
         if "has_weight" not in self._buffers:
             self.register_buffer("has_weight", self.log_prior.isfinite())
+        if "log_share" not in self._buffers:
+            self.register_buffer("log_share", self.log_prior.clone())
 
     def param_groups(self) -> list[dict]:
         """Weight decay on weight matrices only."""
@@ -316,25 +327,31 @@ class TabularGPT(nn.Module):
 
     def fit_init(self, train: TabularData, first: TabularGPT | None = None) -> None:
         """Class prior and each slot's marginal distribution, from weighted counts."""
-        w = torch.ones(len(train)) if train.weight is None else train.weight
-        w = w.double()  # float32 stops counting at 16.7 million rows
-        w = w * (w > 0).sum() / w.sum()  # an average row weighs 1
+        w = _in_average_rows(train.weight, len(train))
         with torch.no_grad():
-            index, share = self._label_target(train.y)
-            share = (share * w.unsqueeze(1)).flatten()
-            prior = w.new_zeros(self.n_classes).index_add_(0, index.flatten(), share)
+            prior = self._class_rows(train.y, w)
             self.has_weight.copy_(prior > 0)
             if self.any_order:
                 counts = prior + 0.5
                 self.label_head.bias.copy_(torch.log(counts / counts.sum()))
-            # At least half a row for each class, also for one without weight.
-            prior = prior.clamp(min=0.5)
-            self.log_prior.copy_(torch.log(prior / prior.sum()))
+            self.log_prior.copy_(_log_share(prior))
             for slot in range(len(self.head_bias)):
                 counts = w.new_zeros(self.head_bias.shape[1])
                 counts.index_add_(0, train.x_cat[:, slot], w)
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
+
+    @torch.no_grad()
+    def set_class_shares(self, y: Tensor, weight: Tensor | None) -> None:
+        """Labels are drawn as often as the training rows had them. ``weight`` is without
+        ``class_weight``, which changes what a mistake costs and not how common a class is."""
+        rows = self._class_rows(y, _in_average_rows(weight, len(y)))
+        self.log_share.copy_(_log_share(rows))
+
+    def _class_rows(self, y: Tensor, w: Tensor) -> Tensor:
+        index, share = self._label_target(y)
+        share = (share * w.unsqueeze(1)).flatten()
+        return w.new_zeros(self.n_classes).index_add_(0, index.flatten(), share)
 
     # ------------------------------------------------------------------ #
     def _slot_order(self, field_keys: Tensor) -> Tensor:
@@ -384,6 +401,13 @@ class TabularGPT(nn.Module):
         if not self.any_order:
             return x, y
         return torch.cat([x, y.unsqueeze(1) + 1], dim=1), torch.zeros_like(y)
+
+    def _unseen_last(self, x: Tensor, order: Tensor) -> Tensor:
+        """``order``, one per row, with the slots that hold code 0 moved behind all others,
+        where nothing reads them: no training row had such a token."""
+        if self.any_order and self.p_label_last == 1:
+            return order  # the label was never read earlier than last
+        return order.gather(1, (x.gather(1, order) == 0).int().argsort(dim=1, stable=True))
 
     def _waves(self, z: Tensor) -> Tensor:
         """Smooth functions of a number: itself and cosines, ``(..., _N_WAVES + 1)``."""
@@ -436,7 +460,7 @@ class TabularGPT(nn.Module):
         if self.any_order:
             index, share = self._label_target(y)
         x, y = self._with_label(x, self._classes(y))
-        order = order.expand(len(x), -1)
+        order = self._unseen_last(x, order.expand(len(x), -1))
         h = self._hidden(x, y, order, z)
         h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
         if self.any_order:
@@ -467,10 +491,18 @@ class TabularGPT(nn.Module):
         """``log p(y | all columns)``, ``(n, n_classes)``: the label read last, averaged
         over the evaluation orders. For a numeric label the probabilities are averaged, so
         that the mean of the label is the mean over the orders."""
+        gaps = (x == 0).any(dim=1).nonzero()[:, 0]
+        known = F.pad(x[gaps], (0, 1), value=1)
         x, start = self._with_label(x, x.new_full((len(x),), -1))
 
         def score(order: Tensor) -> Tensor:
-            h = self._hidden(x, start, order.expand(len(x), -1), z, last=True)[:, -1]
+            order = order.expand(len(x), -1)
+            h = self._hidden(x, start, order, z, last=True)[:, -1]
+            if len(gaps):  # there the label comes before the columns with an unseen value
+                order = self._unseen_last(known, order[gaps])
+                numbers = None if z is None else z[gaps]
+                own = self._hidden(x[gaps], start[gaps], order, numbers)
+                h = h.index_copy(0, gaps, own[order == x.shape[1] - 1])
             logits = self.label_head(h).float()
             return logits.softmax(-1) if self.numeric_label else logits.log_softmax(-1)
 
@@ -483,7 +515,7 @@ class TabularGPT(nn.Module):
             keys = torch.rand(len(x_cat), self.n_fields, device=x_cat.device)
             if self.any_order:
                 u, last = torch.rand_like(keys[:, 0]), self.p_label_last
-                keys[:, -1].masked_fill_(u < last + self.p_label_first, -1.0)
+                keys[:, -1].masked_fill_(u < (1 + last) / 2, -1.0)
                 keys[:, -1].masked_fill_(u < last, 2.0)
             terms = -self.log_likelihood(x_cat, y, self._slot_order(keys), x_num)
             if self.any_order:
@@ -502,27 +534,29 @@ class TabularGPT(nn.Module):
 
     def _given_first(self, given: Tensor, generator: torch.Generator) -> Tensor:
         """One random order of the columns, except that each row begins with those
-        that ``given`` holds. A label that is a column comes before them."""
+        that ``given`` holds, and ends with those that it holds as unseen (code 0). A label
+        that is a column comes first."""
         keys = torch.rand(1, self.n_fields, generator=generator).to(given.device)
         if self.any_order:
             keys[:, -1] = -1.0
-            given = F.pad(given, (0, 1))
-        return (keys[:, self.slot_field] - (given >= 0).float()).argsort(dim=1, stable=True)
+            given = F.pad(given, (0, 1), value=1)
+        place = (given == 0).float() - (given > 0).float()
+        return (keys[:, self.slot_field] + place).argsort(dim=1, stable=True)
 
     @torch.no_grad()
     def sample_labels(
         self, given: Tensor, generator: torch.Generator, z: Tensor | None = None
     ) -> tuple[Tensor, Tensor]:
-        """One label per row, drawn from ``p(y | given columns)``, and the order of the
-        columns that gave them. :meth:`sample` draws the rest from the same distribution
-        if it gets this order."""
+        """One label per row, drawn from ``p(y | given columns)`` with the prior of
+        :meth:`set_class_shares`, and the order of the columns that gave them. :meth:`sample`
+        draws the rest from the same distribution if it gets this order."""
         # Columns that are not given come last, and count nothing as code 0.
         x, order = given.clamp(min=0), self._given_first(given, generator)
         by_class = [
             self.log_likelihood(x, x.new_full((len(x),), k), order, z)[:, : x.shape[1]].sum(1)
             for k in range(self.n_classes)
         ]
-        joint = (torch.stack(by_class, dim=1) + self.log_prior).masked_fill(
+        joint = (torch.stack(by_class, dim=1) + self.log_share).masked_fill(
             ~self.has_weight, -torch.inf
         )
         p = joint.softmax(-1).cpu()

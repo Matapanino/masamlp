@@ -38,9 +38,9 @@ New:
 - `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
   brought no better epoch.
 - `label_position="any"` in the `model_params` of `gpt` trains the label as one more
-  column, read at any position (`p_label_last`, `p_label_first`), next to a loss on the
-  columns (`gen_weight`). The model then predicts `p(y | x)` directly, with Bayes' rule,
-  or with both (`read`).
+  column, read at any position (`p_label_last`), next to a loss on the columns
+  (`gen_weight`). The model then predicts `p(y | x)` directly, with Bayes' rule, or with
+  both (`read`).
 - `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
   hardly repeat as one quantile bin and the number itself, and shows the network also the
   numbers of a column with few distinct values.
@@ -79,9 +79,18 @@ Results that change without a new argument:
   `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
   chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without
   the warning.
+- `model="gpt"` reads a row without its columns that hold an unseen category, or a missing cell
+  where `fit` had none in that column. Until now they were read as empty ones, which no training
+  row had. Such rows get other predictions, also from saved models. All others keep theirs.
+- `sample` without a `label` draws the classes as often as the training rows had them, also with
+  `class_weight`. With `"balanced"`, a class of 1% came in half of the rows. For a model saved by
+  an earlier version, give the `label`s or fit it again.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
-  large on average. A model saved by an earlier version has to be fitted again for this.
+  large on average. In the outer two bins the values near the end count one by one, so that a
+  single outlier stays about one row. A model saved by an earlier version has to be fitted
+  again for this.
+- `sample` returns whole numbers for a column of integers also if some of its cells are missing.
 - With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
   persistent buffer, all members keep the buffer that they were trained with, like the first
   one, and not the last value of the schedule.

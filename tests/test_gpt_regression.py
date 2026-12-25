@@ -63,8 +63,7 @@ def test_the_target_of_a_label_averages_to_the_label(draw):
     """The best a network can do is to predict its targets, and that loses nothing."""
     y = np.float32(getattr(np.random.default_rng(0), draw)(size=300))
     bins = _bins(y)
-    params = {**_ANY, "exact_numbers": False, "p_label_last": 1.0, "p_label_first": 0.0,
-              "gen_weight": 0.0}
+    params = {**_ANY, "exact_numbers": False, "p_label_last": 1.0, "gen_weight": 0.0}
     net = TabularGPT([3], [1], 1, **params, label_bins=bins)
     x = torch.ones(300, 1, dtype=torch.int64)
     loss, target = net(torch.empty(300, 0), x, torch.tensor(y)[:, None]), []
