@@ -20,7 +20,9 @@ model.predict(X[800:])                               # risk: the larger, the ear
 model.predict_survival_function(X[800:], [0.5, 1])   # P(no event until 0.5 and until 1)
 model.predict_cumulative_hazard(X[800:])             # at model.times_
 model.predict_quantile(X[800:], 0.5)                 # median time, inf if it is not reached
+model.predict_mean_time(X[800:], until=2)            # mean time without the event, 2 if later
 model.score(X[800:], (time[800:], event[800:]))      # Harrell's concordance index
+model.evaluate(X[800:], (time[800:], event[800:]), "ibs", times=[0.5, 1, 2])
 ```
 
 The target is a tuple `(time, event)`, an array or DataFrame with these two columns, or a
@@ -85,7 +87,8 @@ common steps are small, so the factors make the rows look more alike than they a
 `times_`, over which `predict` averages and `"ibs"` integrates.
 
 Curves rise only at the event times of the training rows, and `predict_quantile` returns one
-of these.
+of these. `predict_mean_time` is the area under the survival curve up to `until`, by default
+the last event time. A mean without such an end would need the times that censoring hides.
 
 Only the order of the times counts in the training. Another unit, or any increasing
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects
@@ -103,6 +106,16 @@ the epoch.
 of `times_` counts. The censoring distribution is that of the scored rows, so they may have
 been observed for a shorter time than the training rows. And a row counts as observed until
 its own time: one censored at `t` is known to be alive there.
+
+After the training, `evaluate(X, y, metric)` returns these metrics by the curves that the model
+predicts. A `"cox"` model then has its own baseline, from the training rows, so its
+`"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model. Give `"ibs"` the
+same `times` for all models: `times_` depends on the training rows and on `n_intervals`. In a
+search, larger must be better:
+
+```python
+GridSearchCV(model, grid, scoring=lambda m, X, y: -m.evaluate(X, y, "ibs", times=[0.5, 1, 2]))
+```
 
 A metric of your own gets the two columns time and event as `y_true`. `y_pred` is the
 cumulative hazard at `times_`, one column for each; with `"cox"` it is the log hazard ratio.

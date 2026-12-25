@@ -1072,3 +1072,105 @@ def test_a_start_whose_curve_ends_before_the_events():
     later[at] = time.max() + 1
     with pytest.warns(UserWarning, match=f"10 of {int(event.sum())} events"):
         model.fit(X, (later, event), init_model=start)
+
+
+# --------------------------------------------------------------------- #
+# Mean time and evaluate
+# --------------------------------------------------------------------- #
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_the_mean_time_is_the_area_under_the_curve(objective, monkeypatch):
+    X, time, event, _ = table(200, grid=20)
+    model = MasaSurvival(objective=objective, n_ens=2, **STILL).fit(X, (time, event))
+    steps = np.unique(time[event == 1])
+    for until in (None, steps[-1], steps[7], (steps[7] + steps[8]) / 2, steps[0] / 2):
+        end = steps[-1] if until is None else until
+        edges = np.r_[0.0, steps[steps < end], end]
+        area = model.predict_survival_function(X, edges[:-1]) @ np.diff(edges)
+        mean = model.predict_mean_time(X, until)
+        assert mean.shape == (200,) and (mean > 0).all() and (mean <= end * (1 + 1e-12)).all()
+        np.testing.assert_allclose(mean, area, rtol=1e-9)
+    whole = model.predict_mean_time(X)
+    monkeypatch.setattr("masamlp.survival._VALUES_AT_ONCE", 3 * 2 * len(X))  # three steps
+    np.testing.assert_allclose(model.predict_mean_time(X), whole, rtol=1e-12)
+
+
+def test_the_mean_time_of_a_curve_like_that_of_all_rows():
+    X, time, event, _ = table(80)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    steps = np.unique(time[event == 1])
+    height = [1.0] + [math.exp(-kaplan_meier(time, event, s)) for s in steps[:-1]]
+    area = float(np.sum(np.diff(steps, prepend=0.0) * height))
+    np.testing.assert_allclose(model.predict_mean_time(X), area, rtol=1e-6)
+
+
+@pytest.mark.parametrize("until", [0, -1.0, "end", float("nan"), float("inf"), 1e9, True])
+def test_the_mean_time_ends_where_the_curve_is_known(until):
+    X, time, event, _ = table(80)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    with pytest.raises(ValueError, match="until must be a number above 0 and at most"):
+        model.predict_mean_time(X, until)
+
+
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_evaluate_by_hand(objective):
+    X, time, event, _ = table(400, grid=8)
+    model = MasaSurvival(objective=objective, n_ens=2, **STILL)
+    model.fit(X[:300], (time[:300], event[:300]))
+    new, y = X[300:], pair(time, event)[300:].copy()
+    y[0] = [time.max() + 1, 1]  # after the last event of the training rows
+    y[1] = [time.max() + 1, 0]
+    steps = np.unique(time[:300][event[:300] == 1])
+    want = []
+    for x, (at, died) in zip(new, y, strict=True):
+        curve = np.r_[1.0, model.predict_survival_function(x[None], steps)[0]]
+        step = np.searchsorted(steps, at)  # an event counts at the first step not before it
+        if died and step < len(steps):
+            all_rows = np.diff([0.0, *(kaplan_meier(time[:300], event[:300], s) for s in steps)])
+            want.append(-np.log((curve[step] - curve[step + 1]) / all_rows[step]))
+        else:
+            want.append(-np.log(curve[np.searchsorted(steps, at, side="right")]))
+    assert model.evaluate(new, y) == pytest.approx(np.mean(want), rel=1e-6)
+    assert model.evaluate(new, y, "survival_nll") == model.evaluate(new, y)
+    assert model.evaluate(new, y, "c_index") == model.score(new, y)
+    grid = [0.25, 0.5, 1.0]
+    brier = IntegratedBrier(np.array(grid))(y, model.predict_cumulative_hazard(new, grid))
+    assert model.evaluate(new, y, "ibs", times=grid) == pytest.approx(brier, rel=1e-12)
+    assert model.evaluate(new, y, "ibs") == model.evaluate(new, y, "ibs", times=model.times_)
+
+
+def test_evaluate_of_one_member_is_the_score_of_its_epoch():
+    X, time, event, _ = table(400)
+    rest = (X[300:], pair(time, event)[300:])
+    for metric in ("survival_nll", "ibs", "c_index"):
+        model = MasaSurvival(eval_metric=metric, restore_best=True, **STILL)
+        model.fit(X[:300], pair(time, event)[:300], eval_set=[rest])
+        assert model.evaluate(*rest, metric) == pytest.approx(model.best_score_, rel=1e-5)
+
+
+def test_evaluate_compares_fits_on_one_grid_in_a_search():
+    X, time, event, _ = table(200)
+    y, grid = pair(time, event), np.quantile(time[event == 1], [0.2, 0.4, 0.6])
+    search = GridSearchCV(
+        MasaSurvival(**{**STILL, "n_epochs": 3}),
+        {"objective": OBJECTIVES, "n_intervals": [2, 6]}, cv=2,
+        scoring=lambda model, X, y: -model.evaluate(X, y, "ibs", times=grid),
+    ).fit(X, y)
+    scores = search.cv_results_["mean_test_score"]
+    assert np.isfinite(scores).all() and (scores < 0).all() and len(set(scores)) > 2
+
+
+def test_evaluate_says_what_it_cannot_do():
+    X, time, event, _ = table(80)
+    model = MasaSurvival(**UNTRAINED)
+    with pytest.raises(NotFittedError):
+        model.evaluate(X, (time, event))
+    model.fit(X, (time, event))
+    with pytest.raises(ValueError, match="Unknown survival metric 'auc'"):
+        model.evaluate(X, (time, event), "auc")
+    with pytest.raises(ValueError, match='times is for "ibs"'):
+        model.evaluate(X, (time, event), "c_index", times=[1.0])
+    for times in ([], [1.0, 1.0], [2.0, 1.0], [-1.0, 1.0], [np.nan], [np.inf], [[1.0, 2.0]]):
+        with pytest.raises(ValueError, match="times must rise"):
+            model.evaluate(X, (time, event), "ibs", times=times)
+    with pytest.raises(ValueError, match="X has 50 rows and y has 80"):
+        model.evaluate(X[:50], (time, event))

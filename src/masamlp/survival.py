@@ -14,6 +14,7 @@ import pandas as pd
 from masamlp.core.metrics import BaseMetric, UndefinedMetricError
 from masamlp.core.objectives import BaseObjective, CoxPartialLikelihood, GroupedHazard
 from masamlp.core.survival import (
+    _TINY,
     ConcordanceIndex,
     IntegratedBrier,
     PopulationCurve,
@@ -31,6 +32,7 @@ from masamlp.sklearn import BaseMasaModel
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
+_VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
 
 
 class MasaSurvival(BaseMasaModel):
@@ -358,6 +360,29 @@ class MasaSurvival(BaseMasaModel):
             before, by = np.where(past, before, middle), np.where(past, middle, by)
         return np.where(found, times[by - 1], np.inf)
 
+    def predict_mean_time(self, X: Any, until: float | None = None) -> np.ndarray:
+        """The mean time without the event up to ``until``, ``(n,)``, by default up to the last
+        of ``times_``: a row whose event comes later counts as ``until`` (the restricted mean
+        survival time). It is the area under the survival curve. The mean without such an end
+        is not known where rows are censored."""
+        last = float(self.times_[-1])
+        if until is None:
+            until = last
+        elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= last:
+            raise ValueError(
+                f"until must be a number above 0 and at most {last:g}, the last event time of "
+                f"the training rows, got {until!r}"
+            )
+        output = self._predict_members_transformed(X).astype(np.float64)
+        times = self._curve.times
+        width = np.diff(np.r_[0.0, times[times < until], until])  # after 0, 1, ... event times
+        area = np.zeros(len(output))
+        size = max(_VALUES_AT_ONCE // max(output.shape[0] * output.shape[1], 1), 1)
+        for start in range(0, len(width), size):
+            steps = np.arange(start, min(start + size, len(width)))
+            area += np.exp(-self._hazard(output, steps)).mean(axis=1) @ width[steps]
+        return area
+
     def predict(self, X: Any) -> np.ndarray:
         """Risk, ``(n,)``: the probability that the event has happened by then, averaged over
         ``times_``. The sooner a row is likely to have its event, the larger. If hazards are
@@ -370,6 +395,46 @@ class MasaSurvival(BaseMasaModel):
         time, event = as_survival_target(y).T
         risk = mean_log_odds(self.predict_cumulative_hazard(X))
         return concordance_index(time, event, risk)
+
+    def evaluate(
+        self, X: Any, y: Any, metric: str = "survival_nll", times: Any = None
+    ) -> float:
+        """One of the metrics of ``eval_metric`` by the curves that the model predicts, also
+        with ``"cox"``, so that it compares any two models: smaller is better, but for
+        ``"c_index"``, which is :meth:`score`. ``times``: where ``"ibs"`` compares the curves,
+        by default at ``times_``, which differ between models."""
+        if metric not in METRICS:
+            raise ValueError(f"Unknown survival metric {metric!r}. Available: {METRICS}")
+        if times is not None:
+            if metric != "ibs":
+                raise ValueError('times is for "ibs" only')
+            times = np.asarray(times, dtype=np.float64)
+            if (
+                times.ndim != 1 or not len(times) or not np.isfinite(times).all()
+                or times[0] < 0 or (np.diff(times) <= 0).any()
+            ):  # fmt: skip
+                raise ValueError("times must rise, be finite and not negative")
+        y = as_survival_target(y)
+        if len(X) != len(y):
+            raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
+        if metric == "c_index":
+            return self.score(X, y)
+        if metric == "ibs":
+            times = self.times_ if times is None else times
+            return IntegratedBrier(times)(y, self.predict_cumulative_hazard(X, times))
+        time, event = y.T
+        output = self._predict_members_transformed(X).astype(np.float64)
+        first = np.searchsorted(self._curve.times, time)
+        died = (event > 0) & (first < len(self._curve.times))  # after the last, nothing is known
+        before = np.where(died, first, np.searchsorted(self._curve.times, time, side="right"))
+        hazard = self._hazard(output, np.column_stack([before, before + died]))
+        log_before = -hazard[:, :, 0]
+        # As in the loss, over the step of the curve of all training rows.
+        step = np.diff(self._curve.total, prepend=0.0, append=np.inf)[first]
+        share = -np.expm1(hazard[:, :, 0] - hazard[:, :, 1]) / step[:, None]
+        log_share = np.log(np.maximum(share, _TINY))
+        log_likelihood = log_before + np.where(died[:, None], log_share, 0.0)
+        return float(np.log(output.shape[1]) - np.logaddexp.reduce(log_likelihood, axis=1).mean())
 
     # ------------------------------------------------------------------ #
     # Serialization
