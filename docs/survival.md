@@ -197,17 +197,19 @@ never by a prediction or `score` of one of them: a customer who may cancel soon 
 another product even sooner has a high risk to cancel at any moment, and yet seldom does.
 
 **Is it good?** `score` is the log-likelihood of when and by which cause; `GridSearchCV` uses it,
-with `y` as an array. An event after the last training event of its cause counts as censored
-there, with a warning. `evaluate` gives a number for each cause: by default the Brier score, which
-hardly moves for a rare one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a
-guess, or `nan` for a cause that no row has by then. It does not take rows that enter late. What
-the columns add shows a fit on one constant
-column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its own.
+with `y` as an array. An event after the last training event of its cause counts as censored there,
+with a warning if these are more than a tenth. `evaluate` gives a number for each cause: by default
+the Brier score, which hardly moves for a rare one, and with `"auc"` how well the rows are ordered
+at one time, 0.5 for a guess, or `nan` for a cause that no row has by then. It does not take rows
+that enter late. What the columns add shows a fit on one constant column, `np.zeros((n, 1))`:
+compare the `score` and the Brier scores with its own.
 
 **Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
-these epochs and takes all other settings from `estimator` as they are then; with another
-`batch_size` the epochs have another number of steps. The causes are trained one after the other:
-a callback that stops at a fixed time leaves less to the later ones, so give each its own list,
+these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
+`stop_epoch`, `lr_scheduler`, `n_ens` or first `eval_metric` is an error, because the epochs were
+chosen with the old one. Another `learning_rate` or `batch_size` is not, but other epochs may be
+the best with it: fit again after a large change. The causes are trained one after the other: a
+callback that stops at a fixed time leaves less to the later ones, so give each its own list,
 `callbacks={1: [...], 2: [...]}`. `alive_at`, times for each row, `n_at_risk`, `save_model` and
 `load_model` work as above; there is no `predict`, quantile or mean time.
 
