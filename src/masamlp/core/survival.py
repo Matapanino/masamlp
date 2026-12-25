@@ -125,6 +125,10 @@ class PopulationCurve:
             enough = min(10.0, 0.1 * len(time))
             died, outlived = _put_together(events, outlived, enough * one)
             known = max(float(entry[order[int(np.ceil(enough)) - 1]]), 0.0)
+            watched = time - np.maximum(entry, 0.0)
+            rate = events.sum() / (watched if weight is None else watched * weight).sum()
+            if known * rate <= 0.01:  # at that rate hardly anything happens before
+                known = 0.0
         # Else the curve would end at 0 and H0 at infinity.
         outlived = np.where(outlived < 1e-9 * one, 0.5 * one, outlived)
         if cuts is None:

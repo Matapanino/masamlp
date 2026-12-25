@@ -1495,7 +1495,7 @@ def test_many_later_rows_do_not_hide_what_happened_early():
 
 def test_predictions_from_a_time_that_nobody_was_watched_say_so():
     X, (start, time, event) = late_table(300)
-    late = start > 0
+    late = start > 0.1
     X, y = X[late], (start[late], time[late], event[late])
     known = float(np.sort(y[0])[9])
     model = MasaSurvival(**STILL, validation_fraction=0.3, restore_best=True)
@@ -1512,6 +1512,21 @@ def test_predictions_from_a_time_that_nobody_was_watched_say_so():
         for name in _CURVES:
             with pytest.warns(UserWarning, match=f"before {known!r}, .* alive_at"):
                 getattr(model, name)(X, alive_at=at)
+
+
+def test_rows_that_enter_soon_after_the_start_say_enough_about_it():
+    rng = np.random.default_rng(0)
+    start, time = rng.uniform(0, 0.5, 2000), rng.exponential(1.0, 2000)
+    at = start < time
+    X = np.zeros((at.sum(), 1))
+    model = MasaSurvival(**UNTRAINED)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for unit in (1.0, 365.0):
+            model.fit(X, (unit * start[at], unit * time[at], np.ones(at.sum())))
+            assert model.first_time_ == 0
+            assert model.predict_survival_function(X[:1], [unit])[0, 0] == pytest.approx(
+                np.exp(-1), abs=0.04)
 
 
 def test_stretches_of_one_subject_need_an_eval_set():

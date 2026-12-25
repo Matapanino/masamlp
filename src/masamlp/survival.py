@@ -207,8 +207,9 @@ class MasaSurvival(BaseMasaModel):
 
     @property
     def first_time_(self) -> float:
-        """0, or if nearly all training rows entered after 0, the time from which on ten of
-        them (a tenth, if they are less than 100) had. Of earlier times they say little."""
+        """0, or if nearly all training rows entered late, the time from which on ten of them
+        (a tenth, if they are less than 100) had. Of earlier times they say little. Late is when
+        at the mean hazard of the rows more than 1% would have had the event before it."""
         return self._curve.known
 
     # ------------------------------------------------------------------ #

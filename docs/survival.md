@@ -137,8 +137,9 @@ and in `predict_quantile` and `predict_mean_time` too, whose times still count f
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone. An
   error there moves the whole curve after it, but not one with a later `alive_at`. Where nobody
-  was watched nothing is known, and the curve is 1. If nearly all rows entered after 0,
-  `first_time_` says from when on ten of them had, and a prediction from an earlier time warns.
+  was watched nothing is known, and the curve is 1. If nearly all rows entered long
+  after 0, `first_time_` says from when on ten of them had, and a prediction from an earlier time
+  warns.
 - Early event times that fewer than ten rows outlive share one size of step with their
   neighbors, so that a single event does not take half of the curve away. In the same way, the
   end of a curve from a late `alive_at` rests on the few rows that were watched that long.
