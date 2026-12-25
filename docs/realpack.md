@@ -77,8 +77,8 @@ runs out.
 Without `early_stopping_rounds` on the template, every member runs the whole
 schedule and keeps its best epoch. A member that diverges, or whose metric is
 never finite, is recorded
-(`"diverged": True`) and never selected; `fit` fails only when fewer than `top_k`
-members survive. The template cannot use `snapshots`.
+(`"diverged": True`) and never selected; if fewer than `top_k` are left, `fit` warns and
+takes these. The template cannot use `snapshots`.
 
 ## Refit
 

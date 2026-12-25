@@ -118,8 +118,11 @@ def test_diverging_members_are_dropped_not_fatal(data):
         assert 3 not in pack.selected_indices_
         assert [r["diverged"] for r in pack.selection_records_] == [False] * 3 + [True]
         assert np.isfinite(pack.candidates_.predict_proba_members(xv)).all()
-        with pytest.raises(ValueError, match="top_k"):
-            clone(pack).set_params(top_k=4).fit(x, y, eval_set=(xv, yv))
+        for selection in ("top-k", "greedy"):  # what was trained is not lost
+            most = clone(pack).set_params(top_k=4, selection=selection)
+            with pytest.warns(UserWarning, match="only 3 of 4 members .* fewer than top_k=4"):
+                most.fit(x, y, eval_set=(xv, yv))
+            assert sorted(most.selected_indices_) == [0, 1, 2]
 
 
 def test_sampling_is_seeded_and_covers_training_and_model_settings(data):

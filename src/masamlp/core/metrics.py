@@ -15,6 +15,8 @@ import numpy as np
 
 from masamlp.utils.notices import warn
 
+NOT_FINITE = "Evaluation predictions must be finite; try a lower learning_rate"
+
 
 class NonFiniteError(ValueError):
     """Training diverged: the loss or the predictions are no longer finite."""
@@ -196,7 +198,7 @@ def evaluate_metric(metric: BaseMetric, y_true: np.ndarray, y_pred: np.ndarray) 
     """Reject invalid predictions before they are scored. The score itself may be
     undefined on a monitoring set; early stopping checks the one it uses."""
     if not np.isfinite(y_pred).all():
-        raise NonFiniteError("Evaluation predictions must be finite; try a lower learning_rate")
+        raise NonFiniteError(NOT_FINITE)
     try:
         return metric(y_true, y_pred)
     except UndefinedMetricError:
@@ -232,6 +234,10 @@ def make_metric(
         minimize: False for greater-is-better metrics — this drives the early
             stopping direction.
     """
+    if minimize is None and (getattr(fn, "__module__", None) or "").startswith("sklearn.metrics"):
+        # Its names say it: of a "_score" more is better, of an "_error" or a "_loss" less.
+        ending = fn.__name__.rpartition("_")[2]
+        minimize = {"score": False, "error": True, "loss": True, "deviance": True}.get(ending)
     if minimize is None:
         warn(
             "this eval metric has no declared direction, so lower is taken as better; "

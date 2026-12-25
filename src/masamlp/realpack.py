@@ -24,6 +24,7 @@ from masamlp.core.callbacks import EpochInfo
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
+from masamlp.utils.notices import warn
 from masamlp.utils.validation import as_target
 
 
@@ -165,9 +166,9 @@ class _RealPack(BaseEstimator):
         sign = 1.0 if metric.minimize else -1.0
         usable = [j for j, r in enumerate(results) if not r.diverged]
         if len(usable) < self.top_k:
-            raise ValueError(
+            warn(
                 f"only {len(usable)} of {self.n_members} members trained without diverging, "
-                f"fewer than top_k={self.top_k}; try lower learning rates"
+                f"fewer than top_k={self.top_k}: these are taken. Lower learning rates diverge less"
             )
         if self.selection == "top-k":
             chosen = sorted(usable, key=lambda j: (sign * results[j].best_score, j))[: self.top_k]
@@ -213,7 +214,7 @@ class _RealPack(BaseEstimator):
         preds, weights = est._member_averages(pair[0], rows)  # as in predict
         inverse = est._inverse_target() or (lambda p: p)
         chosen: list[int] = []
-        for _ in range(self.top_k):
+        for _ in range(min(self.top_k, len(usable))):
             total = sum(weights[j] * preds[j] for j in chosen)
             count = sum(weights[j] for j in chosen)
             chosen.append(

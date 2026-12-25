@@ -33,7 +33,13 @@ from torch.nn.modules.batchnorm import _BatchNorm
 from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
-from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
+from masamlp.core.metrics import (
+    NOT_FINITE,
+    BaseMetric,
+    NonFiniteError,
+    evaluate_metric,
+    history_names,
+)
 from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, prediction_dtype
 from masamlp.core.optimizers import (
     StackedAdamW,
@@ -53,6 +59,7 @@ from masamlp.core.snapshots import on_cpu
 from masamlp.core.trainer import (
     NEVER_FINITE,
     NEVER_TRAINED,
+    NON_FINITE,
     EarlyStopper,
     EvalSet,
     TrainerConfig,
@@ -542,24 +549,29 @@ def fit_vectorized(
     training = list(range(k))  # members still collecting epochs of their own
     lost: set[int] = set()
 
-    def drop_diverged(members: list[int], epoch: int) -> None:
-        lost.update(members)
+    def drop_diverged(members: list[int], epoch: int, text: str) -> None:
         if members and not tolerate_divergence:
-            raise NonFiniteError(
-                f"Training loss became non-finite at epoch {epoch}; "
-                "try a lower learning_rate or grad_clip"
+            if stoppers is None or shared_epoch or any(stoppers[j].best_epoch < 0 for j in members):
+                raise NonFiniteError(text)
+            warn(
+                f"{text}. The training of the members {members} ended at epoch {epoch}, and their "
+                f"best epochs before, {[stoppers[j].best_epoch for j in members]}, are kept"
             )
         for j in members:
-            results[j].diverged = True
-            training.remove(j)
+            if tolerate_divergence:
+                lost.add(j)
+                results[j].diverged = True
+            if j in training:
+                training.remove(j)
 
-    def evaluate(members: list[int], epoch: int) -> None:
+    def evaluate(members: list[int], epoch: int) -> list[int]:
+        """The members that have not diverged."""
         shared_score = None
         for es in eval_sets:
             preds = predict_members(es.data, members)
-            if tolerate_divergence:
-                drop_diverged([j for j in members if not np.isfinite(preds[j]).all()], epoch)
-                members = [j for j in members if j not in lost]
+            diverged = [j for j in members if not np.isfinite(preds[j]).all()]
+            drop_diverged(diverged, epoch, NOT_FINITE)
+            members = [j for j in members if j not in diverged]
             to_target = inverse_target or (lambda pred: pred)
             if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
                 mean = to_target(np.mean([preds[j] for j in members], axis=0))
@@ -577,6 +589,7 @@ def fit_vectorized(
                 for j in members
             }
             keep_weights([j for j in members if stoppers[j].update(scores[j], epoch)])
+        return members
 
     first_epoch = epochs_run = 0
     saved = checkpoint.load() if checkpoint is not None else None
@@ -709,7 +722,8 @@ def fit_vectorized(
         used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
         epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
         if tried:
-            drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
+            diverged = [j for j in training if not np.isfinite(epoch_values[j])]
+            drop_diverged(diverged, epoch, NON_FINITE.format(epoch))
         if not training:
             break
         if scheduler is not None:
@@ -719,14 +733,14 @@ def fit_vectorized(
         all_due = epoch % config.eval_every == 0 or epoch + 1 in always_due
         due = [j for j in training if all_due or epoch == stop_epochs[j] - 1]
         if eval_sets and due:
-            evaluate(due, epoch)
+            due = evaluate(due, epoch)
 
-        if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
+        final = epoch == executed_epochs - 1
+        if config.verbose > 0 and training and (epoch % config.verbose == 0 or final):
             parts = [f"[{epoch}] mean_train_loss: {np.mean(epoch_values[training]):.5f}"]
             if eval_sets and due:
                 name0, metric0 = eval_sets[0].name, metrics[0].name
-                scored = [j for j in due if j not in lost]
-                values = [results[j].evals_result[name0][metric0][-1] for j in scored]
+                values = [results[j].evals_result[name0][metric0][-1] for j in due]
                 parts.append(f"{name0}-{metric0} (mean over {len(values)}): {np.mean(values):.5f}")
             print("  ".join(parts))
 
@@ -743,9 +757,9 @@ def fit_vectorized(
             training = [j for j in training if not stoppers[j].should_stop]
         training = [j for j in training if epoch + 1 < stop_epochs[j]]
         if epoch + 1 in keep_after:
-            keep_epoch([j for j in due if j not in lost], epoch)
+            keep_epoch(due, epoch)
         elif keep_last:
-            keep_epoch([j for j in due if j not in lost and j not in training], epoch)
+            keep_epoch([j for j in due if j not in training], epoch)
         if checkpoint is not None and (not training or halted or checkpoint.due()):
             checkpoint.save(
                 {

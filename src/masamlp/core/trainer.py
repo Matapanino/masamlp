@@ -173,6 +173,9 @@ class TrainResult:
 # the cache cost more than the calls saved. ``eval_batch_size`` can only lower it.
 CPU_EVAL_ROWS = 1024
 
+NON_FINITE = (
+    "Training loss became non-finite at epoch {}; try a lower learning_rate or grad_clip"
+)
 NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
 NEVER_TRAINED = (
     "every optimizer step was skipped because its gradients overflowed in float16; try more "
@@ -749,6 +752,7 @@ class Trainer:
         checkpoint: FitCheckpoint | None = None,
         on_epoch: EpochHook | None = None,
         stop: threading.Event | None = None,
+        keep_best: bool = True,
     ) -> TrainResult:
         from masamlp.core.optimizers import (
             load_optimizer_state,
@@ -905,7 +909,17 @@ class Trainer:
             # during fit — keep them out of every snapshot.
             return {k: v for k, v in model.state_dict().items() if k not in static_keys}
 
-        def evaluate(epoch: int) -> None:
+        def diverge(epoch: int, text: str) -> None:
+            """The training ends: at its best epoch before, or without a model."""
+            if best_state is None or not keep_best:
+                raise NonFiniteError(text)
+            warn(
+                f"{text}. The training ended at epoch {epoch}, and its best epoch before, "
+                f"{stopper.best_epoch}, is kept"
+            )
+
+        def evaluate(epoch: int) -> bool:
+            """False if the training diverged."""
             nonlocal best_state, should_stop
             for es in eval_sets:
                 pred = predict_transformed(
@@ -918,16 +932,21 @@ class Trainer:
                 )
                 if inverse_target is not None:
                     pred = inverse_target(pred)
-                for name, metric in zip(metric_names, metrics, strict=True):
-                    result.evals_result[es.name][name].append(
-                        evaluate_metric(metric, es.y_metric, pred)
-                    )
+                try:
+                    for name, metric in zip(metric_names, metrics, strict=True):
+                        result.evals_result[es.name][name].append(
+                            evaluate_metric(metric, es.y_metric, pred)
+                        )
+                except NonFiniteError as err:
+                    diverge(epoch, str(err))
+                    return False
             if stopper is not None:
                 monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
                 if stopper.update(monitor, epoch):
                     # It stays on the device: a host copy would sync once per parameter.
                     best_state = {k: v.detach().clone() for k, v in current_state().items()}
                 should_stop = stopper.should_stop
+            return True
 
         ema_decay = config.ema_decay
         ema_params: dict[str, Tensor] | None = None
@@ -1131,10 +1150,8 @@ class Trainer:
             used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
             epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
             if tried and not np.isfinite(epoch_loss_val):
-                raise NonFiniteError(
-                    f"Training loss became non-finite at epoch {epoch}; "
-                    "try a lower learning_rate or grad_clip"
-                )
+                diverge(epoch, NON_FINITE.format(epoch))
+                break
             if scheduler is not None:
                 scheduler.step()
 
@@ -1150,7 +1167,8 @@ class Trainer:
             if ema_params is not None and (due or on_epoch is not None):
                 saved_params = _swap_in_params(model, ema_params)
             if due:
-                evaluate(epoch)
+                if not evaluate(epoch):
+                    break
                 if epoch + 1 in keep_after or (keep_last and (last or should_stop)):
                     kept[epoch + 1] = on_cpu(current_state())
 
@@ -1202,8 +1220,8 @@ class Trainer:
                 # score: a fit that goes on from there would have had none here.
                 if ema_params is not None:
                     saved_params = _swap_in_params(model, ema_params)
-                if not due:
-                    evaluate(epoch)
+                if not due and not evaluate(epoch):
+                    break
                 if keep_last:
                     kept[epoch + 1] = on_cpu(current_state())
                 if ema_params is not None:
@@ -1321,12 +1339,13 @@ def fit_member(
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
     puts the initial weights back instead of raising. Training changes no static buffer
     (the rows of a retrieval model), so the backup does without them."""
+    hooks = dict(checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
     if not tolerate_divergence:
-        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
+        return Trainer().fit(model, *args, **hooks)
     static = getattr(model, "static_state_keys", ())
     initial = copy.deepcopy({k: v for k, v in model.state_dict().items() if k not in static})
     try:
-        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
+        return Trainer().fit(model, *args, **hooks, keep_best=False)
     except NonFiniteError:
         model.load_state_dict(initial, strict=not static)
         return TrainResult(diverged=True)
