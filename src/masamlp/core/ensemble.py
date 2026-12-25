@@ -769,7 +769,7 @@ def fit_vectorized(
     # are shared rather than stacked and absent from ``state_dict``; member 0
     # already holds the last schedule values and the others recompute theirs. The
     # others also get what the training wrote into member 0's.
-    written = dict(models[0].named_buffers())
+    written = dict(models[0].named_buffers(remove_duplicate=False))
     with torch.no_grad():
         for j, model in enumerate(models):
             model.load_state_dict(member_state(j))
