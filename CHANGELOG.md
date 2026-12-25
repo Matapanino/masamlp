@@ -49,6 +49,7 @@ New:
   ridge, number of rounds and, up to 256 inputs, between a full and a diagonal metric. Its
   least squares fit of classes is turned into probabilities. `xrfm_params()` sets the
   preprocessing it needs. A model of yours registered as `"xrfm"` needs another name now.
+- A column of dates as text, which is a category per date, brings a warning.
 - A registered model may set `solved = True` and implement `solve(train, generator)`, which
   then takes the place of gradient training.
 

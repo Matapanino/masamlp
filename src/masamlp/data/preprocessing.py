@@ -20,13 +20,18 @@ State is plain JSON + arrays — no pickle — so saved models load with
 from __future__ import annotations
 
 import math
+import re
+import warnings
 from collections.abc import Iterator
+from datetime import date
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import torch
 
+# 2024-01-31 or 31.1.2024, with or without a time.
+_DATE = re.compile(r"(\d{4}([-/.])\d{1,2}\2\d{1,2}|\d{1,2}([-/.])\d{1,2}\3\d{4})([ T].*)?")
 _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
@@ -161,6 +166,15 @@ def as_matrix(X: Any) -> np.ndarray:
     if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
         arr = np.asarray(X, dtype=object)  # rows as lists: the numbers became text
     return arr
+
+
+def _holds_dates(col: pd.Series) -> bool:
+    """Whether the first cells are dates as text, or as Python or pandas objects."""
+    cells = col.dropna().head(20)
+    return len(cells) > 0 and all(
+        isinstance(cell, date | pd.Period)
+        or (isinstance(cell, str) and _DATE.fullmatch(cell) is not None) for cell in cells
+    )
 
 
 class TabularPreprocessor:
@@ -423,12 +437,22 @@ class TabularPreprocessor:
             # str/string, category) plus bool is categorical. Dates and
             # durations (kinds M and m) are numbers.
             types = pd.api.types
-            return {
+            found = {
                 i
                 for i, dtype in enumerate(df.dtypes)
                 if types.is_bool_dtype(dtype)
                 or not (types.is_numeric_dtype(dtype) or dtype.kind in "mM")
             }
+            for i in sorted(found):
+                if _holds_dates(df.iloc[:, i]):
+                    warnings.warn(
+                        f"column {str(df.columns[i])!r} holds dates that are not of a date "
+                        "dtype: each is a category, and those to come are unknown. Convert it "
+                        "with pd.to_datetime (periods: .dt.to_timestamp()), or name it in "
+                        "categorical_features",
+                        stacklevel=2,
+                    )
+            return found
         if spec is None:
             return set()
         if isinstance(spec, str) or not np.iterable(spec):

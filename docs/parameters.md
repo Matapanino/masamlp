@@ -322,8 +322,9 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
-category per different value: a new date is then unknown. Convert such a column, and one of
-`datetime.date` objects or periods, with `pd.to_datetime` first.
+category per different value: a new date is then unknown, and `fit` warns of it. Convert such a
+column, and one of `datetime.date` objects, with `pd.to_datetime` first, and periods with
+`.dt.to_timestamp()`.
 A `datetime64` or `timedelta64` column is one numeric
 input, in seconds: since 1970 in UTC for a date (one without a time zone counts
 as UTC), its length for a duration. `NaT` is a missing number. All dates after

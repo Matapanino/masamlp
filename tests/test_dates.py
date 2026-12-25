@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -108,6 +110,23 @@ def test_a_listed_date_stays_a_category():
     pre = TabularPreprocessor(categorical_features=["t", "k"]).fit(frame)
     assert pre.cat_cardinalities_ == [61, 4]
     assert TabularPreprocessor.from_state(*pre.get_state()).transform(frame)[1][:, 0].min() == 1
+
+
+@pytest.mark.parametrize("form", ["%Y-%m-%d", "%Y/%m/%d %H:%M", "%d.%m.%Y", "date", "period"])
+@pytest.mark.parametrize("kind", [TabularPreprocessor, FieldTokenizer])
+def test_dates_that_became_categories_are_named(form, kind):
+    """As pandas.read_csv leaves them: every date to come is an unknown category."""
+    frame = table()
+    dates = {"date": frame["t"].dt.date, "period": frame["t"].dt.to_period("D")}
+    frame["t"] = dates[form] if form in dates else frame["t"].dt.strftime(form)
+    frame.loc[3, "t"] = None
+    with pytest.warns(UserWarning, match="column 't' .* pd.to_datetime"):
+        kind().fit(frame)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        kind(categorical_features=["t", "k"]).fit(frame)
+        for other in ("2024", "123-45-6789", "2024-01", "1.2.3"):
+            kind().fit(frame.assign(t=["2024-01-01", other] * 30))
 
 
 def test_dates_in_an_object_array():
