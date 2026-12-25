@@ -44,7 +44,13 @@ from masamlp.core.optimizers import (
     optimizer_train,
     validate_optimizer_recipe,
 )
-from masamlp.core.schedules import resolve_epoch_count, resolve_schedule
+from masamlp.core.schedules import (
+    cycle_ends,
+    resolve_epoch_count,
+    resolve_schedule,
+    resolve_snapshots,
+)
+from masamlp.core.snapshots import on_cpu
 from masamlp.core.trainer import (
     NEVER_FINITE,
     NEVER_TRAINED,
@@ -358,6 +364,7 @@ def fit_vectorized(
 
     seed_everything(config.random_state)
     check_zero_weight = _may_have_zero_weight_batch(train.weight)
+    kept_epochs = [{} if config.snapshots is not None else None for _ in models]
     for model in models:
         model.to(device)
     train = train.to(device)
@@ -368,6 +375,7 @@ def fit_vectorized(
     trainable = {n: p.requires_grad for n, p in models[0].named_parameters()}
     params = {n: p.detach().clone().requires_grad_(trainable[n]) for n, p in stacked_params.items()}
     buffers = {n: b.detach().clone() for n, b in stacked_buffers.items()}
+    del stacked_params, stacked_buffers  # as large as all members
     base = copy.deepcopy(models[0])
     # A tensor shared between layers trains under its first name.
     first_names: dict[int, str] = {}
@@ -457,21 +465,29 @@ def fit_vectorized(
     )
     total_steps = max(1, config.n_epochs * steps_per_epoch)
     global_step = updates = overflows = 0
+    told_t = None  # the last value that member 0's ``set_schedule_t`` got
 
     metric_names = history_names(metrics)
     results = [
         TrainResult(
             evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets},
             full_batch=steps_per_epoch == 1 and not drop_last,
+            kept=kept_epochs[j],
         )
-        for _ in range(k)
+        for j in range(k)
     ]
     tracking = config.early_stopping_rounds is not None and bool(eval_sets)
+    cycles = []
+    if isinstance(config.early_stopping_rounds, str):
+        cycles = cycle_ends(config.lr_scheduler, config.n_epochs)
     stoppers = (
-        [EarlyStopper(config.early_stopping_rounds, metrics[0].minimize) for _ in range(k)]
+        [EarlyStopper(config.early_stopping_rounds, metrics[0].minimize, cycles) for _ in range(k)]
         if tracking
         else None
     )
+    keep_after = resolve_snapshots(config.snapshots, config.lr_scheduler, config.n_epochs)
+    keep_last = isinstance(config.snapshots, str)
+    always_due = {*cycles, *keep_after}
     stacked = list(params.values())
     ema_params = (
         {name: p.detach().clone() for name, p in params.items()} if ema_decay is not None else None
@@ -518,6 +534,10 @@ def fit_vectorized(
         state.update({name: state[first] for name, first in shared_names.items()
                       if name in persistent_names})
         return state
+
+    def keep_epoch(members: list[int], epoch: int) -> None:
+        for j in members:
+            kept_epochs[j][epoch + 1] = on_cpu(member_state(j))
 
     training = list(range(k))  # members still collecting epochs of their own
     lost: set[int] = set()
@@ -572,6 +592,11 @@ def fit_vectorized(
                 for name, p in live.items():
                     p.copy_(stored[name])
         kept, lost, training = set(saved["kept"]), set(saved["lost"]), saved["training"]
+        if config.snapshots is not None:
+            for epochs, states in zip(kept_epochs, saved["snapshots"], strict=True):
+                epochs.update(states)
+        if (told_t := saved["told_t"]) is not None:
+            models[0].set_schedule_t(told_t)
         load_optimizer_state(optimizer, saved["optimizer"])
         if scheduler is not None:
             scheduler.load_state_dict(saved["scheduler"])
@@ -625,6 +650,7 @@ def fit_vectorized(
                     )
             if model_has_schedule:
                 models[0].set_schedule_t(t)
+                told_t = t
                 for name, (held, last) in places.items():
                     live_buffers[name] = held[last]
                     if name in shared:
@@ -690,7 +716,8 @@ def fit_vectorized(
             scheduler.step()
 
         optimizer_eval(optimizer)
-        due = [j for j in training if epoch % config.eval_every == 0 or epoch == stop_epochs[j] - 1]
+        all_due = epoch % config.eval_every == 0 or epoch + 1 in always_due
+        due = [j for j in training if all_due or epoch == stop_epochs[j] - 1]
         if eval_sets and due:
             evaluate(due, epoch)
 
@@ -715,11 +742,16 @@ def fit_vectorized(
         if stoppers is not None:
             training = [j for j in training if not stoppers[j].should_stop]
         training = [j for j in training if epoch + 1 < stop_epochs[j]]
+        if epoch + 1 in keep_after:
+            keep_epoch([j for j in due if j not in lost], epoch)
+        elif keep_last:
+            keep_epoch([j for j in due if j not in lost and j not in training], epoch)
         if checkpoint is not None and (not training or halted or checkpoint.due()):
             checkpoint.save(
                 {
                     "epochs": epoch + 1,
                     "global_step": global_step,
+                    "told_t": told_t,
                     "updates": updates,
                     "overflows": overflows,
                     "params": params,
@@ -734,12 +766,16 @@ def fit_vectorized(
                     "stoppers": [stopper.state() for stopper in stoppers or []],
                     "evals_results": [result.evals_result for result in results],
                     "rng": rng_state(device, gen),
+                    **({} if config.snapshots is None else {
+                        "snapshots": kept_epochs}),
                 }
             )
         if halted and eval_sets and rest:
             # The callback made it their last epoch. The file above does not hold these
             # scores: a fit that goes on from there would have had none here.
             evaluate(rest, epoch)
+        if halted and keep_last:
+            keep_epoch(training, epoch)
         if not training or halted:
             break
 
@@ -772,12 +808,13 @@ def fit_vectorized(
     written = dict(models[0].named_buffers(remove_duplicate=False))
     with torch.no_grad():
         for j, model in enumerate(models):
-            model.load_state_dict(member_state(j))
+            state = member_state(j)
             if j:
-                if model_has_schedule and global_step:
-                    model.set_schedule_t((global_step - 1) / total_steps)
+                if told_t is not None:
+                    model.set_schedule_t(told_t)
                 for name, buffer in model.named_buffers():
                     if name in shared and not torch.equal(buffer, written[name]):
                         buffer.copy_(written[name])
+            model.load_state_dict(state)
             model.eval()
     return results

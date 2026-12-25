@@ -50,6 +50,7 @@ stay linear, and two of them also feed the skip::
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import inspect
 import os
@@ -91,10 +92,19 @@ from masamlp.core.objectives import (
     make_objective,
     transform_members,
 )
-from masamlp.core.schedules import resolve_epoch_count
+from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snapshots
+from masamlp.core.snapshots import (
+    EpochWeights,
+    exclusive,
+    loaded,
+    mix_epochs,
+    network_of,
+    state_now,
+)
 from masamlp.core.trainer import (
     EvalSet,
     TrainerConfig,
+    TrainResult,
     fit_member,
     predict_transformed,
 )
@@ -177,8 +187,9 @@ class BaseMasaModel(BaseEstimator):
         model_params: dict[str, Any] | None = None,
         objective: Any = None,
         eval_metric: Any = None,
-        early_stopping_rounds: int | None = None,
+        early_stopping_rounds: int | str | None = None,
         restore_best: bool = False,
+        snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
@@ -234,6 +245,7 @@ class BaseMasaModel(BaseEstimator):
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
         self.restore_best = restore_best
+        self.snapshots = snapshots
         self.validation_fraction = validation_fraction
         self.epoch_selection = epoch_selection
         self.eval_every = eval_every
@@ -533,7 +545,9 @@ class BaseMasaModel(BaseEstimator):
         and ``member_evals_results_`` hold one entry per member;
         ``evals_result_``/``best_iteration_`` report the first member, and
         ``model_`` is ``models_[0]``. ``member_params`` gives each member its
-        own training settings or architecture.
+        own training settings or architecture. With ``snapshots``, every member
+        predicts with a mixture of epochs, whose weights ``snapshot_weights_`` lists;
+        ``models_`` and the ``best_*`` attributes stay those of the best epoch.
         ``ens_mode="vectorized"`` trains all members in one vmapped pass for a
         ~k× speedup, but only for BatchNorm-free models (grn/realmlp/
         ft_transformer/gandalf/lnn); resnet/danet/modernnca keep the default
@@ -566,6 +580,17 @@ class BaseMasaModel(BaseEstimator):
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None,
     ) -> BaseMasaModel:
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
+        if isinstance(self.early_stopping_rounds, str):
+            if self.early_stopping_rounds != "cycle":
+                raise ValueError(
+                    "early_stopping_rounds must be a number of epochs, 'cycle' or None, got "
+                    f"{self.early_stopping_rounds!r}"
+                )
+            cycle_ends(self.lr_scheduler, self.n_epochs)
+        resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
+            raise ValueError("snapshots gives every member epochs of its own; it needs "
+                             "epoch_selection='member'")
         fraction = self.validation_fraction
         if fraction is not None and (not isinstance(fraction, Real) or not 0 < fraction < 1):
             raise ValueError(
@@ -579,7 +604,10 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         y_arr = as_target(y)
-        selects_epoch = self.early_stopping_rounds is not None or self.restore_best
+        selects_epoch = (
+            self.early_stopping_rounds is not None or self.restore_best
+            or self.snapshots is not None
+        )
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
                 raise ValueError(
@@ -591,8 +619,8 @@ class BaseMasaModel(BaseEstimator):
             )
         elif self.validation_fraction is not None and not eval_set:
             warnings.warn(
-                "validation_fraction holds out nothing: only early_stopping_rounds and "
-                "restore_best use validation rows",
+                "validation_fraction holds out nothing: only early_stopping_rounds, "
+                "restore_best and snapshots use validation rows",
                 stacklevel=3,
             )
 
@@ -666,15 +694,15 @@ class BaseMasaModel(BaseEstimator):
         metrics = self._resolve_metrics(objective)
 
         if selects_epoch and not eval_set:
-            option = "restore_best" if self.early_stopping_rounds is None else (
-                "early_stopping_rounds"
-            )
+            option = "restore_best" if self.restore_best else "snapshots"
+            if self.early_stopping_rounds is not None:
+                option = "early_stopping_rounds"
             raise ValueError(
                 f"{option} requires eval_set; pass eval_set=[(X_val, y_val)], or set "
                 "validation_fraction to hold out a share of the training rows"
             )
         patience = self.early_stopping_rounds
-        if patience is None and self.restore_best:
+        if patience is None and selects_epoch:
             patience = max(1, self.n_epochs)  # tracks the best epoch, never stops
 
         train = TabularData(
@@ -724,6 +752,14 @@ class BaseMasaModel(BaseEstimator):
         overrides = self._member_overrides(objective)
         if shared_epoch and len({o.get("stop_epoch", self.stop_epoch) for o in overrides}) > 1:
             raise ValueError("epoch_selection='ensemble' needs the same stop_epoch for all members")
+        if self.snapshots is not None and not isinstance(self.snapshots, str):
+            for member, override in enumerate(overrides):
+                stop = override.get("stop_epoch", self.stop_epoch)
+                if stop is not None and min(self.snapshots) > stop:
+                    raise ValueError(
+                        f"snapshots={as_list(self.snapshots)} names no epoch that member {member} "
+                        f"reaches: it has stop_epoch={stop}"
+                    )
         routing = self._routing_params(pre)
         # A single member with member_params trains like a member of a larger pack.
         vectorized = self.ens_mode == "vectorized" and (
@@ -890,7 +926,8 @@ class BaseMasaModel(BaseEstimator):
                 model.fit_init(train, *(members[:1] if shares else ()))
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
-                _copy_weights(start, model)
+                with init_model._at_rest():
+                    _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
             members.append(model)
@@ -977,6 +1014,7 @@ class BaseMasaModel(BaseEstimator):
                 xla_fuse_steps=self.xla_fuse_steps,
                 compile=self.compile,
                 early_stopping_rounds=patience,
+                snapshots=as_list(self.snapshots),  # members are compared by their settings
                 eval_every=self.eval_every,
                 random_state=seed,
                 seed_scope=seed_scope,
@@ -1003,12 +1041,14 @@ class BaseMasaModel(BaseEstimator):
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
+            with contextlib.nullcontext() if init_model is None else init_model._at_rest():
+                begins = None if init_model is None else [
+                    list(state_now(model).items()) for model in init_model.models_
+                ]
             mark = fingerprint(
                 {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
                  "ple_bins": ple_bins, **settings,
-                 "init_model": None if init_model is None else [
-                     list(model.state_dict().items()) for model in init_model.models_
-                 ],
+                 "init_model": begins,
                  # Options that name columns, as the positions they stand for.
                  "resolved": member_model_params,
                  "metric names": names},  # the saved history uses them
@@ -1016,6 +1056,7 @@ class BaseMasaModel(BaseEstimator):
                 trained=[p for module in objective.torch_modules()
                          for p in module.parameters() if p.requires_grad],
             )
+            del begins
             checkpoints = [
                 FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)
                 for i in range(self.n_ens)
@@ -1094,8 +1135,9 @@ class BaseMasaModel(BaseEstimator):
 
         if init_model is not None and len(init_model.models_) == 1:
             start = init_model.models_[0]
-            copies = [i for i, member in enumerate(members)
-                      if any(_same_training(start, member, other) for other in members[:i])]
+            with init_model._at_rest():
+                copies = [i for i, member in enumerate(members)
+                          if any(_same_training(start, member, other) for other in members[:i])]
             if copies:
                 warnings.warn(
                     f"members {copies} are copies of earlier ones: they started from the same "
@@ -1105,6 +1147,13 @@ class BaseMasaModel(BaseEstimator):
                     stacklevel=3,
                 )
 
+        weights = networks = None
+        if self.snapshots is not None:
+            weights, networks = self._mix_epochs(
+                members, results, objective, eval_sets[0], metrics[0], inverse
+            )
+
+        self.snapshot_weights_, self._snapshot_models = weights, networks
         self.preprocessor_ = pre
         self.models_ = members
         self.model_ = members[0]
@@ -1134,6 +1183,44 @@ class BaseMasaModel(BaseEstimator):
         self.best_score_ = self.best_scores_[0]
         return self
 
+    def _mix_epochs(
+        self,
+        members: list[torch.nn.Module],
+        results: list[TrainResult],
+        objective: BaseObjective,
+        valid: EvalSet,
+        metric: BaseMetric,
+        inverse: Callable[[np.ndarray], np.ndarray] | None,
+    ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module | EpochWeights]]]:
+        """The epochs that ``snapshots`` mixes for each member, chosen on what ``predict``
+        returns for ``valid``. The fit can have scored other predictions: model="gpt" with
+        fewer column orders, a vectorized one without ``amp_predict``."""
+
+        def predict(model: torch.nn.Module) -> np.ndarray:
+            return predict_transformed(
+                model,
+                valid.data,
+                lambda raw: apply_transform(raw, objective.transform_name),
+                self.eval_batch_size,
+                autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
+                rows=valid.rows,
+            )
+
+        def score(pred: np.ndarray) -> float:
+            return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
+
+        mixtures = []
+        for model, result in zip(members, results, strict=True):
+            mixture = {}, {}  # of a member that diverged at once
+            if result.kept is not None and result.best_iteration is not None:
+                mixture = mix_epochs(
+                    model, result.best_iteration + 1, result.kept, predict, score, metric.minimize
+                )
+            result.kept = None
+            mixtures.append(mixture)
+        weights, networks = map(list, zip(*mixtures, strict=True))
+        return weights, networks
+
     def refit(
         self,
         X: Any,
@@ -1154,6 +1241,13 @@ class BaseMasaModel(BaseEstimator):
         that way. Otherwise more rows mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "models_")
+        if self.snapshots is not None:
+            raise ValueError(
+                "refit cannot repeat snapshots: their weights were chosen on validation rows, "
+                "and all rows leave none. To train every member to its best epoch, call "
+                "model.set_params(snapshots=None) first, or set model.snapshots = None if the "
+                "class does not take the option"
+            )
         best = getattr(self, "best_iterations_", None)
         if best is None:  # fitted before 0.16
             if self.n_ens > 1:
@@ -1180,7 +1274,8 @@ class BaseMasaModel(BaseEstimator):
             restore_best=False,
             batch_size=getattr(self, "batch_size_", self.batch_size),
         )
-        copied.validation_fraction = None  # a subclass need not list it among its arguments
+        # A subclass need not list these among its arguments.
+        copied.validation_fraction = copied.snapshots = None
         if self.n_ens == 1 and self.member_params is None:
             copied.set_params(stop_epoch=best[0] + 1)
         else:
@@ -1433,15 +1528,63 @@ class BaseMasaModel(BaseEstimator):
         transform: Callable[[torch.Tensor], torch.Tensor],
         rows: torch.Tensor | None = None,
     ) -> list[np.ndarray]:
-        """Run every fitted outer-ensemble member over X (batched, on the
-        members' prediction device(s)) and return one array per member, order
-        preserved. ``transform`` maps raw outputs to what the caller wants —
-        ``apply_transform`` for averaged predictions, ``transform_members``
-        for the per-member API."""
+        """One array per fitted outer-ensemble member, order preserved. ``transform`` maps
+        raw outputs to what the caller wants — ``apply_transform`` for averaged
+        predictions, ``transform_members`` for the per-member API. ``snapshots`` average
+        what it returns."""
         self._check_fitted()
+        mixtures = self._mixtures()
+        networks = [net for nets in mixtures for net, _ in nets]
         x_num, x_cat = self.preprocessor_.transform(X)
-        members = getattr(self, "models_", None) or [self.model_]
         data = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
+        with exclusive(networks):
+            preds = iter(self._network_predictions(networks, data, transform, rows))
+
+        def mean(weights: list[float]) -> np.ndarray:
+            # In float64: three probabilities near 1 can add up to more than 1 in float32.
+            total = sum(weight * next(preds).astype(np.float64) for weight in weights)
+            return total.astype(np.float32)
+
+        return [
+            next(preds) if len(nets) == 1 else mean([weight for _, weight in nets])
+            for nets in mixtures
+        ]
+
+    def __getstate__(self) -> dict[str, Any]:
+        with self._at_rest():  # brings up to date what the copy puts into its networks
+            return super().__getstate__()
+
+    def _at_rest(self) -> contextlib.AbstractContextManager:
+        """Every network has the weights of its best epoch here, also while another thread
+        predicts, which can put those of other epochs into one."""
+        return exclusive(
+            net for others in getattr(self, "_snapshot_models", None) or ()
+            for net in others.values()
+        )
+
+    def _mixtures(self) -> list[list[tuple[torch.nn.Module | EpochWeights, float]]]:
+        """The networks that make each member's prediction, with their weights: the one of
+        its best epoch, and those that ``snapshots`` mixes with it."""
+        members = getattr(self, "models_", None) or [self.model_]
+        if getattr(self, "snapshot_weights_", None) is None:
+            return [[(model, 1.0)] for model in members]
+        return [  # a member that diverged at once has no weights
+            [(others.get(epoch, model), weight) for epoch, weight in weights.items()]
+            or [(model, 1.0)]
+            for model, others, weights in zip(
+                members, self._snapshot_models, self.snapshot_weights_, strict=True
+            )
+        ]
+
+    def _network_predictions(
+        self,
+        networks: list[torch.nn.Module | EpochWeights],
+        data: TabularData,
+        transform: Callable[[torch.Tensor], torch.Tensor],
+        rows: torch.Tensor | None,
+    ) -> list[np.ndarray]:
+        """Run every network over the encoded rows, batched, on its prediction device."""
+        members = [network_of(network) for network in networks]
         member_cuda = {d for m in members if (d := module_device(m)).type == "cuda"}
         if (
             isinstance(self.device, str)
@@ -1454,7 +1597,7 @@ class BaseMasaModel(BaseEstimator):
             from masamlp.core.parallel import predict_members_grouped
 
             return predict_members_grouped(
-                members,
+                networks,
                 data,
                 transform,
                 self.eval_batch_size,
@@ -1471,22 +1614,23 @@ class BaseMasaModel(BaseEstimator):
         if any(module_device(model) != device for model in members):
             move_corpus(members, device)
         with preserve_threads(self.n_threads if device.type == "cpu" else None):
-            for model in members:
-                if module_device(model) != device:
+            for network, member in zip(networks, members, strict=True):
+                if module_device(member) != device:
                     # Skipping the no-op move keeps the retrieval models'
                     # eval cache alive across predict calls (.to() always
                     # runs _apply, which invalidates it).
-                    model.to(device)
-                preds.append(
-                    predict_transformed(
-                        model,
-                        data,
-                        transform,
-                        self.eval_batch_size,
-                        autocast_dtype=autocast_dtype,
-                        rows=rows,
+                    member.to(device)
+                with loaded(network) as model:
+                    preds.append(
+                        predict_transformed(
+                            model,
+                            data,
+                            transform,
+                            self.eval_batch_size,
+                            autocast_dtype=autocast_dtype,
+                            rows=rows,
+                        )
                     )
-                )
         return preds
 
     def _member_averages(
@@ -1505,7 +1649,7 @@ class BaseMasaModel(BaseEstimator):
             return torch.cat([pred, pred.new_full((len(pred), 1), k)], dim=1)
 
         preds = self._member_predictions(X, transform, rows)
-        weights = [int(pred[0, -1]) for pred in preds]
+        weights = [round(float(pred[0, -1])) for pred in preds]  # snapshots average k too
         if len(set(weights)) == 1:
             weights = [1] * len(weights)
         return [p[:, 0] if p.shape[1] == 2 else p[:, :-1] for p in preds], weights

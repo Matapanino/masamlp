@@ -30,6 +30,7 @@ from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint
 from masamlp.core.metrics import BaseMetric
 from masamlp.core.objectives import BaseObjective
+from masamlp.core.snapshots import EpochWeights, loaded, network_of
 from masamlp.core.trainer import (
     EvalSet,
     StoppedFit,
@@ -187,7 +188,7 @@ def fit_members_sharded(
 
 
 def predict_members_grouped(
-    members: list[nn.Module],
+    members: list[nn.Module | EpochWeights],
     data: TabularData,
     transform: Callable[[Tensor], Tensor],
     batch_size: int = 8192,
@@ -201,7 +202,7 @@ def predict_members_grouped(
     bf16 support can differ across heterogeneous boards)."""
     from masamlp.core.device import module_device, resolve_predict_amp
 
-    devices = [module_device(m) for m in members]
+    devices = [module_device(network_of(m)) for m in members]
     preds: list[np.ndarray | None] = [None] * len(members)
 
     def worker(device: torch.device, member_ids: list[int], stop: threading.Event) -> None:
@@ -213,10 +214,11 @@ def predict_members_grouped(
             if stop.is_set():
                 return
             try:
-                preds[i] = predict_transformed(
-                    members[i], data, transform, batch_size, autocast_dtype=autocast_dtype,
-                    rows=rows,
-                )  # fmt: skip
+                with loaded(members[i]) as model:
+                    preds[i] = predict_transformed(
+                        model, data, transform, batch_size, autocast_dtype=autocast_dtype,
+                        rows=rows,
+                    )  # fmt: skip
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 raise _MemberError(i, exc) from exc
 

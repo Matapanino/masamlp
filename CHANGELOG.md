@@ -12,6 +12,10 @@ New:
   not. A model of yours registered as `"gnn"` needs another name now.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
+- Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
+  ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
+- `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
+  brought no better epoch.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
   and other augmentation).
 - Add `param_factors`, which scales the learning rate and weight decay of parameters
@@ -49,6 +53,13 @@ New:
 
 Results that change without a new argument:
 
+- A registered function that returns a built-in network predicts `eval_batch_size` rows at a
+  time on a CPU, as the documentation says, and not 1024. Predictions change only if they
+  depend on the other rows, for example by a hook, but can take longer:
+  `eval_batch_size=1024` is as before.
+- With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
+  persistent buffer, all members keep the buffer that they were trained with, like the first
+  one, and not the last value of the schedule.
 - With `random_state=None`, every fit shuffles its minibatches differently, and so does
   every ensemble member of `ens_mode="loop"`. They all used the same order. A member
   whose own `random_state` is set no longer fixes the random numbers of the others.

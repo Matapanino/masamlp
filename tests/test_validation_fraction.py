@@ -146,5 +146,5 @@ def test_numbers_in_a_list_of_mixed_rows_stay_numbers():
 def test_a_share_that_nothing_uses_warns(table):
     X, y = table
     est = MasaClassifier(**{**KW, "restore_best": False}, validation_fraction=0.25)
-    with pytest.warns(UserWarning, match="fraction.*early_stopping_rounds and restore_best"):
+    with pytest.warns(UserWarning, match="fraction.*early_stopping_rounds, restore_best and snap"):
         est.fit(X, y)

@@ -13,6 +13,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core.device import module_device
+from masamlp.core.snapshots import exclusive, loaded
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models.gpt import TabularGPT
 
@@ -57,7 +58,8 @@ def sample(
 
     ``label`` fixes the class; otherwise labels follow the fitted class prior.
     ``temperature`` below 1 stays closer to typical rows. An ensemble's members
-    each draw an equal share. Generated rows can repeat training rows.
+    each draw an equal share. With several epochs in the mixture of ``snapshots``, chance
+    picks the network of each row, by its weight. Generated rows can repeat training rows.
 
     ``given`` holds some of the columns for ``n`` rows. They stay as they are, and
     the other columns are drawn from ``p(others | given, label)``, without ``label``
@@ -88,16 +90,24 @@ def sample(
         y = rng.choice(len(prior), size=n, p=prior / prior.sum())
     else:
         y = np.zeros(n, dtype=np.int64)  # drawn below
-    for model, share in zip(members, np.array_split(np.arange(n), len(members)), strict=True):
-        model.eval()
-        for start in range(0, len(share), batch_size):
-            rows = share[start : start + batch_size]
-            keep = torch.from_numpy(codes[rows]).to(module_device(model))
-            labels, order = torch.from_numpy(y[rows]).to(keep.device), None
-            if label is None and given is not None:
-                labels, order = model.sample_labels(keep, generator)
-                y[rows] = labels.cpu().numpy()
-            codes[rows] = model.sample(labels, generator, temperature, keep, order).cpu().numpy()
+    nets, weights = zip(*(net for mixture in est._mixtures() for net in mixture), strict=True)
+    if len(nets) == len(members):
+        shares = np.array_split(np.arange(n), len(members))
+    else:
+        drawn = rng.choice(len(nets), size=n, p=np.divide(weights, len(members)))
+        shares = [np.flatnonzero(drawn == i) for i in range(len(nets))]
+    for network, share in zip(nets, shares, strict=True):
+        with exclusive(nets), loaded(network) as model:
+            model.eval()
+            for start in range(0, len(share), batch_size):
+                rows = share[start : start + batch_size]
+                keep = torch.from_numpy(codes[rows]).to(module_device(model))
+                labels, order = torch.from_numpy(y[rows]).to(keep.device), None
+                if label is None and given is not None:
+                    labels, order = model.sample_labels(keep, generator)
+                    y[rows] = labels.cpu().numpy()
+                new = model.sample(labels, generator, temperature, keep, order)
+                codes[rows] = new.cpu().numpy()
     out = pre.decode(codes, rng)
     if given is not None:
         out.index = given.index
@@ -115,10 +125,11 @@ def sample(
 
 def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) -> np.ndarray:
     """``log p(column | class, columns read before it)``, averaged over the
-    column orders and the members: ``(n_rows, n_columns, n_classes)``.
+    column orders, the members and the epochs that ``snapshots`` mixes:
+    ``(n_rows, n_columns, n_classes)``.
 
     Summed over columns and added to the log prior, it is the log posterior up
-    to a constant (for one member, exactly the model's own). A column's
+    to a constant (for one network, exactly the model's own). A column's
     difference between classes is its evidence, which makes a useful feature
     for a second-stage model.
     """
@@ -127,15 +138,17 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     slots = est.preprocessor_.field_slots_
     starts = np.cumsum([0, *slots[:-1]])
     total = 0.0
-    for model in members:
-        model.eval()
-        device = module_device(model)
-        with torch.inference_mode():
+    nets, weights = zip(*(net for mixture in est._mixtures() for net in mixture), strict=True)
+    for network, weight in zip(nets, weights, strict=True):
+        with exclusive(nets), loaded(network) as model, torch.inference_mode():
+            model.eval()
+            device = module_device(model)
             parts = [
                 model.class_log_likelihood(torch.from_numpy(codes[i : i + batch_size]).to(device))
                 .cpu()
                 .numpy()
                 for i in range(0, max(1, len(codes)), batch_size)
             ]
-        total = total + np.add.reduceat(np.concatenate(parts).astype(np.float64), starts, axis=1)
+        parts = np.concatenate(parts).astype(np.float64)
+        total = total + weight * np.add.reduceat(parts, starts, axis=1)
     return total / len(members)
