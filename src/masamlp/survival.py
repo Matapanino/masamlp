@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable
+from dataclasses import replace
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
@@ -54,8 +55,9 @@ class MasaSurvival(BaseMasaModel):
     ``n_intervals`` is the number of intervals; ``None`` takes a tenth of the number of
     events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
     and hold the same share of the events; ends that fall on the same time are one. The
-    predicted cumulative hazard rises in steps at the event times of the training rows. After
-    the last of them it stays flat, because nothing is known there.
+    predicted cumulative hazard rises in steps at the event times of the training rows and
+    stays flat after the last of them. Beyond the longest time of a training row nothing is
+    known.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
@@ -237,11 +239,16 @@ class MasaSurvival(BaseMasaModel):
             fewest = 5 if self.objective == "cox" else 2
             n_intervals = n_intervals or max(fewest, min(30, events // 10))
             self._n_intervals = n_intervals
-            self._curve = PopulationCurve.fit(*rows, n_intervals)
+            self._curve = self._own_curve = PopulationCurve.fit(*rows, n_intervals)
         else:  # its outputs are factors on this curve
             self._curve, self._n_intervals = init_model._curve, init_model._n_intervals
+            self._own_curve = PopulationCurve.fit(*rows, 1)
+            after = self._own_curve.times > self._curve.times[-1]
             late = int((rows[1] * (rows[0] > self._curve.times[-1])).sum())
             if late:
+                # The mean time must not count these rows as alive.
+                first = float(self._own_curve.times[after][0])
+                self._own_curve = replace(self._own_curve, seen=first)
                 message = (
                     f"{late} of {events} events happened after {self._curve.times[-1]:g}, the last "
                     "event of init_model, and count as censored there; times need the same unit"
@@ -365,15 +372,16 @@ class MasaSurvival(BaseMasaModel):
         """The mean time without the event up to ``until``, ``(n,)``, by default up to the
         longest time of the training rows: a row whose event comes later counts as ``until``
         (the restricted mean survival time). It is the area under the survival curve. The mean
-        without such an end is not known where rows are censored."""
+        without such an end is not known where rows are censored. After a fit with
+        ``init_model``, ``until`` also ends at the first event that its curve does not know."""
         self._check_fitted()
-        seen = float(self._curve.seen)
+        seen = self._own_curve.seen
         if until is None:
             until = seen
         elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= seen:
             raise ValueError(
-                f"until must be a number above 0 and at most {seen!r}, the longest time of the "
-                f"training rows, got {until!r}"
+                f"until must be a number above 0 and at most {seen!r}, how long the curves are "
+                f"known, got {until!r}"
             )
         output = self._predict_members_transformed(X).astype(np.float64)
         times = self._curve.times
@@ -409,7 +417,7 @@ class MasaSurvival(BaseMasaModel):
 
         ``times``: where ``"ibs"`` and ``"ipa"`` compare the curves, by default at ``times_``,
         which differ between models. ``"survival_nll"`` compares models with the same training
-        rows only: it counts in steps of their curve."""
+        rows and the same ``init_model`` only: it counts in steps of their curve."""
         self._check_fitted()
         if metric not in (*METRICS, "ipa"):
             raise ValueError(
@@ -431,17 +439,31 @@ class MasaSurvival(BaseMasaModel):
             return self.score(X, y)
         if metric in ("ibs", "ipa"):
             brier = IntegratedBrier(self.times_ if times is None else times)
-            if times is not None and not (reached := brier.reached(y)).all():
-                warnings.warn(
-                    f"{metric} goes without the times {times[~reached].tolist()}, because too few "
-                    "of the rows could have been observed that long",
-                    stacklevel=2,
-                )
+            if times is not None:
+                reached, seen = brier.reached(y), self._own_curve.seen
+                if not reached.all():
+                    warnings.warn(
+                        f"{metric} goes without the times {times[~reached].tolist()}, because too "
+                        f"few of the {len(y)} rows could have been observed that long",
+                        stacklevel=2,
+                    )
+                if (unknown := times[reached & (times > seen)]).size:
+                    warnings.warn(
+                        f"the times {unknown.tolist()} are after {seen!r}, the longest time at "
+                        "which the training rows say anything: the curves are flat from there",
+                        stacklevel=2,
+                    )
             error = brier(y, self.predict_cumulative_hazard(X, brier.times))
             if metric == "ibs":
                 return error
-            everybody = read_steps((self._curve.times, self._curve.total), brier.times, 0.0)
-            return 1.0 - error / brier(y, np.tile(everybody, (len(y), 1)))
+            own = self._own_curve
+            everybody = read_steps((own.times, own.total), brier.times, 0.0)
+            reference = brier(y, np.tile(everybody, (len(y), 1)))
+            if reference == 0:
+                raise UndefinedMetricError(
+                    "'ipa' is undefined: the curve of all training rows has no error at these times"
+                )
+            return 1.0 - error / reference
         time, event = y.T
         output = self._predict_members_transformed(X).astype(np.float64)
         first = np.searchsorted(self._curve.times, time)
@@ -462,6 +484,7 @@ class MasaSurvival(BaseMasaModel):
     def save_model(self, path: str) -> None:
         super().save_model(path)
         arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
+        arrays |= {f"own_{name}": value for name, value in vars(self._own_curve).items()}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
         np.savez(Path(path) / _CURVES, **arrays)
@@ -470,8 +493,12 @@ class MasaSurvival(BaseMasaModel):
     def load_model(cls, path: str) -> MasaSurvival:
         model = super().load_model(path)
         with np.load(Path(path) / _CURVES) as stored:
-            model._curve = PopulationCurve(
-                stored["times"], stored["total"], stored["ends"], float(stored["seen"])
+            model._curve, model._own_curve = (
+                PopulationCurve(
+                    *(stored[own + name] for name in ("times", "total", "ends")),
+                    float(stored[f"{own}seen"]),
+                )
+                for own in ("", "own_")
             )
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])

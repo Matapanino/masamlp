@@ -1114,7 +1114,7 @@ def test_the_mean_time_goes_on_while_rows_are_observed(tmp_path):
     model.save_model(str(tmp_path / "m"))
     again = MasaSurvival.load_model(str(tmp_path / "m"))
     np.testing.assert_array_equal(again.predict_mean_time(X), model.predict_mean_time(X))
-    with pytest.raises(ValueError, match="at most 10.0, the longest time"):
+    with pytest.raises(ValueError, match="at most 10.0, how long"):
         model.predict_mean_time(X, 10.1)
 
 
@@ -1178,7 +1178,7 @@ def test_evaluate_names_the_times_that_too_few_rows_could_reach():
     X, *_ = table(100)
     time, event = np.r_[np.ones(50), np.full(46, 4.0), np.full(4, 11.0)], np.repeat([1, 0], 50)
     model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
-    with pytest.warns(UserWarning, match=r"without the times \[10\.0\]"):
+    with pytest.warns(UserWarning, match=r"without the times \[10\.0\].* 100 rows"):
         ended = model.evaluate(X, (time, event), "ibs", times=[1.0, 10.0])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -1197,6 +1197,51 @@ def test_ipa_is_the_share_of_the_error_of_the_population_curve_that_is_gone(obje
     assert model.evaluate(*new, "ipa", times=grid) == pytest.approx(want, rel=1e-9) and want > 0
     with pytest.raises(ValueError, match="Unknown survival metric 'ipa'"):
         MasaSurvival(**{**UNTRAINED, "eval_metric": "ipa"}).fit(*new, eval_set=[new])
+
+
+def test_a_model_that_goes_on_from_another_is_measured_by_its_own_rows(tmp_path):
+    X, *_ = table(100)
+    few = np.r_[np.ones(10), np.full(90, 2.0)], np.repeat([1, 0], [10, 90])
+    half = np.r_[np.ones(50), np.full(50, 4.0)], np.repeat([1, 0], 50)
+    first = MasaSurvival(**UNTRAINED).fit(X, few)
+    model = MasaSurvival(**UNTRAINED).fit(X, half, init_model=first)  # still says 0.9 for all
+    # The error rises from 0 at time 0: half of it is the mean.
+    assert model.evaluate(X, half, "ibs", times=[1.0]) == pytest.approx(0.41 / 2, rel=1e-5)
+    assert model.evaluate(X, half, "ipa", times=[1.0]) == pytest.approx(1 - 0.41 / 0.25, rel=1e-5)
+    np.testing.assert_allclose(model.predict_mean_time(X), 1 + 3 * 0.9, rtol=1e-6)
+    model.save_model(str(tmp_path / "m"))
+    again = MasaSurvival.load_model(str(tmp_path / "m"))
+    for one in (again, pickle.loads(pickle.dumps(model))):
+        assert one.evaluate(X, half, "ipa", times=[1.0]) == model.evaluate(
+            X, half, "ipa", times=[1.0]
+        )
+        np.testing.assert_array_equal(one.predict_mean_time(X), model.predict_mean_time(X))
+
+    later = half[0].copy()
+    later[:2] = 3.0, 3.5  # events of which the curve of the first model knows nothing
+    with pytest.warns(UserWarning, match="2 of 50 events happened after 1"):
+        model = MasaSurvival(**UNTRAINED).fit(X, (later, half[1]), init_model=first)
+    with pytest.raises(ValueError, match="at most 3.0, "):
+        model.predict_mean_time(X, 3.1)
+
+
+def test_evaluate_names_the_times_that_no_training_row_has_seen():
+    X, *_ = table(100)
+    train = np.r_[np.ones(50), np.full(50, 2.0)], np.repeat([1, 0], 50)
+    model = MasaSurvival(**UNTRAINED).fit(X, train)
+    longer = np.r_[np.ones(50), np.full(50, 11.0)], np.ones(100, dtype=int)
+    for metric in ("ibs", "ipa"):
+        with pytest.warns(UserWarning, match=r"times \[10\.0\] are after 2\.0, the longest time"):
+            model.evaluate(X, longer, metric, times=[1.0, 10.0])
+
+
+def test_ipa_needs_an_error_to_take_away():
+    X, *_ = table(100)
+    y = np.r_[np.ones(50), np.full(50, 2.0)], np.repeat([1, 0], 50)
+    model = MasaSurvival(**UNTRAINED).fit(X, y)
+    assert model.evaluate(X, y, "ibs", times=[0.5]) == 0
+    with pytest.raises(UndefinedMetricError, match="'ipa' is undefined"):
+        model.evaluate(X, y, "ipa", times=[0.5])
 
 
 def test_evaluate_says_what_it_cannot_do():
