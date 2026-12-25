@@ -15,11 +15,11 @@ New:
 New:
 
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
-  a pair of columns) or are near each other in a learned space. They pass on their
-  targets, less half of what the inner network predicts for them. Any model that reads one
-  vector per row and has no loss of its own can be that network. The training rows decide
-  which columns connect rows; `key_columns` names some that must or must not. A model of
-  yours registered as `"gnn"` needs another name now.
+  a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
+  space. They pass on their targets, less half of what the inner network predicts for them.
+  Any model that reads one vector per row and has no loss of its own can be that network. The
+  training rows decide which columns connect rows; `key_columns` names some that must or must
+  not. A model of yours registered as `"gnn"` needs another name now.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup

@@ -15,10 +15,13 @@ from masamlp.core.trainer import _build_param_groups
 from masamlp.models import build_model, gnn
 
 SMALL = {"model": "gnn", "n_epochs": 2, "batch_size": 64, "device": "cpu", "random_state": 0}
+LEARNED = {**SMALL, "model_params": {"neighbor_heads": 4}}
 
 
 def network(transform="sigmoid", n=60, targets=1, trunk="realmlp", **params):
-    """An untrained network with three keys (an id, a repeated number, their pair)."""
+    """An untrained network with three keys (an id, a repeated number, their pair) and four
+    neighborhoods."""
+    params = {"neighbor_heads": 4, **params}
     rng = torch.Generator().manual_seed(1)
     x_num = torch.randn(n, 2, generator=rng)
     x_num[:, 1] = torch.randint(6, (n,), generator=rng).float()
@@ -203,7 +206,7 @@ def test_the_unit_of_the_sample_weights_does_not_matter():
     X, level, rng = ids(400, 40)
     y, w = (level + rng.logistic(size=400) > 0).astype(int), rng.uniform(0.5, 2, size=400)
     a, b = (
-        MasaClassifier(**SMALL).fit(X, y, sample_weight=w * unit).predict_proba(X)
+        MasaClassifier(**LEARNED).fit(X, y, sample_weight=w * unit).predict_proba(X)
         for unit in (1.0, 1e-3)
     )
     np.testing.assert_allclose(a, b, atol=1e-5)
@@ -325,7 +328,7 @@ def test_members_share_the_search_for_keys(monkeypatch):
     calls, choose = [], gnn.choose_keys
     monkeypatch.setattr(gnn, "choose_keys", lambda *a: calls.append(1) or choose(*a))
     y = (level * 3 + rng.logistic(size=400) > 0).astype(int)
-    model = MasaClassifier(**SMALL, n_ens=3).fit(X, y)
+    model = MasaClassifier(**LEARNED, n_ens=3).fit(X, y)
     assert len(calls) == 1
     assert all(net.connections()[0]["columns"] == ("id",) for net in model.models_)
 
