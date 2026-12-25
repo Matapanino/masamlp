@@ -185,7 +185,7 @@ class FieldTokenizer(TabularPreprocessor):
         n = df.shape[0]
         codes = np.stack(slots, axis=1) if slots else np.zeros((n, 0))
         block = np.stack(numbers, axis=1) if numbers else np.zeros((n, 0))
-        return block.astype(np.float32), codes.astype(np.int64)
+        return block.astype(np.float32), codes.astype(np.int64, copy=False)
 
     def decode(self, codes: np.ndarray, rng: np.random.Generator) -> pd.DataFrame:
         """Rows with the given codes; ``rng`` places values inside quantile bins."""
