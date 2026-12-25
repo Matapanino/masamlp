@@ -48,10 +48,15 @@ def on_cpu(state: dict[str, Tensor]) -> dict[str, Tensor]:
 
 def copy_network(model: nn.Module) -> nn.Module:
     """A network of its own for other weights, so that a prediction changes no other one and
-    its eval cache fits its weights. It shares the buffers that no kept state holds, such as
-    the rows of a retrieval model, and has no graph of a tensor that ``model`` keeps."""
-    own = model.state_dict().keys() - set(getattr(model, "static_state_keys", ()))
-    done = {id(buffer): buffer for name, buffer in model.named_buffers() if name not in own}
+    its eval cache fits its weights. It has no graph of a tensor that ``model`` keeps. A
+    model with ``static_state_keys``, such as the rows of a retrieval model, shares these and
+    its buffers that are not saved, which it makes of them."""
+    done: dict[int, Tensor] = {}
+    if static := set(getattr(model, "static_state_keys", ())):
+        own = model.state_dict().keys() - static
+        buffers = dict(model.named_buffers(remove_duplicate=False))
+        saved = {id(buffer) for name, buffer in buffers.items() if name in own}
+        done = {id(b): b for name, b in buffers.items() if name not in own and id(b) not in saved}
     look, seen = [vars(module) for module in model.modules()], set()
     while look:
         value = look.pop()
@@ -82,18 +87,22 @@ def mix_epochs(
     model: nn.Module,
     best_epoch: int,
     states: dict[int, dict[str, Tensor]],
-    predict: Callable[[nn.Module], np.ndarray],
+    predict: Callable[..., np.ndarray],
     score: Callable[[np.ndarray], float],
     minimize: bool,
 ) -> tuple[dict[int, float], dict[int, nn.Module]]:
     """The weights of the finished epochs that count, and the networks after those other
-    than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``. The
-    training is done, so nothing here may lose it: what fails leaves the best epoch alone."""
+    than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``, or with
+    ``backwards=True`` on its rows in the opposite order. The training is done, so nothing here
+    may lose it: what fails leaves the best epoch alone."""
     states = {epoch: state for epoch, state in states.items() if epoch != best_epoch}
     try:
         preds = {best_epoch: predict(model)}  # first, so that it wins ties
         _forget_cache(model)  # or all members would hold their encoded rows at once
         if states:
+            # What a copy goes on reading of these rows is wrong for the others.
+            predict(model, backwards=True)
+            _forget_cache(model)
             spare = copy_network(model)
             # Most different from the best one, which a wrong copy may still be.
             farthest = max(states, key=lambda epoch: abs(epoch - best_epoch))
@@ -124,7 +133,8 @@ def _check_copy(
 ) -> None:
     """A network can hold what a copy does not get right, such as a view of a weight, or a
     hook that writes into the network it was made for. So ``spare`` has to predict what
-    ``model`` itself does with the same weights. All other copies are made like it."""
+    ``model`` itself does with the same weights. All other copies are made like it. One row
+    in a hundred may differ: of two equally near rows, a retrieval model may take the other."""
     static = getattr(model, "static_state_keys", ())
     own = {k: v.detach().clone() for k, v in model.state_dict().items() if k not in static}
     try:
@@ -134,9 +144,15 @@ def _check_copy(
         _load(model, own)
         _forget_cache(model)
     _load(spare, state)
-    near = 1e-3 * np.abs(want[np.isfinite(want)]).max(initial=0.0)
-    if not np.allclose(predict(spare), want, rtol=0.0, atol=near, equal_nan=True):
+    got, known = predict(spare), want[np.isfinite(want)]
+    near = 0.0
+    if len(known):  # few very large values must not hide what is wrong with the others
+        spread = np.median(np.abs(known - np.median(known)))
+        near = max(1e-3 * spread, 1e-5 * np.median(np.abs(known)))
+    same = np.isclose(got, want, rtol=1e-5, atol=near, equal_nan=True)
+    if np.mean(~same.reshape(len(same), -1).all(axis=1)) > 0.01:
         raise ValueError(
             "a copy of the network predicts something else than the network with the same "
-            "weights. It may hold a view of a weight, or a hook that refers to the network"
+            "weights. It may hold a view of a weight, a hook that refers to the network, or "
+            "something of the rows that it saw last"
         )

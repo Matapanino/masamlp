@@ -24,7 +24,7 @@ from masamlp.core.metrics import evaluate_metric
 from masamlp.core.objectives import apply_transform
 from masamlp.core.parallel import predict_members_grouped
 from masamlp.core.schedules import cycle_ends
-from masamlp.core.snapshots import choose_weights
+from masamlp.core.snapshots import _check_copy, choose_weights, copy_network
 from masamlp.data.dataset import TabularData
 from masamlp.generative import field_log_likelihood, sample
 from masamlp.models import _MODEL_REGISTRY, register_model
@@ -491,6 +491,98 @@ def test_a_copy_that_does_not_predict_like_the_network(tmp_path, data, registere
         for net, same in zip(est.models_, alone.models_, strict=True):
             for name, value in net.state_dict().items():
                 assert torch.equal(value, same.state_dict()[name])
+
+
+def test_a_hook_that_keeps_what_does_not_depend_on_the_weights(data, registered):
+    """The copies would go on reading what the network saw last."""
+    @registered
+    class Watched(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.embedding.register_forward_hook(lambda m, args, out: setattr(self, "seen", out))
+
+        def forward(self, x_num, x_cat):
+            self.embedding(x_num, x_cat)
+            return self.output_layer(self.seen)
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    alone = MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    with pytest.warns(UserWarning, match="snapshots .* best epoch alone"):
+        est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    np.testing.assert_array_equal(est.predict_proba(x), alone.predict_proba(x))
+
+
+def test_copies_do_not_share_what_a_network_computes_from_its_weights(data, registered):
+    """It is computed once after the weights were loaded, into a buffer that is not saved."""
+    @registered
+    class Lazy(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.register_buffer("tied", self.output_layer.weight.detach().clone(), False)
+            self.fresh = False
+            self.register_load_state_dict_post_hook(lambda m, keys: setattr(m, "fresh", False))
+
+        def forward(self, x_num, x_cat):
+            hidden = self.embedding(x_num, x_cat)
+            if self.training:
+                self.fresh = False
+                return self.output_layer(hidden)
+            if not self.fresh:
+                self.tied.copy_(self.output_layer.weight.detach())
+                self.fresh = True
+            return hidden @ self.tied.t() + self.output_layer.bias
+
+    x, y, xv, yv = data
+    states = {}
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    est = MasaClassifier(**kw, snapshots=range(1, 25))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+    assert len(est.snapshot_weights_[0]) > 1
+    first = est.predict_proba(xv)
+    np.testing.assert_array_equal(est.predict_proba(xv), first)
+    assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
+
+
+def test_a_buffer_with_a_saved_and_an_unsaved_name_is_copied():
+    net = torch.nn.Module()
+    net.register_buffer("unsaved", torch.zeros(3), persistent=False)
+    net.register_buffer("saved", net.unsaved)
+    net.static_state_keys = ("rows",)
+    net.register_buffer("rows", torch.zeros(3))
+    net.register_buffer("order", torch.zeros(3), persistent=False)
+    twin = copy_network(net)
+    assert twin.saved is twin.unsaved is not net.saved
+    assert twin.rows is net.rows and twin.order is net.order  # read from the kept rows
+
+
+@pytest.mark.parametrize("off, rows, wrong", [
+    (1.0, slice(None), True),  # of values near 2000 with a spread of about 1
+    (1e-3, slice(None), False),  # float32
+    (0.5, slice(0, 5), False),  # equal neighbors that change places
+    (0.5, slice(0, 50), True),
+])
+def test_how_far_a_copy_may_be_from_the_network(off, rows, wrong):
+    net, seen = torch.nn.Linear(1, 1), []
+    want = 2000 + np.random.default_rng(0).normal(size=(1000, 1))
+    want[7] = 9000.0
+
+    def predict(model, backwards=False):
+        seen.append(model)
+        pred = want.copy()
+        if model is not net:
+            pred[rows] += off
+        return pred
+
+    state = {name: value.clone() for name, value in net.state_dict().items()}
+    if wrong:
+        with pytest.raises(ValueError, match="predicts something else"):
+            _check_copy(net, torch.nn.Linear(1, 1), state, predict)
+    else:
+        _check_copy(net, torch.nn.Linear(1, 1), state, predict)
+    assert len(seen) == 2
 
 
 def test_an_error_while_epochs_are_mixed_does_not_lose_the_fit(data, monkeypatch):

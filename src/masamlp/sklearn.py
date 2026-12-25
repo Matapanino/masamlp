@@ -1183,14 +1183,19 @@ class BaseMasaModel(BaseEstimator):
         returns for ``valid``. The fit can have scored other predictions: model="gpt" with
         fewer column orders, a vectorized one without ``amp_predict``."""
 
-        def predict(model: torch.nn.Module) -> np.ndarray:
+        def predict(model: torch.nn.Module, backwards: bool = False) -> np.ndarray:
+            data, rows = valid.data, valid.rows
+            if backwards:
+                order = torch.arange(len(data) - 1, -1, -1)
+                data = data.slice(order.to(data.x_num.device))
+                rows = None if rows is None else rows[order]
             return predict_transformed(
                 model,
-                valid.data,
+                data,
                 lambda raw: apply_transform(raw, objective.transform_name),
                 self.eval_batch_size,
                 autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
-                rows=valid.rows,
+                rows=rows,
             )
 
         def score(pred: np.ndarray) -> float:
