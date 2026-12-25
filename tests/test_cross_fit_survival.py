@@ -41,10 +41,21 @@ def far_off(y, hazard):
 def test_the_scores_are_those_of_the_fits(table, objective, metric):
     if objective == "cox" and metric == "ibs":
         metric = ["c_index", "survival_nll"]
-    fitted = cross_fit(MasaSurvival(objective=objective, **KW, eval_metric=metric), *table, cv=3)
-    for est, score in zip(fitted.estimators_, fitted.fold_scores_, strict=True):
+    X, y = table
+    fitted = cross_fit(MasaSurvival(objective=objective, **KW, eval_metric=metric), X, y, cv=3)
+    for est, score, (_, held) in zip(
+        fitted.estimators_, fitted.fold_scores_, fitted.splits_, strict=True
+    ):
         name, history = next(iter(est.evals_result_["valid_0"].items()))
-        if name == "survival_nll" and objective == "cox":  # the partial likelihood: no baseline
+        if name in ("ibs", "c_index") and objective == "hazard":
+            assert score == est.evaluate(X[held], y[held], name)  # at the common times
+            cuts = est._curve.cuts
+            if name == "ibs":
+                own = est.evaluate(X[held], y[held], name, times=cuts)
+                assert own == pytest.approx(history[est.best_iteration_], rel=1e-4)
+        elif metric is far_off and objective == "hazard":
+            assert score == far_off(y[held], est.predict_cumulative_hazard(X[held], est.times_))
+        elif name == "survival_nll" and objective == "cox":  # the partial likelihood: no baseline
             assert score != pytest.approx(history[est.best_iteration_], rel=0.1)
         else:
             assert score == pytest.approx(history[est.best_iteration_], rel=1e-4)
@@ -52,8 +63,38 @@ def test_the_scores_are_those_of_the_fits(table, objective, metric):
     assert fitted.oof_score_ == pytest.approx(np.average(fitted.fold_scores_, weights=held))
 
 
+def test_all_folds_and_settings_answer_at_the_same_times(table, tmp_path):
+    """Otherwise the risk of a row, or its Brier score, depends on the fold that held it out."""
+    X, y = table
+    X = X * 1e-9  # nothing to learn: all rows are alike
+    ones = cross_fit(MasaSurvival(**KW, eval_metric="ibs"), X, y, cv=3)
+    others = cross_fit(MasaSurvival(**KW, objective="cox", n_intervals=9), X, y, cv=3)
+    times = ones.estimators_[0].times_
+    assert len({len(est._curve.cuts) for est in (*ones.estimators_, *others.estimators_)}) > 1
+    for est in (*ones.estimators_, *others.estimators_):
+        np.testing.assert_array_equal(est.times_, times)
+    curves = ones.out_of_fold(lambda est, rows: est.predict_survival_function(X[rows]))
+    np.testing.assert_allclose(1 - curves.mean(axis=1), ones.oof_prediction_, rtol=1e-6)
+    est = ones.estimators_[0]
+    est.save_model(tmp_path / "m")
+    loaded = MasaSurvival.load_model(tmp_path / "m")
+    np.testing.assert_array_equal(loaded.predict(X), est.predict(X))
+    rows = ones.splits_[0][0]
+    again = clone(est).fit(X[rows], y[rows], eval_set=[(X, y)])
+    assert again.times_.tolist() == est._curve.cuts.tolist() != times.tolist()
+    est.fit(X[rows], y[rows], eval_set=[(X, y)])
+    np.testing.assert_array_equal(est.times_, again.times_)
+
+
+def test_a_start_from_a_fold_has_the_intervals_of_its_network(table):
+    X, y = table
+    est = cross_fit(MasaSurvival(**KW, n_intervals=3), X, y, cv=3).estimators_[0]
+    more = MasaSurvival(**KW).fit(X, y, eval_set=[(X, y)], init_model=est)
+    np.testing.assert_array_equal(more.times_[:-1], est._curve.cuts[:-1])
+
+
 def test_the_curves_of_one_model_are_not_scored_by_the_risk_of_another(table):
-    """All five folds together would need curves at the same times."""
+    """Each has its own curve of the training rows."""
     X, y = table
     fitted = cross_fit(MasaSurvival(**KW), X, y, cv=3)
     for (_, held), est in zip(fitted.splits_, fitted.estimators_, strict=True):
@@ -84,16 +125,36 @@ def test_rows_that_enter_late(table):
     for i, (train, held) in enumerate(KFold(3).split(X)):
         one = MasaSurvival(**{**KW, "random_state": 3 + i})
         one.fit(X[train], given[train], eval_set=[(X[held], given[held])])
-        np.testing.assert_array_equal(fitted.oof_prediction_[held], one.predict(X[held]))
+        curves = one.predict_survival_function(X[held], fitted.estimators_[i].times_)
+        np.testing.assert_allclose(fitted.oof_prediction_[held], 1 - curves.mean(axis=1), 1e-9)
         assert fitted.fold_scores_[i] == one.evaluate(X[held], given[held])
+
+
+@pytest.mark.parametrize("metric", ["ibs", far_off])
+def test_only_training_rows_enter_late(table, metric):
+    """The rows of such a fold have two columns then, as for a fit."""
+    X, y = table
+    given = np.column_stack([np.zeros(len(y)), y])
+    given[:80, 0] = y[:80, 0] / 2
+    est = MasaSurvival(**{**KW, "random_state": 3}, eval_metric=metric)
+    train, held = np.arange(160), np.arange(160, 240)
+    fitted = cross_fit(est, X, given, cv=[(train, held)])
+    est.fit(X[train], given[train], eval_set=[(X[held], given[held])])
+    assert fitted.estimators_[0].best_iteration_ == est.best_iteration_
 
 
 def test_every_fold_has_its_share_of_the_events(table):
     X, y = table
     y[:, 1] = np.arange(len(y)) % 12 == 0  # 20 events
-    fitted = cross_fit(MasaSurvival(**KW), X, y, cv=5)
+    with pytest.warns(UserWarning, match=r"fold 0 holds out only 4 events, .*fewer folds \(5 of 5"
+                      ) as given:
+        fitted = cross_fit(MasaSurvival(**KW), X, y, cv=5)
+    assert len(given) == 1  # not once more for every fit
     assert [y[held, 1].sum() for _, held in fitted.splits_] == [4] * 5
-    again = cross_fit(MasaSurvival(**KW), X, y, cv=StratifiedKFold(5, shuffle=True, random_state=0))
+    est = MasaSurvival(**{**KW, "restore_best": False})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no epoch is chosen
+        again = cross_fit(est, X, y, cv=StratifiedKFold(5, shuffle=True, random_state=0))
     for one, other in zip(fitted.splits_, again.splits_, strict=True):
         np.testing.assert_array_equal(one[1], other[1])
 
@@ -114,8 +175,9 @@ def test_stretches_of_the_same_subjects_need_groups(table):
         [np.r_[np.zeros(n), half], np.r_[half, y[:n, 0]], np.r_[np.zeros(n), y[:n, 1]]]
     )
     subject = np.tile(np.arange(n), 2)
-    with pytest.warns(UserWarning, match="100% of the rows that enter late.*groups"):
-        cross_fit(MasaSurvival(**KW), X, y, cv=3)
+    for cv in (3, KFold(3, shuffle=True, random_state=0)):
+        with pytest.warns(UserWarning, match="[67].% of the validation rows that enter late.*gro"):
+            cross_fit(MasaSurvival(**KW), X, y, cv=cv)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         cross_fit(MasaSurvival(**KW), X, y, groups=subject, cv=3)

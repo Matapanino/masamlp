@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,8 @@ from masamlp.sklearn import BaseMasaModel
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
+#: An epoch that so few validation events chose, or fewer, is chosen by chance.
+FEW_EVENTS = 10
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
 _ROWS_OF_A_LEVEL = 30_000
 
@@ -200,8 +202,9 @@ class MasaSurvival(BaseMasaModel):
 
     @property
     def times_(self) -> np.ndarray:
-        """The ends of the time intervals."""
-        return self._curve.cuts
+        """The ends of the time intervals. The estimators of a ``cross_fit`` share others,
+        which only depend on ``y``, so that what they say of these times can be compared."""
+        return self._curve.cuts if self._common is None else self._common
 
     @property
     def last_time_(self) -> float:
@@ -236,7 +239,7 @@ class MasaSurvival(BaseMasaModel):
     ) -> tuple[BaseObjective, np.ndarray]:
         if self.objective not in OBJECTIVES:
             raise ValueError(f"objective must be one of {OBJECTIVES}, got {self.objective!r}")
-        n_intervals = self.n_intervals
+        n_intervals, self._common = self.n_intervals, None
         if n_intervals is not None and (
             isinstance(n_intervals, bool)
             or not isinstance(n_intervals, Integral)
@@ -276,8 +279,8 @@ class MasaSurvival(BaseMasaModel):
             self._n_intervals = n_intervals or max(fewest, min(30, events // 10))
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, entry=late)
         else:  # its outputs are factors in these intervals
-            self._n_intervals = init_model._n_intervals
-            self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_, late)
+            self._n_intervals, cuts = init_model._n_intervals, init_model._curve.cuts
+            self._curve = PopulationCurve.fit(*rows, self._n_intervals, cuts, late)
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
@@ -352,9 +355,9 @@ class MasaSurvival(BaseMasaModel):
 
     def _hold_out(self, *args: Any, **kwargs: Any) -> tuple[Any, ...]:
         X, y, weight, ((X_held, held),) = super()._hold_out(*args, **kwargs)
-        if stretches := self._apart(args[1]):
+        if parts := self._apart([(y, held)]):
             warnings.warn(
-                f"{stretches}, validation_fraction puts some of them on both sides, and the "
+                f"{parts}, validation_fraction has put some of them on both sides, and the "
                 "validation is too good: give an eval_set with all rows of its subjects",
                 stacklevel=5,
             )
@@ -363,22 +366,33 @@ class MasaSurvival(BaseMasaModel):
     def _as_given(self, y: np.ndarray) -> np.ndarray:
         return y[:, [2, 0, 1]] if y.shape[1] == 3 else y  # the start comes first outside
 
-    def _apart(self, y: np.ndarray) -> str | None:
-        time, event, *start = y.T
-        if not start:
-            return None
-        starts, count = np.unique(start[0][start[0] > 0], return_counts=True)
-        ends = np.sort(time[event == 0])
-        same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
-        share = np.minimum(same, count).sum() / max(count.sum(), 1)
-        if share < 0.2:
+    def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
+        late = follow = 0
+        for train, held in sides:
+            if train.shape[1] < 3 or held.shape[1] < 3:
+                continue
+            starts, count = np.unique(held[held[:, 2] > 0, 2], return_counts=True)
+            ends = np.sort(train[train[:, 1] == 0, 0])
+            same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
+            late, follow = late + count.sum(), follow + np.minimum(same, count).sum()
+        if follow < 0.1 * max(late, 1):
             return None
         return (
-            f"{share:.0%} of the rows that enter late start where another one ends without the "
-            "event. If these are stretches of the same subjects"
+            f"{follow / late:.0%} of the validation rows that enter late start where a training "
+            "row ends without the event. If these are stretches of the same subjects"
         )
 
-    _one_scale = False  # each fit has its own times_, and its own curve of the training rows
+    def _too_few(self, y: np.ndarray) -> str | None:
+        if (events := int(y[:, 1].sum())) >= FEW_EVENTS:
+            return None
+        found = {0: "no event", 1: "only 1 event"}.get(events, f"only {events} events")
+        return f"{found}, too few to choose an epoch by; validate on rows with more events"
+
+    def _common_times(self, y: np.ndarray, weight: np.ndarray | None) -> np.ndarray:
+        rows = np.ones(len(y), dtype=bool) if weight is None else weight > 0
+        y, weight = y[rows], None if weight is None else weight[rows]
+        (time, event), size = y.T[:2], max(5, min(30, int(y[:, 1].sum()) // 10))
+        return PopulationCurve.fit(time, event, weight, size, entry=entries(y)).cuts
 
     def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
         """The first metric, by the predicted curves: with ``"cox"`` they need the baseline,
@@ -737,6 +751,8 @@ class MasaSurvival(BaseMasaModel):
         arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
+        if self._common is not None:
+            arrays["common"] = self._common
         np.savez(Path(path) / _CURVES, **arrays)
 
     @classmethod
@@ -746,6 +762,7 @@ class MasaSurvival(BaseMasaModel):
             names = ("times", "total", "cuts", "ends", "watched")
             model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
+            model._common = stored["common"] if "common" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
 

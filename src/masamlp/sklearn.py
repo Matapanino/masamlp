@@ -56,7 +56,7 @@ import inspect
 import os
 import re
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import partial
 from numbers import Real
 from pathlib import Path
@@ -365,12 +365,19 @@ class BaseMasaModel(BaseEstimator):
         classes."""
         return np.zeros(len(y))
 
-    def _apart(self, y: np.ndarray) -> str | None:
-        """What says that rows drawn one by one may put parts of one subject on both sides."""
+    def _too_few(self, y: np.ndarray) -> str | None:
+        """What the validation targets ``y`` have too few of to choose an epoch by."""
         return None
 
-    # Whether the predictions of several fits have one scale, so that a metric can read them all.
-    _one_scale = True
+    def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
+        """What says that parts of one subject are on both sides, for pairs of training and
+        validation targets."""
+        return None
+
+    def _common_times(self, y: np.ndarray, weight: np.ndarray | None) -> np.ndarray | None:
+        """Where the fits of ``cross_fit`` answer, if each had times of its own otherwise. Then
+        their predictions still have no common scale, and every one is scored alone."""
+        return None
 
     def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
         """The first metric, given what it gets during the fit. ``pred``: what ``predict`` or
@@ -798,6 +805,8 @@ class BaseMasaModel(BaseEstimator):
         _check_metrics_are_defined(
             metrics, eval_sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
         )
+        if selects_epoch and (few := self._too_few(eval_sets[0].y_metric)):
+            warnings.warn(f"{eval_sets[0].name} has {few}", stacklevel=3)
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")

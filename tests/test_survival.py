@@ -2134,11 +2134,11 @@ def test_stretches_of_one_subject_need_an_eval_set():
     X_late, y_late = late_table(200)  # 137 of them enter late; 40 subjects more in stretches
     cut = np.r_[:40, 200:240]
     mixed = np.r_[X[cut], X_late], np.r_[y[cut], np.column_stack(y_late)]
-    with pytest.warns(UserWarning, match="^2.% of the rows that enter late"):
+    with pytest.warns(UserWarning, match="^1.% of the validation rows that enter late"):
         MasaSurvival(**kw, validation_fraction=0.3).fit(*mixed)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        MasaSurvival(**kw).fit(X, y, eval_set=[(X[:50], y[:50])])
+        MasaSurvival(**kw).fit(X, y, eval_set=[(X, y)])
         MasaSurvival(**kw, validation_fraction=0.3).fit(*(np.r_[part] for part in (X, y[:, 1:])))
         MasaSurvival(**kw, validation_fraction=0.3).fit(*late_table(200))
         scores = cross_val_score(MasaSurvival(**{**STILL, "n_epochs": 2}), X, y,
@@ -2398,3 +2398,19 @@ def test_what_late_rows_cannot_have():
     metric = make_metric(lambda y_true, pred: seen.append(y_true.shape[1]) or 0.0, "shape")
     MasaSurvival(**{**STILL, "n_epochs": 1}, eval_metric=metric).fit(X, y, eval_set=[(X, y)])
     assert seen == [3]
+
+
+@pytest.mark.parametrize("events, found", [(0, "no event"), (1, "only 1 event"), (9, "only 9 eve")])
+def test_few_validation_events_choose_an_epoch_by_chance(events, found):
+    X, time, event, _ = table(200)
+    rows = np.r_[np.flatnonzero(event == 0), np.flatnonzero(event)[:events]]
+    held = X[rows], (time[rows], event[rows])
+    kw = {**STILL, "n_epochs": 2}
+    with pytest.warns(UserWarning, match=f"valid_0 has {found}.*more events") as given:
+        MasaSurvival(**kw, restore_best=True).fit(X, (time, event), eval_set=[held])
+    assert given[0].filename == __file__ and len(given) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaSurvival(**kw).fit(X, (time, event), eval_set=[held])  # it chooses none
+        MasaSurvival(**kw, restore_best=True).fit(
+            X, (time, event), eval_set=[(X, (time, event)), held])

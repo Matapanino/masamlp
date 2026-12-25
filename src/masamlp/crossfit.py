@@ -48,7 +48,8 @@ class CrossFitted:
         splits_: One pair of row numbers per fold, ``(train, held_out)``.
         oof_prediction_: For every row of ``X`` the prediction of the estimator that held it
             out, or the mean if several did; NaN if none did. Class probabilities
-            ``(n, n_classes)`` for a classifier, the risk for a ``MasaSurvival``.
+            ``(n, n_classes)`` for a classifier. For a ``MasaSurvival`` the risk: the probability
+            of the event, averaged over the ``times_`` that all ``estimators_`` have in common.
         oof_score_: Their score by the first metric of the estimator, over all rows that were
             held out and have a weight. For a ``MasaSurvival`` the mean of ``fold_scores_``,
             weighted by these rows.
@@ -79,7 +80,7 @@ class CrossFitted:
         """Any other out-of-fold prediction, one for every row of ``X``, as
         ``oof_prediction_``. ``predict(estimator, rows)`` gets each of ``estimators_`` with the
         numbers of the rows that it held out, and returns an array with one entry for each of
-        them. For the survival curves of a ``MasaSurvival`` at common times::
+        them. For the survival curves of a ``MasaSurvival``::
 
             fitted.out_of_fold(lambda est, rows: est.predict_survival_function(X[rows], times))
 
@@ -124,8 +125,9 @@ def cross_fit(
     models that answer from training rows, the rows they keep all belong to the fold.
 
     The out-of-fold predictions are for blending, calibration, thresholds and scores. With
-    ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, which
-    makes them slightly optimistic; without them they are clean. Two things make them far too
+    ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, and with
+    ``snapshots`` the weights of several epochs, which makes them slightly optimistic, more so
+    the fewer rows a fold holds out; without these they are clean. Two things make them far too
     good: rows in time order with a number for ``cv``, because the folds then learn from later
     rows (take :func:`time_folds` for these), and a column of ``X`` made from the targets of all
     rows, such as a mean per category. Make it for each fold, from its training rows alone, and
@@ -208,6 +210,7 @@ def cross_fit(
     if isinstance(cv, int | np.integer) or type(cv).__module__.startswith("sklearn."):
         # It does not take labels of every type, and fit does.
         given = labels if stratified else y, groups
+    times = estimator._common_times(y, weight)
     split = partial(_splits, cv, X, *given, stratified)
     splits = split()
     if isinstance(cv, int | np.integer):
@@ -225,7 +228,9 @@ def cross_fit(
             "that it holds out",
             stacklevel=2,
         )
-    if groups is None and isinstance(cv, int | np.integer) and (parts := estimator._apart(y)):
+    if groups is None and (
+        parts := estimator._apart((y[train], y[held]) for train, held in splits)
+    ):
         warnings.warn(
             f"{parts}, the folds put some of them on both sides, and the scores are too good: "
             "give the subject of every row as groups",
@@ -253,10 +258,12 @@ def cross_fit(
         if folders is not None:
             extra["checkpoint_dir"] = folders[i]
         try:
-            est.fit(
-                take[train], est._as_given(y[train]), None if weight is None else weight[train],
-                eval_set=[(take[chosen], est._as_given(y[chosen]))], **extra,
-            )
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", "valid_0 has (no|only) ")  # said above
+                est.fit(
+                    take[train], est._as_given(y[train]), None if weight is None else weight[train],
+                    eval_set=[(take[chosen], est._as_given(y[chosen]))], **extra,
+                )
         except AnotherFit as err:
             advice = "All folds have to be of one call: to"
             if done:  # it had the same rows and settings, as far as these can be compared
@@ -269,22 +276,26 @@ def cross_fit(
                 f"on in {checkpoint_dir}"
             ) from err
         done.append(i)
+        if times is not None:
+            est._common = times
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         preds[i] = pred
         scored = slice(None) if weight is None else weight[held] > 0
-        scores[i] = est._score_rows(take[held[scored]], y[held][scored], pred[scored])
+        scores[i] = est._score_rows(
+            take[held[scored]], _targets(est, y, held[scored]), pred[scored]
+        )
 
     fitted.estimators_, fitted.splits_, fitted.fold_scores_ = estimators, splits, scores
     fitted.oof_prediction_ = _mean_of_folds(preds, splits, len(y))
     if classes is not None:
         fitted.classes_ = estimators[0].classes_
     counts = np.ones(len(y), dtype=bool) if weight is None else weight > 0
-    if estimator._one_scale:
+    if times is None:
         rows = np.unique(np.concatenate([held for _, held in splits]))
         rows = rows[counts[rows]]
         pred = fitted.oof_prediction_[rows].astype(preds[0].dtype)
         fitted.oof_score_ = estimators[0]._score_rows(take[rows], y[rows], pred)
-    else:
+    else:  # each fit has its own curve of the training rows
         sizes = [counts[held].sum() for _, held in splits]
         fitted.oof_score_ = float(np.average(scores, weights=sizes))
     return fitted
@@ -569,7 +580,7 @@ def _check_splits(
     metrics = estimator.eval_metric
     if isinstance(metrics, list | tuple) and not metrics:
         raise ValueError("cross_fit needs an eval_metric to score the folds with, got none")
-    known = np.asarray(getattr(start, "classes_", ())).tolist()
+    known, few = np.asarray(getattr(start, "classes_", ())).tolist(), {}
     for i, (train, held) in enumerate(splits):
         for rows in (train, held):
             if len(rows) and (
@@ -601,16 +612,29 @@ def _check_splits(
             warnings.simplefilter("ignore")  # the fit warns again
             try:
                 objective, target = est._setup_target(
-                    y[train], None if weight is None else weight[train], **extra
+                    _targets(est, y, train), None if weight is None else weight[train], **extra
                 )
                 objective.prepare_target(target)
             except ValueError as err:
                 raise ValueError(f"fold {i}: {err}") from err
             first = est._resolve_metrics(objective)[0]
-            seen = est._encode_eval_target(y[held])
+            seen = est._encode_eval_target(_targets(est, y, held))
             why = est._why_undefined(first, seen, out_dim=objective.out_dim(target))
-        if why is not None and est._selects_epoch():
-            raise ValueError(
-                f"eval_metric {first.name!r} is undefined on the rows that fold {i} holds out, "
-                f"{why[0]}, so it cannot select the best epoch; {why[1]}, or use other folds"
-            )
+        if est._selects_epoch():
+            if why is not None:
+                raise ValueError(
+                    f"eval_metric {first.name!r} is undefined on the rows that fold {i} holds "
+                    f"out, {why[0]}, so it cannot select the best epoch; {why[1]}, or use other "
+                    "folds"
+                )
+            if less := est._too_few(seen):
+                few[i] = less
+    if few:
+        fold, less = next(iter(few.items()))
+        others = f" ({len(few)} of {len(splits)} folds have too few)" if len(few) > 1 else ""
+        warnings.warn(f"fold {fold} holds out {less}, or use fewer folds{others}", stacklevel=3)
+
+
+def _targets(estimator: BaseMasaModel, y: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Those of ``rows``, as ``fit`` reads them, whatever the others are like."""
+    return estimator._read_target(estimator._as_given(y[rows]))
