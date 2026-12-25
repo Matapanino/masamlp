@@ -72,48 +72,6 @@ def _put_together(
             sizes[start:stop] = size
 
 
-def _unwatched(
-    time: np.ndarray, entry: np.ndarray, weight: np.ndarray | None, ten: float
-) -> np.ndarray:
-    """The stretches of time ``(k, 2)`` in which less than the weight of ``ten`` rows, and than
-    half of what there was later on, was under observation. The last one is the end: from where
-    less than ten rows, and than half of the most that there ever were, are left."""
-    entry = np.maximum(entry, 0.0)
-    at = np.unique(np.r_[0.0, entry, time])
-    come, gone = (np.bincount(np.searchsorted(at, x), weight, len(at)) for x in (entry, time))
-    watched = np.cumsum(come - gone)[:-1]  # from each of these times to the next
-    most = np.maximum.accumulate(watched[::-1])[::-1]
-    few = watched < np.minimum(ten, 0.5 * most) * (1.0 - 1e-9)
-    enough = np.flatnonzero(watched >= min(ten, 0.5 * most[0]) * (1.0 - 1e-9))
-    ends = at[np.flatnonzero(np.diff(np.r_[False, few, False]))]
-    return np.r_[ends, at[enough[-1] + 1], at[-1]].reshape(-1, 2)
-
-
-def _rates_near(
-    unwatched: np.ndarray,
-    times: np.ndarray,
-    total: np.ndarray,
-    events: np.ndarray,
-    seen: float,
-    five: float,
-) -> np.ndarray:
-    """How fast the curve rises before or after each of the stretches ``unwatched``, whichever
-    is more, ``(k,)``: over as much time as the stretch takes, or more until the weight of
-    ``five`` events is in it, because one says little."""
-    rates, had = np.zeros(len(unwatched)), np.r_[0.0, np.cumsum(events)]
-    for i, (start, end) in enumerate(unwatched):
-        first, last = np.searchsorted(times, [start, end], side="right")
-        fifth = np.searchsorted(had, had[first] - five * (1.0 - 1e-9), side="right") - 1
-        before = min(2 * start - end, times[fifth - 1] if fifth > 0 else 0.0)
-        fifth = np.searchsorted(had, had[last] + five * (1.0 - 1e-9))
-        after = max(2 * end - start, times[fifth - 1] if fifth < len(had) else seen)
-        for a, b in ((max(before, 0.0), start), (end, min(after, seen))):
-            if a < b:
-                low, high = read_steps((times, total), np.array([a, b]), 0.0)
-                rates[i] = max(rates[i], (high - low) / (b - a))
-    return rates
-
-
 def censoring_curve(
     time: np.ndarray, event: np.ndarray, *, weight: np.ndarray | None = None
 ) -> Steps:
@@ -127,18 +85,16 @@ def censoring_curve(
 class PopulationCurve:
     """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
     steps up to ``total`` at ``times``, the times of their events. ``cuts`` are the ends of the
-    time intervals, ``ends`` the numbers of steps up to these, and ``seen`` is the longest time
-    of all. In the stretches of time ``unwatched``, ``(k, 2)``, too few rows were under
-    observation; the last one is the end of the curve. ``rate`` says for each how many events
-    per time and row there may have been."""
+    time intervals, and ``ends`` the numbers of steps up to these. ``watched`` are the times at
+    which rows came under observation or left it, first of all ``-inf``, and how many there were
+    after each. What less than ``few`` rows say is little."""
 
     times: np.ndarray
     total: np.ndarray
     cuts: np.ndarray
     ends: np.ndarray
-    seen: float
-    unwatched: np.ndarray
-    rate: np.ndarray
+    watched: Steps
+    few: int
 
     @classmethod
     def fit(
@@ -158,7 +114,6 @@ class PopulationCurve:
         be at risk, and one step there could take most of the curve away for all later times.
         So such steps share one size, see :func:`_put_together`."""
         times, events, censored, later = _counts(time, event, weight)
-        seen = float(times[-1])
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         one = 1.0 if weight is None else float(np.mean(weight, dtype=np.float64))  # row
@@ -171,37 +126,57 @@ class PopulationCurve:
         # Else the curve would end at 0 and H0 at infinity.
         sizes = np.log1p(events / np.where(outlived < 1e-9 * one, 0.5 * one, outlived))
         if entry is None:
-            entry = np.zeros(len(time))
+            entry = np.full(len(time), -np.inf)
         else:
             _put_together(sizes, events, events + outlived, 10.0 * one)
-        watched = np.average(time - np.maximum(entry, 0.0), weights=weight)
-        unwatched = _unwatched(time, entry, weight, 10.0 * one)
-        near = _rates_near(unwatched, times, np.cumsum(sizes), events, seen, 5.0 * one)
-        mean = events.sum() / (watched * one * len(time)) if watched > 0 else 0.0
+        changes = np.unique(np.r_[-np.inf, entry, time])
+        come, gone = (np.bincount(np.searchsorted(changes, x), minlength=len(changes))
+                      for x in (entry, time))
+        watched = changes, np.cumsum(come - gone)
         if cuts is None:
             share = np.cumsum(events)
             wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
             last = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
             cuts = times[np.unique(np.r_[last, len(times) - 1])]
         else:
-            last = max(times[-1], min(cuts[-1], seen))
+            last = max(times[-1], min(cuts[-1], changes[-1]))
             if last > np.r_[-np.inf, cuts][-2]:  # else no row reaches the last interval
                 cuts = np.r_[cuts[:-1], last]
         ends = np.searchsorted(times, cuts, side="right")
-        return cls(times, np.cumsum(sizes), cuts, ends, seen, unwatched, np.maximum(mean, near))
+        few = min(10, -(-len(time) // 2))
+        return cls(times, np.cumsum(sizes), cuts, ends, watched, few)
 
-    def missed(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-        """How far off the cumulative hazard of each row between its ``start`` and ``end`` may
-        be for what each of the stretches ``unwatched`` says of it, ``(n, k)``: what the curve
-        gains in it from the few who were there, or would gain at the ``rate``, if that is
-        more."""
-        first, last = self.unwatched.T
-        start = np.maximum(first, start[:, None])
-        end = np.maximum(np.minimum(last, end[:, None]), start)
+    @property
+    def seen(self) -> float:
+        """The longest time of all rows."""
+        return float(self.watched[0][-1])
+
+    def n_at_risk(self, times: np.ndarray) -> np.ndarray:
+        """How many rows were under observation just before each time, or at time 0."""
+        return read_steps(self.watched, times, 0.0, before=True).astype(np.int64)
+
+    @property
+    def stretches(self) -> np.ndarray:
+        """From when to when less than ``few`` rows were under observation, ``(k, 2)``. The
+        last one is the end, and goes on for ever."""
+        at, n_rows = self.watched
+        turns = np.flatnonzero(np.diff(np.r_[False, n_rows < self.few, False]))
+        return np.r_[np.maximum(at, 0.0), np.inf][turns].reshape(-1, 2)
+
+    def rests_on_few(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+        """Whether less than ``few`` rows were under observation in a part of the time after
+        ``start`` and until ``end`` in which something happened to them, or that takes more
+        than 1% of this time, or from ``start`` on for ever."""
+        at, end = np.maximum(self.watched[0], 0.0), np.maximum(start, end)
+        few = np.diff(at, prepend=0.0) * (self.n_at_risk(at) < self.few)
+        length = np.interp([start, end], at, np.cumsum(few))
+        steps = self.times, np.cumsum(self.n_at_risk(self.times) < self.few)
         # Of all that counts from 0 on the events at 0 are a part.
-        low = read_steps((self.times, self.total), np.where(start > 0, start, -np.inf), 0.0)
-        gained = read_steps((self.times, self.total), end, 0.0) - low
-        return np.where(end > start, np.maximum(self.rate * (end - start), gained), 0.0)
+        had = [read_steps(steps, t, 0) for t in (np.where(start > 0, start, -np.inf), end)]
+        return (
+            (had[1] > had[0]) | (length[1] - length[0] > 0.01 * (end - start))
+            | (start >= self.stretches[-1, 0]) | (end > self.seen)
+        )  # fmt: skip
 
     @property
     def _starts(self) -> np.ndarray:

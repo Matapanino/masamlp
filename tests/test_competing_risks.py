@@ -168,20 +168,26 @@ def test_times_of_its_own_for_each_row(monkeypatch):
     assert len(given) == 1 and given[0].filename == __file__
 
 
-def test_a_stretch_of_time_that_nobody_was_watched_counts_for_all_causes():
-    """Each cause alone would miss less than one event in a hundred rows, but not both."""
-    time = 1 - 76 * np.log(1 - (np.arange(1000) + 0.5) / 1000)  # evenly spread
-    event = np.where(time < 100, 1 + np.arange(1000) % 2, 0)
-    y = np.ones(1000), np.minimum(time, 100), event
-    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(np.zeros((1000, 1)), y)
+def test_the_few_rows_of_a_time_count_by_what_happened_to_them_by_any_cause():
+    """One of five has the event 2 before a thousand others come. The time that it takes is less
+    than 1% of the whole, and the curve of the event 1 alone has nothing in it."""
+    rng = np.random.default_rng(0)
+    start = np.r_[np.zeros(5), np.ones(1000)]
+    time = np.r_[0.5, np.full(4, 200.0), np.minimum(1 + rng.exponential(300, 1000), 200)]
+    event = np.where(time < 200, 1 + np.arange(1005) % 2, 0)
+    event[0] = 2
+    X = np.zeros((1005, 1))
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (start, time, event))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        for est in model.estimators_:
-            est.predict_survival_function(np.zeros((5, 1)))
-        model.predict_cumulative_incidence(np.zeros((5, 1)), alive_at=1)
-    with pytest.warns(UserWarning, match="from 0.0 to 1.0: .* for 5 of the 5 rows") as given:
-        model.predict_cumulative_incidence(np.zeros((5, 1)))
-    assert len(given) == 1 and given[0].filename == __file__
+        model.estimators_[0].predict_survival_function(X[:5])
+        model.predict_cumulative_incidence(X[:5], alive_at=1)
+    assert model.n_at_risk([0, 0.5, 0.6, 1.1]).tolist() == [5, 5, 4, 1004]
+    np.testing.assert_array_equal(model.n_at_risk(), model.n_at_risk(model.times_))
+    for predict in (model.predict_cumulative_incidence, model.predict_survival_function):
+        with pytest.warns(UserWarning, match="from 0 to 1: .* For 5 of the 5 rows") as given:
+            predict(X[:5])
+        assert len(given) == 1 and given[0].filename == __file__
 
 
 def test_rows_in_parts_and_every_form_of_input(monkeypatch):

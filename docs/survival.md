@@ -35,80 +35,30 @@ split a tuple, so give them another form.
 estimators. Weights also count in the curves of the training rows. `validation_fraction` keeps
 the share of events. A row of weight 0 still needs a valid time and event.
 
-`init_model` needs the same `objective`. With `"hazard"` the new model gets the network and the
-time intervals of the old one, but not its curve, which comes from the new rows. The start keeps
-how rows differ from each other. What the new rows have in common, such as a higher risk than
-the old ones, is in their curve already, so it is taken out of the factors: in each interval,
-one number for all rows is moved to where the new rows are most likely (a registered model
-needs an `output_layer` for this). Leave `n_intervals` at `None` and give the times in the same
-unit: only a large mistake is noticed, not weeks instead of months. The last interval gets all
-later events. With `"cox"` the new model gets the network, and the curve that all rows share comes
-from the new rows as well. If these were observed for a shorter time, the curves of both are flat
-after it, whatever the old model knew. A warning says so where many events would come later, but
-compare the `last_time_` of both too. A curve of few events is coarse. If both tables describe
-the same kind of rows, train on both together.
-
-Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
-
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
 
-## Objectives
+Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late). If a
+row can end in several ways, such as by a death before the relapse that you ask about, take
+[`CompetingRisks`](#competing-events): with the event 0 for the other ways, the
+probabilities come out too high.
 
-**`"hazard"`** (default) starts from the Kaplan-Meier curve `S0` of all training rows. Its
-cumulative hazard `H0 = -log S0` rises by a step `h_j` at each event time. Some of the event
-times cut the time axis into intervals. The network gives `r_ik`, the log of the factor on the
-steps of interval `k` for row `i`:
+## Limits
 
-    H(t | x_i) = sum of h_j * exp(r_ik) over the event times j up to t,    S = exp(-H)
-
-The loss is the negative log-likelihood of what was seen of the row. A row censored at `t`
-adds `H(t | x_i)`. One with its event at step `j` adds the `H` before that step, less the log
-of the probability `1 - exp(-h_j * exp(r_ik))` of the event there. Many rows may have their
-event at the same time, so times in whole days, months or years need no other treatment.
-
-An output of 0 is the curve of all training rows. If no row outlives the last event, that curve
-would end at 0; half a row is then taken to outlive it. The factors may differ between
-intervals, so the curves of two rows may cross.
-
-**`"cox"`** has one output per row, a factor for all times. Its loss is the Cox partial
-likelihood, with Breslow's handling of ties, among the rows of each batch; small batches make
-it noisy, and a batch without an event teaches nothing. If events are rare, take a `batch_size`
-that holds several, or `"hazard"`, which learns from every row. Where many rows have their event at the same time it finds too small differences
-between rows: use `"hazard"` there. After the training, each member gets the baseline under
-which its hazard ratios make all training rows most likely. A network that fits these much
-better than new rows makes its curves too steep; compare `"ibs"` with that of `"hazard"` if
-you need the curves and not only the order.
-
-Several members, also the inner ones of `tabm`, average `S`.
-
-`predict` is the probability `1 - S` that the event has happened by then, averaged over
-`times_`. With `"cox"` and a single member it orders the rows like their hazard ratio.
-
-## Intervals
-
-`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The
-intervals end at event times and hold the same share of the events, because the events of an
-interval decide how well its factor can be learned. Ends on the same time are merged, so with
-few distinct times there are fewer intervals. After a start from an `init_model` with
-`"hazard"` they are its intervals, up to the end of the last one, and hold other shares of the
-events. `times_` holds the ends, and `last_time_` the longest time of the training rows. With one
-interval the hazards of the rows are proportional, but the baseline is the curve of all rows,
-which is not that of a row with factor 1: rows at high risk have their events early, when the
-common steps are small, so the factors make the rows look more alike than they are.
-
-`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets
-`times_`, over which `predict` averages and `"ibs"` integrates.
-
-Curves rise only at the event times of the training rows, and `predict_quantile` returns one
-of these. `predict_mean_time` is the area under the survival curve up to `until`, by default
-the longest time of the training rows (the restricted mean survival time). A mean without such
-an end would need the times that censoring hides. To compare models, or to put the means of
-several folds together, give all the same `until`: the default differs with the rows.
-
-Only the order of the times counts in the training. Another unit, or any increasing
-transformation to times that are not negative, gives the same network, unless `"ibs"` selects
-the epoch or `init_model` brings intervals in the old unit.
+- A curve knows only what happened to rows that were under observation. `n_at_risk(times)` says
+  how many training rows were still there, or there already, at each time. After the last event
+  the curves stay flat: up to the longest time of a training row, `last_time_`, this means that
+  no event was seen, and beyond it read them as "not known", not as "no more events".
+- Predictions of a curve, a quantile or a mean time warn if they rest on fewer than ten training
+  rows (or half of the rows, if there are less than 20): if on the way to the last of the times
+  that you ask about an event happened while so few were there, or more than 1 % of this time went
+  by like that. If you name no time, the end of the curve does not count, where few rows are left
+  in every table. `predict`, `score` and `evaluate` do not warn of this.
+- Censoring must not tell anything about the event beyond what the columns do.
+- Weights of `"ibs"` assume that censoring does not depend on the columns.
+- Events that a row can have several times are not supported, nor are times that are only
+  known to lie between two visits.
+- `tabr`, `modernnca`, `gnn` and `gpt` are not supported, nor are the `RealPack` estimators.
 
 ## Rows that enter late
 
@@ -141,36 +91,32 @@ and in `predict_quantile` and `predict_mean_time` too. All times still count fro
 
 Take machines, some of which had been running for a while when the study began. Times are ages:
 0 is the day on which a machine was switched on. Its start is its age on the day the study began,
-or 0 if it was switched on later. Its time is its age when it failed, when it was taken out of
-use, or today, whichever came first, and its event is 1 only if it failed. To see ahead, take
+or 0 if it was switched on later. Its time is its age when it failed, with the event 1, or today,
+with the event 0. (A machine that was taken out of use in working order did not just leave your
+sight, it can never fail: that is a [competing event](#competing-events).) To see ahead, take
 those that still run, at their age of today, not at their start. For a machine that has run for
 400 days, the next 30 days end at 430:
 
 ```python
-running = y_late[:, 2] == 0                                   # and not taken out of use
+running = y_late[:, 2] == 0
 X_now, age = X_late[running], y_late[running, 1]              # one age for each row
 late.predict_survival_function(X_now, age[:, None] + 0.1, alive_at=age)    # 0.1 more, (n, 1)
 late.predict_quantile(X_now, alive_at=age) - age                           # median time left
 ```
 
 For the oldest of them a warning says that fewer than ten training rows were watched for so
-long, or none. After the last failure the curve is flat, so the oldest machine seems to be the
+long. After the last failure the curve is flat, so the oldest machine seems to be the
 safest; and if the very oldest one failed, the curve falls to a third there because of it alone.
 Fit again with the ages of today before you predict: an age that no training row has reached is
 an error.
 
-- Early on few rows may be watched, and the first part of the curve rests on these alone. An
-  error there moves the whole curve after it, but not one with a later `alive_at`.
+- Early on few rows may be watched, and the first part of the curve rests on these alone:
+  `late.n_at_risk([0, 0.01, 0.1])` counts them. An error there moves the whole curve after it,
+  but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
-  too high from there on, at all later times. `unwatched_` lists the stretches of time in which
-  fewer than ten rows were watched, or in a small table fewer than half as many as later on. The
-  predictions that take `alive_at` warn if they go across one of them, unless it hardly matters:
-  if the curves of all rows together fall by less than 1 % in it, and would do so at the rate just
-  before or after it or that of the whole table too. For rows with an `alive_at` above 0 the end
-  of the curve, where fewer than ten rows are left, counts like such a stretch if you give a
-  time in it or a quantile falls there. `predict` and `score` never warn. Only you can know whether
-  the rate was higher there: if one in ten patients dies in the first week and all of yours
-  joined after it, the curves from 0 on leave that out and may not say so.
+  too high from there on, at all later times. A warning says so for any time after it. If it is
+  a short one, only you can know whether that matters: if one in ten patients dies in the first
+  day and all of yours joined after it, the curves from 0 on leave that out.
 - Early event times at which so few rows were watched share one size of step with their
   neighbors, so that a single event seldom takes much of the curve away.
 - Choose epochs by `"survival_nll"`, the default. `"c_index"` compares rows by their whole
@@ -209,51 +155,42 @@ risk[:, 0, 1]                                         # a relapse until 1: the f
 final.predict_survival_function(X, [0.5, 1])          # neither until then
 ```
 
-**Which causes.** Name every way in which a row can end, also those that you do not want to
-predict. A row that ended by something else is not censored: with the event 0 it counts as one
-that could still have the others later, and their probabilities come out too high.
+**Which causes.** Name every event that ends a row, also those that you do not want to predict.
+Censored, 0, is only a row that you stopped watching while all of them could still come. Give
+another end a 0, and the others come out too high.
 
-A row ends with its first event. So "death" here is a death without a relapse before it, and
-`predict_survival_function` is the probability of neither. Death as such, before or after a
-relapse, is another table: fit a plain `MasaSurvival` to the time of the death, or for the living
-the last time they were seen, also after a relapse. `(time, cause == 2)` is not that.
+**First event only.** "Death" is a death without a relapse before it, and
+`predict_survival_function` the probability of neither. Death as such is another table: a plain
+`MasaSurvival` on `(time of death or last seen, died)`, followed past the relapse, not
+`(time, cause == 2)`. `alive_at` means without any of the events until then: for a patient alive
+after a relapse, or a customer who has changed the plan, this model has no answer.
 
-**How it works.** It trains one `MasaSurvival` per cause, in `estimators_`, on all rows, with those
-that ended by another cause as censored: up to then nothing had happened by this one. These are
-cause-specific hazards; it is not the model of Fine and Gray. The cumulative incidences and the
-probability of no event add up to 1 at every time. Without effects of the columns they are the
-Aalen-Johansen estimates, also where several causes have events at the same time, but not where
-steps of few rows were joined because rows enter late. The causes may depend on each other. Only
-the rows with event 0 have to be censored for reasons that have nothing to do with what would
-have come, given the columns.
+**One curve alone is not a forecast.** `1 - S` of one of the `estimators_`, which take rows that
+ended otherwise as censored (cause-specific hazards, not Fine and Gray), is too high: with two
+equal, constant risks half of the rows end by each, but `1 - S` goes to 1 for both. Sort and
+judge rows by `predict_cumulative_incidence(X, [t])[:, k, 0]`, `k` counting `causes` from 0,
+never by a prediction or `score` of one of them: a customer who may cancel soon but will move to
+another product even sooner has a high risk to cancel at any moment, and yet seldom does.
 
-**One curve alone is not a forecast.** `1 - S` of one of the `estimators_` leaves out that the other
-causes take rows away, so it is too high, and those of all causes can add up to more than 1. With
-two causes of equal and constant risk, half of the rows end by each, but `1 - S` goes to 1 for
-both. It would be what happens in a world without the other causes only if the causes had
-nothing to do with each other, given the columns, and no data can show that.
-
-**Who will have it by when** is a question for `predict_cumulative_incidence(X, [t])[:, k, 0]`,
-where `k` counts `causes` from 0, and `evaluate(X, y, "auc", times=t)` says how good that order
-is. A row that ended by another cause until `t` counts as one that does not have this event. Do
-not sort rows by the prediction of one of the `estimators_`, nor judge the order by its `score`:
-a customer who may cancel soon but will move to another product even sooner has a high risk to
-cancel at any moment, and yet seldom does. To see what a column does to the incidence, predict
-twice, with two values of it.
+**Is it good?** `score` is the log-likelihood of when and by which cause; `GridSearchCV` uses it,
+with `y` as an array. `evaluate` gives a number for each cause: by default the Brier score, which
+hardly moves for a rare one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a
+guess. It does not take rows that enter late. What the columns add shows a fit on one constant
+column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its own.
 
 **Settings.** With `restore_best` or `early_stopping_rounds` every cause gets its own best epoch,
-so that a frequent one does not decide for a rare one. All of them validate on the same rows: an
-`eval_set`, or what `validation_fraction` holds out. Without one of these two options every cause
-keeps its last epoch, even with an `eval_set`. `callbacks` is a list for all causes, or a dict such
-as `{1: [...], 2: [...]}`. The causes are trained one after the other, so a callback that stops at
-a fixed time leaves less to the later ones, or nothing: give each cause its own, which starts its
-clock when it is first called. `refit` keeps the epochs and takes the other settings from
-`estimator` as they are then, for example another `estimator__random_state`. `score` is the log-likelihood of when the rows
-ended and by which cause, for a `GridSearchCV` over `estimator__learning_rate` and the like, with
-`y` as an array. It also takes rows that enter late, which `evaluate` does not. `init_model` is
-another `CompetingRisks` with the same causes. `alive_at`, times for each row, `save_model` and
-`load_model` work as above; there is no `predict`, quantile or mean time. After the fit,
-settings such as the `device` belong to each of the `estimators_`.
+on the same validation rows: an `eval_set`, or what `validation_fraction` holds out. Without one
+of these two every cause keeps its last epoch. `refit` keeps the epochs and takes the other
+settings from `estimator` as they are then. The causes are trained one after the other: a callback
+that stops at a fixed time leaves less to the later ones, so give each its own list,
+`callbacks={1: [...], 2: [...]}`. `init_model` is another `CompetingRisks` with the same causes.
+`alive_at`, times for each row, `n_at_risk`, `save_model` and `load_model` work as above; there
+is no `predict`, quantile or mean time.
+
+The cumulative incidences and the probability of no event add up to 1 at every time. Without
+effects of the columns they are the Aalen-Johansen estimates, except where steps of few rows
+were joined because rows enter late. The causes may depend on each other; only the censoring
+must not.
 
 ## Metrics
 
@@ -269,8 +206,9 @@ been observed for a shorter time than the training rows. And a row counts as obs
 its own time: one censored at `t` is known to be alive there.
 
 After the training, `evaluate(X, y, metric)` returns these metrics, and also `"ipa"` and `"auc"`,
-by the curves that the model predicts. A `"cox"` model then has its own baseline, from the training rows, so its
-`"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model of the same rows.
+by the curves that the model predicts. A `"cox"` model then has its own baseline, from the
+training rows, so its `"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"`
+model of the same rows.
 
 - `"survival_nll"` counts an event in steps of the curve of the training rows, and compares
   models with the same training rows and weights only. Of two others, the one whose rows had
@@ -306,13 +244,75 @@ average their curves. With `"hazard"` such members average their curves at `time
 Without an event in the `eval_set`, `"c_index"` is undefined and becomes `nan`, and so do the
 other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises before it trains.
 
-## Limits
+## Objectives
 
-- After the last event of the training rows the curves stay flat. Up to the longest time of
-  a training row this means that no event was seen. Beyond it read them as "not known", not as
-  "no more events".
-- Censoring must not tell anything about the event beyond what the columns do.
-- Weights of `"ibs"` assume that censoring does not depend on the columns.
-- Events that a row can have several times are not supported, nor are times that are only
-  known to lie between two visits.
-- `tabr`, `modernnca`, `gnn` and `gpt` are not supported, nor are the `RealPack` estimators.
+**`"hazard"`** (default) starts from the Kaplan-Meier curve `S0` of all training rows. Its
+cumulative hazard `H0 = -log S0` rises by a step `h_j` at each event time. Some of the event
+times cut the time axis into intervals. The network gives `r_ik`, the log of the factor on the
+steps of interval `k` for row `i`:
+
+    H(t | x_i) = sum of h_j * exp(r_ik) over the event times j up to t,    S = exp(-H)
+
+The loss is the negative log-likelihood of what was seen of the row. A row censored at `t`
+adds `H(t | x_i)`. One with its event at step `j` adds the `H` before that step, less the log
+of the probability `1 - exp(-h_j * exp(r_ik))` of the event there. Many rows may have their
+event at the same time, so times in whole days, months or years need no other treatment.
+
+An output of 0 is the curve of all training rows. If no row outlives the last event, that curve
+would end at 0; half a row is then taken to outlive it. The factors may differ between
+intervals, so the curves of two rows may cross.
+
+**`"cox"`** has one output per row, a factor for all times. Its loss is the Cox partial
+likelihood, with Breslow's handling of ties, among the rows of each batch; small batches make it
+noisy, and a batch without an event teaches nothing. If events are rare, take a `batch_size` that
+holds several, or `"hazard"`, which learns from every row. Where many rows have their event at the
+same time it finds too small differences between rows: use `"hazard"` there. After the training,
+each member gets the baseline under which its hazard ratios make all training rows most likely. A
+network that fits these much better than new rows makes its curves too steep; compare `"ibs"` with
+that of `"hazard"` if you need the curves and not only the order.
+
+Several members, also the inner ones of `tabm`, average `S`.
+
+`predict` is the probability `1 - S` that the event has happened by then, averaged over
+`times_`. With `"cox"` and a single member it orders the rows like their hazard ratio.
+
+## Intervals
+
+`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The
+intervals end at event times and hold the same share of the events, because the events of an
+interval decide how well its factor can be learned. Ends on the same time are merged, so with
+few distinct times there are fewer intervals. After a start from an `init_model` with
+`"hazard"` they are its intervals, up to the end of the last one, and hold other shares of the
+events. `times_` holds the ends, and `last_time_` the longest time of the training rows. With one
+interval the hazards of the rows are proportional, but the baseline is the curve of all rows,
+which is not that of a row with factor 1: rows at high risk have their events early, when the
+common steps are small, so the factors make the rows look more alike than they are.
+
+`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets
+`times_`, over which `predict` averages and `"ibs"` integrates.
+
+Curves rise only at the event times of the training rows, and `predict_quantile` returns one
+of these. `predict_mean_time` is the area under the survival curve up to `until`, by default
+the longest time of the training rows (the restricted mean survival time). A mean without such
+an end would need the times that censoring hides. To compare models, or to put the means of
+several folds together, give all the same `until`: the default differs with the rows.
+
+Only the order of the times counts in the training. Another unit, or any increasing
+transformation to times that are not negative, gives the same network, unless `"ibs"` selects
+the epoch or `init_model` brings intervals in the old unit.
+
+## Starting from a fitted model
+
+`init_model` needs the same `objective`. With `"hazard"` the new model gets the network and the
+time intervals of the old one, but not its curve, which comes from the new rows. The start keeps
+how rows differ from each other. What the new rows have in common, such as a higher risk than
+the old ones, is in their curve already, so it is taken out of the factors: in each interval,
+one number for all rows is moved to where the new rows are most likely (a registered model
+needs an `output_layer` for this). Leave `n_intervals` at `None` and give the times in the same
+unit: only a large mistake is noticed, not weeks instead of months. The last interval gets all
+later events. With `"cox"` the new model gets the network, and the curve that all rows share comes
+from the new rows as well.
+
+If the new rows were observed for a shorter time, the curves are flat after it, whatever the old
+model knew: `n_at_risk(old.times_)` shows it, and predictions for such times warn. A curve of few
+events is coarse. If both tables describe the same kind of rows, train on both together.

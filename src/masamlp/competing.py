@@ -43,8 +43,10 @@ class CompetingRisks(BaseEstimator):
 
     Args:
         estimator: A ``MasaSurvival``. It is not changed.
-        causes: The numbers that stand for the causes in ``y``, such as ``[1, 2]``. Censored
-            rows have the event 0.
+        causes: The numbers that stand for the causes in ``y``, such as ``[1, 2]``: every way
+            in which a row can end, also those that you do not want to predict. The event 0 is
+            for censored rows alone. For a row that ended in another way it makes the
+            probabilities of all causes too high.
 
     Attributes:
         causes_: The ``causes`` of the fit.
@@ -275,6 +277,11 @@ class CompetingRisks(BaseEstimator):
         ``(n, len(times))``."""
         self._warn_of_times(X, alive_at, times)
         return self._probabilities(X, times, alive_at)[1]
+
+    def n_at_risk(self, times: Any = None) -> np.ndarray:
+        """How many training rows were under observation just before each of ``times``, at
+        ``times_`` if ``None``."""
+        return self.estimators_[0].n_at_risk(self.times_ if times is None else times)
 
     def _warn_of_times(self, X: Any, alive_at: Any, times: Any) -> None:
         check_is_fitted(self, "estimators_")

@@ -68,9 +68,10 @@ class MasaSurvival(BaseMasaModel):
     events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
     and hold the same share of the events; ends that fall on the same time are one. The
     predicted cumulative hazard rises in steps at the event times of the training rows and
-    stays flat after the last of them. Beyond ``last_time_``, the longest time of a training
-    row, nothing is known. With ``"hazard"``, a fit from ``init_model`` takes the network and
-    the intervals from that model, and the curve that the factors multiply from the new rows.
+    stays flat after the last of them. :meth:`n_at_risk` counts the training rows on which a
+    time rests; beyond ``last_time_``, the longest of theirs, there are none. With
+    ``"hazard"``, a fit from ``init_model`` takes the network and the intervals from that model,
+    and the curve that the factors multiply from the new rows.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
@@ -207,15 +208,13 @@ class MasaSurvival(BaseMasaModel):
         """The longest time of the training rows: they say nothing about later ones."""
         return self._curve.seen
 
-    @property
-    def unwatched_(self) -> np.ndarray:
-        """The stretches of time ``(k, 2)``, from and to, in which fewer than ten training rows
-        were under observation although later more were (fewer than half as many as later on, if
-        that is less than ten). None if all were watched from time 0. Most of what happened then
-        is not in the curves. So a prediction across such a time warns, if the curve of all rows
-        falls by more than 1% in it, or would by the events per time next to it or in the whole
-        table."""
-        return self._curve.unwatched[:-1]
+    def n_at_risk(self, times: Any = None) -> np.ndarray:
+        """How many training rows were under observation just before each of ``times``, at
+        ``times_`` if ``None``: those that had come by then and neither had their event nor were
+        censored. This is what a prediction for that time, and for all later ones, rests on."""
+        self._check_fitted()
+        times = self.times_ if times is None else np.asarray(times, dtype=np.float64)
+        return self._curve.n_at_risk(times)
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -273,8 +272,6 @@ class MasaSurvival(BaseMasaModel):
         else:  # its outputs are factors in these intervals
             self._n_intervals = init_model._n_intervals
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_, late)
-        if init_model is not None:
-            self._warn_of_later_times(rows[0], init_model)
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
@@ -294,29 +291,6 @@ class MasaSurvival(BaseMasaModel):
             warnings.warn(
                 f"{share:.0%} of the events are in one of the {n_intervals} time intervals of "
                 "init_model, where one factor stands for all times; the times need the same unit",
-                stacklevel=5,
-            )
-
-    def _warn_of_later_times(self, time: np.ndarray, init_model: MasaSurvival) -> None:
-        """Where many events come after the curve of these rows ends, by that of ``init_model``
-        with as many events until then as these rows have."""
-        time, mine, known = np.sort(time), self._curve, init_model._curve
-        # One event of the last few rows says little about the time before it.
-        many = len(time) - np.searchsorted(time, mine.times) >= 10
-        end = len(many) - int(many[::-1].argmax()) if many.any() else len(many)
-        last, had = float(mine.times[end - 1]), mine.total[end - 1]
-        # Until then enough of these rows were watched to say that nothing happens.
-        watched = max(last, time[-min(max(10, len(time) // 50), len(time))])
-        by, until = read_steps((known.times, known.total), np.array([last, watched]), 0.0)
-        rest = (known.total[-1] - until) * (had / by if by > 0 else 1.0)
-        left = np.exp(-had)
-        later = left * -np.expm1(-rest) / (1 - left * np.exp(-rest))
-        if later > 0.15:  # by chance it is often a tenth where few rows are watched to the end
-            warnings.warn(
-                f"the curves say little after {last!r}: the training rows had no event later, or "
-                "fewer than ten of them were left. init_model knew the hazard until "
-                f"{float(known.times[-1])!r}, and by it {later:.0%} of all events until then come "
-                "later, unless the times have another unit",
                 stacklevel=5,
             )
 
@@ -496,18 +470,22 @@ class MasaSurvival(BaseMasaModel):
         self, X: Any, alive_at: Any, times: Any = None, found: np.ndarray | None = None,
         others: Sequence[MasaSurvival] | None = None,
     ) -> None:  # fmt: skip
-        """Where all of ``times`` are over at ``alive_at`` or some come after all training rows,
-        or a curve has to pass a stretch of time that says too little, before the last of the
-        ``times`` or the one that was ``found`` ``(n,)``. The end of the curve is such a stretch
-        only for a row that is known to be alive later than at 0, because seen from there hardly
-        any row comes so far. It is for the events of the model and ``others`` together, which are
-        of the same rows."""
+        """Where all of ``times`` are over at ``alive_at``, or a curve rests on few training
+        rows before the last of them, or before the one that was ``found`` ``(n,)``. Without
+        ``times`` the end of the curve does not count: hardly any row comes so far. It is for the
+        events of the model and ``others`` together, which are of the same rows."""
         self._check_fitted()
         level = 3 if others is None else 4
-        start, end = self._check_alive_at(alive_at, len(X)), np.full(len(X), np.inf)
-        if times is not None:
+        curve, start = self._curve, self._check_alive_at(alive_at, len(X))
+        tail = curve.stretches[-1, 0]
+        if self.used_init_model_ and self.objective == "hazard":  # whose rows gave times_
+            tail = max(tail, self.times_[:-1].max(initial=0.0))
+        end = np.full(len(X), tail)
+        if found is not None:
+            end = np.where(np.isfinite(found), found, tail)
+        elif times is not None:
             end = np.broadcast_to(self._read_times(times, len(X)).max(axis=-1, initial=0), len(X))
-        if (over := (start > 0) & (end <= start)).any():
+        if times is not None and (over := (start > 0) & (end <= start)).any():
             later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
             warnings.warn(
                 f"{over.sum()} of the {len(over)} rows are known to be without the event at all "
@@ -516,27 +494,26 @@ class MasaSurvival(BaseMasaModel):
                 "the times",
                 stacklevel=level,
             )
-        if times is not None and (over := end > self.last_time_).any():
-            warnings.warn(
-                f"the training rows say nothing about times after {self.last_time_!r}, the longest "
-                "of theirs: the curves are flat there, as if nothing happened any more. You ask "
-                f"about such a time for {over.sum()} of the {len(over)} rows",
-                stacklevel=level,
-            )
-        end = end if found is None else found
-        missed = sum(model._curve.missed(start, end) for model in (self, *(others or ())))
-        missed[:, -1] *= (start > 0) & (end <= self.last_time_)
-        if (some := missed.sum(axis=1) > 0.01).any():
-            crossed = self._curve.unwatched[missed[some].any(axis=0)].tolist()
-            stretches = " and ".join(f"from {a!r} to {b!r}" for a, b in crossed)
-            warnings.warn(
-                f"fewer than ten training rows were under observation {stretches}: the curves "
-                "know of that time only what happened to these, and nothing if there was nobody, "
-                "so all their later values, not only those of that time, may be far off (too high "
-                f"if there was nobody), for {some.sum()} of the {len(some)} rows. For rows known "
-                "to be without the event at a later time, give it as alive_at",
-                stacklevel=level,
-            )
+        models = (self, *(others or ()))
+        few = np.any([model._curve.rests_on_few(start, end) for model in models], axis=0)
+        if not few.any():
+            return
+        low, high = start[few].min(), np.maximum(start, end)[few].max()
+        *early, last = [
+            (a, b) for a, b in curve.stretches.tolist() if b > low and (a < high or a == low)
+        ]
+        where = [f"from {a:.6g} to {b:.6g}" for a, b in [*early, last][:3] if b < np.inf]
+        if last[1] == np.inf:
+            where = [*where[:2], f"after {last[0]:.6g} (nobody after {curve.seen:.6g})"]
+        warnings.warn(
+            f"fewer than {curve.few} training rows were under observation {' and '.join(where)}: "
+            "the curves know only what happened to these few, and are flat where there was nobody. "
+            f"For {few.sum()} of the {len(few)} rows this makes the values for that time and for "
+            "all later ones unsure. n_at_risk(times) says how many there were"
+            + (". For rows that are known to be without the event at a later time, give it as "
+               "alive_at" if early or last[1] < np.inf else ""),
+            stacklevel=level,
+        )
 
     def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
         output = self._predict_members_transformed(X).astype(np.float64)
@@ -720,10 +697,8 @@ class MasaSurvival(BaseMasaModel):
     def load_model(cls, path: str) -> MasaSurvival:
         model = super().load_model(path)
         with np.load(Path(path) / _CURVES) as stored:
-            names = ("times", "total", "cuts", "ends", "seen", "unwatched", "rate")
-            model._curve = PopulationCurve(
-                *(stored[name] if stored[name].ndim else float(stored[name]) for name in names)
-            )
+            names = ("times", "total", "cuts", "ends", "watched")
+            model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
@@ -824,7 +799,9 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
         raise ValueError(f"events must be 0 (censored) or {known}: {err}") from err
     if len(others := np.setdiff1d(event, (0.0, *causes))):
         raise ValueError(
-            f"events must be 0 (censored) or {known}, and {order} in y; got {others[0]:g}"
+            f"events must be 0 (censored) or {known}, and {order} in y; got {others[0]:g}. If "
+            "that is another way in which a row can end, do not make it 0: name all of them in "
+            "the causes of CompetingRisks"
         )
     if len(time) != len(event):
         raise ValueError(f"y has {len(time)} times and {len(event)} events")
