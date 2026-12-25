@@ -166,9 +166,10 @@ class PopulationCurve:
         """From when to when, before ``enough_until``, less than ``few`` rows were under
         observation, ``(k, 2)``, if one of them had its event then, if ``H0`` rises by 0.05 or
         more in as long a time right after it, less one standard error, which so few rows could
-        have failed to show, or if it was five times as long as it then took until twice as many
-        were there. A large table whose rows come at random seldom has such a gap. All that is
-        said of later times rests on these."""
+        have failed to show, or in as long a time as nobody at all was there, or if it was five
+        times as long as it then took until twice as many were there, but not a moment only. A
+        large table whose rows come at random seldom has such a gap. All that is said of later
+        times rests on these."""
         at, n_rows = np.maximum(self.watched[0], 0.0), self.watched[1]
         # Where less than few begin, and where they end. The last ones are the end of the curve.
         turns = np.flatnonzero(np.diff(n_rows < self.few, prepend=False))
@@ -180,12 +181,17 @@ class PopulationCurve:
         # If never twice as many, then the most that came.
         most = n_rows == np.maximum.accumulate(n_rows[::-1])[::-1]
         many = np.flatnonzero(most | (n_rows >= 2 * self.few))
-        found |= end - start > 5 * (at[many[np.searchsorted(many, turns[1::2])]] - end)
+        doubled = at[many[np.searchsorted(many, turns[1::2])]]
+        found |= end - start > np.maximum(5 * (doubled - end), 0.05 * end)
+        alone = np.cumsum(np.r_[0.0, np.diff(at) * (n_rows[:-1] == 0)])[turns[:-1]]
+        nobody = np.diff(alone.reshape(-1, 2))[:, 0]
         steps = np.diff(self.total, prepend=0.0)
         sums = np.cumsum([steps, steps / self.n_at_risk(self.times)], axis=1)  # H0, its variance
-        after = np.searchsorted(self.times, [end, 2 * end - start], side="right")
-        rise, variance = np.diff(np.c_[np.zeros(2), sums][:, after], axis=1)[:, 0]
-        return np.stack([start, end], axis=1)[found | (rise - np.sqrt(variance) >= 0.05)]
+        until = [end, 2 * end - start, end + nobody]
+        after = np.c_[np.zeros(2), sums][:, np.searchsorted(self.times, until, side="right")]
+        rise, variance = after[:, 1] - after[:, 0]
+        found |= (rise - np.sqrt(variance) >= 0.05) | (after[0, 2] - after[0, 0] >= 0.05)
+        return np.stack([start, end], axis=1)[found]
 
     @property
     def _starts(self) -> np.ndarray:

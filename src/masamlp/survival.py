@@ -721,7 +721,8 @@ class MasaSurvival(BaseMasaModel):
         that too few of the scored rows could reach (ten, or a tenth of them if they are less
         than 100) or that are after the longest time of the training rows. ``"survival_nll"``
         counts in steps of the curve of the training rows, and compares models with the same
-        training rows and weights only.
+        training rows and weights only. An event after the last one of them counts as censored,
+        with a warning if these are more than a tenth.
 
         ``"ibs"`` differs from ``integrated_brier_score`` of scikit-survival: the censoring
         distribution is that of the scored rows, not of the training rows, which may have been
@@ -772,6 +773,12 @@ class MasaSurvival(BaseMasaModel):
         output = self._predict_members_transformed(X).astype(np.float64)
         first = np.searchsorted(self._curve.times, time)
         died = (event > 0) & (first < len(self._curve.times))  # after the last, nothing is known
+        if (late := int((event > 0).sum() - died.sum())) > 0.1 * event.sum():
+            warn(
+                f"{late} of the {int(event.sum())} events came after {self._curve.times[-1]:.6g}, "
+                "the last one of the training rows, and count as censored: these rows cost nothing",
+                each=True,
+            )
         before = np.where(died, first, np.searchsorted(self._curve.times, time, side="right"))
         hazard = self._hazard(output, np.column_stack([before, before + died]))
         log_before = -hazard[:, :, 0]

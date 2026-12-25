@@ -675,7 +675,7 @@ def test_events_after_the_last_one_of_the_training_rows():
     known = np.where((event == 2) & (time > 0.75), 0, event)
     model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, known))
     late = ((event == 2) & (time > 0.75)).sum()
-    text = f"{late} of the {(event == 2).sum()} rows with the event 2 .* after 0.75, .* censored"
+    text = f"^for the cause 2: {late} of the {(event == 2).sum()} events came after 0.75, .* censor"
     with pytest.warns(UserWarning, match=text) as given:
         model.score(X, (time, event))
     assert len(given) == 1 and given[0].filename == __file__

@@ -128,7 +128,8 @@ For the oldest of them a warning says that fewer than ten training rows were wat
 long. After the last failure the curve is flat, so the oldest machine seems to be the
 safest; and if the very oldest one failed, the curve falls to a third there because of it alone.
 Fit again with the ages of today before you predict: a machine that is older than all training rows
-were gets NaN, and a warning counts such rows. A day after the fit, the oldest machine is one.
+were gets NaN, and a warning counts such rows. A day after the fit, the oldest machine is one,
+and for a model of `cross_fit` that did not see it, it is one on the day of the fit.
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone:
   `late.n_at_risk([0, 0.01, 0.1])` counts them. Where nobody was watched, or nothing happened to
@@ -169,7 +170,7 @@ y = np.column_stack([time, cause])
 one = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
 both = CompetingRisks(one, causes=[1, 2]).fit(X[:800], y[:800])
 both.score(X[800:], y[800:])                          # to compare settings: larger is better
-both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # Brier scores by cause: smaller is better
+both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # the error by cause: smaller is better
 both.evaluate(X[800:], y[800:], "auc", times=1)       # who has it until 1: larger is better
 final = both.refit(X, y)                              # all rows, each cause to its best epoch
 risk = final.predict_cumulative_incidence(X, [0.5, 1])  # (rows, causes, times)
@@ -199,10 +200,11 @@ another product even sooner has a high risk to cancel at any moment, and yet sel
 **Is it good?** `score` is the log-likelihood of when and by which cause; `GridSearchCV` uses it,
 with `y` as an array. An event after the last training event of its cause counts as censored there,
 with a warning if these are more than a tenth. `evaluate` gives a number for each cause: by default
-the Brier score, which hardly moves for a rare one, and with `"auc"` how well the rows are ordered
-at one time, 0.5 for a guess, or `nan` for a cause that no row has by then. It does not take rows
-that enter late. What the columns add shows a fit on one constant column, `np.zeros((n, 1))`:
-compare the `score` and the Brier scores with its own.
+the Brier score, averaged from the first to the last of `times`, which hardly moves for a rare
+one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a guess, or `nan` for a
+cause that no row has by then. It does not take rows that enter late. What the columns add shows a
+fit on one constant column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its
+own.
 
 **Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
 these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
@@ -249,6 +251,8 @@ np.mean([est.predict_survival_function(X_new, [0.5, 1]) for est in fitted.estima
 
 - `out_of_fold` asks for every row the estimator that held it out: here for the curves at two
   times.
+- With `alive_at`, a row that outlived the training rows of one fold gets NaN from that estimator
+  only. `np.nanmean` is the mean of the others.
 - `oof_prediction_` is the risk that `predict` gives: the probability of the event, averaged over
   `times`. If you do not set these, all estimators get the same ones, event times of `y` that the
   rows on both sides of every fold reached. So the risks of all folds, and of other settings with
@@ -299,9 +303,11 @@ model predicts.
 - `"survival_nll"` is the loss of `"hazard"`: how probable the model found what was seen. It
   counts an event in steps of the curve of the training rows, and compares models with the same
   training rows and weights only. Of two others, the one whose rows had the lower hazard looks
-  better for nothing. While a `"cox"` model trains it is the partial likelihood of the rows of the
-  `eval_set`, because there is no baseline yet; afterwards, by `evaluate`, it can be compared with
-  that of a `"hazard"` model.
+  better for nothing. An event after the last one of the training rows counts as censored, with a
+  warning if these are more than a tenth: leave such rows out, or judge at a time by `"auc"`.
+  While a `"cox"` model trains it is the partial likelihood of the rows of the `eval_set`, because
+  there is no baseline yet; afterwards, by `evaluate`, it can be compared with that of a
+  `"hazard"` model.
 - `"c_index"` is Harrell's concordance index of `predict`: how often the row with the higher risk
   has its event first. Only risks that are exactly equal count as ties. Where the true curves cross
   and many rows are censored, a wrong order can score higher than the right one.
@@ -309,7 +315,9 @@ model predicts.
   averaged over the time from the first to the last of `times`, without those that too few of the
   scored rows could reach. With one time it is the Brier score there. Give all models the same
   `times`: by default they are `times_`, which depend on the training rows and on `n_intervals`.
-  As `eval_metric` it compares at the ends of all intervals, also those after `watched_until_`.
+  As `eval_metric` it compares at the ends of all intervals, also those after `watched_until_`,
+  and takes the baseline of `"cox"` from the rows of the `eval_set`: `evaluate` gives another
+  number than `best_score_`.
 - `"ipa"` says how good a model is by itself: the share of the `"ibs"` of the Kaplan-Meier
   curve of the training rows, the same for every row, that the model takes away. 0 is no
   better than that curve, 1 is perfect.
@@ -364,8 +372,8 @@ noisy, and a batch without an event teaches nothing. If events are rare, take a 
 holds several, or `"hazard"`, which learns from every row. Where many rows have their event at the
 same time it finds too small differences between rows: use `"hazard"` there. After the training,
 each member gets the baseline under which its hazard ratios make all training rows most likely
-(Kalbfleisch and Prentice). A network that fits these much better than new rows makes its curves too steep; compare `"ibs"` with
-that of `"hazard"` if you need the curves and not only the order.
+(Kalbfleisch and Prentice). A network that fits these much better than new rows makes its curves
+too steep; compare `"ibs"` with that of `"hazard"` if you need the curves and not only the order.
 
 Several members, also the inner ones of `tabm`, average `S`.
 

@@ -1797,6 +1797,27 @@ def test_rows_that_come_one_by_one_are_no_gap():
         assert curve_of(tuple(v[:15] for v in (start, start + 1000, np.ones(30)))).few == 8
 
 
+def test_a_time_with_nobody_at_all_has_no_error_to_allow_for():
+    """The curve is flat there whatever happened, so what it can miss is measured right after."""
+    start = 100.0 + 10 * np.arange(300)
+    end, event = np.full(300, 5000.0), np.zeros(300)
+    end[:2], event[:2] = [245, 355], 1  # one of 15 rows, and one of 25
+    curve = curve_of((start, end, event))
+    assert curve.gaps.tolist() == [[0, 190]] and np.exp(-curve.total[-1]) < 0.9
+    # The same two, too late to say anything about 100 days.
+    end[:2] = [345, 455]
+    assert curve_of((start, end, event)).gaps.tolist() == []
+
+
+def test_the_last_rows_of_a_table_are_no_gap():
+    """At the end the rows get fewer for good. One that joins just then makes ten once more."""
+    end = np.r_[np.linspace(1, 500, 291), np.linspace(502, 600, 10)]
+    start = np.r_[np.zeros(300), 501.0]
+    assert curve_of((start, end, np.zeros(301) + (end < 400))).gaps.tolist() == []
+    start[-1], end[-10:] = 540, np.linspace(541, 600, 10)  # and here for a long time
+    assert curve_of((start, end, np.zeros(301) + (end < 400))).gaps.tolist() == [[500, 540]]
+
+
 def test_what_happened_to_the_few_who_were_watched_counts():
     """Eight of nine have their event before a thousand others come. That takes four fifths of
     the curve of all of them away, and in the time after it hardly anything happens."""
@@ -1853,10 +1874,12 @@ def test_the_gaps_of_a_table():
                 rise = np.diff(np.r_[0.0, curve.total])[late]
                 at_risk = np.array([rows[int(t)] for t in curve.times[late]])
                 here |= rise.sum() - (rise / at_risk).sum() ** 0.5 >= 0.05
+                nobody = sum(rows[i] == 0 for i in gap if i)
+                here |= rise[curve.times[late] <= b + nobody].sum() >= 0.05
             if gap:  # how long until twice as many are there, or the most that ever come
                 many = min(2 * curve.few, max(rows[t:]))
                 until = next(i for i in range(t, 32) if rows[i] >= many)
-                here |= b - a > 5 * (until - 1 - b)
+                here |= b - a > max(5 * (until - 1 - b), b / 20)
             if here:
                 want.append([max(gap[0] - 1, 0), gap[-1]])
             gap = []
@@ -2065,7 +2088,8 @@ def test_an_age_beyond_all_training_rows(objective):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             alone = getattr(model, name)(X[1:], *others, alive_at=age[1:])
-        np.testing.assert_allclose(got[1:], alone, rtol=1e-12, atol=1e-14)
+        # The network counts in float32, and the last digits depend on how many rows it gets.
+        np.testing.assert_allclose(got[1:], alone, rtol=1e-5, atol=1e-6)
     with pytest.warns(UserWarning) as said:  # and not that they are without the event at 0.1
         assert np.isnan(model.predict_survival_function(X[:2], 0.1, alive_at=last + 1)).all()
     assert len(said) == 1 and said[0].filename == __file__

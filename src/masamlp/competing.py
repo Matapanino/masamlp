@@ -365,17 +365,11 @@ class CompetingRisks(BaseEstimator):
         check_is_fitted(self, "estimators_")
         causes = self.causes_
         y = as_survival_target(y, causes)
+        total = 0.0
         for cause, est in zip(causes, self.estimators_, strict=True):
-            own, last = y[y[:, 1] == cause, 0], est._curve.times[-1]
-            if (late := int((own > last).sum())) > 0.1 * len(own):
-                warn(
-                    f"{late} of the {len(own)} rows with the event {cause} had it after {last}, "
-                    "the last one of the training rows, and count as censored for it",
-                )
-        return -sum(
-            est.evaluate(X, _only(y, cause))
-            for cause, est in zip(causes, self.estimators_, strict=True)
-        )
+            with once(set(), f"for the cause {cause}"):
+                total -= est.evaluate(X, _only(y, cause))
+        return total
 
     def evaluate(self, X: Any, y: Any, metric: str = "ibs", times: Any = None) -> np.ndarray:
         """How good the :meth:`predict_cumulative_incidence` of each cause is,
@@ -441,12 +435,14 @@ class CompetingRisks(BaseEstimator):
         left = np.empty(place.shape)
         size = max(len(outputs), outputs[0].shape[1]) * max(len(steps), 1)
         size = max(_VALUES_AT_ONCE // size, 1)
+        unknown = one._unknown(alive_at)
         for i in range(0, len(X), size):
             part = slice(i, i + size)
             hazard = np.stack([
                 est._hazard_since(output[part].astype(np.float64), steps, alive_at[part])
                 for est, output in zip(self.estimators_, outputs, strict=True)
             ], axis=1)  # fmt: skip
+            hazard[unknown[part]] = 0.0  # nan, for which some versions of NumPy warn below
             # The model of a cause counts who ended by another one at the same time as alive
             # until then. So this is the probability of an event by the cause at this step, for
             # a row that got there. Where the effects are strong, their sum may be more than 1.
@@ -459,7 +455,6 @@ class CompetingRisks(BaseEstimator):
             event = np.minimum(event, 1.0)  # the rounded parts of 1 can come to more
             each[part] = np.take_along_axis(event, place[part][:, None], axis=2)
             left[part] = np.take_along_axis(alive, place[part], axis=1)
-        unknown = one._unknown(alive_at)
         each[unknown], left[unknown] = np.nan, np.nan
         return each, left
 
