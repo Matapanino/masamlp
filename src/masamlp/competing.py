@@ -183,7 +183,7 @@ class CompetingRisks(BaseEstimator):
     def _warn_of_times(self, X: Any, alive_at: Any, times: Any) -> None:
         check_is_fitted(self, "estimators_")
         one, *others = self.estimators_
-        one._warn_of_times(X, alive_at, times, others)
+        one._warn_of_times(X, alive_at, times, others=others)
 
     def score(self, X: Any, y: Any) -> float:
         """The mean log-likelihood of when the rows had their event and by which cause, larger

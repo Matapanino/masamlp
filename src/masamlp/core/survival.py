@@ -7,7 +7,7 @@ row censored at the time of an event was still at risk of it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -52,18 +52,18 @@ def _put_together(
 ) -> None:
     """Give one size to the steps with too few rows ``at_risk``, although a later one has
     enough, and to their neighbors: that of the sums over them. Enough is the weight of ``ten``
-    rows, or half of the most that there ever are. If the sums do not come to enough, the next
-    step lends the part of its events and rows that is missing. It keeps
-    its own size, and so do the last steps, where few rows are left because the others are
-    gone. Nothing changes where the sizes would come to more than before: then most rows had
+    rows, or half of the most that there are at a later step. If the sums do not come to enough,
+    the next step lends the part of its events and rows that is missing. It keeps its own size,
+    and so do the last steps, where few rows are left because the others are gone. Nothing
+    changes where the sizes would come to more than before: then most rows had
     their event at the next step, which says nothing about the time before it."""
-    enough = min(ten, 0.5 * at_risk.max())
-    last, stop = np.flatnonzero(at_risk >= enough)[-1], 0
-    for start in np.flatnonzero(at_risk[:last] < enough):
+    most, stop = np.maximum.accumulate(at_risk[::-1])[::-1], 0
+    few = at_risk < np.minimum(ten, 0.5 * most)
+    for start in np.flatnonzero(few):
         if start < stop:
             continue
-        stop, d, n = start, 0.0, 0.0
-        while n < enough and at_risk[stop] < enough:
+        stop, d, n, enough = start, 0.0, 0.0, min(ten, 0.5 * most[start])
+        while n < enough and few[stop]:
             d, n, stop = d + events[stop], n + at_risk[stop], stop + 1
         if n < enough:
             d, n = d + events[stop] * (enough - n) / at_risk[stop], enough
@@ -76,14 +76,17 @@ def _unwatched(
     time: np.ndarray, entry: np.ndarray, weight: np.ndarray | None, ten: float
 ) -> np.ndarray:
     """The stretches of time ``(k, 2)`` in which less than the weight of ``ten`` rows, and than
-    half of the most that there ever is, was under observation, although later there was."""
+    half of what there was later on, was under observation. The last one is the end: from where
+    less than ten rows, and than half of the most that there ever were, are left."""
     entry = np.maximum(entry, 0.0)
     at = np.unique(np.r_[0.0, entry, time])
     come, gone = (np.bincount(np.searchsorted(at, x), weight, len(at)) for x in (entry, time))
     watched = np.cumsum(come - gone)[:-1]  # from each of these times to the next
-    few = watched < min(ten, 0.5 * watched.max()) * (1.0 - 1e-9)
-    few[np.flatnonzero(~few)[-1] :] = False
-    return at[np.flatnonzero(np.diff(np.r_[False, few, False]))].reshape(-1, 2)
+    most = np.maximum.accumulate(watched[::-1])[::-1]
+    few = watched < np.minimum(ten, 0.5 * most) * (1.0 - 1e-9)
+    enough = np.flatnonzero(watched >= min(ten, 0.5 * most[0]) * (1.0 - 1e-9))
+    ends = at[np.flatnonzero(np.diff(np.r_[False, few, False]))]
+    return np.r_[ends, at[enough[-1] + 1], at[-1]].reshape(-1, 2)
 
 
 def _rates_near(
@@ -94,9 +97,9 @@ def _rates_near(
     seen: float,
     five: float,
 ) -> np.ndarray:
-    """How fast the curve rises in, before or after each of the stretches ``unwatched``,
-    whichever is most, ``(k,)``. Before and after: over as much time as the stretch takes, or
-    more until the weight of ``five`` events is in it, because one says little."""
+    """How fast the curve rises before or after each of the stretches ``unwatched``, whichever
+    is more, ``(k,)``: over as much time as the stretch takes, or more until the weight of
+    ``five`` events is in it, because one says little."""
     rates, had = np.zeros(len(unwatched)), np.r_[0.0, np.cumsum(events)]
     for i, (start, end) in enumerate(unwatched):
         first, last = np.searchsorted(times, [start, end], side="right")
@@ -104,7 +107,7 @@ def _rates_near(
         before = min(2 * start - end, times[fifth - 1] if fifth > 0 else 0.0)
         fifth = np.searchsorted(had, had[last] + five * (1.0 - 1e-9))
         after = max(2 * end - start, times[fifth - 1] if fifth < len(had) else seen)
-        for a, b in ((start, end), (max(before, 0.0), start), (end, min(after, seen))):
+        for a, b in ((max(before, 0.0), start), (end, min(after, seen))):
             if a < b:
                 low, high = read_steps((times, total), np.array([a, b]), 0.0)
                 rates[i] = max(rates[i], (high - low) / (b - a))
@@ -126,15 +129,16 @@ class PopulationCurve:
     steps up to ``total`` at ``times``, the times of their events. ``cuts`` are the ends of the
     time intervals, ``ends`` the numbers of steps up to these, and ``seen`` is the longest time
     of all. In the stretches of time ``unwatched``, ``(k, 2)``, too few rows were under
-    observation; ``rate`` says for each how many events per time and row there may have been."""
+    observation; the last one is the end of the curve. ``rate`` says for each how many events
+    per time and row there may have been."""
 
     times: np.ndarray
     total: np.ndarray
     cuts: np.ndarray
     ends: np.ndarray
     seen: float
-    unwatched: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
-    rate: np.ndarray = field(default_factory=lambda: np.empty(0))
+    unwatched: np.ndarray
+    rate: np.ndarray
 
     @classmethod
     def fit(
@@ -158,7 +162,6 @@ class PopulationCurve:
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         one = 1.0 if weight is None else float(np.mean(weight, dtype=np.float64))  # row
-        late = {}
         if entry is not None:
             order = np.argsort(entry)
             size = np.ones(len(entry)) if weight is None else weight[order].astype(np.float64)
@@ -167,13 +170,14 @@ class PopulationCurve:
             outlived = outlived - (entered[-1] - entered[first])
         # Else the curve would end at 0 and H0 at infinity.
         sizes = np.log1p(events / np.where(outlived < 1e-9 * one, 0.5 * one, outlived))
-        if entry is not None:
+        if entry is None:
+            entry = np.zeros(len(time))
+        else:
             _put_together(sizes, events, events + outlived, 10.0 * one)
-            watched = np.average(time - np.maximum(entry, 0.0), weights=weight)
-            unwatched = _unwatched(time, entry, weight, 10.0 * one)
-            near = _rates_near(unwatched, times, np.cumsum(sizes), events, seen, 5.0 * one)
-            mean = events.sum() / (watched * one * len(time))
-            late = dict(unwatched=unwatched, rate=np.maximum(mean, near))
+        watched = np.average(time - np.maximum(entry, 0.0), weights=weight)
+        unwatched = _unwatched(time, entry, weight, 10.0 * one)
+        near = _rates_near(unwatched, times, np.cumsum(sizes), events, seen, 5.0 * one)
+        mean = events.sum() / (watched * one * len(time)) if watched > 0 else 0.0
         if cuts is None:
             share = np.cumsum(events)
             wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
@@ -184,16 +188,20 @@ class PopulationCurve:
             if last > np.r_[-np.inf, cuts][-2]:  # else no row reaches the last interval
                 cuts = np.r_[cuts[:-1], last]
         ends = np.searchsorted(times, cuts, side="right")
-        return cls(times, np.cumsum(sizes), cuts, ends, seen, **late)
+        return cls(times, np.cumsum(sizes), cuts, ends, seen, unwatched, np.maximum(mean, near))
 
     def missed(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-        """About how many events each row would have between its ``start`` and ``end`` in each
-        of the stretches ``unwatched``, ``(n, k)``, if they were as frequent there as in all
-        the time that was watched, or as among the few who were there or next to the stretch
-        if that is more."""
+        """How far off the cumulative hazard of each row between its ``start`` and ``end`` may
+        be for what each of the stretches ``unwatched`` says of it, ``(n, k)``: what the curve
+        gains in it from the few who were there, or would gain at the ``rate``, if that is
+        more."""
         first, last = self.unwatched.T
-        missing = np.minimum(last, end[:, None]) - np.maximum(first, start[:, None])
-        return self.rate * missing.clip(0.0)
+        start = np.maximum(first, start[:, None])
+        end = np.maximum(np.minimum(last, end[:, None]), start)
+        # Of all that counts from 0 on the events at 0 are a part.
+        low = read_steps((self.times, self.total), np.where(start > 0, start, -np.inf), 0.0)
+        gained = read_steps((self.times, self.total), end, 0.0) - low
+        return np.where(end > start, np.maximum(self.rate * (end - start), gained), 0.0)
 
     @property
     def _starts(self) -> np.ndarray:
@@ -261,8 +269,7 @@ def common_level(
     Each row counts until its hazard in the interval comes to ``_MOST_OUTLIVED``, as if it was
     censored then. By its own factor a row hardly gets that far. So one without an event and
     with an absurd factor does not make all others immortal."""
-    lived, step = lived[:, None], step[:, None]
-    size = 1.0 if weight is None else weight[:, None, None]
+    size = 1.0 if weight is None else weight[:, None]
 
     def slope(factor: np.ndarray) -> np.ndarray:  # of the loss by the log factor
         outlived, own = lived * factor, step * factor
@@ -272,12 +279,15 @@ def common_level(
     # The curve suits all rows, so this is 0 for them. For a part of them it is not, by chance,
     # and most of the same chance is in the slopes at the other factors.
     wanted = slope(np.ones(()))
-    low, high = log_factor.min(axis=0), log_factor.max(axis=0)
-    while (high - low).max() > 1e-6:
-        middle = (low + high) / 2
-        more = slope(np.exp(log_factor - middle)) > wanted
-        low, high = np.where(more, middle, low), np.where(more, high, middle)
-    return (low + high) / 2
+    level = np.empty(log_factor.shape[1:])
+    for member, factors in enumerate(np.moveaxis(log_factor, 1, 0)):  # one at a time: they are big
+        low, high = factors.min(axis=0), factors.max(axis=0)
+        while (high - low).max() > 1e-6:
+            middle = (low + high) / 2
+            more = slope(np.exp(factors - middle)) > wanted
+            low, high = np.where(more, middle, low), np.where(more, high, middle)
+        level[member] = (low + high) / 2
+    return level
 
 
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:
