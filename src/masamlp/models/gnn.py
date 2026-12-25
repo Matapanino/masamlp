@@ -42,7 +42,6 @@ Huang et al. 2021, arXiv:2010.13993) and learned soft neighborhoods
 from __future__ import annotations
 
 import math
-import warnings
 from collections.abc import Collection, Sequence
 
 import torch
@@ -52,6 +51,7 @@ from torch.autograd.function import once_differentiable
 
 from masamlp.models.base import FeatureEmbedding, TrunkWrapper
 from masamlp.models.retrieval import RetrievalBase, _ambient_autocast_dtype
+from masamlp.utils.notices import warn
 
 _N_KEYS = 16
 _MIN_VALUES = 16  # shared values below which an embedding does the job
@@ -842,14 +842,14 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         self._corpus_ready = True
         self.invalidate_eval_cache()
         if self.training and not self.uses_targets:
-            warnings.warn(
+            warn(
                 "model='gnn' passes residuals between rows only with one raw output per target; "
-                "here it only counts shared values", stacklevel=2,
+                "here it only counts shared values",
             )
         if self.training and self.n_keys and not self.keys and self.near is None:
-            warnings.warn(
+            warn(
                 "model='gnn' found no column whose values repeat: it trains its trunk alone "
-                "(neighbor_heads=4 in model_params connects rows that are near)", stacklevel=2,
+                "(neighbor_heads=4 in model_params connects rows that are near)",
             )
 
     def _nodes(self, x_num: Tensor, x_cat: Tensor) -> Tensor:

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import math
 import re
-import warnings
 from collections.abc import Iterator
 from datetime import date
 from typing import Any
@@ -29,6 +28,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
+
+from masamlp.utils.notices import warn
 
 # 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
 _YEAR, _MONTH, _DAY = r"[12]\d{3}", r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
@@ -449,13 +450,12 @@ class TabularPreprocessor:
             }
             for i in sorted(found):
                 if _holds_dates(df.iloc[:, i]):
-                    warnings.warn(
+                    warn(
                         f"column {str(df.columns[i])!r} holds dates that are not of a date "
                         "dtype: each is a category, and those to come are unknown. Convert it "
                         "with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
                         "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
                         "categorical_features together with all others",
-                        stacklevel=2,
                     )
             return found
         if spec is None:

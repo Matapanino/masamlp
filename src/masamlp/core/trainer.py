@@ -19,7 +19,6 @@ from __future__ import annotations
 import copy
 import math
 import threading
-import warnings
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -60,6 +59,7 @@ from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
 from masamlp.core.snapshots import is_built_in, on_cpu
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
+from masamlp.utils.notices import warn
 from masamlp.utils.random import seed_everything
 
 # Keep the old import path available to downstream code.
@@ -401,10 +401,9 @@ def forward_in_chunks(
                 model._rows_that_fit = (requested, (stop - start + 1) // 2)
             batch_size = (stop - start + 1) // 2
             torch.cuda.empty_cache()
-            warnings.warn(
+            warn(
                 f"evaluation ran out of GPU memory; continuing with {batch_size} rows at a "
                 "time. A smaller eval_batch_size avoids the retries",
-                stacklevel=2,
             )
             continue
         yield out
@@ -1095,10 +1094,9 @@ class Trainer:
                     try:
                         loss = train_step(run_model, batch)
                     except Exception as exc:
-                        warnings.warn(
+                        warn(
                             f"torch.compile failed at first step ({type(exc).__name__}); "
                             "running eager",
-                            stacklevel=2,
                         )
                         optimizer.zero_grad(set_to_none=True)
                         run_model = model

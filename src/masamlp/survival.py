@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Callable, Iterable, Sequence
 from numbers import Integral, Real
 from pathlib import Path
@@ -39,6 +38,7 @@ from masamlp.core.trainer import predict_transformed
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel
+from masamlp.utils.notices import warn
 
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
@@ -302,7 +302,7 @@ class MasaSurvival(BaseMasaModel):
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
-        warn_of_gaps(self._curve.gaps, self._curve.few, 5)
+        warn_of_gaps(self._curve.gaps, self._curve.few)
         located = self._curve.locate(time, event, entry)
         if init_model is not None:
             self._warn_of_other_times(located[seen])
@@ -315,10 +315,9 @@ class MasaSurvival(BaseMasaModel):
         several = np.diff(self._curve.ends, prepend=0) > 1  # one factor suits a single time
         share = (events * several).max() / events.sum()
         if n_intervals > 1 and share > (0.9 if n_intervals == 2 else 0.5):
-            warnings.warn(
+            warn(
                 f"{share:.0%} of the events are in one of the {n_intervals} time intervals of "
                 "init_model, where one factor stands for all times; the times need the same unit",
-                stacklevel=5,
             )
 
     def _adapt_start(self, model: torch.nn.Module, train: TabularData) -> None:
@@ -330,11 +329,10 @@ class MasaSurvival(BaseMasaModel):
         if self.objective == "cox":
             return
         if bias is None or bias.shape[-1:] != (size,):
-            warnings.warn(
+            warn(
                 f"model={self.model!r} has no output_layer with one bias per time interval: what "
                 "the training rows have in common, such as a higher risk than those of init_model, "
                 "counts twice at the start",
-                stacklevel=4,
             )
             return
         rows = np.random.default_rng(0).permutation(len(train))
@@ -374,10 +372,9 @@ class MasaSurvival(BaseMasaModel):
     def _hold_out(self, *args: Any, **kwargs: Any) -> tuple[Any, ...]:
         X, y, weight, ((X_held, held),) = super()._hold_out(*args, **kwargs)
         if parts := self._apart([(y, held)]):
-            warnings.warn(
+            warn(
                 f"{parts}, validation_fraction has put some of them on both sides, and the "
                 "validation is too good: give an eval_set with all rows of its subjects",
-                stacklevel=5,
             )
         return X, y, weight, [(X_held, self._as_given(held))]
 
@@ -556,39 +553,37 @@ class MasaSurvival(BaseMasaModel):
             raise ValueError("times must not contain NaN")
         return times
 
-    def _warn_of_times(self, n_rows: int, times: Any, alive_at: Any = 0.0, level: int = 3) -> None:
+    def _warn_of_times(self, n_rows: int, times: Any, alive_at: Any = 0.0) -> None:
         """Where all ``times`` are over at ``alive_at``, or some come after the last one that
         enough training rows reached."""
         self._check_fitted()
         end = self._read_times(times, n_rows).max(axis=-1, initial=0)
-        self._warn_of_the_past(n_rows, end, alive_at, level + 1)
-        self._warn_of_few(n_rows, end, alive_at, level + 1)
+        self._warn_of_the_past(n_rows, end, alive_at)
+        self._warn_of_few(n_rows, end, alive_at)
 
-    def _warn_of_the_past(self, n_rows: int, end: Any, alive_at: Any, level: int) -> None:
+    def _warn_of_the_past(self, n_rows: int, end: Any, alive_at: Any) -> None:
         start = self._check_alive_at(alive_at, n_rows)
         if not (over := (start > 0) & (end <= start)).any():
             return
         later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
-        warnings.warn(
+        warn(
             f"{over.sum()} of the {len(over)} rows are known to be without the event at all the "
             "times that you ask about, because times count from 0, not from alive_at. For the "
             f"next 30 days of each row, predict_survival_function takes {later} as the times",
-            stacklevel=level,
         )
 
-    def _warn_of_few(self, n_rows: int, end: Any, alive_at: Any, level: int) -> None:
+    def _warn_of_few(self, n_rows: int, end: Any, alive_at: Any) -> None:
         """``end`` is the last time that is asked about, or one for each row."""
         curve, start = self._curve, self._check_alive_at(alive_at, n_rows)
         if not (late := end > np.maximum(start, curve.enough_until)).any():
             return
         high = np.where(late, end, 0.0).max()
-        warnings.warn(
+        warn(
             f"fewer than {curve.few} training rows were under observation after "
             f"{curve.enough_until:.6g} (nobody after {curve.seen:.6g}). What the curves say of "
             f"later times, here up to {high:.6g} for {late.sum()} of the {n_rows} rows, rests on "
             "these few and is unsure, also where a curve is flat. n_at_risk(times) counts them; "
             "training rows that were watched for longer would help",
-            stacklevel=level,
         )
 
     def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
@@ -634,7 +629,7 @@ class MasaSurvival(BaseMasaModel):
             middle = (before + by) // 2
             past = reached(middle)
             before, by = np.where(past, before, middle), np.where(past, middle, by)
-        self._warn_of_few(len(X), np.where(found, times[by - 1], 0.0), alive_at, 3)
+        self._warn_of_few(len(X), np.where(found, times[by - 1], 0.0), alive_at)
         return np.where(found, times[by - 1], np.inf)
 
     def predict_mean_time(
@@ -695,7 +690,7 @@ class MasaSurvival(BaseMasaModel):
         return self._c_index(X, as_survival_target(y))
 
     def _c_index(self, X: Any, y: np.ndarray) -> float:
-        self._warn_of_times(len(X), None, level=4)
+        self._warn_of_times(len(X), None)
         risk = mean_log_odds(self._cumulative_hazard(X))
         return concordance_index(y[:, 0], y[:, 1], risk, entries(y))
 
@@ -738,7 +733,7 @@ class MasaSurvival(BaseMasaModel):
             times = time_of_auc(times, y, self._curve.seen)
             auc = event_auc(y, self._cumulative_hazard(X, times)[:, 0], float(times[0]))
             if few := few_cases(y, times[0]):
-                warnings.warn(few, stacklevel=2)
+                warn(few)
             return auc
         if metric in ("ibs", "ipa"):
             seen, grid = self._curve.seen, self.times_ if times is None else times
@@ -746,9 +741,8 @@ class MasaSurvival(BaseMasaModel):
                 message = f"the Kaplan-Meier curve of the training rows ends at {seen!r}"
                 if grid[0] > seen:
                     raise UndefinedMetricError(f"'ipa' is undefined at these times: {message}")
-                warnings.warn(
+                warn(
                     f"ipa goes without the times {grid[grid > seen].tolist()}, because {message}",
-                    stacklevel=2,
                 )
                 grid = grid[grid <= seen]
             given = times is not None or self.times is not None
@@ -798,26 +792,25 @@ class MasaSurvival(BaseMasaModel):
             model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
-        warn_of_gaps(model._curve.gaps, model._curve.few, 3)  # who loads it may not know the fit
+        warn_of_gaps(model._curve.gaps, model._curve.few)  # who loads it may not know the fit
         return model
 
 
 GAPS = "fewer than .* training rows were under observation from"
 
 
-def warn_of_gaps(gaps: np.ndarray, few: int, level: int) -> None:
+def warn_of_gaps(gaps: np.ndarray, few: int) -> None:
     """Where so few training rows were watched that all that is said of later times is unsure."""
     if not len(gaps):
         return
     where = [f"from {a:.6g} to {b:.6g}" for a, b in gaps[:3]]
     more = f" and {len(gaps) - 3} more" if len(gaps) > 3 else ""
-    warnings.warn(
+    warn(
         f"fewer than {few} training rows were under observation {', '.join(where)}{more}: the "
         "curves know only what happened to these few, and are flat where that was nothing or "
         "nobody was there, as if nothing could happen. This error stays in them at all later "
         "times. Only predictions that begin after such a time, by their alive_at, or that ask "
         "about times before it are free of it. n_at_risk(times) counts the rows",
-        stacklevel=level,
     )
 
 
@@ -870,10 +863,9 @@ def time_of_auc(times: Any, y: np.ndarray, seen: float) -> np.ndarray:
 
 def _warn_after(times: np.ndarray, seen: float) -> None:
     if (unknown := times[times > seen]).size:
-        warnings.warn(
+        warn(
             f"the times {unknown.tolist()} are after {seen!r}, the longest "
             "time at which the training rows say anything: the curves are flat there",
-            stacklevel=4,
         )
 
 
@@ -885,10 +877,9 @@ def brier_score(
     brier = IntegratedBrier(times)
     reached = brier.reached(y)
     if given and not reached.all():
-        warnings.warn(
+        warn(
             f"{name} goes without the times {times[~reached].tolist()}, because too "
             f"few of the {len(y)} rows could have been observed that long",
-            stacklevel=3,
         )
     _warn_after(times[reached], seen)
     return brier

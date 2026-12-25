@@ -8,11 +8,12 @@ can be wrapped directly with :func:`make_metric`.
 
 from __future__ import annotations
 
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 
 import numpy as np
+
+from masamlp.utils.notices import warn
 
 
 class NonFiniteError(ValueError):
@@ -232,10 +233,9 @@ def make_metric(
             stopping direction.
     """
     if minimize is None:
-        warnings.warn(
+        warn(
             "this eval metric has no declared direction, so lower is taken as better; "
             "wrap it as make_metric(fn, minimize=True) or minimize=False",
-            stacklevel=2,
         )
         minimize = True
     elif not isinstance(minimize, bool | np.bool_):

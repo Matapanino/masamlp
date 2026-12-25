@@ -20,7 +20,6 @@ their own loss, custom ``nn.Module`` objectives and ``torch.compile``.
 from __future__ import annotations
 
 import copy
-import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -74,6 +73,7 @@ from masamlp.core.trainer import (
     weighted_loss,
 )
 from masamlp.data.dataset import TabularData
+from masamlp.utils.notices import warn
 from masamlp.utils.random import seed_everything
 
 
@@ -183,10 +183,9 @@ def _member_optimizer(
                             c.weight_decay_mode)
     if config.optimizer in ("adam", "adamw") and not same:
         if config.optimizer_fused:
-            warnings.warn(
+            warn(
                 "optimizer_fused has no effect on vectorized members with different learning "
                 "rates or weight decays; they share an optimizer without a fused kernel",
-                stacklevel=2,
             )
         coupled = config.weight_decay_mode == "coupled" or (
             config.weight_decay_mode == "auto" and config.optimizer == "adam"
@@ -329,7 +328,7 @@ def fit_vectorized(
     if objective.torch_modules():
         raise ValueError("nn.Module objectives are not supported with ens_mode='vectorized'")
     if config.compile:
-        warnings.warn("torch.compile is ignored for vectorized ensembles", stacklevel=2)
+        warn("torch.compile is ignored for vectorized ensembles")
     device = resolve_device(config.device)
     if device.type == "xla":
         # torch.func vmap over XLA lazy tensors is unvalidated; failing loud
@@ -356,9 +355,8 @@ def fit_vectorized(
             "would stop them all; use amp=False (or a GPU with bf16) for RealPack"
         )
     if config.amp_predict not in (False, "off"):
-        warnings.warn(
+        warn(
             "amp_predict is ignored for vectorized ensembles; predicting in float32",
-            stacklevel=2,
         )
     ema_decay = config.ema_decay
     if ema_decay is not None and not 0.0 < ema_decay < 1.0:

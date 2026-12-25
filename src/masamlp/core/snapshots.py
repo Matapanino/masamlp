@@ -7,11 +7,12 @@ on what each of them predicts for ``valid_0`` gives the epochs their weights.
 from __future__ import annotations
 
 import copy
-import warnings
 from collections.abc import Callable
 
 import numpy as np
 from torch import Tensor, nn
+
+from masamlp.utils.notices import warn
 
 #: Picks of the greedy selection, and so the finest share that an epoch can get.
 N_PICKS = 10
@@ -118,8 +119,7 @@ def mix_epochs(
         weights = choose_weights(preds, score, minimize)
         return weights, networks(model, {e: states[e] for e in weights if e != best_epoch})
     except Exception as err:
-        warnings.warn(
+        warn(
             f"snapshots cannot mix the epochs of this fit, which keeps its best epoch alone: {err}",
-            stacklevel=2,
         )
         return {best_epoch: 1.0}, {}

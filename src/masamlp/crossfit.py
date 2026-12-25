@@ -37,6 +37,7 @@ from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _stratified_draw
 from masamlp.survival import GAPS
+from masamlp.utils.notices import warn
 from masamlp.utils.validation import as_sample_weight, check_consistent_length
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
@@ -261,10 +262,9 @@ def cross_fit(
     if groups is None and (
         parts := estimator._apart((y[train], y[held]) for train, held in splits)
     ):
-        warnings.warn(
+        warn(
             f"{parts}, the folds put some of them on both sides, and the scores are too good: "
             "give the subject of every row as groups",
-            stacklevel=2,
         )
 
     take = X.iloc if isinstance(X, pd.DataFrame) else X
@@ -420,7 +420,7 @@ def time_folds(
             without = time[open_ & ~waits].min(initial=last + 1)  # the end if these had one
             if without - first >= test_days and ((time >= first) & (time < without) & ~open_).any():
                 row = np.flatnonzero(waits & (time == first))[0]
-                warnings.warn(
+                warn(
                     f"row {row}, of day {name_of(first)}, still has no target after "
                     f"{last - first} days, although 95% of the others took at most {usual}, so no "
                     f"fold holds out the days from there to day {name_of(without - 1)}. There are "
@@ -428,7 +428,6 @@ def time_folds(
                     "it happens within 30 days, where known is 30 days after each row. Leave rows "
                     "out only if the reason has nothing to do with the target, like the closing "
                     "of a shop",
-                    stacklevel=2,
                 )
 
     folds: Splits = []
@@ -445,7 +444,7 @@ def time_folds(
             )
             if not folds:
                 raise ValueError(f"no fold: {reason}. Take smaller test_days, or more rows")
-            warnings.warn(f"{len(folds)} of {n_splits} folds: {reason}", stacklevel=2)
+            warn(f"{len(folds)} of {n_splits} folds: {reason}")
             break
         folds.append((train, held))
         before = time[time < begin]
@@ -577,10 +576,9 @@ def _first_splits(
     if _same(first, splits):
         return splits
     if fits and split is not None and _random(splits, split):
-        warnings.warn(
+        warn(
             f"cv gives other folds on every call; cross_fit goes on with those in {path}. A "
             "changed cv, or changed groups, need another folder: here they change nothing",
-            stacklevel=3,
         )
         return first
     if _has_checkpoints(path.parent):
@@ -767,14 +765,14 @@ def _check_fits(
                 few[i] = less
     if gaps:
         others = f" ({len(gaps)} of {len(fits)} folds have such times)" if len(gaps) > 1 else ""
-        warnings.warn(gaps[0] + others, stacklevel=3)
+        warn(gaps[0] + others)
     if few:
         fold, less = next(iter(few.items()))
         others = f" ({len(few)} of {len(fits)} folds have too few)" if len(few) > 1 else ""
         more = "raise validation_fraction"
         if estimator.validation_fraction is None:
             more = "hold out more rows in each fold"
-        warnings.warn(f"fold {fold} validates on {less}, or {more}{others}", stacklevel=3)
+        warn(f"fold {fold} validates on {less}, or {more}{others}")
 
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:

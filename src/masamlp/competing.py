@@ -44,6 +44,7 @@ from masamlp.survival import (
     time_of_auc,
     warn_of_gaps,
 )
+from masamlp.utils.notices import warn
 from masamlp.utils.validation import as_sample_weight
 
 _VALUES_AT_ONCE = 5_000_000  # of rows x causes (or members) x event times, as float64
@@ -107,10 +108,9 @@ class CompetingRisks(BaseEstimator):
             raise ValueError(f"callbacks has the causes {other}, which are not in {causes}")
         y, weight = _read(y, sample_weight, causes)
         if not (y[:, 1] == 0).any():
-            warnings.warn(
+            warn(
                 "no row is censored, which is the event 0. If another number stands for it, "
                 "change that to 0, and leave it out of causes",
-                stacklevel=2,
             )
         fraction = estimator.validation_fraction
         chooses = estimator._selects_epoch()
@@ -150,12 +150,11 @@ class CompetingRisks(BaseEstimator):
             # Callbacks that all share may count the time from the first cause on.
             if stopped and (2 * epochs < most or shared and epochs < freely):
                 each = ", ".join(f"{c}: [...]" for c in causes)
-                warnings.warn(
+                warn(
                     f"a callback stopped the training for the cause {cause} after {epochs} of "
                     f"{planned} epochs. The causes are trained one after the "
                     f"other, and one before it got {most}. If time is up, give each cause a "
                     f"callback that starts its clock when it is first called: callbacks={{{each}}}",
-                    stacklevel=2,
                 )
             most = max(most, epochs)
             freely = freely if stopped else max(freely, epochs)
@@ -252,11 +251,10 @@ class CompetingRisks(BaseEstimator):
                     selects = chooses and i == 0 and metric is metrics[0]
                     self._check_metric(probe, metric, own, f"valid_{i}", cause, selects)
         if chooses and sets and probe.eval_metric is not None and metrics[0].name == "ibs":
-            warnings.warn(
+            warn(
                 "eval_metric 'ibs' chooses the epoch of each cause as if the rows that ended by "
                 "other causes were censored by chance, whatever their columns say; "
                 "'survival_nll' does not need that",
-                stacklevel=3,
             )
 
     @staticmethod
@@ -301,7 +299,7 @@ class CompetingRisks(BaseEstimator):
         if not count:
             found = f"no event {cause}{until}"
             effect = ", so it favors the epoch that expects the fewest of them" if built_in else ""
-        warnings.warn(f"{name} has {found}{effect}; {advice}", stacklevel=4)
+        warn(f"{name} has {found}{effect}; {advice}")
 
     def _causes(self) -> list[int]:
         causes = self.causes
@@ -357,7 +355,7 @@ class CompetingRisks(BaseEstimator):
         check_is_fitted(self, "estimators_")
         times = self.times_ if times is None else times
         # All causes have the same training rows.
-        self.estimators_[0]._warn_of_times(len(X), times, alive_at, level=4)
+        self.estimators_[0]._warn_of_times(len(X), times, alive_at)
 
     def score(self, X: Any, y: Any) -> float:
         """The mean log-likelihood of when the rows had their event and by which cause, larger
@@ -370,10 +368,9 @@ class CompetingRisks(BaseEstimator):
         for cause, est in zip(causes, self.estimators_, strict=True):
             own, last = y[y[:, 1] == cause, 0], est._curve.times[-1]
             if (late := int((own > last).sum())) > 0.1 * len(own):
-                warnings.warn(
+                warn(
                     f"{late} of the {len(own)} rows with the event {cause} had it after {last}, "
                     "the last one of the training rows, and count as censored for it",
-                    stacklevel=2,
                 )
         return -sum(
             est.evaluate(X, _only(y, cause))
@@ -417,14 +414,14 @@ class CompetingRisks(BaseEstimator):
             try:
                 out.append(event_auc(own, each[:, k, 0], float(grid[0]), f"event {cause}"))
                 if few := few_cases(own, grid[0], f"event {cause}"):
-                    warnings.warn(few, stacklevel=2)
+                    warn(few)
             except UndefinedMetricError as err:
                 out.append(np.nan)
                 missing.append(str(err))
         if len(missing) == len(causes):
             raise UndefinedMetricError(missing[0])
         for text in missing:
-            warnings.warn(f"{text}: nan for this cause", stacklevel=2)
+            warn(f"{text}: nan for this cause")
         return np.array(out)
 
     def _probabilities(self, X: Any, times: Any, alive_at: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -478,9 +475,8 @@ class CompetingRisks(BaseEstimator):
         settings, dropped = _json_safe_params(settings)
         theirs = _json_safe_params(self.estimators_[0].get_params(deep=False))[1]
         if changed := [name for name in dropped if name not in theirs]:  # else they warned
-            warnings.warn(
+            warn(
                 f"{changed} of the estimator cannot be saved; set them again before another fit",
-                stacklevel=2,
             )
         (path / _MANIFEST).write_text(json.dumps({
             "library": "masamlp",
@@ -503,7 +499,7 @@ class CompetingRisks(BaseEstimator):
                 MasaSurvival.load_model(Path(path) / _folder(cause)) for cause in stored["causes"]
             ]
         curves = [one._curve for one in estimators]  # with the same times and rows under watch
-        warn_of_gaps(np.unique(np.concatenate([c.gaps for c in curves]), axis=0), curves[0].few, 3)
+        warn_of_gaps(np.unique(np.concatenate([c.gaps for c in curves]), axis=0), curves[0].few)
         estimator = clone(estimators[0]).set_params(**stored["settings"])
         model = cls(estimator, stored["causes"])
         model.causes_, model.estimators_ = stored["causes"], estimators
@@ -527,14 +523,13 @@ def _warn_of_rows(y: np.ndarray, weight: np.ndarray | None, causes: list[int]) -
     """What the training rows of all causes together cannot tell."""
     y = y if weight is None else y[weight > 0]
     curve = PopulationCurve.fit(*y.T[:2], None, 1, entry=entries(y))
-    warn_of_gaps(curve.gaps, curve.few, 4)
+    warn_of_gaps(curve.gaps, curve.few)
     counts = {cause: int((y[:, 1] == cause).sum()) for cause in causes}
     if few := [f"{cause} ({n})" for cause, n in counts.items() if n < FEW_EVENTS]:
-        warnings.warn(
+        warn(
             f"fewer than {FEW_EVENTS} training rows have the event {', '.join(few)}: too few to "
             "learn from the columns who will have it. If you do not need its probability by "
             "itself, give it the number of a cause that is like it",
-            stacklevel=3,
         )
 
 

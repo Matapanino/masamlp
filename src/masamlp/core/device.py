@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import functools
 import os
-import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import torch
+
+from masamlp.utils.notices import warn
 
 _KNOWN = ("auto", "cpu", "cuda", "mps", "xla", "tpu")
 
@@ -220,7 +221,7 @@ def resolve_amp(
             return True, torch.bfloat16
         if device.type == "cpu":
             return True, torch.bfloat16
-        warnings.warn("AMP is not supported on MPS; training in float32", stacklevel=2)
+        warn("AMP is not supported on MPS; training in float32")
         return False, None
     raise ValueError(f"Unknown amp setting {amp!r}. Expected 'auto', True/'on', or False/'off'")
 
@@ -244,15 +245,13 @@ def resolve_predict_amp(amp_predict: str | bool, device: torch.device) -> torch.
         if device.type == "cuda":
             if _cuda_amp_dtype(device) is torch.bfloat16:
                 return torch.bfloat16
-            warnings.warn(
+            warn(
                 "amp_predict=True ignored: this CUDA device has no bf16 support "
                 "(fp16 prediction is not offered); predicting in float32",
-                stacklevel=2,
             )
             return None
-        warnings.warn(
+        warn(
             f"amp_predict=True is not supported on {device.type}; predicting in float32",
-            stacklevel=2,
         )
         return None
     raise ValueError(
@@ -269,19 +268,18 @@ def maybe_compile(model: torch.nn.Module, enable: bool, device: torch.device) ->
     if not enable:
         return model
     if device.type == "mps":
-        warnings.warn("torch.compile is disabled on MPS; running eager", stacklevel=2)
+        warn("torch.compile is disabled on MPS; running eager")
         return model
     if device.type == "xla":
-        warnings.warn(
+        warn(
             "torch.compile is disabled on XLA (the openxla backend trained "
             "inaccurately in TPU verification); running in lazy-tensor mode",
-            stacklevel=2,
         )
         return model
     try:
         return torch.compile(model)
     except Exception as exc:  # pragma: no cover - depends on toolchain
-        warnings.warn(f"torch.compile failed ({exc!r}); running eager", stacklevel=2)
+        warn(f"torch.compile failed ({exc!r}); running eager")
         return model
 
 

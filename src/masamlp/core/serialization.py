@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import re
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +22,7 @@ from masamlp.core.snapshots import networks
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
+from masamlp.utils.notices import warn
 from masamlp.utils.validation import as_list
 
 _MANIFEST = "manifest.json"
@@ -77,10 +77,9 @@ def save_model_dir(est: Any, path: str) -> None:
             "model_params must be JSON-serializable (plain scalars) to save the model"
         )
     if dropped:
-        warnings.warn(
+        warn(
             f"Parameters {dropped} are custom objects and were not serialized; "
             "the loaded model can predict, but refitting requires re-setting them",
-            stacklevel=2,
         )
 
     x_num_width, _ = est.preprocessor_.transform_width()

@@ -54,7 +54,6 @@ import copy
 import inspect
 import os
 import re
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import partial
 from numbers import Real
@@ -125,6 +124,7 @@ from masamlp.models import (
 )
 from masamlp.models.realmlp import RealMLPNet
 from masamlp.models.retrieval import move_corpus
+from masamlp.utils.notices import warn
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import (
     as_list,
@@ -676,10 +676,9 @@ class BaseMasaModel(BaseEstimator):
                 X, y_arr, sample_weight, init_model
             )
         elif self.validation_fraction is not None and not eval_set:
-            warnings.warn(
+            warn(
                 "validation_fraction holds out nothing: only early_stopping_rounds, "
                 "restore_best and snapshots use validation rows",
-                stacklevel=3,
             )
 
         if init_model is not None:
@@ -708,18 +707,16 @@ class BaseMasaModel(BaseEstimator):
             advice = "a lower onehot_max_categories" if self.cat_encoding == "hybrid" else (
                 "cat_encoding='hybrid'"
             )
-            warnings.warn(
+            warn(
                 f"cat_encoding={self.cat_encoding!r} turns {len(sizes)} categorical columns "
                 f"into {onehot_width} inputs, all held in memory; {advice} embeds the "
                 "columns with many categories instead",
-                stacklevel=3,
             )
         if self.model == "gnn" and max(sizes, default=0) >= 16:
-            warnings.warn(
+            warn(
                 f"cat_encoding={self.cat_encoding!r} turns categories into two-valued inputs, "
                 "and model='gnn' connects no rows through those; cat_encoding='hybrid' or "
                 "'embedding' keeps the columns with many categories whole",
-                stacklevel=3,
             )
         x_num, x_cat = pre.transform(X)
         width = x_num.shape[1] + sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
@@ -729,18 +726,16 @@ class BaseMasaModel(BaseEstimator):
         metrics = [{**(self.model_params or {}), **(own if isinstance(own, dict) else {})}
                    .get("metric") for own in nets or [None]]
         if self.model == "xrfm" and "full" in metrics and width > WIDE_INPUT:
-            warnings.warn(
+            warn(
                 f"metric='full' of model='xrfm' holds a matrix of {width} x {width} inputs, one "
                 "for each number and each category, and all inputs of every training row; "
                 "'auto' and 'diag' need neither",
-                stacklevel=3,
             )
         if self.model == "xrfm" and self.numeric_scaler == "quantile" and x_num.shape[1]:
-            warnings.warn(
+            warn(
                 "model='xrfm' measures distances, and the default numeric_scaler='quantile' puts "
                 "the largest value of a column far from all others, even if half of the rows have "
                 "it; start from MasaRegressor(**xrfm_params()) or use 'standard' or 'midrank'",
-                stacklevel=3,
             )
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
@@ -813,7 +808,7 @@ class BaseMasaModel(BaseEstimator):
             metrics, eval_sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
         )
         if selects_epoch and (few := self._too_few(eval_sets[0].y_metric)):
-            warnings.warn(f"{eval_sets[0].name} has {few}", stacklevel=3)
+            warn(f"{eval_sets[0].name} has {few}")
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
@@ -1055,10 +1050,9 @@ class BaseMasaModel(BaseEstimator):
 
         plan = None if vectorized else resolve_device_plan(self.device, self.n_ens)
         if plan is not None and objective.torch_modules():
-            warnings.warn(
+            warn(
                 "objectives with torch modules share state across members and "
                 "cannot train sharded; training sequentially on one device",
-                stacklevel=3,
             )
             plan = None
 
@@ -1253,12 +1247,11 @@ class BaseMasaModel(BaseEstimator):
             copies = [i for i, member in enumerate(members)
                       if any(_same_training(start, member, other) for other in members[:i])]
             if copies:
-                warnings.warn(
+                warn(
                     f"members {copies} are copies of earlier ones: they started from the same "
                     "weights of init_model, and nothing in their training differed. Dropout, "
                     "ens_mode='loop' with minibatches, member_params or an init_model with "
                     "n_ens members makes them differ",
-                    stacklevel=3,
                 )
 
         weights = networks = None
@@ -1381,10 +1374,9 @@ class BaseMasaModel(BaseEstimator):
         if getattr(self, "used_init_model_", False) and init_model is None:
             raise ValueError("this model was fitted from an init_model; pass it to refit too")
         if getattr(self, "used_sample_weight_", False) and sample_weight is None:
-            warnings.warn(
+            warn(
                 "this model was fitted with a sample_weight, which refit does not repeat: pass "
                 "the weights of these rows to it too",
-                stacklevel=2,
             )
         missing = [name for name in self._missing_params() if name != "eval_metric"]
         if missing:
@@ -1867,7 +1859,7 @@ def _check_metrics_are_defined(
         problem = f"eval_metric {metric.name!r} is undefined on {es.name}, {why[0]}"
         if selects_epoch and es is eval_sets[0] and metric is metrics[0]:
             raise ValueError(f"{problem}, so it cannot select the best epoch; {why[1]}")
-        warnings.warn(f"{problem}; its score there is nan", stacklevel=4)
+        warn(f"{problem}; its score there is nan")
 
 
 def _defines_auc(metric: AUC, y: np.ndarray, out_dim: int) -> bool:
