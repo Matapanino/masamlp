@@ -202,6 +202,7 @@ one = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
 both = CompetingRisks(one, causes=[1, 2]).fit(X[:800], y[:800])
 both.score(X[800:], y[800:])                          # to compare settings: larger is better
 both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # Brier score of each cause
+both.evaluate(X[800:], y[800:], "auc", times=1)       # who will have it until 1, by cause
 final = both.refit(X, y)                              # all rows, each cause to its best epoch
 risk = final.predict_cumulative_incidence(X, [0.5, 1])  # (rows, causes, times)
 risk[:, 0, 1]                                         # a relapse until 1: the first cause
@@ -233,17 +234,21 @@ both. It would be what happens in a world without the other causes only if the c
 nothing to do with each other, given the columns, and no data can show that.
 
 **Who will have it by when** is a question for `predict_cumulative_incidence(X, [t])[:, k, 0]`,
-where `k` counts `causes` from 0. Do not sort rows by the prediction of one of the `estimators_`,
-nor judge the order by its `score`: a customer who may cancel soon but will move to another
-product even sooner has a high risk to cancel at any moment, and yet seldom does. To see what a
-column does to the incidence, predict twice, with two values of it.
+where `k` counts `causes` from 0, and `evaluate(X, y, "auc", times=t)` says how good that order
+is. A row that ended by another cause until `t` counts as one that does not have this event. Do
+not sort rows by the prediction of one of the `estimators_`, nor judge the order by its `score`:
+a customer who may cancel soon but will move to another product even sooner has a high risk to
+cancel at any moment, and yet seldom does. To see what a column does to the incidence, predict
+twice, with two values of it.
 
 **Settings.** With `restore_best` or `early_stopping_rounds` every cause gets its own best epoch,
 so that a frequent one does not decide for a rare one. All of them validate on the same rows: an
 `eval_set`, or what `validation_fraction` holds out. Without one of these two options every cause
-keeps its last epoch, even with an `eval_set`. `callbacks` is a list for all causes, which are
-trained one after the other, or a dict such as `{1: [...], 2: [...]}`: one that stops when a time
-is up would leave nothing to the second cause. `score` is the log-likelihood of when the rows
+keeps its last epoch, even with an `eval_set`. `callbacks` is a list for all causes, or a dict such
+as `{1: [...], 2: [...]}`. The causes are trained one after the other, so a callback that stops at
+a fixed time leaves less to the later ones, or nothing: give each cause its own, which starts its
+clock when it is first called. `refit` keeps the epochs and takes the other settings from
+`estimator` as they are then, for example another `estimator__random_state`. `score` is the log-likelihood of when the rows
 ended and by which cause, for a `GridSearchCV` over `estimator__learning_rate` and the like, with
 `y` as an array. It also takes rows that enter late, which `evaluate` does not. `init_model` is
 another `CompetingRisks` with the same causes. `alive_at`, times for each row, `save_model` and
@@ -263,8 +268,8 @@ of `times_` counts. The censoring distribution is that of the scored rows, so th
 been observed for a shorter time than the training rows. And a row counts as observed until
 its own time: one censored at `t` is known to be alive there.
 
-After the training, `evaluate(X, y, metric)` returns these metrics by the curves that the model
-predicts. A `"cox"` model then has its own baseline, from the training rows, so its
+After the training, `evaluate(X, y, metric)` returns these metrics, and also `"ipa"` and `"auc"`,
+by the curves that the model predicts. A `"cox"` model then has its own baseline, from the training rows, so its
 `"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model of the same rows.
 
 - `"survival_nll"` counts an event in steps of the curve of the training rows, and compares
@@ -277,6 +282,12 @@ predicts. A `"cox"` model then has its own baseline, from the training rows, so 
 - `"ipa"` says how good a model is by itself: the share of the `"ibs"` of the Kaplan-Meier
   curve of the training rows, the same for every row, that the model takes away. 0 is no
   better than that curve, 1 is perfect. Times after its end do not count, with a warning.
+- `"auc"` answers "who has the event until `times`", one number: how often a row that has it by
+  then got a higher probability than one that has not, with ties as one half. 0.5 is a guess.
+  Rows censored before are left out, and the others get the weights of `"ibs"` for that. Prefer
+  it to `"c_index"` if a time matters: that also asks who of two rows has the event first when
+  both have it, or both later, and there a model with a wrong answer to your question can win
+  ([Blanche, Kattan and Gerds 2019](https://doi.org/10.1093/biostatistics/kxy006)).
 
 In a search, larger must be better:
 

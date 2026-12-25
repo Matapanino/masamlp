@@ -7,12 +7,14 @@ New:
 - Add `MasaSurvival` for right-censored survival times. It predicts survival curves, median
   and restricted mean times and a risk score, with a hazard that is free in each time interval
   or the Cox partial likelihood. New metrics for it: `"survival_nll"`, `"c_index"` and `"ibs"`,
-  also after the fit by `evaluate`, which knows `"ipa"` as well. Rows may enter late, with a
-  start before their time, and predictions can start from a time at which a row is known to be
-  `alive_at`. The RealMLP presets take `"survival"`. See [docs/survival.md](docs/survival.md).
+  also after the fit by `evaluate`, which knows `"ipa"` and the `"auc"` at a time as well. Rows
+  may enter late, with a start before their time, and predictions can start from a time at which
+  a row is known to be `alive_at`. The RealMLP presets take `"survival"`. See
+  [docs/survival.md](docs/survival.md).
 - Add `CompetingRisks` for rows that can end in one of several ways: it trains a `MasaSurvival`
   per cause and puts them together to the probability of each cause by a time (cumulative
-  incidence, from cause-specific hazards).
+  incidence, from cause-specific hazards). `evaluate` gives the Brier score or the AUC at a time
+  for each cause.
 
 ## Unreleased
 
