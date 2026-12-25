@@ -4,6 +4,7 @@ import os
 import pickle
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -606,6 +607,16 @@ def test_checkpoints_whose_random_folds_are_lost(table, tmp_path):
         cross_fit(MasaRegressor(**KW), X, y, **call, callbacks=[lambda _: pytest.fail("trained")])
 
 
+def test_random_folds_are_missed_before_the_first_fold_is_trained_again(table, no_fit, tmp_path):
+    """Its checkpoint is gone too, as after a call that said to delete it."""
+    X, y = table
+    (tmp_path / "fold1").mkdir()
+    (tmp_path / "fold1" / "member0.pt").touch()
+    with pytest.raises(ValueError, match="draws others on every call. Delete the folder"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path)
+    assert not (tmp_path / "folds.npz").exists()
+
+
 def test_folds_that_only_a_new_process_draws_again_go_on_without_their_file(table, tmp_path):
     X, y = table
 
@@ -648,6 +659,9 @@ def test_index_labels_are_not_taken_for_row_numbers(table, no_fit):
         cross_fit(MasaRegressor(**KW), X, y, cv=Past())
     with pytest.raises(ValueError, match="labels of the index.*row numbers"):
         cross_fit(MasaRegressor(**KW), X, y, cv=[(X.index[:100], X.index[100:])])
+    rows = pd.RangeIndex(150)  # the error also has the way for those who gave row numbers
+    with pytest.raises(ValueError, match=r"to_numpy\(\)"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=[(rows[:100], rows[100:])])
 
 
 def test_index_labels_that_are_row_numbers_are_taken(table):
@@ -655,6 +669,21 @@ def test_index_labels_that_are_row_numbers_are_taken(table):
     X = X.reset_index(drop=True)
     fitted = cross_fit(MasaRegressor(**KW), X, y, cv=[(X.index[:100], X.index[100:])])
     assert np.isnan(fitted.oof_prediction_[:100]).all()
+
+
+def test_the_folds_by_time_of_the_readme(table):
+    """Several series, with rows in any order: every fold learns from times before its own."""
+    X, y = table
+    text = (Path(__file__).parents[1] / "README.md").read_text()
+    code = text.split("# rows of several series")[1].split("```")[0].split("fitted =")[0]
+    time = pd.Series(np.random.default_rng(1).permutation(np.repeat(np.arange(30), 5)))
+    names = {"np": np, "time": time, "gap": 2, "TimeSeriesSplit": TimeSeriesSplit}
+    exec("\n" + code.split("\n", 1)[1], names)
+    assert len(names["cv"]) == 5
+    for train, held in names["cv"]:
+        assert time[train].max() == time[held].min() - 3
+    last = cross_fit(MasaRegressor(**KW), X, y, cv=names["cv"])
+    assert np.isfinite(last.oof_prediction_[names["cv"][-1][1]]).all()
 
 
 def test_the_error_says_how_to_go_on_with_the_folds_of_a_generator(table, tmp_path):

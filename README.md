@@ -169,12 +169,23 @@ The estimators are in `estimators_`, their rows in `splits_`.
   epoch, so `oof_score_` is slightly too good. Without them it is clean.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
-- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Sort
-  the rows by time and give `cv=TimeSeriesSplit(5)`, whose folds learn from earlier rows only,
-  the last fold from the most. For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the
-  mean of all.
+- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. For
+  one series, sort the rows by time and give `cv=TimeSeriesSplit(5)`. It counts rows, so with
+  several rows per time, split the times instead, as below. The last fold learns from the most
+  rows: for new ones, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
-  `i` chose.
+  `i` chose. Give it the `sample_weight` and `ple_bins` that `cross_fit` got. Without
+  `restore_best` or `early_stopping_rounds` no epoch was chosen: use `clone(estimator).fit(X, y)`.
+
+```python
+from sklearn.model_selection import TimeSeriesSplit
+
+# rows of several series, or several per time; `gap`: times between training and validation
+times = np.unique(time)
+folds = TimeSeriesSplit(5, gap=gap).split(times)
+cv = [tuple(np.flatnonzero(np.isin(time, times[part])) for part in fold) for fold in folds]
+fitted = cross_fit(estimator, X, y, cv=cv)
+```
 
 ### Start from a fitted model
 

@@ -236,8 +236,9 @@ def _splits(cv: Any, X: Any, y: Any, groups: Any, classes: np.ndarray | None) ->
     for i, fold in enumerate(cv.split(X, y, groups)):
         if not numbered and any(isinstance(rows, pd.Index) for rows in fold):
             raise ValueError(
-                f"fold {i} holds labels of the index of X, and cv has to give row numbers: "
-                "`X.index.get_indexer(labels)` finds them if no label occurs twice"
+                f"fold {i} holds a pandas Index. cv has to give row numbers, and these may be "
+                "labels of the index of X, for which `X.index.get_indexer(labels)` finds the row "
+                "numbers if no label occurs twice. If they are row numbers, give `rows.to_numpy()`"
             )
         train, held = fold
         splits.append((np.asarray(train), np.asarray(held)))
@@ -251,7 +252,15 @@ def _first_splits(
     them; whatever gives the same folds on every call (``split`` is None if that is known) has
     to give those."""
     if not path.exists():
-        return splits  # next to checkpoints, the first fit finds out whether they are the same
+        # Next to checkpoints, the first fit finds out whether they are the same.
+        first_gone = _has_checkpoints(path.parent) and not any(path.parent.glob("fold0/*.pt"))
+        if first_gone and split is not None and _random(splits, split):
+            raise ValueError(
+                f"{path.parent} holds checkpoints of later folds, but not of the first one, nor "
+                f"the file {path.name}, and cv draws others on every call. Delete the folder, or "
+                "use another one"
+            )
+        return splits
     try:
         with np.load(path) as kept:
             first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
