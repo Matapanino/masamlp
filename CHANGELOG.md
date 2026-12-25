@@ -177,6 +177,8 @@ Fixed:
 - With `ens_mode="vectorized"`, every member of a registered model keeps what the training
   wrote into a buffer with `persistent=False`, not only the first one. A `set_schedule_t` that
   puts a new tensor there now has its effect: the training went on with the old one.
+  If it fills an empty buffer, or separates two names of one tensor, the fit says to use
+  `ens_mode="loop"`.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.
