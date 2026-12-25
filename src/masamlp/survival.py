@@ -42,7 +42,7 @@ OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
-_ROWS_OF_A_LEVEL = 5_000
+_ROWS_OF_A_LEVEL = 30_000
 
 
 class MasaSurvival(BaseMasaModel):
@@ -256,18 +256,18 @@ class MasaSurvival(BaseMasaModel):
         else:  # its outputs are factors in these intervals
             self._n_intervals = init_model._n_intervals
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_)
+        if init_model is not None:
+            self._warn_of_later_times(rows[0], init_model)
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
         located = self._curve.locate(time, event)
         if init_model is not None:
-            self._warn_of_other_times(rows[0], located[seen], init_model)
+            self._warn_of_other_times(located[seen])
         return GroupedHazard(self._curve.hazard), located
 
-    def _warn_of_other_times(
-        self, time: np.ndarray, located: np.ndarray, init_model: MasaSurvival
-    ) -> None:
+    def _warn_of_other_times(self, located: np.ndarray) -> None:
         """Where the intervals of ``init_model`` do not suit the times of these rows."""
         n_intervals = len(self.times_)
         events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64), minlength=n_intervals)
@@ -279,16 +279,21 @@ class MasaSurvival(BaseMasaModel):
                 "init_model, where one factor stands for all times; the times need the same unit",
                 stacklevel=5,
             )
-        last = float(self._curve.times[-1])
+
+    def _warn_of_later_times(self, time: np.ndarray, init_model: MasaSurvival) -> None:
+        """Where many events come after the curve of these rows ends, by that of ``init_model``."""
+        last, enough = float(self._curve.times[-1]), max(10, len(time) // 50)
         # Until then enough of these rows were watched to say that nothing happens.
-        watched = max(last, np.sort(time)[-min(10, len(time))])
+        watched = max(last, np.sort(time)[-min(enough, len(time))])
         known, total = init_model._curve.times, np.r_[0.0, init_model._curve.total]
-        later = np.exp(-total[np.searchsorted(known, watched, side="right")]) - np.exp(-total[-1])
-        if later > 0.05:  # the last few do not matter
+        rest = total[-1] - total[np.searchsorted(known, watched, side="right")]
+        left = np.exp(-self._curve.total[-1])
+        later = left * -np.expm1(-rest) / (1 - left * np.exp(-rest))
+        if later > 0.15:  # by chance it is often a tenth where few rows are watched to the end
             warnings.warn(
                 f"the curves are flat after {last!r}, the last event of the training rows. "
-                f"init_model knew the hazard until {float(known[-1])!r}, and by then another "
-                f"{later:.0%} of all its rows had their event",
+                f"init_model knew the hazard until {float(known[-1])!r}, and by it {later:.0%} of "
+                "all events until then come later",
                 stacklevel=5,
             )
 
