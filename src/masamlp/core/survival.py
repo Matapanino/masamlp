@@ -156,39 +156,26 @@ class PopulationCurve:
         return read_steps(self.watched, times, 0.0, before=True).astype(np.int64)
 
     @property
-    def stretches(self) -> np.ndarray:
-        """From when to when less than ``few`` rows were under observation, ``(k, 2)``. The
-        last one is the end, and goes on for ever."""
+    def enough_until(self) -> float:
+        """The last time that ``few`` rows reached, or 0."""
         at, n_rows = self.watched
-        turns = np.flatnonzero(np.diff(np.r_[False, n_rows < self.few, False]))
-        return np.r_[np.maximum(at, 0.0), np.inf][turns].reshape(-1, 2)
+        return float(np.max(at[1:][n_rows[:-1] >= self.few], initial=0.0))
 
     @property
-    def enough_until(self) -> float:
-        """The last time that ``few`` rows reached."""
-        return float(self.stretches[-1, 0])
-
-    def rests_on_few(self, start: np.ndarray, times: np.ndarray) -> np.ndarray:
-        """Which of ``times`` ``(t,)`` or ``(n, t)`` rest on less than ``few`` rows, for each row
-        with a ``start`` ``(n,)``: ``(n, t)``. Less were under observation at that time, or in a
-        part of the way from the start to it in which something happened or that is more than a
-        tenth of the way, or a twentieth if nobody was there. A time up to the start rests on
-        nothing."""
-        at = np.maximum(self.watched[0], 0.0)
-        there, spans = self.n_at_risk(at), np.diff(at, prepend=0.0)
-        few, none = np.cumsum(spans * (there < self.few)), np.cumsum(spans * (there == 0))
-        steps = self.times, np.cumsum(self.n_at_risk(self.times) < self.few)
-        # Of all that counts from 0 on the events at 0 are a part.
-        had = read_steps(steps, np.where(start > 0, start, -np.inf), 0)
-        found = np.empty((len(start), times.shape[-1]), dtype=bool)
-        for k, t in enumerate(times.T):
-            found[:, k] = self.n_at_risk(t) < self.few
-            for length, share in ((few, 0.1), (none, 0.05)):
-                part = np.interp(t, at, length) - np.interp(start, at, length)
-                found[:, k] |= part > share * (t - start)
-            found[:, k] &= t > start
-            found[:, k] |= read_steps(steps, t, 0) > had
-        return found
+    def gaps(self) -> np.ndarray:
+        """From when to when, before ``enough_until``, less than ``few`` rows were under
+        observation, ``(k, 2)``, if one of them had its event then or nobody was there for longer
+        than it then took until ``few`` were. Rows that come at random seldom leave such a gap.
+        All that is said of later times rests on these."""
+        at, n_rows = np.maximum(self.watched[0], 0.0), self.watched[1]
+        # Where less than few begin, and where they end. The last ones are the end of the curve.
+        turns = np.flatnonzero(np.diff(n_rows < self.few, prepend=False))
+        enough = np.r_[at[turns], np.inf][np.searchsorted(turns, np.arange(len(at)), side="right")]
+        counts = (n_rows == 0) & (2 * np.diff(at, append=np.inf) > enough - at)
+        # n_rows were at risk at this event.
+        counts[np.searchsorted(self.watched[0], self.times) - 1] = True
+        found = np.logical_or.reduceat(counts, turns)[:-1:2]
+        return at[turns[:-1]].reshape(-1, 2)[found]
 
     @property
     def _starts(self) -> np.ndarray:
