@@ -329,8 +329,9 @@ def test_a_schedule_that_members_together_cannot_follow_is_an_error(clf_data, ki
         def __init__(self, embedding, out_dim):
             super().__init__()
             self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
-            self.register_buffer("scale", torch.ones(()) if kind == "shared" else None, False)
-            self.register_buffer("again", torch.ones(()) if kind == "emptied" else self.scale, False)
+            one = torch.ones(())
+            self.register_buffer("scale", one if kind == "shared" else None, False)
+            self.register_buffer("again", one if kind in ("shared", "emptied") else None, False)
 
         def set_schedule_t(self, t):
             if kind != "later" or t >= 0.5:  # of the second epoch
