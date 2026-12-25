@@ -571,6 +571,8 @@ def fit_vectorized(
         if config.snapshots is not None:
             for epochs, states in zip(kept_epochs, saved["snapshots"], strict=True):
                 epochs.states = states
+        if (told_t := saved["told_t"]) is not None:
+            models[0].set_schedule_t(told_t)
         load_optimizer_state(optimizer, saved["optimizer"])
         if scheduler is not None:
             scheduler.load_state_dict(saved["scheduler"])
@@ -719,6 +721,7 @@ def fit_vectorized(
                 {
                     "epochs": epoch + 1,
                     "global_step": global_step,
+                    "told_t": told_t,
                     "updates": updates,
                     "overflows": overflows,
                     "params": params,
@@ -769,13 +772,10 @@ def fit_vectorized(
                 p[rows] = kept_params[name][rows]
 
     # Unstack back into the individual member modules. Non-persistent buffers
-    # are shared rather than stacked and absent from ``state_dict``: a member that
-    # was not told the last schedule value computes them anew. That is all but
-    # member 0, and all of a finished fit that a checkpoint brought back. The others
-    # also get what the training wrote into member 0's.
-    if model_has_schedule and global_step and told_t is None:
-        told_t = (global_step - 1) / total_steps
-        models[0].set_schedule_t(told_t)
+    # are shared rather than stacked and absent from ``state_dict``; member 0
+    # already holds the last schedule values and the others recompute theirs. The
+    # others also get what the training wrote into member 0's.
+    written = dict(models[0].named_buffers())
     with torch.no_grad():
         for j, model in enumerate(models):
             state = member_state(j)
@@ -783,8 +783,8 @@ def fit_vectorized(
                 if told_t is not None:
                     model.set_schedule_t(told_t)
                 for name, buffer in model.named_buffers():
-                    if name in shared and not torch.equal(buffer, live_buffers[name]):
-                        buffer.copy_(live_buffers[name])
+                    if name in shared and not torch.equal(buffer, written[name]):
+                        buffer.copy_(written[name])
             if kept_epochs[j] is not None:
                 kept_epochs[j].schedule_t = told_t
             model.load_state_dict(state)

@@ -47,18 +47,31 @@ def choose_weights(
 def spare_copy(model: nn.Module) -> nn.Module:
     """A network of its own for other weights, so that a prediction changes no other one and
     its eval cache fits its weights. It shares the buffers that no kept state holds, such as
-    the rows of a retrieval model."""
+    the rows of a retrieval model. Raises where one of these, or an attribute, is a view of a
+    weight: in the copy it would not follow the weight."""
     own = model.state_dict().keys() - set(getattr(model, "static_state_keys", ()))
     done = {id(buffer): buffer for name, buffer in model.named_buffers() if name not in own}
-    trained = {id(tensor) for tensor in (*model.parameters(), *model.buffers())}
-    for module in model.modules():
-        for value in (*vars(module).values(), *module.buffers(recurse=False)):
-            # deepcopy refuses a graph, and has to where the tensor is a view of a weight:
-            # its copy would stay as it is when the weight changes.
-            if (isinstance(value, Tensor) and not value.is_leaf
-                    and id(value._base) not in trained):
+    weights = {_memory(weight): name for name, weight in model.named_parameters()}
+    for path, module in model.named_modules():
+        for name, value in (*vars(module).items(), *module.named_buffers(recurse=False)):
+            if not isinstance(value, Tensor):
+                continue
+            if (weight := weights.get(_memory(value))) is not None:
+                raise ValueError(
+                    f"snapshots cannot copy the network: {f'{path}.{name}'.lstrip('.')!r} is a "
+                    f"view of the weight {weight!r}, whose other values it would not get. Make "
+                    "it in forward"
+                )
+            if not value.is_leaf:  # deepcopy refuses its graph
                 done[id(value)] = value.detach().clone()
     return copy.deepcopy(model, done)
+
+
+def _memory(tensor: Tensor) -> object:
+    """Equal for tensors that share their memory."""
+    if tensor.device.type in ("cpu", "cuda", "mps") and tensor.numel():
+        return tensor.device, tensor.untyped_storage().data_ptr()
+    return id(tensor if tensor._base is None else tensor._base)
 
 
 @dataclass

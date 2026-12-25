@@ -1003,6 +1003,8 @@ class Trainer:
             if ema_params is not None:
                 for name, p in ema_params.items():
                     p.copy_(saved["ema"][name])
+            if (told_t := saved["told_t"]) is not None:
+                model.set_schedule_t(told_t)
             load_optimizer_state(optimizer, saved["optimizer"])
             if scheduler is not None:
                 scheduler.load_state_dict(saved["scheduler"])
@@ -1165,6 +1167,7 @@ class Trainer:
                         "epochs": epoch + 1,
                         "should_stop": should_stop,
                         "global_step": global_step,
+                        "told_t": told_t,
                         "updates": updates,
                         "overflows": overflows,
                         "model": {
@@ -1203,11 +1206,6 @@ class Trainer:
             model.trusted_batch_indices = False
         if computes_loss:
             model.fitting = False
-        if model_has_schedule and global_step and told_t is None:
-            # A finished fit that a checkpoint brought back. Before the best weights: a
-            # value that is part of the state is that of their epoch.
-            told_t = (global_step - 1) / total_steps
-            model.set_schedule_t(told_t)
         if kept is not None:
             kept.schedule_t = told_t
         if overflows and not updates:

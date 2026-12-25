@@ -434,22 +434,27 @@ def test_a_model_that_keeps_a_tensor_of_its_last_step(data, registered, how):
     assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
 
 
-def test_a_view_of_a_weight_is_not_copied_without_it(data, registered):
+@pytest.mark.parametrize("how", ["graph", "attribute", "buffer"])
+def test_a_view_of_a_weight_is_not_copied_without_it(data, registered, how):
     @registered
     class Tied(_Registered):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            self.tied = self.output_layer.weight.t()
+            tied = self.output_layer.weight.t()
+            if how == "buffer":
+                self.register_buffer("tied", tied.detach(), persistent=False)
+            else:
+                self.tied = tied if how == "graph" else tied.detach()
 
         def forward(self, x_num, x_cat):
-            return self.embedding(x_num, x_cat) @ self.tied
+            return self.embedding(x_num, x_cat) @ self.tied + self.output_layer.bias
 
     x, y, xv, yv = data
     kw = {**_KW, "model": "registered", "model_params": None}
     est = MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
     assert est.best_iteration_ > 0
     seen = []
-    with pytest.raises(RuntimeError, match="deepcopy"):
+    with pytest.raises(ValueError, match="'tied' is a view of the weight 'output_layer.weight'"):
         MasaClassifier(**kw, snapshots="cycles").fit(
             x, y, eval_set=[(xv, yv)], callbacks=[seen.append]
         )
@@ -457,7 +462,7 @@ def test_a_view_of_a_weight_is_not_copied_without_it(data, registered):
 
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
-def test_a_last_batch_without_weight_leaves_the_schedule_where_it_was(registered, mode):
+def test_a_last_batch_without_weight_leaves_the_schedule_where_it_was(tmp_path, registered, mode):
     told = []
 
     @registered
@@ -472,10 +477,12 @@ def test_a_last_batch_without_weight_leaves_the_schedule_where_it_was(registered
     for row in range(4):
         told.clear()
         weight = np.where(np.arange(4) == row, 0.0, 1.0)
-        nets = MasaClassifier(**kw).fit(np.arange(4.0)[:, None], [0, 1, 0, 1], weight).models_
+        fit = np.arange(4.0)[:, None], [0, 1, 0, 1], weight
+        nets = MasaClassifier(**kw).fit(*fit, checkpoint_dir=tmp_path / str(row)).models_
         assert len(told) == 3 + len(nets) - 1 and max(told) == told[-1]
-        assert [float(net.scale) for net in nets] == [4 - 3.5 * told[-1]] * len(nets)
         last.add(told[-1])
+        again = MasaClassifier(**kw).fit(*fit, checkpoint_dir=tmp_path / str(row)).models_
+        assert {float(net.scale) for net in (*nets, *again)} == {4 - 3.5 * told[-1]}
     assert last == {0.5, 0.75}  # one of the four rows is the last of the epoch
 
 
@@ -836,7 +843,7 @@ def test_a_checkpoint_without_the_option_is_as_before(tmp_path, data, mode):
         names.append(set(torch.load(folder / "member000.pt", weights_only=True)))
     assert names[1] ^ names[0] == {"snapshots"}
     both = {"ema", "epochs", "fingerprint", "global_step", "optimizer", "overflows", "rng",
-            "scaler", "scheduler", "updates"}
+            "scaler", "scheduler", "told_t", "updates"}
     assert names[0] == both | {
         "loop": {"best_state", "evals_result", "extra_modules", "model", "should_stop", "stopper"},
         "vectorized": {"evals_results", "kept", "kept_params", "lost", "params", "stoppers",

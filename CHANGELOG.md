@@ -53,6 +53,9 @@ New:
 
 Results that change without a new argument:
 
+- With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
+  persistent buffer, all members keep the buffer that they were trained with, like the first
+  one, and not the last value of the schedule.
 - With `random_state=None`, every fit shuffles its minibatches differently, and so does
   every ensemble member of `ens_mode="loop"`. They all used the same order. A member
   whose own `random_state` is set no longer fixes the random numbers of the others.
