@@ -170,26 +170,54 @@ def test_times_of_its_own_for_each_row(monkeypatch):
     assert len(given) == 1 and given[0].filename == __file__
 
 
-def test_the_few_rows_of_a_time_count_by_what_happened_to_them_by_any_cause():
-    """One of five has the event 2 before a thousand others come. The time that it takes is less
-    than a tenth of the whole, and the curve of the event 1 alone has nothing in it."""
+def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause():
+    """One of five has the event 2 before a thousand others come, and the curve of the event 1
+    alone has nothing in that time. It is said once for all causes."""
     rng = np.random.default_rng(0)
     start = np.r_[np.zeros(5), np.ones(1000)]
     time = np.r_[0.5, np.full(4, 200.0), np.minimum(1 + rng.exponential(300, 1000), 200)]
     event = np.where(time < 200, 1 + np.arange(1005) % 2, 0)
     event[0] = 2
-    X = np.zeros((1005, 1))
-    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (start, time, event))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        model.estimators_[0].predict_survival_function(X[:5], [50])
-        model.predict_cumulative_incidence(X[:5], alive_at=1)
+    X, y = np.zeros((1005, 1)), np.column_stack([start, time, event])
+    model = CompetingRisks(MasaSurvival(**UNTRAINED, n_intervals=3), causes=[1, 2])
+    said = "^fewer than 10 .* from 0 to 1: .* alive_at of 1 or later"
+    with pytest.warns(UserWarning, match=said) as given:
+        model.fit(X, y)
+    assert [w.filename for w in given] == [__file__]
     assert model.n_at_risk([0, 0.5, 0.6, 1.1]).tolist() == [5, 5, 4, 1004]
     np.testing.assert_array_equal(model.n_at_risk(), model.n_at_risk(model.times_))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaSurvival(**UNTRAINED).fit(X, (start, time, event == 1))
+        model.predict_cumulative_incidence(X[:5], [50])
+        model.predict_cumulative_incidence(X[:5])
+    chooses = clone(model).set_params(estimator__n_epochs=1, estimator__restore_best=True)
+    with pytest.warns(UserWarning, match=said) as given:
+        chooses.fit(X, y, eval_set=[(X, y)]).refit(X, y)
+    assert [w.filename for w in given] == [__file__] * 2
+
+
+def test_times_that_few_rows_reached():
+    """Nine of two hundred are watched after 1, and all events of the cause 3 are theirs."""
+    X = np.zeros((200, 1))
+    time = np.r_[np.linspace(0.1, 1, 191), np.linspace(1.1, 1.9, 9)]
+    event = np.r_[np.arange(191) % 3, np.full(8, 3), 0]
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2, 3])
+    with pytest.warns(UserWarning, match="fewer than 10 training rows have the event 3 .8.: too"):
+        model.fit(X, (time, event))
+    assert model.estimators_[2].times_[0] > 1 == model.times_[-1]
+    said = r"after 1 \(nobody after 1.9\).* up to 1.5 for 4 of the 4"
     for predict in (model.predict_cumulative_incidence, model.predict_survival_function):
-        with pytest.warns(UserWarning, match="from 0 to 1: .* For 5 of the 5 rows") as given:
-            predict(X[:5], [50])
-        assert len(given) == 1 and given[0].filename == __file__
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            predict(X)
+        with pytest.warns(UserWarning, match=said) as given:
+            predict(X[:4], [0.5, 1.5], alive_at=[0, 0.5, 1, 1.4])
+        assert [w.filename for w in given] == [__file__]
+    model.estimator.times = [0.5, 1.5]
+    with pytest.warns(UserWarning, match="up to 1.5 for 200 of the 200"):
+        model.fit(X, (time, event)).predict_cumulative_incidence(X)
+    assert model.times_.tolist() == [0.5, 1.5]
 
 
 def test_rows_in_parts_and_every_form_of_input(monkeypatch):

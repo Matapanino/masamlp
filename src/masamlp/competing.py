@@ -25,7 +25,14 @@ from masamlp.core.metrics import (
     evaluate_metric,
 )
 from masamlp.core.serialization import _MANIFEST, _json_default, _json_safe_params
-from masamlp.core.survival import ConcordanceIndex, IntegratedBrier, SurvivalNLL, event_auc
+from masamlp.core.survival import (
+    ConcordanceIndex,
+    IntegratedBrier,
+    PopulationCurve,
+    SurvivalNLL,
+    entries,
+    event_auc,
+)
 from masamlp.survival import (
     FEW_EVENTS,
     MasaSurvival,
@@ -34,6 +41,7 @@ from masamlp.survival import (
     check_rising,
     few_cases,
     time_of_auc,
+    warn_of_gaps,
 )
 from masamlp.utils.validation import as_sample_weight
 
@@ -59,7 +67,7 @@ class CompetingRisks(BaseEstimator):
     Attributes:
         causes_: The ``causes`` of the fit.
         estimators_: The fitted ``MasaSurvival`` of each cause, in the order of ``causes_``.
-        times_: The ends of the time intervals of all of them.
+        times_: The ``times_`` of all of them, up to their ``watched_until_``.
     """
 
     def __init__(self, estimator: MasaSurvival, causes: Sequence[int]) -> None:
@@ -312,7 +320,11 @@ class CompetingRisks(BaseEstimator):
     @property
     def times_(self) -> np.ndarray:
         check_is_fitted(self, "estimators_")
-        return np.unique(np.concatenate([est.times_ for est in self.estimators_]))
+        times, one = [est.times_ for est in self.estimators_], self.estimators_[0]
+        times = np.unique(np.concatenate(times))
+        # A cause may have all of its events, and so all of its times, after that.
+        known = times <= one.watched_until_
+        return times[known] if one.times is None and known.any() else times
 
     def predict_cumulative_incidence(
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
@@ -324,7 +336,7 @@ class CompetingRisks(BaseEstimator):
 
         ``alive_at``, a number or one for each row: how long the row is known to be without any
         event already."""
-        self._warn_of_times(X, alive_at, times)
+        self._warn_of_times(X, times, alive_at)
         return self._probabilities(X, times, alive_at)[0]
 
     def predict_survival_function(
@@ -332,7 +344,7 @@ class CompetingRisks(BaseEstimator):
     ) -> np.ndarray:
         """The probability of no event of any cause up to each of ``times``,
         ``(n, len(times))``."""
-        self._warn_of_times(X, alive_at, times)
+        self._warn_of_times(X, times, alive_at)
         return self._probabilities(X, times, alive_at)[1]
 
     def n_at_risk(self, times: Any = None) -> np.ndarray:
@@ -340,10 +352,11 @@ class CompetingRisks(BaseEstimator):
         ``times_`` if ``None``."""
         return self.estimators_[0].n_at_risk(self.times_ if times is None else times)
 
-    def _warn_of_times(self, X: Any, alive_at: Any, times: Any) -> None:
+    def _warn_of_times(self, X: Any, times: Any, alive_at: Any) -> None:
         check_is_fitted(self, "estimators_")
-        one, *others = self.estimators_
-        one._warn_of_times(X, alive_at, times, others=others)
+        times = self.times_ if times is None else times
+        # All causes have the same training rows.
+        self.estimators_[0]._warn_of_times(len(X), times, alive_at, level=4)
 
     def score(self, X: Any, y: Any) -> float:
         """The mean log-likelihood of when the rows had their event and by which cause, larger
@@ -506,8 +519,9 @@ def _read(
 
 
 def _warn_of_rows(y: np.ndarray, weight: np.ndarray | None, causes: list[int]) -> None:
-    """What the training rows cannot tell."""
+    """What the training rows of all causes together cannot tell."""
     y = y if weight is None else y[weight > 0]
+    warn_of_gaps(PopulationCurve.fit(*y.T[:2], None, 1, entry=entries(y)), 4)
     counts = {cause: int((y[:, 1] == cause).sum()) for cause in causes}
     if few := [f"{cause} ({n})" for cause, n in counts.items() if n < FEW_EVENTS]:
         warnings.warn(
@@ -540,6 +554,7 @@ def _one_of_several(cause: int, folder: Path | None, callbacks: bool = False) ->
     an error names the cause. ``callbacks``: whether the call takes any."""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", "valid_0 has (no|only) ")
+        warnings.filterwarnings("ignore", "fewer than .* training rows were under observation")
         try:
             yield
         except NonFiniteError as err:
