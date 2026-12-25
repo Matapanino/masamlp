@@ -30,8 +30,12 @@ import numpy as np
 import pandas as pd
 import torch
 
-# 2024-01-31 or 31.1.2024, with or without a time.
-_DATE = re.compile(r"(\d{4}([-/.])\d{1,2}\2\d{1,2}|\d{1,2}([-/.])\d{1,2}\3\d{4})([ T].*)?")
+# 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
+_YEAR, _MONTH, _DAY = r"[12]\d{3}", r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
+_DATE = re.compile(
+    rf"(?:{_YEAR}([-/.]){_MONTH}\1{_DAY}|{_DAY}([-/.]){_MONTH}\2{_YEAR}"
+    rf"|{_MONTH}([-/.]){_DAY}\3{_YEAR}|(?:{_DAY}/{_MONTH}|{_MONTH}/{_DAY})/\d\d)(?:[ T].*)?"
+)
 _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
@@ -448,8 +452,9 @@ class TabularPreprocessor:
                     warnings.warn(
                         f"column {str(df.columns[i])!r} holds dates that are not of a date "
                         "dtype: each is a category, and those to come are unknown. Convert it "
-                        "with pd.to_datetime (periods: .dt.to_timestamp()), or name it in "
-                        "categorical_features",
+                        "with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
+                        "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
+                        "categorical_features together with all others",
                         stacklevel=2,
                     )
             return found

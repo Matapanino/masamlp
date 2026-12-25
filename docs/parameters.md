@@ -327,7 +327,10 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a
 column, and one of `datetime.date` objects, with `pd.to_datetime` first, and periods with
-`.dt.to_timestamp()`.
+`.dt.to_timestamp()`. If the day comes before the month, as in 5.3.2024 for March 5, give
+`pd.to_datetime` a `format` or `dayfirst=True`: without it this is May 3. To keep the dates as
+categories, name the column in `categorical_features`, and all your other categorical columns
+too, because a list there replaces `"auto"`.
 A `datetime64` or `timedelta64` column is one numeric
 input, in seconds: since 1970 in UTC for a date (one without a time zone counts
 as UTC), its length for a duration. `NaT` is a missing number. All dates after
@@ -426,15 +429,16 @@ tell apart. `realmlp_td_params("classification")` sets 0.1; pass `label_smoothin
 loss counts.
 
 A fitted network is often too sure of itself. scikit-learn 1.8 or newer corrects that with one
-number, a temperature, fitted on rows that were not used for training. The order of the classes
-in a row stays the same:
+number, a temperature, fitted on rows that were not used for training. Set them aside before the
+first `fit`: `X_calib` here has rows that neither `fit` nor the test score has seen, and a model
+from `refit(X, y)` with all rows has none left. The order of the classes in a row stays the same:
 
 ```python
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.frozen import FrozenEstimator
 
 calibrated = CalibratedClassifierCV(FrozenEstimator(model), method="temperature")
-calibrated.fit(X_valid, y_valid)
+calibrated.fit(X_calib, y_calib)
 calibrated.predict_proba(X_test)
 ```
 
