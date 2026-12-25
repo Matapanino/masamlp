@@ -20,7 +20,8 @@ scale. ``tabm`` and ``realm`` are the built-in examples.
 
 A model with a closed-form fit sets the class attribute ``solved = True`` and implements
 ``solve(train: TabularData, generator: torch.Generator)``, which the trainer calls once,
-on the training device, in place of all epochs. The objective must be squared error or a
+on the training device, in place of all epochs, with ``self.verbose`` set if it should
+report its progress. The objective must be squared error or a
 built-in classification one. ``xrfm`` is the built-in example.
 """
 

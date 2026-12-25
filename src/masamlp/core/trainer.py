@@ -1266,6 +1266,7 @@ def _fit_solved(
     result = TrainResult(evals_result={es.name: {} for es in eval_sets})
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is None:
+        model.verbose = config.verbose > 0
         model.solve(train, batch_generator(config.random_state))
         if checkpoint is not None:
             checkpoint.save({"epochs": 1, "model": model.state_dict()})

@@ -723,13 +723,21 @@ class BaseMasaModel(BaseEstimator):
             )
         x_num, x_cat = pre.transform(X)
         width = x_num.shape[1] + sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
-        if (self.model == "xrfm" and (self.model_params or {}).get("metric") == "full"
-                and width > WIDE_INPUT):
+        metrics = [{**(self.model_params or {}), **(member.get("model_params") or {})}.get("metric")
+                   for member in self.member_params or [{}]]
+        if self.model == "xrfm" and "full" in metrics and width > WIDE_INPUT:
             warnings.warn(
                 f"metric='full' of model='xrfm' holds a matrix of {width} x {width} inputs, one "
                 "for each number and each category, and all inputs of every training row; "
                 "'auto' and 'diag' need neither",
-                stacklevel=2,
+                stacklevel=3,
+            )
+        if self.model == "xrfm" and self.numeric_scaler == "quantile" and x_num.shape[1]:
+            warnings.warn(
+                "model='xrfm' measures distances, and the default numeric_scaler='quantile' puts "
+                "the largest value of a column far from all others, even if half of the rows have "
+                "it; start from MasaRegressor(**xrfm_params()) or use 'standard' or 'midrank'",
+                stacklevel=3,
             )
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)

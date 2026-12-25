@@ -936,17 +936,21 @@ recursive feature machine, or [xRFM](attribution.md) with a single leaf.
 **When to try it.** On tables of up to some 10,000 rows with mostly numeric columns, some of
 which matter more than others, or only in combination, and with a target that is not mostly
 noise: there the learned metric gains most. On a noisy target, `n_rounds=0` is as good and
-much faster. Its errors differ from those of a trained network, so the mean of both is often
-better than either. Where thousands of rows with little noise follow a complicated pattern,
+much faster. Its errors differ from those of a trained network: on 33 public tables of up to
+10,000 rows, the mean of two RealMLPs and `xrfm` had a loss 1.2% lower than the mean of three
+RealMLPs (lower on 26 tables). As many RealMLPs as fit into its time on one CPU core gained as
+much. Where thousands of rows with little noise follow a complicated pattern,
 the networks are better. Every category level counts as one 0/1 input.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
 its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,
-metric, round and ridge. Beyond `max_centers` rows, a balanced sample of that size learns the
+metric, round and ridge; `verbose=1` prints a line after each bandwidth. Beyond `max_centers`
+rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
 metric and carries the coefficients, which are then fitted to all rows; time grows with
-rows × `max_centers`². A smaller `max_centers` is the first thing to change when a fit takes too
-long. A larger one, such as 20,000 with 4.8 GB, can predict better. The model keeps its centers,
-so it contains training rows.
+rows × `max_centers`². When a fit takes too long, lower `selection_rows` or try fewer
+`bandwidths` first: up to some 10,000 rows, most of the time goes into the choice. With many more
+rows, lower `max_centers`. A larger one, such as 20,000 with 4.8 GB, can predict better. The model
+keeps its centers, so it contains training rows.
 
 **Solved, not trained.** There are no epochs, and `eval_set` is scored once. The options of
 the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoch`,
@@ -971,7 +975,8 @@ several rows belong to one person or device, the choice favors settings that rec
 held-out rows also fit the scale, the floor and the class shifts that turn it into
 probabilities. When `selection_rows` left out part of the table, they are first predicted
 again by a fit of the final size that leaves them out, with a metric that has not seen them
-either. That costs one more factorization.
+either. That costs one more factorization. In a small table few rows fit this map (60 of 300), so
+its probabilities are less exact than its order of the rows.
 
 **Weights.** Only the ratios of `sample_weight` count. A row with weight 2 acts like two
 copies of it in every solution, with the ridge relative to the mean weight. The whole fit

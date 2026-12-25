@@ -226,8 +226,8 @@ def xrfm_params() -> dict[str, Any]:
     """Preprocessing for ``model="xrfm"``, whose kernel measures distances. On
     standardized columns, two rows are on average as far apart as two different
     categories in the 0/1 columns that the model makes itself. The default quantile
-    scaler would put a 0/1 column at -5.2 and 5.2, and ``cat_encoding="onehot"`` scales
-    the categories too."""
+    scaler would put the two values of a 0/1 column 5 apart or more, and
+    ``cat_encoding="onehot"`` scales the categories too."""
     return {"model": "xrfm", "numeric_scaler": "standard", "cat_encoding": "embedding"}
 
 

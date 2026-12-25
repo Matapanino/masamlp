@@ -643,9 +643,23 @@ def test_a_full_metric_of_very_many_categories_is_a_warning(monkeypatch):
     df = pd.DataFrame({"id": [f"n{i}" for i in range(30)]})
     with pytest.warns(UserWarning, match="matrix of 30 x 30 inputs"):
         _est(params={**PLAIN, "metric": "full"}).fit(df, np.arange(30.0))
+    with pytest.warns(UserWarning, match="matrix of 30 x 30 inputs"):
+        _est(params=PLAIN, n_ens=2, member_params=[{}, {"model_params": {"metric": "full"}}]).fit(
+            df, np.arange(30.0))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _est(params=PLAIN).fit(df, np.arange(30.0))
+
+
+def test_the_default_scaler_is_a_warning_for_a_model_of_distances(mixed):
+    df, y = mixed
+    with pytest.warns(UserWarning, match=r"xrfm_params\(\)") as caught:
+        _est(params=PLAIN, numeric_scaler="quantile").fit(df, y)
+    assert caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _est(params=PLAIN, numeric_scaler="midrank").fit(df, y)
+        _est(params=PLAIN, numeric_scaler="quantile").fit(df[["c"]], y)  # no number to scale
 
 
 def test_only_categories_and_repeated_rows():
@@ -741,6 +755,17 @@ def test_no_gradient_step_and_one_evaluation(monkeypatch, table, capsys):
     assert "valid_0-rmse" in capsys.readouterr().out
     assert _est().fit(x, y).best_iteration_ is None
     assert np.isfinite(est.refit(x, y).predict(x_new)).all()
+
+
+def test_verbose_reports_the_search_while_it_runs(table, capsys):
+    x, y, *_ = table
+    _est(verbose=1).fit(x, y)
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(":")[0] for line in lines] == [
+        "bandwidth 1", "bandwidth 3", "[0] train_loss"]
+    assert "held-out error" in lines[0]
+    _est().fit(x, y)
+    assert not capsys.readouterr().out
 
 
 @pytest.mark.parametrize("weighted", [False, True])

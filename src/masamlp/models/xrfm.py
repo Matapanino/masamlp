@@ -322,6 +322,7 @@ class TabularXRFM(nn.Module):
 
     embedding_kind = "tokens"  # the raw codes; no trainable embedding is built
     solved = True
+    verbose = False
 
     def __init__(
         self,
@@ -568,5 +569,8 @@ class TabularXRFM(nn.Module):
                 if self.both and not path:  # the first diagonal metric is that of the full one
                     todo.append((found.diagonal().clone(), [path_ridge]))
                 todo.append((found, [*path, path_ridge]))
+            if self.verbose:
+                least = min(row[-1] for row in tried if row[0] == factor)
+                print(f"bandwidth {factor:g}: held-out error {least:.5f}", flush=True)
         self.search = torch.tensor(tried).to(self.search)
         return *best[1:], test, best_guess + level
