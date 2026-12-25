@@ -386,14 +386,15 @@ class CompetingRisks(BaseEstimator):
         time has a higher predicted probability of it than one that has not. Both need rows that
         were observed from time 0; :meth:`score` does not.
 
-        ``times``: where ``"ibs"`` compares, by default at ``times_``, which differ between
-        models if the ``estimator`` has no ``times``, and the one time of ``"auc"``."""
+        ``times``: ``"ibs"`` averages from the first to the last of them, and one time alone gives
+        the Brier score at it; by default they are ``times_``, which differ between models if the
+        ``estimator`` has no ``times``. ``"auc"`` needs one time."""
         check_is_fitted(self, "estimators_")
         if metric not in ("ibs", "auc"):
             raise ValueError(f"Unknown metric {metric!r}. Available: ('ibs', 'auc')")
         causes, seen = self.causes_, self.estimators_[0].last_time_
         if metric == "ibs":
-            grid = self.times_ if times is None else check_rising(times)
+            grid = self.times_ if times is None else check_rising(np.atleast_1d(times))
         y = as_survival_target(y, causes)
         if len(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")

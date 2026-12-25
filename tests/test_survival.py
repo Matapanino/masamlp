@@ -343,7 +343,7 @@ def test_the_brier_score_equals_plain_loops(grid):
     rng = np.random.default_rng(0)
     hazard = np.cumsum(rng.exponential(0.2, (60, len(cuts))), axis=1)
     reach = [60 * kaplan_meier_of_censoring(new_time, new_event, t, before=True) for t in cuts]
-    scores, kept = [0.0], cuts[np.array(reach) >= 6]
+    scores, kept = [], cuts[np.array(reach) >= 6]
     assert new_time[0] in kept and len(kept) < len(cuts)
     for k, t in enumerate(kept):
         total = 0.0
@@ -356,10 +356,13 @@ def test_the_brier_score_equals_plain_loops(grid):
                 total += (1 - alive) ** 2 / kaplan_meier_of_censoring(
                     new_time, new_event, t, before=True)
         scores.append(total / 60)
-    edges = np.r_[0.0, kept]
-    area = sum((edges[k + 1] - edges[k]) * (scores[k] + scores[k + 1]) / 2
-               for k in range(len(kept)))
-    np.testing.assert_allclose(metric(pair(new_time, new_event), hazard), area / edges[-1])
+    area = sum((kept[k + 1] - kept[k]) * (scores[k] + scores[k + 1]) / 2
+               for k in range(len(kept) - 1))
+    y = pair(new_time, new_event)
+    np.testing.assert_allclose(metric(y, hazard), area / (kept[-1] - kept[0]))
+    for k, t in enumerate(kept):  # at one time it is the Brier score
+        one = IntegratedBrier(np.array([t]))(y, hazard[:, [k]])
+        np.testing.assert_allclose(one, scores[k])
 
 
 def test_the_brier_score_ends_where_no_scored_row_can_be_observed():
@@ -401,7 +404,7 @@ def test_a_cut_needs_ten_rows_that_could_reach_it():
         y = pair(np.r_[np.ones(50), np.full(49, 4.0), time],
                  np.r_[np.ones(50), np.zeros(49), event])
         curves = [np.tile(-np.log([0.5, value]), (100, 1)) for value in (1e-9, 0.25)]
-        assert metric(y, curves[0]) == metric(y, curves[1]) == pytest.approx(0.125)
+        assert metric(y, curves[0]) == metric(y, curves[1]) == pytest.approx(0.25)
 
 
 def test_a_shorter_follow_up_does_not_reward_a_curve_that_falls_too_low():
@@ -412,7 +415,7 @@ def test_a_shorter_follow_up_does_not_reward_a_curve_that_falls_too_low():
     assert metric(y, np.stack([half, half], 1)) < metric(y, np.stack([half, half + 5], 1))
 
 
-def test_the_brier_score_starts_at_time_zero():
+def test_a_brier_score_needs_a_time_after_zero():
     y = pair([0.0, 0.0, 2.0, 3.0], [1.0, 0.0, 1.0, 0.0])
     hazard = np.tile([0.3, 0.9], (4, 1))
     assert np.isfinite(IntegratedBrier(np.array([0.0, 2.0]))(y, hazard))

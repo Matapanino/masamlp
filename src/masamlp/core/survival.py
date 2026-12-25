@@ -498,11 +498,11 @@ def event_auc(
 
 class IntegratedBrier(BaseMetric):
     """Integrated Brier score: the squared error of the survival curve against 1 (still
-    without the event) or 0, averaged over the time from 0 to the last cut by the trapezoidal
-    rule on the cuts. A row censored before a time does not count there; the censoring curve
-    of the scored rows gives its weight to the others (Graf et al. 1999). It ends before the
-    first cut at which, by this curve, fewer than ten scored rows could have been seen, or
-    fewer than a tenth of them if they are less than 100.
+    without the event) or 0, averaged over the time from the first cut to the last by the
+    trapezoidal rule on the cuts; with one cut it is the Brier score there. A row censored before
+    a time does not count there; the censoring curve of the scored rows gives its weight to the
+    others (Graf et al. 1999). It ends before the first cut at which, by this curve, fewer than
+    ten scored rows could have been seen, or fewer than a tenth of them if they are less than 100.
 
     With ``objective="cox"``, the baseline is that of the scored rows."""
 
@@ -548,6 +548,7 @@ class IntegratedBrier(BaseMetric):
         # An event 2 is one of another cause: this one will never happen.
         error = gone * np.where(event[:, None] > 1, 1.0 - survival, survival) ** 2 / own[:, None]
         error += alive[:, kept] * (1.0 - survival) ** 2 / observed
-        brier = np.r_[0.0, error.mean(axis=0)]
-        width = np.diff(times, prepend=0.0)
-        return float(np.sum(width * (brier[1:] + brier[:-1]) / 2) / times[-1])
+        brier = error.mean(axis=0)
+        if len(times) == 1:
+            return float(brier[0])
+        return float(np.sum(np.diff(times) * (brier[1:] + brier[:-1]) / 2) / (times[-1] - times[0]))

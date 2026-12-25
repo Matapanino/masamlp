@@ -950,10 +950,12 @@ def test_the_brier_score_of_each_cause():
     curve = model.predict_cumulative_incidence(X, at)
     for k, cause in enumerate([1, 2]):
         had = (time[:, None] <= at) & (event[:, None] == cause)
-        error = np.r_[0.0, ((curve[:, k] - had) ** 2).mean(axis=0)]
-        want = np.sum(np.diff(np.r_[0.0, at]) * (error[1:] + error[:-1]) / 2) / at[-1]
+        error = ((curve[:, k] - had) ** 2).mean(axis=0)
+        want = np.sum(np.diff(at) * (error[1:] + error[:-1]) / 2) / (at[-1] - at[0])
         assert got[k] == pytest.approx(want, rel=1e-9)
     # Censored rows hardly change it.
+        for i, t in enumerate(at):
+            assert model.evaluate(X, (time, event), times=t)[k] == pytest.approx(error[i], rel=1e-9)
     end = rng.exponential(2.0, 20_000)
     seen = np.minimum(time, end), np.where(time <= end, event, 0)
     np.testing.assert_allclose(model.evaluate(X, seen, times=at), got, rtol=0.03)

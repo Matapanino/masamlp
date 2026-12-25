@@ -308,18 +308,18 @@ model predicts.
   has its event first. Only risks that are exactly equal count as ties. Where the true curves cross
   and many rows are censored, a wrong order can score higher than the right one.
 - `"ibs"`, the integrated Brier score, is the squared error of the curves against what happened,
-  averaged over the time from 0 to the last of `times`, without those that too few of the scored
-  rows could reach. Give all models the same `times`: by default they are `times_`, which depend on
-  the training rows and on `n_intervals`. As `eval_metric` it compares at the ends of all
-  intervals, also those after `watched_until_`.
+  averaged over the time from the first to the last of `times`, without those that too few of the
+  scored rows could reach. With one time it is the Brier score there. Give all models the same
+  `times`: by default they are `times_`, which depend on the training rows and on `n_intervals`.
+  As `eval_metric` it compares at the ends of all intervals, also those after `watched_until_`.
 - `"ipa"` says how good a model is by itself: the share of the `"ibs"` of the Kaplan-Meier
   curve of the training rows, the same for every row, that the model takes away. 0 is no
   better than that curve, 1 is perfect.
 - `"auc"` answers "who has the event until `times`": how often a row that has it by then got a
-  higher probability than one that has not. 0.5 is a guess. Rows censored before are left out, and
-  the others get the weights of `"ibs"` for that. Prefer it to `"c_index"` if a time matters: that
-  also asks who of two rows has the event first when both have it, or both later, and there a
-  model with a wrong answer to your question can win
+  higher probability than one that has not (the cumulative/dynamic AUC). 0.5 is a guess. Rows
+  censored before are left out, and the others get the weights of `"ibs"` for that. Prefer it to
+  `"c_index"` if a time matters: that also asks who of two rows has the event first when both have
+  it, or both later, and there a model with a wrong answer to your question can win
   ([Blanche, Kattan and Gerds 2019](https://doi.org/10.1093/biostatistics/kxy006)).
 
 In a search, larger must be better:
