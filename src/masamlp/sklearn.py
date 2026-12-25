@@ -722,6 +722,15 @@ class BaseMasaModel(BaseEstimator):
                 stacklevel=3,
             )
         x_num, x_cat = pre.transform(X)
+        width = x_num.shape[1] + sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
+        if (self.model == "xrfm" and (self.model_params or {}).get("metric") == "full"
+                and width > WIDE_INPUT):
+            warnings.warn(
+                f"metric='full' of model='xrfm' holds a matrix of {width} x {width} inputs, one "
+                "for each number and each category, and all inputs of every training row; "
+                "'auto' and 'diag' need neither",
+                stacklevel=2,
+            )
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
         weight = as_sample_weight(sample_weight, n_rows)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import pickle
+import warnings
 from itertools import accumulate
 from pathlib import Path
 
@@ -298,6 +299,25 @@ def test_wide_tables_keep_the_codes_of_their_categories(monkeypatch, max_centers
     torch.testing.assert_close(coded.search, written.search, atol=1e-5, rtol=0)
     new = cat.roll(1, 0)
     torch.testing.assert_close(coded(x.float(), new), written(x.float(), new), atol=1e-4, rtol=0)
+
+
+def test_gradients_are_taken_in_blocks_that_suit_wide_tables(monkeypatch):
+    """Of 0/1 inputs there is a gradient for each, also where the rows are kept as codes."""
+    monkeypatch.setattr(xrfm, "BLOCK", 2**14)
+    size = 20_000
+    z = torch.cat([_normal(60, 1), torch.arange(60.0).double()[:, None] * 300], dim=1)
+    args = z, z, _normal(60, 1), torch.ones(60).double(), torch.ones(size).double(), 1.0, 1.0
+    peak = _peak_bytes(lambda: xrfm.gradient_metric(*args, [size]))
+    assert peak < 8 * 8 * size
+
+
+def test_the_square_of_a_block_goes_into_one_half_of_the_matrix(monkeypatch):
+    monkeypatch.setattr(xrfm, "_COLUMNS", 7)
+    gram = _normal(30, 23)
+    normal = torch.eye(23).double()
+    xrfm.add_square(normal, gram)
+    expected = torch.eye(23).double() + gram.T @ gram
+    torch.testing.assert_close(normal.tril(), expected.tril())
 
 
 def test_a_solution_that_is_not_finite_is_an_error():
@@ -616,6 +636,16 @@ def test_missing_values_and_unseen_categories(mixed):
     assert np.isfinite(unseen).all()
     np.testing.assert_array_equal(unseen, est.predict(new.assign(c=None)))
     assert np.mean((est.predict(df) - y) ** 2) < 0.3 * np.var(y)
+
+
+def test_a_full_metric_of_very_many_categories_is_a_warning(monkeypatch):
+    monkeypatch.setattr(sklearn_mod, "WIDE_INPUT", 29)
+    df = pd.DataFrame({"id": [f"n{i}" for i in range(30)]})
+    with pytest.warns(UserWarning, match="matrix of 30 x 30 inputs"):
+        _est(params={**PLAIN, "metric": "full"}).fit(df, np.arange(30.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _est(params=PLAIN).fit(df, np.arange(30.0))
 
 
 def test_only_categories_and_repeated_rows():

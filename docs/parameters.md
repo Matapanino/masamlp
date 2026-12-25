@@ -911,7 +911,7 @@ The shared embedding keys do not apply.
 | `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
 | `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
-| `max_centers` | `20000` | Most rows that carry a coefficient. |
+| `max_centers` | `10000` | Most rows that carry a coefficient. |
 
 Start from `masamlp.xrfm_params()`:
 
@@ -935,12 +935,12 @@ better than either. Where thousands of rows with little noise follow a complicat
 the networks are better. Every category level counts as one 0/1 input.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
-its square: 10,000 rows take 1.2 GB and 20,000 rows 4.8 GB. Choosing the settings adds one
-small fit per bandwidth, metric, round and ridge. Beyond `max_centers` rows,
-a balanced sample of that size learns the metric and carries the coefficients, which are
-then fitted to all rows; time grows with rows × `max_centers`². A smaller `max_centers` is
-the first thing to change when a fit takes too long. The model keeps its centers, so it
-contains training rows.
+its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,
+metric, round and ridge. Beyond `max_centers` rows, a balanced sample of that size learns the
+metric and carries the coefficients, which are then fitted to all rows; time grows with
+rows × `max_centers`². A smaller `max_centers` is the first thing to change when a fit takes too
+long. A larger one, such as 20,000 with 4.8 GB, can predict better. The model keeps its centers,
+so it contains training rows.
 
 **Solved, not trained.** There are no epochs, and `eval_set` is scored once. The options of
 the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoch`,

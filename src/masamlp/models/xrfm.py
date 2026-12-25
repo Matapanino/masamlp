@@ -21,10 +21,11 @@ from masamlp.core.metrics import NonFiniteError
 from masamlp.data.dataset import TabularData
 
 # metric="auto" also tries the full matrix up to this many inputs. With more of them and a
-# diagonal metric, categories stay codes: their 0/1 inputs are never written out.
+# diagonal metric, categories stay codes: their 0/1 inputs are not written out for all rows.
 FULL_METRIC_WIDTH = 256
 # Entries of a kernel matrix held at once by a prediction or the normal equations (float64).
 BLOCK = 2**24
+_COLUMNS = 1024  # of the normal equations that are computed at once
 # Rows that suffice for the median distance and for scoring a setting.
 _DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
 
@@ -105,7 +106,7 @@ def gradient_metric(
     ``kernel(x, z) @ coef`` (of their squares for a diagonal metric), divided by its
     largest entry. ``None`` for a constant fit."""
     total = torch.zeros_like(metric)
-    size = max(1, BLOCK // len(z))
+    size = max(1, BLOCK // max(len(z), len(metric)))
     numbers_z, codes_z = _with_codes(z, sizes)
     for rows, w in zip(x.split(size), weight.split(size), strict=True):
         distance = distances(rows, z, metric, sizes)
@@ -174,8 +175,8 @@ def solve_spd(
 
 
 def solve_kept(matrix: Tensor, target: Tensor) -> Tensor:
-    """:func:`solve_spd` for a ``matrix`` that is needed again. Half of it is overwritten,
-    but never read; what is added to the matrix later must be symmetric too."""
+    """:func:`solve_spd` for a ``matrix`` that is needed again. What is above its diagonal is
+    never read, but overwritten."""
     diagonal = matrix.diagonal().clone()
 
     def restore() -> Tensor:
@@ -185,6 +186,14 @@ def solve_kept(matrix: Tensor, target: Tensor) -> Tensor:
     solution = solve_spd(restore, target, _factor_below)
     restore()
     return solution
+
+
+def add_square(matrix: Tensor, gram: Tensor) -> None:
+    """Add ``gram.T @ gram`` to a ``matrix`` for :func:`solve_kept`, but hardly anything above
+    its diagonal, which saves half of the work."""
+    for start in range(0, len(matrix), _COLUMNS):
+        part = gram[:, start : start + _COLUMNS]
+        matrix[start:, start : start + _COLUMNS].addmm_(gram[:, start:].T, part)
 
 
 def solve_refined(matrix: Tensor, target: Tensor) -> Tensor | None:
@@ -326,7 +335,7 @@ class TabularXRFM(nn.Module):
         ridges: float | Sequence[float] = (1e-3, 1e-2, 1e-1, 1.0),
         exponent: float = 1.0,
         selection_rows: int = 4000,
-        max_centers: int = 20_000,
+        max_centers: int = 10_000,
     ) -> None:
         super().__init__()
         n_num, self.sizes = embedding_config["n_num"], embedding_config["cat_cardinalities"]
@@ -487,8 +496,7 @@ class TabularXRFM(nn.Module):
                     gram = kernel(distances(x[part].double(), z, metric, self.codes), *shape)
                     target.add_(gram.T @ (weight[part, None] * y[part]))
                     ones.add_(gram.T @ weight[part])
-                    gram *= weight[part, None].sqrt()
-                    normal.addmm_(gram.T, gram)
+                    add_square(normal, gram.mul_(weight[part, None].sqrt()))
 
             add(rest.nonzero()[:, 0])
             if again:
