@@ -19,15 +19,13 @@ train together (`ens_mode="vectorized"`) share this buffer, but read neither an 
 a persistent buffer that `set_schedule_t` changes. A persistent buffer that the training itself
 changes, like the running mean of a batch norm, needs `ens_mode="loop"`: only there does the
 best epoch, or a fit that goes on from a checkpoint, get its own value back.
-`snapshots` puts the weights of each epoch into the network in turn, as `restore_best` does with
-those of the best one. So what the network makes of its weights has to follow
-`load_state_dict`. Meanwhile every other thread that predicts with a registered model and
-`snapshots` waits, and so does `os.fork()`. A `copy.deepcopy` or a pickle of the estimator, which
-joblib makes for its processes, parts what the network holds besides its weights: a view of a weight
-becomes a tensor of its own, and a hook that remembers the network it was made for still reads
-that one. Such a copy predicts with the weights of the best epoch in these places. So let a hook
-read weights from its argument `module`, take a view where you use it, or save and load the
-estimator instead.
+`restore_best` puts the weights of the best epoch back into the network. So what the network makes
+of its weights has to follow `load_state_dict`. A `copy.deepcopy` or a pickle of the estimator,
+which joblib makes for its processes, parts what the network holds besides its weights: a view of a
+weight becomes a tensor of its own, and a hook that remembers the network it was made for still
+reads that one. So let a hook read weights from its argument `module`, take a view where you use
+it, or save and load the estimator instead. `snapshots` makes such copies, one per epoch, and
+therefore refuses a registered model and a registered part of one.
 Name buffers that hold training rows in a class attribute `static_state_keys`: epochs and
 checkpoints are then kept without them. This is only for what the training
 never changes: all epochs, the best one too, would get the last value of a memory that it fills.

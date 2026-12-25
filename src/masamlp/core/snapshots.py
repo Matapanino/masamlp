@@ -6,12 +6,9 @@ on what each of them predicts for ``valid_0`` gives the epochs their weights.
 
 from __future__ import annotations
 
-import contextlib
 import copy
-import os
-import threading
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable
 
 import numpy as np
 from torch import Tensor, nn
@@ -71,99 +68,6 @@ def copy_network(model: nn.Module) -> nn.Module:
     return copy.deepcopy(model, done)
 
 
-class Home:
-    """A registered ``model`` and its ``own`` weights, those of the best epoch or what somebody
-    made of them after the fit, for the time that others are in it: those of the ``guest``."""
-
-    def __init__(self, model: nn.Module) -> None:
-        self.model, self.own, self.guest = model, _learned(model), None
-
-    def settle(self) -> dict[str, Tensor] | None:
-        """The model has its own weights, and ``own`` is what they are now. Returns the guest
-        that had to leave: this thread is in the middle of a prediction with it."""
-        guest = self.guest
-        if guest is None:
-            self.own = _learned(self.model)
-        else:
-            self.put(None)
-        return None if guest is self.own else guest
-
-    def put(self, guest: dict[str, Tensor] | None) -> None:
-        """Another epoch into the model, or its own weights. An interrupt may stop the copying
-        half way; so the weights that should be there are put in before it goes on."""
-        self.guest, stopped = guest or self.own, None
-        for _ in range(3):
-            try:
-                _load(self.model, self.guest)
-                break
-            except BaseException as err:
-                stopped = stopped or err
-        else:
-            raise stopped
-        self.guest = guest
-        if stopped is not None:
-            raise stopped
-
-    def __setstate__(self, state: dict) -> None:  # of a copy, maybe made during a prediction
-        self.__dict__.update(state)
-        with _SWAPS:
-            _load(self.model, self.own)
-        self.guest = None
-
-
-class EpochWeights:
-    """What a registered model is after another epoch than its best one. Such a network can
-    hold what a copy of it does not get right: a view of a weight, or a hook that reads or writes
-    the network that it was made for. So there is no copy. ``loaded`` puts the weights into the
-    network itself, just as ``restore_best`` does with those of the best epoch."""
-
-    def __init__(self, home: Home, state: dict[str, Tensor]) -> None:
-        self.home, self.state = home, state
-
-    @property
-    def model(self) -> nn.Module:
-        return self.home.model
-
-    def state_dict(self) -> dict[str, Tensor]:
-        return self.state
-
-
-_SWAPS = threading.RLock()
-if hasattr(os, "register_at_fork"):  # a child would wait for a thread that it does not have
-    os.register_at_fork(
-        before=_SWAPS.acquire, after_in_parent=_SWAPS.release, after_in_child=_SWAPS.release
-    )
-
-
-@contextlib.contextmanager
-def exclusive(networks: Iterable[nn.Module | EpochWeights]) -> Iterator[None]:
-    """The networks have their own weights, until ``loaded`` gives them others, and no other
-    thread can do that."""
-    homes = {id(net.home): net.home for net in networks if isinstance(net, EpochWeights)}
-    with _SWAPS if homes else contextlib.nullcontext(), contextlib.ExitStack() as after:
-        for home in homes.values():
-            # Also without a guest: the network may have saved what it predicted.
-            after.callback(home.put, home.settle())
-        yield
-
-
-def network_of(network: nn.Module | EpochWeights) -> nn.Module:
-    return network.model if isinstance(network, EpochWeights) else network
-
-
-@contextlib.contextmanager
-def loaded(network: nn.Module | EpochWeights) -> Iterator[nn.Module]:
-    """The network to predict with, inside of :func:`exclusive`."""
-    if not isinstance(network, EpochWeights):
-        yield network
-        return
-    try:
-        network.home.put(network.state)
-        yield network.model
-    finally:
-        network.home.put(None)
-
-
 def _load(model: nn.Module, state: dict[str, Tensor]) -> None:
     model.load_state_dict(state, strict=not getattr(model, "static_state_keys", ()))
 
@@ -181,12 +85,9 @@ def state_now(model: nn.Module) -> dict[str, Tensor]:
 
 def networks(
     model: nn.Module, states: dict[int, dict[str, Tensor]]
-) -> dict[int, nn.Module | EpochWeights]:
-    """``model`` with the weights of each epoch."""
-    if not is_built_in(model):
-        home = Home(model) if states else None
-        return {epoch: EpochWeights(home, state) for epoch, state in states.items()}
-    models: dict[int, nn.Module | EpochWeights] = {}
+) -> dict[int, nn.Module]:
+    """A copy of ``model`` with the weights of each epoch."""
+    models = {}
     for epoch, state in states.items():
         models[epoch] = copy_network(model)
         _load(models[epoch], state)
@@ -200,7 +101,7 @@ def mix_epochs(
     predict: Callable[..., np.ndarray],
     score: Callable[[np.ndarray], float],
     minimize: bool,
-) -> tuple[dict[int, float], dict[int, nn.Module | EpochWeights]]:
+) -> tuple[dict[int, float], dict[int, nn.Module]]:
     """The weights of the finished epochs that count, and the networks after those other
     than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``. The
     training is done, so nothing here may lose it: what fails leaves the best epoch alone."""

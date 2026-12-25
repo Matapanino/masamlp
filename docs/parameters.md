@@ -255,17 +255,16 @@ After the training, the kept epochs and the best one predict `valid_0` once more
 training table), and get weights by greedy selection: ten times, the epoch that most improves
 the first metric of the mean joins it, and the best mean on the way is taken. An epoch that
 does not help gets no weight. This calls the metric up to ten times for each of these
-epochs, which counts for a slow one. `snapshot_weights_` holds the result, one dict per member. Its keys
-count finished epochs, as `n_epochs` and `stop_epoch` do: the best epoch has the key
-`best_iteration_ + 1`. The scores of the fit, and so the best epoch and `best_score_`, can
+epochs, which counts for a slow one. `snapshot_weights_` holds the result, one dict per
+member. Its keys count finished epochs, as `n_epochs` and `stop_epoch` do: the best epoch has
+the key `best_iteration_ + 1`. The scores of the fit, and so the best epoch and `best_score_`, can
 come from other predictions than these: `model="gpt"` takes fewer column orders during the
 fit, and a vectorized one ignores `amp_predict`.
 
 `predict`, `predict_proba` and the per-member predictions return the mixture. During `fit`
 every kept epoch needs memory on the CPU for a copy of the weights. Afterwards each one with
 a weight costs what another member costs: a forward pass, its weights and, in a retrieval
-model, its own encoding of the training rows. A model that you registered encodes them anew for
-every prediction, because it takes turns with the weights of its epochs. `models_`, `best_iteration_`, `best_score_` and
+model, its own encoding of the training rows. `models_`, `best_iteration_`, `best_score_` and
 `evals_result_` describe the best epoch, from which a fit with this model as `init_model`
 starts too.
 
@@ -278,8 +277,8 @@ For the out-of-fold predictions of `cross_fit` that feed a stack or a blend, giv
 a `validation_fraction`: each fold then chooses on rows of its own.
 
 `refit` cannot choose weights without validation rows. `model.set_params(snapshots=None)`
-before `refit` trains on all rows to the best epoch. RealPack and, with several members,
-`epoch_selection="ensemble"` do not work with `snapshots`.
+before `refit` trains on all rows to the best epoch. RealPack, `xrfm`, a model that you
+registered and, with several members, `epoch_selection="ensemble"` do not work with `snapshots`.
 
 ### Shared per-step schedules
 

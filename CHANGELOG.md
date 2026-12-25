@@ -30,6 +30,7 @@ New:
   `MasaSurvival` get the same `times`.
 - Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
   ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
+  Registered models do not support it.
 - `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
   brought no better epoch.
 - `label_position="any"` in the `model_params` of `gpt` trains the label as one more

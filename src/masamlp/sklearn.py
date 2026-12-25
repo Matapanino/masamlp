@@ -50,7 +50,6 @@ stay linear, and two of them also feed the skip::
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import inspect
 import os
@@ -98,11 +97,8 @@ from masamlp.core.objectives import (
 )
 from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snapshots
 from masamlp.core.snapshots import (
-    EpochWeights,
-    exclusive,
-    loaded,
+    is_built_in,
     mix_epochs,
-    network_of,
     state_now,
 )
 from masamlp.core.trainer import (
@@ -988,6 +984,14 @@ class BaseMasaModel(BaseEstimator):
                 num_embedding=self.num_embedding,
             )
             self._check_skip_rate(model, member_model_params[member])
+            if self.snapshots is not None and not is_built_in(model):
+                # A copy may be wrong: it reads a view of a weight of the network it was made
+                # from, or its hooks do.
+                raise ValueError(
+                    "snapshots needs one of masamlp's own networks without a registered part, "
+                    f"which model={self.model!r} with these model_params is not. "
+                    "Use snapshots=None, for example with n_ens=2"
+                )
             if getattr(model, "needs_data_init", False):
                 # Data-driven initialization (RealMLP-TD's layerwise `std` +
                 # `he+5`). Gated on the model asking for it so a model that
@@ -1014,8 +1018,7 @@ class BaseMasaModel(BaseEstimator):
                 model.fit_init(train, *(members[:1] if shares else ()))
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
-                with init_model._at_rest():
-                    _copy_weights(start, model)
+                _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
                 self._adapt_start(model, train)
@@ -1130,10 +1133,9 @@ class BaseMasaModel(BaseEstimator):
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
-            with contextlib.nullcontext() if init_model is None else init_model._at_rest():
-                begins = None if init_model is None else [
-                    list(state_now(model).items()) for model in init_model.models_
-                ]
+            begins = None if init_model is None else [
+                list(state_now(model).items()) for model in init_model.models_
+            ]
             mark = fingerprint(
                 {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
                  "ple_bins": ple_bins, **settings,
@@ -1228,9 +1230,8 @@ class BaseMasaModel(BaseEstimator):
 
         if init_model is not None and len(init_model.models_) == 1:
             start = init_model.models_[0]
-            with init_model._at_rest():
-                copies = [i for i, member in enumerate(members)
-                          if any(_same_training(start, member, other) for other in members[:i])]
+            copies = [i for i, member in enumerate(members)
+                      if any(_same_training(start, member, other) for other in members[:i])]
             if copies:
                 warnings.warn(
                     f"members {copies} are copies of earlier ones: they started from the same "
@@ -1285,7 +1286,7 @@ class BaseMasaModel(BaseEstimator):
         valid: EvalSet,
         metric: BaseMetric,
         inverse: Callable[[np.ndarray], np.ndarray] | None,
-    ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module | EpochWeights]]]:
+    ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module]]]:
         """The epochs that ``snapshots`` mixes for each member, chosen on what ``predict``
         returns for ``valid``. The fit can have scored other predictions: model="gpt" with
         fewer column orders, a vectorized one without ``amp_predict``."""
@@ -1664,11 +1665,10 @@ class BaseMasaModel(BaseEstimator):
         what it returns."""
         self._check_fitted()
         mixtures = self._mixtures()
-        networks = [net for nets in mixtures for net, _ in nets]
+        networks = [network for nets in mixtures for network, _ in nets]
         x_num, x_cat = self.preprocessor_.transform(X)
         data = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
-        with exclusive(networks):
-            preds = iter(self._network_predictions(networks, data, transform, rows))
+        preds = iter(self._network_predictions(networks, data, transform, rows))
 
         def mean(weights: list[float]) -> np.ndarray:
             # In float64: three probabilities near 1 can add up to more than 1 in float32.
@@ -1680,19 +1680,7 @@ class BaseMasaModel(BaseEstimator):
             for nets in mixtures
         ]
 
-    def __getstate__(self) -> dict[str, Any]:
-        with self._at_rest():  # brings up to date what the copy puts into its networks
-            return super().__getstate__()
-
-    def _at_rest(self) -> contextlib.AbstractContextManager:
-        """Every network has the weights of its best epoch here, also while another thread
-        predicts, which can put those of other epochs into one."""
-        return exclusive(
-            net for others in getattr(self, "_snapshot_models", None) or ()
-            for net in others.values()
-        )
-
-    def _mixtures(self) -> list[list[tuple[torch.nn.Module | EpochWeights, float]]]:
+    def _mixtures(self) -> list[list[tuple[torch.nn.Module, float]]]:
         """The networks that make each member's prediction, with their weights: the one of
         its best epoch, and those that ``snapshots`` mixes with it."""
         members = getattr(self, "models_", None) or [self.model_]
@@ -1708,14 +1696,13 @@ class BaseMasaModel(BaseEstimator):
 
     def _network_predictions(
         self,
-        networks: list[torch.nn.Module | EpochWeights],
+        networks: list[torch.nn.Module],
         data: TabularData,
         transform: Callable[[torch.Tensor], torch.Tensor],
         rows: torch.Tensor | None,
     ) -> list[np.ndarray]:
         """Run every network over the encoded rows, batched, on its prediction device."""
-        members = [network_of(network) for network in networks]
-        member_cuda = {d for m in members if (d := module_device(m)).type == "cuda"}
+        member_cuda = {d for m in networks if (d := module_device(m)).type == "cuda"}
         if (
             isinstance(self.device, str)
             and self.device in ("auto", "cuda")
@@ -1741,28 +1728,27 @@ class BaseMasaModel(BaseEstimator):
             device = torch.device("mps", 0)
         autocast_dtype = resolve_predict_amp(self.amp_predict, device)
         preds = []
-        if any(module_device(model) != device for model in members):
-            move_corpus(members, device)
+        if any(module_device(model) != device for model in networks):
+            move_corpus(networks, device)
         # See Trainer.fit.
         on_cpu = device.type == "cpu" or (is_solved(self.model) and device.type != "cuda")
         with preserve_threads(self.n_threads if on_cpu else None):
-            for network, member in zip(networks, members, strict=True):
-                if module_device(member) != device:
+            for model in networks:
+                if module_device(model) != device:
                     # Skipping the no-op move keeps the retrieval models'
                     # eval cache alive across predict calls (.to() always
                     # runs _apply, which invalidates it).
-                    member.to(device)
-                with loaded(network) as model:
-                    preds.append(
-                        predict_transformed(
-                            model,
-                            data,
-                            transform,
-                            self.eval_batch_size,
-                            autocast_dtype=autocast_dtype,
-                            rows=rows,
-                        )
+                    model.to(device)
+                preds.append(
+                    predict_transformed(
+                        model,
+                        data,
+                        transform,
+                        self.eval_batch_size,
+                        autocast_dtype=autocast_dtype,
+                        rows=rows,
                     )
+                )
         return preds
 
     def _member_averages(

@@ -13,7 +13,6 @@ from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core.device import module_device
-from masamlp.core.snapshots import exclusive, loaded
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models.gpt import TabularGPT
 
@@ -106,19 +105,18 @@ def sample(
     else:
         drawn = rng.choice(len(nets), size=n, p=np.divide(weights, len(members)))
         shares = [np.flatnonzero(drawn == i) for i in range(len(nets))]
-    for network, share in zip(nets, shares, strict=True):
-        with exclusive(nets), loaded(network) as model:
-            model.eval()
-            for start in range(0, len(share), batch_size):
-                rows = share[start : start + batch_size]
-                keep = torch.from_numpy(codes[rows]).to(module_device(model))
-                z = torch.from_numpy(numbers[rows]).to(keep.device)
-                labels, order = torch.from_numpy(y[rows]).to(keep.device), None
-                if label is None and given is not None:
-                    labels, order = model.sample_labels(keep, generator, z)
-                    y[rows] = labels.cpu().numpy()
-                new = model.sample(labels, generator, temperature, keep, z, order)
-                codes[rows] = new.cpu().numpy()
+    for model, share in zip(nets, shares, strict=True):
+        model.eval()
+        for start in range(0, len(share), batch_size):
+            rows = share[start : start + batch_size]
+            keep = torch.from_numpy(codes[rows]).to(module_device(model))
+            z = torch.from_numpy(numbers[rows]).to(keep.device)
+            labels, order = torch.from_numpy(y[rows]).to(keep.device), None
+            if label is None and given is not None:
+                labels, order = model.sample_labels(keep, generator, z)
+                y[rows] = labels.cpu().numpy()
+            new = model.sample(labels, generator, temperature, keep, z, order)
+            codes[rows] = new.cpu().numpy()
     out = pre.decode(codes, rng)
     if given is not None:
         out.index = given.index
@@ -151,8 +149,8 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     starts = np.cumsum([0, *slots[:-1]])
     total = 0.0
     nets, weights = zip(*(net for mixture in est._mixtures() for net in mixture), strict=True)
-    for network, weight in zip(nets, weights, strict=True):
-        with exclusive(nets), loaded(network) as model, torch.inference_mode():
+    for model, weight in zip(nets, weights, strict=True):
+        with torch.inference_mode():
             model.eval()
             device = module_device(model)
             parts = [
