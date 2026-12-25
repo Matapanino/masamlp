@@ -979,6 +979,7 @@ class Trainer:
         result.full_batch = steps_per_epoch == 1 and not drop_last
         total_steps = max(1, config.n_epochs * steps_per_epoch)
         global_step = updates = overflows = 0
+        told_t = None  # the last value that the model's ``set_schedule_t`` got
         # Retrieval models (TabR) need to know which candidate rows are in the
         # current training batch to exclude themselves from their context.
         wants_batch_indices = getattr(model, "wants_batch_indices", False)
@@ -1068,6 +1069,7 @@ class Trainer:
                 if model_has_schedule:
                     # RealMLP-TD schedules its dropout probability over training.
                     model.set_schedule_t(t)
+                    told_t = t
                 if ls_schedule is not None:
                     objective.label_smoothing = ls_base * ls_schedule(t)
                 if wants_batch_indices:
@@ -1202,11 +1204,13 @@ class Trainer:
         if computes_loss:
             model.fitting = False
         if model_has_schedule and global_step:
-            # Also for a finished fit that a checkpoint brought back. Before the best weights:
-            # a value that is part of the state is that of their epoch.
-            model.set_schedule_t((global_step - 1) / total_steps)
+            last_t = (global_step - 1) / total_steps
+            if told_t != last_t:
+                # A finished fit that a checkpoint brought back. Before the best weights: a
+                # value that is part of the state is that of their epoch.
+                model.set_schedule_t(last_t)
             if kept is not None:
-                kept.schedule_t = (global_step - 1) / total_steps
+                kept.schedule_t = last_t
         if overflows and not updates:
             raise NonFiniteError(NEVER_TRAINED)
         if stopper is not None and stopper.best_epoch < 0 and executed_epochs:

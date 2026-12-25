@@ -441,6 +441,7 @@ def fit_vectorized(
     )
     total_steps = max(1, config.n_epochs * steps_per_epoch)
     global_step = updates = overflows = 0
+    told_t = None  # the last value that member 0's ``set_schedule_t`` got
 
     metric_names = history_names(metrics)
     results = [
@@ -623,6 +624,7 @@ def fit_vectorized(
                     )
             if model_has_schedule:
                 models[0].set_schedule_t(t)
+                told_t = t
                 for name, ratio in drop_ratios.items():
                     buffers[name] = 1.0 - ratio * (1.0 - live_buffers[name])
             if ls_schedule is not None:
@@ -767,15 +769,18 @@ def fit_vectorized(
                 p[rows] = kept_params[name][rows]
 
     # Unstack back into the individual member modules. Non-persistent buffers
-    # are shared rather than stacked and absent from ``state_dict``: every member
-    # computes the last schedule values anew, also after a finished checkpoint.
+    # are shared rather than stacked and absent from ``state_dict``: a member that
+    # was not told the last schedule value computes them anew. That is all but
+    # member 0, and all of a finished fit that a checkpoint brought back.
     with torch.no_grad():
         for j, model in enumerate(models):
             state = member_state(j)
             if model_has_schedule and global_step:
-                model.set_schedule_t((global_step - 1) / total_steps)
+                last_t = (global_step - 1) / total_steps
+                if j or told_t != last_t:
+                    model.set_schedule_t(last_t)
                 if kept_epochs[j] is not None:
-                    kept_epochs[j].schedule_t = (global_step - 1) / total_steps
+                    kept_epochs[j].schedule_t = last_t
             model.load_state_dict(state)
             model.eval()
     return results
