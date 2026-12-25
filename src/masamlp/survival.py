@@ -43,7 +43,7 @@ OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
-_ROWS_OF_A_MEAN = 10_000
+_ROWS_OF_A_LEVEL = 5_000
 
 
 class MasaSurvival(BaseMasaModel):
@@ -277,26 +277,33 @@ class MasaSurvival(BaseMasaModel):
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
         located = self._curve.locate(time, event, entry)
         if init_model is not None:
-            self._warn_of_other_times(located[seen], init_model)
+            self._warn_of_other_times(rows[0], located[seen], init_model)
         return GroupedHazard(self._curve.hazard), located
 
-    def _warn_of_other_times(self, located: np.ndarray, init_model: MasaSurvival) -> None:
+    def _warn_of_other_times(
+        self, time: np.ndarray, located: np.ndarray, init_model: MasaSurvival
+    ) -> None:
         """Where the intervals of ``init_model`` do not suit the times of these rows."""
         n_intervals = len(self.times_)
         events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64), minlength=n_intervals)
         several = np.diff(self._curve.ends, prepend=0) > 1  # one factor suits a single time
         share = (events * several).max() / events.sum()
-        if n_intervals > 1 and (share == 1 or (n_intervals > 2 and share > 0.5)):
+        if n_intervals > 1 and share > (0.9 if n_intervals == 2 else 0.5):
             warnings.warn(
                 f"{share:.0%} of the events are in one of the {n_intervals} time intervals of "
                 "init_model, where one factor stands for all times; the times need the same unit",
                 stacklevel=5,
             )
-        known = init_model._curve.times
-        if np.mean(known > self.last_time_) > 0.02:  # the last few do not matter
+        last = float(self._curve.times[-1])
+        # Until then enough of these rows were watched to say that nothing happens.
+        watched = max(last, np.sort(time)[-min(10, len(time))])
+        known, total = init_model._curve.times, np.r_[0.0, init_model._curve.total]
+        later = np.exp(-total[np.searchsorted(known, watched, side="right")]) - np.exp(-total[-1])
+        if later > 0.05:  # the last few do not matter
             warnings.warn(
-                f"the curves are flat after {self.last_time_!r}, the longest time of the training "
-                f"rows; init_model knew the hazard until {float(known[-1])!r}",
+                f"the curves are flat after {last!r}, the last event of the training rows. "
+                f"init_model knew the hazard until {float(known[-1])!r}, and by then another "
+                f"{later:.0%} of all its rows had their event",
                 stacklevel=5,
             )
 
@@ -316,17 +323,21 @@ class MasaSurvival(BaseMasaModel):
                 stacklevel=4,
             )
             return
-        rows = np.arange(len(train))
+        rows = np.random.default_rng(0).permutation(len(train))
         if train.weight is not None:
-            rows = np.flatnonzero(train.weight.numpy() > 0)
-        if len(rows) > _ROWS_OF_A_MEAN:  # these are enough
-            rows = np.random.default_rng(0).choice(rows, _ROWS_OF_A_MEAN, replace=False)
+            rows = rows[train.weight.numpy()[rows] > 0]
+        # The first rows of this order that reach an interval are enough for it.
+        reach = train.y.numpy()[rows, 0][:, None] >= np.arange(size)
+        reach &= np.cumsum(reach, axis=0) <= _ROWS_OF_A_LEVEL
+        rows, reach = rows[reach.any(axis=1)], reach[reach.any(axis=1)]
         some = train.slice(torch.from_numpy(rows))
         raw = predict_transformed(model, some, lambda out: out, self.eval_batch_size)
-        raw = np.minimum(raw, _MAX_LOG).reshape(len(rows), -1, size).astype(np.float64)
-        at_risk = self._curve.at_risk(some.y.numpy().astype(np.float64))
+        raw = np.clip(raw, -_MAX_LOG, _MAX_LOG).reshape(len(rows), -1, size).astype(np.float64)
+        located = some.y.numpy().astype(np.float64)
+        at_risk = np.where(reach, self._curve.at_risk(located), 0.0)
+        step = np.where(reach & (located[:, :1] == np.arange(size)), located[:, 2:], 0.0)
         weight = None if some.weight is None else some.weight.numpy().astype(np.float64)
-        level = common_level(raw, at_risk, weight)
+        level = common_level(raw, at_risk - step, step, weight)
         if not (known := at_risk.any(axis=0)).all():  # intervals without an event of these rows
             level[:, ~known] = level[:, known].mean(axis=1, keepdims=True)
         shift = level if bias.ndim > 1 else level.mean(axis=0)
