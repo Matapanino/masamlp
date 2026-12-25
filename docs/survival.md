@@ -138,34 +138,40 @@ with events after it.
 then: its curve is 1 up to that time and `S(t) / S(alive_at)` after it. It works for every model
 and in `predict_quantile` and `predict_mean_time` too. All times still count from 0.
 
-Take machines, some of which had been running for a while when the study began. Of each, the
-start is its age on that day, the time is its age when it failed or today, and 0 is the day it was
-switched on. To see ahead, take those that still run, at their age of today, not at their start.
-For a machine that has run for 400 days, the next 30 days end at 430:
+Take machines, some of which had been running for a while when the study began. Times are ages:
+0 is the day on which a machine was switched on. Its start is its age on the day the study began,
+or 0 if it was switched on later. Its time is its age when it failed, when it was taken out of
+use, or today, whichever came first, and its event is 1 only if it failed. To see ahead, take
+those that still run, at their age of today, not at their start. For a machine that has run for
+400 days, the next 30 days end at 430:
 
 ```python
-running = y_late[:, 2] == 0
+running = y_late[:, 2] == 0                                   # and not taken out of use
 X_now, age = X_late[running], y_late[running, 1]              # one age for each row
 late.predict_survival_function(X_now, age[:, None] + 0.1, alive_at=age)    # 0.1 more, (n, 1)
 late.predict_quantile(X_now, alive_at=age) - age                           # median time left
 ```
 
-For the oldest of them a warning says that no training row was ever watched so long: the curve
-is flat there, and the oldest machine seems to be the safest.
+For the oldest of them a warning says that fewer than ten training rows were watched for so
+long, or none. After the last failure the curve is flat, so the oldest machine seems to be the
+safest; and if the very oldest one failed, the curve falls to a third there because of it alone.
+Fit again with the ages of today before you predict: an age that no training row has reached is
+an error.
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone. An
   error there moves the whole curve after it, but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
   too high from there on, at all later times. `unwatched_` lists the stretches of time in which
-  fewer than ten rows were watched, or in a small table fewer than half of the most that ever
-  were. The predictions that take `alive_at` warn if they go across one of them, unless hardly any
-  event is at stake: less than 0.01 per row at the rate in it, just before or after it, or in the
-  whole table, whichever is highest. `predict` and `score` never warn. Only you can know whether
+  fewer than ten rows were watched, or in a small table fewer than half as many as later on. The
+  predictions that take `alive_at` warn if they go across one of them, unless it hardly matters:
+  if the curves of all rows together fall by less than 1 % in it, and would do so at the rate just
+  before or after it or that of the whole table too. For rows with an `alive_at` above 0 the end
+  of the curve, where fewer than ten rows are left, counts like such a stretch if you give a
+  time in it or a quantile falls there. `predict` and `score` never warn. Only you can know whether
   the rate was higher there: if one in ten patients dies in the first week and all of yours
   joined after it, the curves from 0 on leave that out and may not say so.
 - Early event times at which so few rows were watched share one size of step with their
-  neighbors, so that a single event seldom takes much of the curve away. In the same way, the
-  end of a curve from a late `alive_at` rests on the few rows that were watched that long.
+  neighbors, so that a single event seldom takes much of the curve away.
 - Choose epochs by `"survival_nll"`, the default. `"c_index"` compares rows by their whole
   curves from 0 on, also by the part before a row entered. So does `score`, by which
   `GridSearchCV` chooses unless you give it another `scoring`, such as

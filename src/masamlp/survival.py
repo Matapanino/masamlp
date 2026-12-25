@@ -209,12 +209,12 @@ class MasaSurvival(BaseMasaModel):
     @property
     def unwatched_(self) -> np.ndarray:
         """The stretches of time ``(k, 2)``, from and to, in which fewer than ten training rows
-        were under observation although later more were (fewer than half of the most that there
-        ever were, if that is less than ten). None if all were watched from time 0. Most of what
-        happened then is not in the curves. So a prediction for given times across such a time
-        warns, if by the events per time in it, next to it or in the whole table more than 1% of
-        the rows would have had theirs in it."""
-        return self._curve.unwatched
+        were under observation although later more were (fewer than half as many as later on, if
+        that is less than ten). None if all were watched from time 0. Most of what happened then
+        is not in the curves. So a prediction across such a time warns, if the curve of all rows
+        falls by more than 1% in it, or would by the events per time next to it or in the whole
+        table."""
+        return self._curve.unwatched[:-1]
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -451,10 +451,11 @@ class MasaSurvival(BaseMasaModel):
         alive_at = np.asarray(alive_at, dtype=np.float64)
         if alive_at.shape not in ((), (n_rows,)):
             raise ValueError(f"alive_at must be a number or {n_rows} of them, one for each row")
-        if not ((alive_at >= 0) & (alive_at <= self._curve.seen)).all():
+        if (wrong := ~((alive_at >= 0) & (alive_at <= self._curve.seen))).any():
             raise ValueError(
                 f"alive_at must be between 0 and {self._curve.seen!r}, the longest time of the "
-                "training rows"
+                f"training rows. It is not for {wrong.sum()} of the {wrong.size} rows: leave these "
+                "out, or fit again with rows that were observed for longer"
             )
         return np.broadcast_to(alive_at, n_rows)
 
@@ -484,9 +485,14 @@ class MasaSurvival(BaseMasaModel):
             raise ValueError("times must not contain NaN")
         return times
 
-    def _warn_of_times(self, X: Any, alive_at: Any, times: Any = None) -> None:
+    def _warn_of_times(
+        self, X: Any, alive_at: Any, times: Any = None, found: np.ndarray | None = None
+    ) -> None:
         """Where all of ``times`` are over at ``alive_at`` or some come after all training rows,
-        or a curve has to pass a stretch of time that says too little."""
+        or a curve has to pass a stretch of time that says too little, before the last of the
+        ``times`` or the one that was ``found`` ``(n,)``. The end of the curve is such a stretch
+        only for a row that is known to be alive later than at 0, because seen from there hardly
+        any row comes so far."""
         self._check_fitted()
         start, end = self._check_alive_at(alive_at, len(X)), np.full(len(X), np.inf)
         if times is not None:
@@ -507,9 +513,11 @@ class MasaSurvival(BaseMasaModel):
                 f"about such a time for {over.sum()} of the {len(over)} rows",
                 stacklevel=3,
             )
+        end = end if found is None else found
         missed = self._curve.missed(start, end)
+        missed[:, -1] *= (start > 0) & (end <= self.last_time_)
         if (some := missed.sum(axis=1) > 0.01).any():
-            crossed = self.unwatched_[missed[some].any(axis=0)].tolist()
+            crossed = self._curve.unwatched[missed[some].any(axis=0)].tolist()
             stretches = " and ".join(f"from {a!r} to {b!r}" for a, b in crossed)
             warnings.warn(
                 f"fewer than ten training rows were under observation {stretches}: the curves "
@@ -547,7 +555,7 @@ class MasaSurvival(BaseMasaModel):
         :meth:`predict_survival_function`; the time counts from 0 all the same."""
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")
-        self._warn_of_times(X, alive_at)
+        self._check_fitted()
         output = self._predict_members_transformed(X).astype(np.float64)
         enough = self._read_alive_at(alive_at, output)[1] - np.log1p(-q)
 
@@ -561,7 +569,9 @@ class MasaSurvival(BaseMasaModel):
             middle = (before + by) // 2
             past = reached(middle)
             before, by = np.where(past, before, middle), np.where(past, middle, by)
-        return np.where(found, times[by - 1], np.inf)
+        quantile = np.where(found, times[by - 1], np.inf)
+        self._warn_of_times(X, alive_at, found=quantile)
+        return quantile
 
     def predict_mean_time(
         self, X: Any, until: float | None = None, *, alive_at: Any = 0.0
