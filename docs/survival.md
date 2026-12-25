@@ -35,8 +35,9 @@ split a tuple, so give them another form.
 as for the other estimators. Weights also count in the curves of the training rows.
 `validation_fraction` keeps the share of events. A row of weight 0 still needs a valid time and
 event. An `init_model` needs the same `objective`. With `"hazard"` the new model keeps its
-intervals, `times_` and curve: leave `n_intervals` at `None`, give the times in the same unit,
-and know that events after its last one count as censored there (with a warning).
+intervals, `times_` and curve: leave `n_intervals` at `None` and give the times in the same
+unit. Events after its last one count as censored there, with a warning. Another warning tells
+that the new rows have their events at a very different pace, as they do in another unit.
 
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
@@ -89,13 +90,16 @@ common steps are small, so the factors make the rows look more alike than they a
 Curves rise only at the event times of the training rows, and `predict_quantile` returns one
 of these. `predict_mean_time` is the area under the survival curve up to `until`, by default
 the longest time of the training rows (the restricted mean survival time). A mean without such
-an end would need the times that censoring hides. A fit with `init_model` keeps the curve of
-that model: where its own rows have events after the last one of this curve, `until` ends at
-the first of them.
+an end would need the times that censoring hides. To compare models, or to put the means of
+several folds together, give all the same `until`: the default differs with the rows.
+
+After a `"hazard"` fit with `init_model`, the event times are those of the curve that came with
+that model, and the longest time is that of its rows or the new ones. If new rows had events
+after the last one of this curve, `until` ends at the first of them.
 
 Only the order of the times counts in the training. Another unit, or any increasing
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects
-the epoch.
+the epoch or `init_model` brings a curve in the old unit.
 
 ## Metrics
 
@@ -112,19 +116,21 @@ its own time: one censored at `t` is known to be alive there.
 
 After the training, `evaluate(X, y, metric)` returns these metrics by the curves that the model
 predicts. A `"cox"` model then has its own baseline, from the training rows, so its
-`"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model.
+`"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model of the same rows.
 
-- `"survival_nll"` compares models with the same training rows, weights and `init_model` only.
-  It counts an event in steps of their common curve, the hazard of all training rows. Of two
-  models with other rows, the one whose rows had fewer events looks better for nothing.
+- `"survival_nll"` counts an event in steps of the curve that a model starts from, and compares
+  models with the same one only: that of the same training rows and weights without
+  `init_model`, or, for `"hazard"`, that of the same `init_model`. Of two models with other
+  curves, the one whose rows had the lower hazard looks better for nothing.
 - Give `"ibs"` the same `times` for all models: `times_` depends on the training rows and on
   `n_intervals`. It averages from time 0, where the error is taken as 0. Of the times that you
   give, a warning names those that too few of the scored rows could reach, which do not
-  count, and those after the longest time of the training rows, where the curves are only
-  flat.
+  count, those after the longest time of the training rows, where the curves are only flat,
+  and those from which on the training rows had events that the curve of `init_model` lacks.
 - `"ipa"` says how good a model is by itself: the share of the `"ibs"` of the Kaplan-Meier
   curve of the training rows, the same for every row, that the model takes away. 0 is no
-  better than that curve, 1 is perfect.
+  better than that curve, 1 is perfect. The rows of an `init_model` are not in that curve, and
+  times after its end do not count, with a warning.
 
 In a search, larger must be better:
 
@@ -145,8 +151,8 @@ other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises befo
 ## Limits
 
 - After the last event of the training rows the curves stay flat. Up to the longest time of
-  a training row this means that no event was seen. Beyond it read them as "not known", not as
-  "no more events".
+  a training row this means that no event was seen (after a fit with `init_model`: unless the
+  warning of that fit named some). Beyond it read them as "not known", not as "no more events".
 - Censoring must not tell anything about the event beyond what the columns do.
 - Weights of `"ibs"` assume that censoring does not depend on the columns.
 - One kind of event, right-censored. No rows that enter late, no competing events, no

@@ -1044,11 +1044,12 @@ def test_a_refitted_model_is_a_start_too(objective):
     MasaSurvival(objective=objective, **STILL).fit(X, (time, event), init_model=final)
 
 
-def test_a_start_whose_curve_is_in_a_longer_unit():
+@pytest.mark.parametrize("factor", [1 / 365, 1 / 12, 12])
+def test_a_start_whose_curve_is_in_another_unit(factor):
     X, time, event, _ = table(200)
     start = MasaSurvival(**STILL).fit(X, (time, event))
-    with pytest.warns(UserWarning, match="first interval"):
-        MasaSurvival(**STILL).fit(X, (time / 365, event), init_model=start)
+    with pytest.warns(UserWarning, match="cumulative hazard .* the same unit"):
+        MasaSurvival(**STILL).fit(X, (time * factor, event), init_model=start)
 
 
 def test_a_few_early_events_do_not_look_like_another_unit():
@@ -1225,14 +1226,50 @@ def test_a_model_that_goes_on_from_another_is_measured_by_its_own_rows(tmp_path)
         model.predict_mean_time(X, 3.1)
 
 
+def test_a_model_that_goes_on_from_another_knows_what_that_one_has_seen(tmp_path):
+    """The rows of the first model are observed for longer than its own."""
+    X, *_ = table(100)
+    before = np.r_[np.ones(20), np.full(80, 10.0)], np.repeat([1, 0], [60, 40])
+    own = np.r_[np.ones(20), np.full(80, 2.0)], np.repeat([1, 0], [20, 80])
+    first = MasaSurvival(**UNTRAINED).fit(X, before)
+    model = MasaSurvival(**UNTRAINED).fit(X, own, init_model=first)  # 0.8 from 1, 0.4 from 10 on
+    new = X, (np.r_[np.ones(20), np.full(80, 12.0)], own[1])
+    # The curve of its own rows ends at 2: at 10 there is nothing to compare with.
+    with pytest.warns(UserWarning, match=r"without the times \[10\.0\].*own rows ends at 2\.0"):
+        assert model.evaluate(*new, "ipa") == pytest.approx(0, abs=1e-6)
+    with pytest.raises(UndefinedMetricError, match="'ipa' is undefined.* ends at 2.0"):
+        model.evaluate(*new, "ipa", times=[3.0, 10.0])
+    np.testing.assert_allclose(model.predict_mean_time(X), 1 + 9 * 0.8, rtol=1e-6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.evaluate(*new, "ibs", times=[1.0, 10.0])
+    with pytest.warns(UserWarning, match=r"times \[11\.0\] are after 10\.0, the longest time"):
+        model.evaluate(*new, "ibs", times=[1.0, 11.0])
+
+    later = np.r_[np.ones(20), np.full(5, 14.0), np.full(75, 20.0)], np.repeat([1, 0], [25, 75])
+    with pytest.warns(UserWarning, match="5 of 25 events happened after 10"):
+        second = MasaSurvival(**UNTRAINED).fit(X, later, init_model=first)
+    third = MasaSurvival(**UNTRAINED).fit(X, own, init_model=second)
+    second.save_model(str(tmp_path / "m"))
+    for one in (second, third, MasaSurvival.load_model(str(tmp_path / "m"))):
+        np.testing.assert_allclose(one.predict_mean_time(X), 1 + 9 * 0.8 + 4 * 0.4, rtol=1e-6)
+        with pytest.raises(ValueError, match="at most 14.0, "):
+            one.predict_mean_time(X, 15.0)
+        new = X, (np.r_[np.ones(20), np.full(80, 30.0)], own[1])
+        with pytest.warns(UserWarning, match=r"from 14\.0 on.*init_model.*\[15\.0\] are too high"):
+            one.evaluate(*new, "ibs", times=[1.0, 15.0])
+
+
 def test_evaluate_names_the_times_that_no_training_row_has_seen():
     X, *_ = table(100)
     train = np.r_[np.ones(50), np.full(50, 2.0)], np.repeat([1, 0], 50)
     model = MasaSurvival(**UNTRAINED).fit(X, train)
     longer = np.r_[np.ones(50), np.full(50, 11.0)], np.ones(100, dtype=int)
-    for metric in ("ibs", "ipa"):
-        with pytest.warns(UserWarning, match=r"times \[10\.0\] are after 2\.0, the longest time"):
-            model.evaluate(X, longer, metric, times=[1.0, 10.0])
+    with pytest.warns(UserWarning, match=r"times \[10\.0\] are after 2\.0, the longest time"):
+        model.evaluate(X, longer, "ibs", times=[1.0, 10.0])
+    with pytest.warns(UserWarning, match=r"without the times \[10\.0\]"):
+        ipa = model.evaluate(X, longer, "ipa", times=[1.0, 10.0])
+    assert ipa == model.evaluate(X, longer, "ipa", times=[1.0])
 
 
 def test_ipa_needs_an_error_to_take_away():
