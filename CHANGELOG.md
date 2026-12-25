@@ -80,7 +80,9 @@ Results that change without a new argument:
   the warning.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
-  large on average. A model saved by an earlier version has to be fitted again for this.
+  large on average. In the outer two bins the values near the end count one by one, so that a
+  single outlier stays about one row. A model saved by an earlier version has to be fitted
+  again for this.
 - With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
   persistent buffer, all members keep the buffer that they were trained with, like the first
   one, and not the last value of the schedule.

@@ -77,7 +77,9 @@ def test_continuous_columns_become_quantile_cells():
     assert back.corr(df["real"], method="spearman") > 0.999
 
 
-@pytest.mark.parametrize("n,exact", [(1000, True), (1000, False), (20_000, False)])
+@pytest.mark.parametrize("n,exact", [
+    (1000, True), (1000, False), (20_000, True), (20_000, False),
+])
 def test_values_drawn_from_quantile_bins_follow_the_column(n, exact):
     x = np.random.default_rng(1).lognormal(0, 2, n)
     df = pd.DataFrame({"x": x, "count": np.floor(1e4 * x)})
@@ -92,11 +94,27 @@ def test_values_drawn_from_quantile_bins_follow_the_column(n, exact):
     np.testing.assert_array_equal(tok.transform(back)[1], codes)
 
 
+@pytest.mark.parametrize("exact", [True, False])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_one_outlier_is_drawn_as_often_as_it_occurred(sign, exact):
+    x = np.random.default_rng(0).uniform(0, 100, 10_000)
+    x[0] = 1e6
+    df = pd.DataFrame({"x": sign * x})
+    tok = FieldTokenizer(exact_numbers=exact).fit(df)
+    tok = FieldTokenizer.from_state(json.loads(json.dumps(tok.get_state()[0])), {})
+    codes = np.repeat(tok.transform(df)[1], 200, axis=0)
+    back = sign * tok.decode(codes, np.random.default_rng(0))["x"]
+    # Of 10,000 rows, half a one is the outlier and one lies between it and its neighbour.
+    assert (back > 100).sum() / 200 == pytest.approx(1.5, abs=0.2)
+    assert back.mean() == pytest.approx(x.mean(), rel=0.1)
+    assert back.min() == x.min() and back.max() == 1e6
+
+
 def test_a_saved_tokenizer_without_quantiles_draws_evenly():
     df = _frame()[["real"]]
     tok = FieldTokenizer().fit(df)
     meta, _ = tok.get_state()
-    del meta["columns"][0]["quantiles"]
+    del meta["columns"][0]["quantiles"], meta["columns"][0]["tails"]
     old = FieldTokenizer.from_state(json.loads(json.dumps(meta)), {})
     edges = np.array(old.columns_[0]["edges"])
     codes = tok.transform(df)[1]
