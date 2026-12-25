@@ -305,8 +305,7 @@ def test_preset():
         assert params["model_params"]["exact_numbers"] is True
     width = [aoarm_params(n)["model_params"]["d_model"] for n in (300, 10_000, 100_000, 10**6)]
     assert width == sorted(width) and width[0] < width[-1]
-    large, plain = aoarm_params(), gpt_params()
-    assert large == aoarm_params(10**6)
+    large, plain = aoarm_params(200_000), gpt_params()
     assert {**large["model_params"], **plain["model_params"]} == large["model_params"]
     assert {**large, "model_params": plain["model_params"]} == plain
     X, y, _ = _known(200)

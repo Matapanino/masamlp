@@ -231,17 +231,17 @@ def xrfm_params() -> dict[str, Any]:
     return {"model": "xrfm", "numeric_scaler": "standard", "cat_encoding": "embedding"}
 
 
-def aoarm_params(n_rows: int | None = None) -> dict[str, Any]:
+def aoarm_params(n_rows: int) -> dict[str, Any]:
     """Starting recipe for ``model="gpt"`` as an any-order autoregressive model of the row
     and its label, for both estimators: ``label_position="any"`` and ``exact_numbers``.
 
     ``n_rows``, the number of training rows, sets the size of the network, the batch size
     and the epochs, so that a small table too gets about a thousand updates (at most 60
-    epochs). Without it, the size and schedule of :func:`gpt_params`.
+    epochs). From 200,000 rows on they are those of :func:`gpt_params`.
     """
     params = gpt_params()
     params["model_params"].update(label_position="any", exact_numbers=True)
-    if n_rows is None or n_rows >= 200_000:
+    if n_rows >= 200_000:
         return params
     if n_rows >= 20_000:
         size, batch = {"d_model": 128, "n_layers": 4, "n_heads": 8}, 256
