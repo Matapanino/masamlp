@@ -50,6 +50,7 @@ stay linear, and two of them also feed the skip::
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import inspect
 import os
@@ -92,7 +93,14 @@ from masamlp.core.objectives import (
     transform_members,
 )
 from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snapshots
-from masamlp.core.snapshots import EpochWeights, exclusive, loaded, mix_epochs, network_of
+from masamlp.core.snapshots import (
+    EpochWeights,
+    exclusive,
+    loaded,
+    mix_epochs,
+    network_of,
+    on_cpu,
+)
 from masamlp.core.trainer import (
     EvalSet,
     TrainerConfig,
@@ -918,7 +926,8 @@ class BaseMasaModel(BaseEstimator):
                 model.fit_init(train, *(members[:1] if shares else ()))
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
-                _copy_weights(start, model)
+                with init_model._at_rest():
+                    _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
             members.append(model)
@@ -1032,12 +1041,14 @@ class BaseMasaModel(BaseEstimator):
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
+            with contextlib.nullcontext() if init_model is None else init_model._at_rest():
+                begins = None if init_model is None else [
+                    list(on_cpu(model.state_dict()).items()) for model in init_model.models_
+                ]
             mark = fingerprint(
                 {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
                  "ple_bins": ple_bins, **settings,
-                 "init_model": None if init_model is None else [
-                     list(model.state_dict().items()) for model in init_model.models_
-                 ],
+                 "init_model": begins,
                  # Options that name columns, as the positions they stand for.
                  "resolved": member_model_params,
                  "metric names": names},  # the saved history uses them
@@ -1123,8 +1134,9 @@ class BaseMasaModel(BaseEstimator):
 
         if init_model is not None and len(init_model.models_) == 1:
             start = init_model.models_[0]
-            copies = [i for i, member in enumerate(members)
-                      if any(_same_training(start, member, other) for other in members[:i])]
+            with init_model._at_rest():
+                copies = [i for i, member in enumerate(members)
+                          if any(_same_training(start, member, other) for other in members[:i])]
             if copies:
                 warnings.warn(
                     f"members {copies} are copies of earlier ones: they started from the same "
@@ -1534,6 +1546,14 @@ class BaseMasaModel(BaseEstimator):
             next(preds) if len(nets) == 1 else mean([weight for _, weight in nets])
             for nets in mixtures
         ]
+
+    def _at_rest(self) -> contextlib.AbstractContextManager:
+        """Every network has the weights of its best epoch here, also while another thread
+        predicts, which can put those of other epochs into one."""
+        return exclusive(
+            net for others in getattr(self, "_snapshot_models", None) or ()
+            for net in others.values()
+        )
 
     def _mixtures(self) -> list[list[tuple[torch.nn.Module | EpochWeights, float]]]:
         """The networks that make each member's prediction, with their weights: the one of

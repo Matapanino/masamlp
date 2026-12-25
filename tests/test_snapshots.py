@@ -4,13 +4,16 @@ valid_0; early_stopping_rounds="cycle" stops after a cycle without a better epoc
 from __future__ import annotations
 
 import copy
+import functools
 import itertools
 import json
+import os
 import pickle
 import threading
+import time
 import warnings
 import weakref
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import numpy as np
 import pandas as pd
@@ -19,6 +22,7 @@ import torch
 from sklearn.base import clone
 
 import masamlp.core.ensemble as ensemble_mod
+import masamlp.core.snapshots as snapshots_mod
 import masamlp.sklearn as sklearn_mod
 from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, make_metric
 from masamlp.core.metrics import evaluate_metric
@@ -645,10 +649,11 @@ def test_copies_share_the_rows_and_what_is_made_of_them(data):
 
 
 @pytest.mark.parametrize("part", ["whole", "trunk"])
-@pytest.mark.parametrize("how", ["hook", "pre-hook", "forward", "activation"])
+@pytest.mark.parametrize("how", ["hook", "pre-hook", "forward", "activation", "wrapped"])
 def test_a_built_in_network_that_a_function_changes(data, registered, how, part, three_epochs):
     """All its parts are built in, but copies would go on reading the scale of the first one."""
     @registered
+    @(functools.wraps(GRNNet) if how == "wrapped" else lambda builder: builder)
     def scaled(embedding, out_dim):
         if how == "activation":
             net = RealMLPNet(embedding, out_dim, hidden_sizes=[8], use_parametric_act=True)
@@ -659,7 +664,7 @@ def test_a_built_in_network_that_a_function_changes(data, registered, how, part,
             return net
         net = GRNNet(embedding, out_dim)
         net.scale = torch.nn.Parameter(torch.zeros(()))
-        if how == "hook":
+        if how in ("hook", "wrapped"):
             net.register_forward_hook(lambda module, args, out: out * net.scale.exp())
         elif how == "pre-hook":
             net.output_layer.register_forward_pre_hook(lambda m, args: args[0] * net.scale.exp())
@@ -676,8 +681,115 @@ def test_a_built_in_network_that_a_function_changes(data, registered, how, part,
     est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
     assert len(est.snapshot_weights_[0]) == 3
     assert all(isinstance(net, EpochWeights) for net in est._snapshot_models[0].values())
-    if part == "whole":
-        _expect_by_swapping(est, states, xv)
+    _expect_by_swapping(est, states, xv)
+
+
+class _Waiting(_Registered):
+    """Stops in the middle of a prediction, if asked, with whatever weights it has then."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.gate = None
+
+    def forward(self, x_num, x_cat):
+        if self.gate is not None:
+            self.gate(self)
+        return super().forward(x_num, x_cat)
+
+    def __getstate__(self):
+        return {**self.__dict__, "gate": None}
+
+
+@pytest.mark.parametrize("how", ["save_model", "pickle", "deepcopy", "init_model", "checkpoint"])
+def test_what_is_read_while_another_thread_predicts(tmp_path, data, registered, three_epochs, how):
+    """The network has the weights of the best epoch then, not of the one that it predicts with."""
+    registered(_Waiting)
+    x, y, xv, yv = data
+    fit = dict(eval_set=[(xv, yv)])
+    est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, **fit)
+    want, net = est.predict_proba(xv), est.model_
+    best = net.output_layer.weight.detach().clone()
+
+    def read():
+        if how == "save_model":
+            est.save_model(tmp_path / "m")
+            return MasaClassifier.load_model(tmp_path / "m").predict_proba(xv)
+        if how in ("pickle", "deepcopy"):
+            copied = pickle.loads(pickle.dumps(est)) if how == "pickle" else copy.deepcopy(est)
+            return copied.predict_proba(xv)
+        on = clone(est).set_params(snapshots=None, learning_rate=1e-3, n_epochs=2)
+        more = dict(fit, checkpoint_dir=tmp_path) if how == "checkpoint" else fit
+        return on.fit(x, y, init_model=est, **more).predict_proba(xv)
+
+    alone = read()
+    reached, go_on = threading.Event(), threading.Event()
+
+    def gate(net):
+        if not torch.equal(net.output_layer.weight, best) and not reached.is_set():
+            reached.set()
+            go_on.wait(20)
+
+    net.gate = gate
+    with ThreadPoolExecutor(2) as pool:
+        predicted = pool.submit(est.predict_proba, xv)
+        assert reached.wait(20)
+        meanwhile = pool.submit(read)
+        wait([meanwhile], timeout=0.5)  # one that has to wait would do so for ever
+        go_on.set()
+        np.testing.assert_array_equal(meanwhile.result(20), alone)
+        np.testing.assert_array_equal(predicted.result(20), want)
+    if how in ("save_model", "pickle", "deepcopy"):
+        np.testing.assert_array_equal(alone, want)
+
+
+def test_an_interrupt_while_the_weights_go_back(
+        tmp_path, data, registered, three_epochs, monkeypatch):
+    registered(type("Same", (_Registered,), {}))
+    x, y, xv, yv = data
+    est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    want, load, calls = est.predict_proba(xv), torch.nn.Module.load_state_dict, []
+
+    def interrupted(net, state, **kwargs):
+        load(net, dict(list(state.items())[: 1 if len(calls) == at else None]), strict=False)
+        calls.append(1)
+        if len(calls) == at + 1:
+            raise KeyboardInterrupt
+
+    for at in range(5):
+        calls.clear()
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(torch.nn.Module, "load_state_dict", interrupted)
+            est.predict_proba(xv)
+        est.save_model(tmp_path / f"m{at}")
+        loaded = MasaClassifier.load_model(tmp_path / f"m{at}")
+        np.testing.assert_array_equal(loaded.predict_proba(xv), want)
+        np.testing.assert_array_equal(est.predict_proba(xv), want)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:.*fork:DeprecationWarning")
+def test_a_fork_while_another_thread_predicts():
+    """The child has no thread that would let go of the lock."""
+    held = threading.Event()
+
+    def hold():
+        with snapshots_mod._SWAPS:
+            held.set()
+            time.sleep(0.3)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait()
+    child = os.fork()
+    if child == 0:
+        os._exit(0 if snapshots_mod._SWAPS.acquire(timeout=5) else 1)
+    thread.join()
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+    thread = threading.Thread(target=hold)  # and here the lock is free again
+    held.clear()
+    thread.start()
+    assert held.wait(5)
+    thread.join()
 
 
 def test_threads_that_predict_at_once_do_not_mix_up_the_weights(data, registered, three_epochs):

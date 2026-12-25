@@ -149,17 +149,18 @@ def save_model_dir(est: Any, path: str) -> None:
     def _cpu_state(module: torch.nn.Module) -> dict[str, torch.Tensor]:
         return {k: v.detach().cpu() for k, v in module.state_dict().items()}
 
-    state: dict[str, Any] = {"members": [_cpu_state(m) for m in members]}
-    if weights is not None:  # without the rows of a retrieval model, which its member has
-        state["snapshots"] = [
-            {epoch: {k: v for k, v in _cpu_state(model).items()
-                     if k not in getattr(model, "static_state_keys", ())}
-             for epoch, model in models.items()}
-            for models in est._snapshot_models
-        ]
-    elif len(members) == 1:
-        state = state["members"][0]
-    torch.save(state, out / _STATE)
+    with est._at_rest():  # the CPU tensors are the weights themselves, not copies
+        state: dict[str, Any] = {"members": [_cpu_state(m) for m in members]}
+        if weights is not None:  # without the rows of a retrieval model, which its member has
+            state["snapshots"] = [
+                {epoch: {k: v for k, v in _cpu_state(model).items()
+                         if k not in getattr(model, "static_state_keys", ())}
+                 for epoch, model in models.items()}
+                for models in est._snapshot_models
+            ]
+        elif len(members) == 1:
+            state = state["members"][0]
+        torch.save(state, out / _STATE)
 
 
 def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:

@@ -260,7 +260,8 @@ def inner_network(name: str, params: dict) -> tuple[str | None, str | None]:
 
 def _made_by(builder: Callable[..., nn.Module], model: nn.Module) -> nn.Module:
     """Mark a network of a registered builder. It can do anything, also if its parts are ours."""
-    if not str(getattr(builder, "__module__", "")).startswith("masamlp."):
+    ours = isinstance(builder, type) and builder.__module__.startswith("masamlp.")
+    if not ours:  # a function may have the __module__ of what it wraps
         model.from_registered_builder = True
     return model
 

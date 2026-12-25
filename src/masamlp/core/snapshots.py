@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import os
 import threading
 import warnings
 from collections.abc import Callable, Iterable, Iterator
@@ -74,22 +75,38 @@ class EpochWeights:
     """What a registered ``model`` is after another epoch than its best one. Such a network can
     hold what a copy of it does not get right: a view of a weight, or a hook that reads or writes
     the network that it was made for. So there is no copy. ``loaded`` puts the weights into the
-    network itself, just as ``restore_best`` does with those of the best epoch."""
+    network itself, just as ``restore_best`` does with ``own``, those of the best epoch."""
 
-    def __init__(self, model: nn.Module, state: dict[str, Tensor]) -> None:
-        self.model, self.state = model, state
+    def __init__(
+        self, model: nn.Module, state: dict[str, Tensor], own: dict[str, Tensor]
+    ) -> None:
+        self.model, self.state, self.own = model, state, own
 
     def state_dict(self) -> dict[str, Tensor]:
         return self.state
 
+    def __setstate__(self, state: dict) -> None:  # of a copy, maybe made during a prediction
+        self.__dict__.update(state)
+        with _SWAPS:
+            _load(self.model, self.own)
+
 
 _SWAPS = threading.RLock()
+if hasattr(os, "register_at_fork"):  # a child would wait for a thread that it does not have
+    os.register_at_fork(
+        before=_SWAPS.acquire, after_in_parent=_SWAPS.release, after_in_child=_SWAPS.release
+    )
 
 
-def exclusive(networks: Iterable[nn.Module | EpochWeights]) -> contextlib.AbstractContextManager:
-    """Other threads have to wait while a network predicts with other weights than its own."""
-    swaps = any(isinstance(network, EpochWeights) for network in networks)
-    return _SWAPS if swaps else contextlib.nullcontext()
+@contextlib.contextmanager
+def exclusive(networks: Iterable[nn.Module | EpochWeights]) -> Iterator[None]:
+    """The networks have their own weights, until ``loaded`` gives them others, and no other
+    thread can do that."""
+    swapped = {id(net.model): net for net in networks if isinstance(net, EpochWeights)}
+    with _SWAPS if swapped else contextlib.nullcontext():
+        for net in swapped.values():
+            _load(net.model, net.own)  # an interrupt may have kept ``loaded`` from doing it
+        yield
 
 
 def network_of(network: nn.Module | EpochWeights) -> nn.Module:
@@ -102,23 +119,20 @@ def loaded(network: nn.Module | EpochWeights) -> Iterator[nn.Module]:
     if not isinstance(network, EpochWeights):
         yield network
         return
-    with _own_weights_after(network.model):
+    try:
         _load(network.model, network.state)
         yield network.model
-
-
-@contextlib.contextmanager
-def _own_weights_after(model: nn.Module) -> Iterator[None]:
-    static = getattr(model, "static_state_keys", ())
-    own = {k: v.detach().clone() for k, v in model.state_dict().items() if k not in static}
-    try:
-        yield
     finally:
-        _load(model, own)
+        _load(network.model, network.own)
 
 
 def _load(model: nn.Module, state: dict[str, Tensor]) -> None:
     model.load_state_dict(state, strict=not getattr(model, "static_state_keys", ()))
+
+
+def _learned(model: nn.Module) -> dict[str, Tensor]:
+    static = getattr(model, "static_state_keys", ())
+    return on_cpu({name: v for name, v in model.state_dict().items() if name not in static})
 
 
 def networks(
@@ -126,7 +140,8 @@ def networks(
 ) -> dict[int, nn.Module | EpochWeights]:
     """``model`` with the weights of each epoch."""
     if not is_built_in(model):
-        return {epoch: EpochWeights(model, state) for epoch, state in states.items()}
+        own = _learned(model) if states else {}
+        return {epoch: EpochWeights(model, state, own) for epoch, state in states.items()}
     models: dict[int, nn.Module | EpochWeights] = {}
     spare = copy_network(model) if states else model
     for epoch, state in states.items():
@@ -147,17 +162,15 @@ def mix_epochs(
     than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``. The
     training is done, so nothing here may lose it: what fails leaves the best epoch alone."""
     states = {epoch: state for epoch, state in states.items() if epoch != best_epoch}
-    built_in = is_built_in(model)
+    own = _learned(model)
     try:
-        with contextlib.nullcontext() if built_in else _own_weights_after(model):
+        try:
             preds = {best_epoch: predict(model)}  # first, so that it wins ties
-            if hasattr(model, "invalidate_eval_cache"):
-                # or all members would hold their encoded rows at once
-                model.invalidate_eval_cache()
-            spare = copy_network(model) if states and built_in else model
             for epoch, state in states.items():
-                _load(spare, state)
-                preds[epoch] = predict(spare)
+                _load(model, state)
+                preds[epoch] = predict(model)
+        finally:
+            _load(model, own)  # also empties the cache of encoded rows, one per member
         weights = choose_weights(preds, score, minimize)
         return weights, networks(model, {e: states[e] for e in weights if e != best_epoch})
     except Exception as err:
