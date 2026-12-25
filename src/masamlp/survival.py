@@ -61,9 +61,11 @@ class MasaSurvival(BaseMasaModel):
 
     ``n_intervals`` is the number of intervals; ``None`` takes a tenth of the number of
     events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
-    and hold the same share of the events; ends that fall on the same time are one. With
-    ``"hazard"``, a fit from ``init_model`` takes these intervals and the network from that
-    model, and the curve that the factors multiply from the new rows.
+    and hold the same share of the events; ends that fall on the same time are one. The
+    predicted cumulative hazard rises in steps at the event times of the training rows and
+    stays flat after the last of them. Beyond ``last_time_``, the longest time of a training
+    row, nothing is known. With ``"hazard"``, a fit from ``init_model`` takes the network and
+    the intervals from that model, and the curve that the factors multiply from the new rows.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
