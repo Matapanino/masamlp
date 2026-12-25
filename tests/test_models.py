@@ -114,8 +114,11 @@ def test_register_model_contract():
     register_model("custom_linear")(Custom)
     model = build_model("custom_linear", None, 3, [], 1, None)
     assert model(torch.randn(4, 3), torch.zeros(4, 0, dtype=torch.int64)).shape == (4, 1)
-    with pytest.raises(ValueError, match="already registered"):
+    with pytest.raises(ValueError, match="already registered$"):
         register_model("custom_linear")(Custom)
+    for name in ("xrfm", "resnet"):  # a name that a later version took, too
+        with pytest.raises(ValueError, match="by masamlp itself.*another name.*manifest.json"):
+            register_model(name)(Custom)
     with pytest.raises(ValueError, match="Unknown model"):
         build_model("missing", None, 3, [], 1, None)
 

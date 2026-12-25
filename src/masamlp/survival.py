@@ -255,6 +255,8 @@ class MasaSurvival(BaseMasaModel):
             or n_intervals < 1
         ):
             raise ValueError(f"n_intervals must be None or a positive int, got {n_intervals!r}")
+        if self.snapshots is not None:  # no option of this class, but it can be set
+            raise ValueError("MasaSurvival does not work with snapshots")
         builder = _MODEL_REGISTRY.get(self.model)
         if any(hasattr(builder, name) for name in ("set_candidates", "computes_loss", "solve")):
             raise ValueError(

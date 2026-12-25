@@ -2001,6 +2001,14 @@ def test_a_mean_time_that_the_end_of_the_study_cuts_off():
         early.predict_mean_time(X, alive_at=np.arange(100) / 2)  # most have it before the end
 
 
+def test_snapshots_as_an_attribute():
+    X, time, event, _ = table(80)
+    model = MasaSurvival(**{**UNTRAINED, "n_epochs": 3})
+    model.snapshots = [1, 2]
+    with pytest.raises(ValueError, match="does not work with snapshots"):
+        model.fit(X, (time, event))
+
+
 def test_what_is_known_before_alive_at_is_not_unsure():
     """Twenty rows until 1, 2, ..., 20, so nine after 11."""
     X = np.zeros((20, 1))

@@ -84,8 +84,14 @@ class FitCheckpoint:
         listed = {k: v for k, v in changed.items() if not k.startswith("resolved")} or changed
         if not listed:
             return
-        if "masamlp version" in listed:  # what else differs may only be new options
-            listed = {"masamlp version": listed["masamlp version"]}
+        if (version := ("masamlp version",)) in saved and saved[version] != (
+            now := self.fingerprint.get(version)
+        ):  # what else differs may only be new options
+            raise AnotherFit(
+                f"{self.path} was written by masamlp {saved[version]}, and this is {now}. If it is "
+                "of the same fit, finish that with the old version, or train anew in a new "
+                "checkpoint_dir"
+            )
         message = f"{self.path} belongs to another fit. Different: {', '.join(listed.values())}. "
         if all(name.split(".")[0] in CUSTOM_SETTINGS for name in listed):
             message += (

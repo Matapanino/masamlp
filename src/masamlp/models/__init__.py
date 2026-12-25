@@ -154,7 +154,13 @@ def register_model(name: str) -> Callable[[Callable[..., nn.Module]], Callable[.
 
     def decorator(builder: Callable[..., nn.Module]) -> Callable[..., nn.Module]:
         if name in _MODEL_REGISTRY:
-            raise ValueError(f"Model {name!r} is already registered")
+            text = f"Model {name!r} is already registered"
+            if _MODEL_REGISTRY[name].__module__.startswith(__name__):
+                text += (
+                    ", by masamlp itself. Give yours another name, also as \"model\" in the "
+                    "manifest.json of estimators that were saved under this one"
+                )
+            raise ValueError(text)
         _MODEL_REGISTRY[name] = builder
         return builder
 

@@ -252,7 +252,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         if n_out != n_classes and (n_out, n_classes) != (1, 2):
             raise ValueError(
                 f"objective {objective.name!r} has {n_out} output(s) per row, which does not "
-                f"fit {n_classes} classes"
+                f"fit {n_classes} classes. For other outputs, such as those of an ordinal loss, "
+                "MasaRegressor takes any number of them, with the classes as numbers in y and "
+                "target_standardize=False"
             )
         return objective, y_enc if is_soft else y_enc.astype(np.int64)
 

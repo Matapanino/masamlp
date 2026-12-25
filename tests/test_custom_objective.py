@@ -120,6 +120,23 @@ def test_an_objective_for_another_number_of_classes_raises(objective, multiclass
         model.fit(X, y)
 
 
+def test_an_ordinal_loss_with_one_output_less_than_classes(multiclass_data):
+    X, y, _, _ = multiclass_data  # three classes in order, by two questions: above 0, above 1
+
+    def loss(y_true, raw_pred):
+        above = (y_true.reshape(-1, 1) > torch.arange(2)).float()
+        each = torch.nn.functional.binary_cross_entropy_with_logits
+        return each(raw_pred, above, reduction="none").sum(dim=1)
+
+    objective = make_objective(loss, out_dim=2, transform="sigmoid")
+    with pytest.raises(ValueError, match="2 output.*MasaRegressor.*target_standardize=False"):
+        MasaClassifier(objective=objective, **_KW).fit(X, y)
+    model = MasaRegressor(objective=objective, target_standardize=False, **_KW).fit(X, y)
+    above = model.predict(X)
+    assert above.shape == (len(X), 2) and ((above > 0) & (above < 1)).all()
+    assert ((above > 0.5).sum(axis=1) == y).mean() > 0.6
+
+
 def test_a_fit_does_not_change_the_given_objective(multiclass_data):
     X, y, _, _ = multiclass_data
     objective = MulticlassSoftmax()
