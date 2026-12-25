@@ -297,6 +297,11 @@ class BaseMasaModel(BaseEstimator):
         of rows with weight zero do not enter the statistics."""
         raise NotImplementedError
 
+    def _read_target(self, y: Any) -> np.ndarray:
+        """The target as given to ``fit`` or in an ``eval_set``, as an array with a row
+        for each row of ``X``."""
+        return as_target(y)
+
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
         """Target as the metrics expect it (original scale / class indices)."""
         raise NotImplementedError
@@ -304,14 +309,24 @@ class BaseMasaModel(BaseEstimator):
     def _default_metric_name(self) -> str:
         raise NotImplementedError
 
+    def _get_metric(self, name: str) -> BaseMetric:
+        return get_metric(name)
+
     def _default_metric(self, objective: BaseObjective) -> BaseMetric:
-        return get_metric(self._default_metric_name())
+        return self._get_metric(self._default_metric_name())
 
     def _adjust_weight(self, weight: np.ndarray | None, y_enc: np.ndarray) -> np.ndarray | None:
         return weight
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None
+
+    def _strata(self, y: np.ndarray) -> np.ndarray:
+        """Labels whose shares ``validation_fraction`` keeps where there are no classes."""
+        return np.zeros(len(y))
+
+    def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
+        """Called at the end of ``fit``, with the rows that trained the networks."""
 
     def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
         """Architecture defaults per model/task, overridable via
@@ -578,7 +593,7 @@ class BaseMasaModel(BaseEstimator):
             if ple_bins is not None:
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
-        y_arr = as_target(y)
+        y_arr = self._read_target(y)
         selects_epoch = self.early_stopping_rounds is not None or self.restore_best
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
@@ -691,7 +706,7 @@ class BaseMasaModel(BaseEstimator):
                     "not supported yet (metrics are unweighted)"
                 )
             xe_num, xe_cat = pre.transform(pair[0])
-            ye = as_target(pair[1])
+            ye = self._read_target(pair[1])
             check_consistent_length(xe_num.shape[0], ye)
             eval_sets.append(
                 EvalSet(
@@ -1132,6 +1147,7 @@ class BaseMasaModel(BaseEstimator):
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
+        self._after_fit(X, y_arr, weight)
         return self
 
     def refit(
@@ -1199,8 +1215,9 @@ class BaseMasaModel(BaseEstimator):
 
     def _check_init_model(self, init_model: Any) -> None:
         """What the weights of ``init_model`` need in order to mean the same here."""
-        if not isinstance(init_model, BaseMasaModel) or (
-            hasattr(init_model, "class_weight") != hasattr(self, "class_weight")
+        if not isinstance(init_model, BaseMasaModel) or any(
+            hasattr(init_model, name) != hasattr(self, name)
+            for name in ("class_weight", "n_intervals")  # each belongs to one kind
         ):
             raise TypeError(
                 f"init_model must be a fitted {type(self).__name__}, got {init_model!r:.80}"
@@ -1335,7 +1352,7 @@ class BaseMasaModel(BaseEstimator):
         metrics: list[BaseMetric] = []
         for item in items:
             if isinstance(item, str):
-                metrics.append(get_metric(item))
+                metrics.append(self._get_metric(item))
             elif isinstance(item, BaseMetric):
                 metrics.append(item)
             elif callable(item):
@@ -1355,7 +1372,7 @@ class BaseMasaModel(BaseEstimator):
         weight = as_sample_weight(sample_weight, len(y))
         # A row without weight has no say in the choice of the epoch either.
         rows = np.arange(len(y)) if weight is None else np.flatnonzero(weight > 0)
-        labels = np.zeros(len(rows))
+        labels = self._strata(y[rows])
         if is_classifier(self):
             labels = y[rows]
             if labels.ndim != 1 or (
