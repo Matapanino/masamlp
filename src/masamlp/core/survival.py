@@ -164,16 +164,18 @@ class PopulationCurve:
     @property
     def gaps(self) -> np.ndarray:
         """From when to when, before ``enough_until``, less than ``few`` rows were under
-        observation, ``(k, 2)``, if one of them had its event then or nobody was there for a
-        hundredth of ``enough_until``. All that is said of later times rests on these."""
-        (at, n_rows), until = self.watched, self.enough_until
-        spans = np.diff(np.maximum(at, 0.0), append=np.inf)
-        counts = (n_rows == 0) & (spans >= 0.01 * until)
-        counts[np.searchsorted(at, self.times) - 1] = True  # n_rows were at risk at this event
+        observation, ``(k, 2)``, if one of them had its event then or nobody was there for longer
+        than it then took until ``few`` were. Rows that come at random seldom leave such a gap.
+        All that is said of later times rests on these."""
+        at, n_rows = np.maximum(self.watched[0], 0.0), self.watched[1]
         # Where less than few begin, and where they end. The last ones are the end of the curve.
         turns = np.flatnonzero(np.diff(n_rows < self.few, prepend=False))
+        enough = np.r_[at[turns], np.inf][np.searchsorted(turns, np.arange(len(at)), side="right")]
+        counts = (n_rows == 0) & (2 * np.diff(at, append=np.inf) > enough - at)
+        # n_rows were at risk at this event.
+        counts[np.searchsorted(self.watched[0], self.times) - 1] = True
         found = np.logical_or.reduceat(counts, turns)[:-1:2]
-        return np.maximum(at[turns[:-1]], 0.0).reshape(-1, 2)[found]
+        return at[turns[:-1]].reshape(-1, 2)[found]
 
     @property
     def _starts(self) -> np.ndarray:

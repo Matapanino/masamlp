@@ -1771,13 +1771,27 @@ def test_the_error_of_a_gap_does_not_fade():
     """All rows join after three days, and who died before is not in the table. That is as wrong
     at day 250 as at day 59, so the fit says it, and not a prediction for one of them."""
     time = 3 + np.random.default_rng(0).exponential(300, 1000)
-    X, y = np.zeros((1000, 1)), (np.full(1000, 3.0), np.minimum(time, 250), time < 250)
-    with pytest.warns(UserWarning, match="from 0 to 3: .* at all later times, and too high if no"):
-        model = MasaSurvival(**UNTRAINED).fit(X, y)
-    assert model.predict_survival_function(X[:1], [3]) == 1
-    with warnings.catch_warnings():  # less than a hundredth of the time that is known
-        warnings.simplefilter("error")
-        MasaSurvival(**UNTRAINED).fit(X, (y[0], np.minimum(time, 400), time < 400))
+    X = np.zeros((1000, 1))
+    for end in (250, 4000):  # however long the others are watched
+        with pytest.warns(UserWarning, match="from 0 to 3: .* at all later times, and too high if"):
+            model = MasaSurvival(**UNTRAINED).fit(
+                X, (np.full(1000, 3.0), np.minimum(time, end), time < end))
+        assert model.predict_survival_function(X[:1], [3]) == 1
+
+
+def test_rows_that_come_one_by_one_are_no_gap():
+    """Somebody is always the first. A gap is longer than the time that it then takes until there
+    are enough: with ten rows that come at random, that is one table in five hundred."""
+    r, said = np.random.default_rng(0), 0
+    for _ in range(500):
+        start = r.uniform(0, 100, 30)
+        curve = curve_of((start, start + 1000 + r.random(30), np.ones(30)))
+        said += len(curve.gaps)
+        assert curve.n_at_risk(np.array([start.min()])) == 0  # nobody was there before
+    assert said <= 5
+    for wait, gaps in ((4.0, []), (6.0, [[0, 11]])):
+        start = np.r_[wait, np.full(29, 11.0)]
+        assert curve_of((start, start + 1000, np.ones(30))).gaps.tolist() == gaps
 
 
 def test_what_happened_to_the_few_who_were_watched_counts():
@@ -1814,7 +1828,13 @@ def test_the_gaps_of_a_table():
             if rows[t] < curve.few:
                 gap.append(t)
                 continue
-            if any(rows[i] == 0 or ((time == i) & (event == 1)).any() for i in gap):
+            here = any(((time == i) & (event == 1)).any() for i in gap)
+            for i in gap:  # nobody from i - j to i, and enough after the last of the gap
+                j = 0
+                while i - j >= max(gap[0], 1) and rows[i - j] == 0:
+                    j += 1
+                here |= j > gap[-1] - i
+            if here:
                 want.append([max(gap[0] - 1, 0), gap[-1]])
             gap = []
         assert curve.gaps.tolist() == want
@@ -1838,7 +1858,7 @@ def test_a_short_time_with_few_rows_counts_if_something_happened_in_it():
         start = np.r_[np.zeros(9), np.full(1000, joined)]
         time = np.r_[few, joined + gap * np.arange(1, 61), np.full(940, joined + gap * 61)]
         event = (time < joined + gap * 61).astype(float)
-        event[:9] = few < 60  # the time with few rows is less than 1% of all
+        event[:9] = few < 60
         with pytest.warns(UserWarning, match=f"from 0 to {joined:.6g}: "):
             MasaSurvival(**UNTRAINED).fit(np.zeros((1009, 1)), (start, time, event))
 

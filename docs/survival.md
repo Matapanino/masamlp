@@ -135,10 +135,11 @@ an error.
   but not one with a later `alive_at`. `fit` warns if fewer than ten rows were watched when one
   of them had its event, and names the time. Predictions do not repeat it.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
-  too high from there on, at all later times. `fit` warns of that, too, but not if it is less
-  than a hundredth of `watched_until_`, nor if a few rows were there and had no event. Only you
-  can know whether that matters: if one in ten patients dies in the first day and all of yours
-  joined after it, the curves from 0 on leave that out.
+  too high from there on, at all later times. `fit` warns of that, too, but not if it then took
+  even longer until ten rows were there, as it does where rows come one by one, nor if a few
+  rows were there and had no event. Only you can know whether that matters: if one in ten
+  patients dies in the first day and all of yours joined after it, the curves from 0 on leave
+  that out.
 - Early event times at which so few rows were watched share one size of step with their
   neighbors, so that a single event seldom takes much of the curve away.
 - If a validation set chooses the epoch, let `"survival_nll"` do it, the default. `"c_index"`
