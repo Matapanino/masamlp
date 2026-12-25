@@ -169,33 +169,42 @@ here with a `MasaSurvival` (see [docs/survival.md](docs/survival.md)).
 - **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
   same folds, and all regressors do. For any other blend, such as a classifier with a
   regressor, another target or another library, give the others `cv=fitted.splits_`.
-- **Scores.** With `restore_best` or `early_stopping_rounds` the held-out rows also choose the
-  epoch, so `oof_score_` is slightly too good. Without them it is clean, unless a column of `X`
-  was made from the targets of all rows, such as a mean per category. Make such a column for each
-  fold, from its training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.
+- **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
+  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. Without
+  these it is clean, unless a column of `X` was made from the targets of all rows, such as a mean
+  per category. Make such a column for each fold, from its training rows alone, and fit the folds
+  one by one with `cv=[(train, held_out)]`.
   `sample_weight` counts in the training only, but rows of weight 0 are not scored.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
   `time_folds`, as below: each of its folds holds out the rows of `test_days` days and learns only
-  from rows whose target was complete before the first of them, as you will when you predict.
-  - `test_days` is for how many days you predict with one model before you train the next, 1 if
-    you train every day. How far the target looks ahead does not belong here but into `known`.
-  - `known` is the day on which the target of a row is complete: for the sales of the next 7
-    days, the last of these; for whether something happens within 30 days, the end of the 30,
-    also where it happened sooner. Leave it missing (`NaN`, `NaT`) for a row that is not complete
-    yet. Without `known`, a target counts as complete on the day of the row.
+  from rows whose target was complete before the first of them. Describe how you will predict:
+
+  | What you will do | `known` | `test_days` | `gap` |
+  |---|---|---|---|
+  | Train every Sunday, predict the sales of each day of the week | (day of the row) | 7 | 0 |
+  | Train every day, predict the sales of each of the next 7 days | (day of the row) | 7 | 0 |
+  | Train every Sunday, predict each morning whether a machine fails within 30 days | 30 days after the row | 7 | 0 |
+  | Train every day, predict which customers of today leave within 30 days | 30 days after the row | 1 | -1 |
+
+  - `known` is the day on which the target of a row is complete, also where the event happened
+    sooner. Keep the rows that are not complete yet, or the quick ones would stand for their
+    whole day: their `known` is missing (`NaN`, `NaT`), and `y` may be, too. Only leave out rows
+    whose target will never be complete, such as that of a closed shop.
   - `as_of` is the day of the table, the last one that the targets have seen, also if you train
     later. Rows with a later `known` train no fold, and no fold holds out the days from the first
     of them on. Leave them out of a later `refit` too.
   - `gap` is the number of days between `as_of` and the first one that you predict: 0, the
-    default, if that is the next.
-  - Features may use only what you know when you predict: sales from at least `gap + test_days`
-    days before the row.
+    default, if that is the next, and -1 if it is `as_of` itself.
+  - Features may use only what you know when you predict. The forecast that is made on Sunday for
+    Friday does not know the sales of Thursday.
   - Rows that no fold held out are NaN in `oof_prediction_`. A fold with few rows to learn from
     counts in `oof_score_` like the others, so look at `fold_scores_` as well.
+  - Where a fold holds out few rows, such as one day of three shops, let them not choose the epoch:
+    set `n_epochs`, and leave out `restore_best`.
   - For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
-    learned from the most rows.
+    learned from the most rows. Without `restore_best` it is `clone(estimator).fit(X, y)`.
   - `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
     cut them off at the first day of each fold is in [docs/survival.md](docs/survival.md).
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
@@ -206,7 +215,7 @@ here with a `MasaSurvival` (see [docs/survival.md](docs/survival.md)).
 ```python
 from masamlp import time_folds
 
-# One day or date for each row. The model of a Sunday predicts the week after it.
+# One day or date for each row
 folds = time_folds(time, known=known, as_of=as_of, test_days=7)
 fitted = cross_fit(estimator, X, y, cv=folds)
 ```

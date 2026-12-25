@@ -142,7 +142,8 @@ def cross_fit(
             them, such as ``MasaClassifier(**realmlp_td_params(...), restore_best=True)``. It is
             not changed. Its ``validation_fraction`` is not used.
         X: All rows, as for ``fit``.
-        y: Their targets. A classifier needs hard labels in a vector.
+        y: Their targets. A classifier needs hard labels in a vector. They may be missing for
+            rows that no fold uses.
         sample_weight: Optional weights for the training. In the choice of the epoch and the
             scores all rows count the same, except those of weight 0, which are predicted but do
             not count.
@@ -191,7 +192,7 @@ def cross_fit(
     start = fit_params.get("init_model")
     if start is not None:
         estimator._check_init_model(start)
-    given, y = (y, groups), estimator._read_target(y)
+    given, (y, missing) = (y, groups), _read_target(estimator, y)
     X = X if isinstance(X, pd.DataFrame) else as_matrix(X)
     check_consistent_length(len(X), y)
     weight = as_sample_weight(sample_weight, len(y))
@@ -221,6 +222,12 @@ def cross_fit(
     folds = None if checkpoint_dir is None else Path(checkpoint_dir) / "folds.npz"
     if folds is not None:
         splits = _first_splits(folds, splits, split, len(y))
+    for i, fold in enumerate(splits):
+        if len(rows := np.intersect1d(np.concatenate(fold), missing)):
+            raise ValueError(
+                f"row {rows[0]} has no target, but fold {i} uses it. The folds of time_folds do "
+                "not, if known is missing there, too; for other folds leave such rows out"
+            )
     _check_splits(splits, estimator, y, weight, groups, classes, start)
     times = estimator._common_times(y, weight, splits)
     if folds is not None:
@@ -323,26 +330,28 @@ def time_folds(
     Args:
         time: The day of every row, in any order: dates, whose time of day does not count, or
             whole numbers, which may just as well count weeks. Several rows may have the same.
-        test_days: For how many days you predict with one model before you train the next: 1 if
-            you train every day. It says nothing about the target. How far that looks ahead
-            belongs into ``known``.
+        test_days: How many days there are from the first one that a model predicts to the last:
+            7 if you train every Sunday and predict each day of the week, and also if you train
+            every day and predict each of the next 7 days. How far a target looks ahead of its
+            row does not belong here but into ``known``.
         known: The day on which the target of a row is complete. For the sales of the next 7
             days, the last of these. For whether something happens within 30 days, the end of
             the 30, also where it happened sooner. Missing where it is not complete yet and
-            nobody knows when it will be. By default the day of the row itself.
+            nobody knows when it will be: do not leave such rows out, or the rest of their day
+            would stand for all of it. By default the day of the row itself.
         as_of: The day of the table: the last one that the targets have seen, also if you train
             later. Needed with ``known``. No fold holds out rows from the first day on that
             still had a row with a later ``known``: the others of such a day are not like all of
             it, because they were complete sooner.
-        gap: How many days lie between ``as_of`` and the first day that you predict, 0 if that
-            is the next.
+        gap: How many days lie between ``as_of`` and the first day that you predict: 0 if that
+            is the next, -1 if it is the day ``as_of`` itself, for a target that looks ahead.
         n_splits: The number of folds. There are fewer, with a warning, if the first ones would
             learn from fewer rows than they hold out.
 
     Returns:
         A list of ``(train, held_out)`` row numbers, the earliest fold first.
     """
-    whole = ("test_days", test_days, 1), ("gap", gap, 0), ("n_splits", n_splits, 1)
+    whole = ("test_days", test_days, 1), ("gap", gap, -1), ("n_splits", n_splits, 1)
     for name, value, least in whole:
         if isinstance(value, bool) or not isinstance(value, Integral) or value < least:
             raise ValueError(f"{name} must be a whole number, at least {least}, got {value!r}")
@@ -379,6 +388,18 @@ def time_folds(
                     f"no fold: the target of row {row}, of day {name_of(time[row])}, was not "
                     f"complete on {name_of(last)}, and no row is of a day before it"
                 )
+            took = (known - time)[~open_].max(initial=0)
+            waits = np.flatnonzero(open_ & (last - time > took))
+            whole_days = np.setdiff1d(time, time[open_])
+            if len(waits) and (whole_days > time[waits].min()).sum() >= test_days:
+                row = waits[time[waits].argmin()]
+                warnings.warn(
+                    f"row {row}, of day {name_of(time[row])}, has waited {last - time[row]} days "
+                    f"for its target, longer than any complete one took ({took}), and no fold "
+                    f"holds out the days since then. There are {len(waits)} such rows: leave out "
+                    "those whose target will never be complete",
+                    stacklevel=2,
+                )
 
     folds: Splits = []
     end = days.max() + 1  # the day after a window
@@ -386,7 +407,7 @@ def time_folds(
         begin = end - test_days
         held = np.flatnonzero((time >= begin) & (time < end))
         first = time[held].min()
-        train = np.flatnonzero(known < first - gap)
+        train = np.flatnonzero((known < first - gap) & (time < begin))
         if len(train) < len(held):  # and those before have still less
             reason = (
                 f"before day {name_of(first - gap)} the targets of {len(train)} rows were "
@@ -426,11 +447,7 @@ def _as_days(
         numbers = days.to_numpy(dtype=np.float64, na_value=np.nan)
         there = numbers[~gone]
         if np.isfinite(there).all() and (there == np.floor(there)).all():
-            # 20240131, 202401 and seconds are numbers, too, but do not count days.
-            months = np.isin(there // 100, np.arange(1900, 2200)) & np.isin(
-                there % 100, np.arange(1, 13)
-            )
-            if np.ptp(there) > 12 and months.all() or np.abs(there).max(initial=0) > 4e6:
+            if _are_written_dates(there) or np.abs(there).max(initial=0) > 4e6:
                 raise ValueError(
                     f"{name} does not count days: the day after {there.max():.0f} is not "
                     f"{there.max() + 1:.0f}. Turn it into dates with pd.to_datetime, for 20240131 "
@@ -444,6 +461,24 @@ def _as_days(
         )
     found[0][gone] = np.iinfo(np.int64).max
     return found
+
+
+def _are_written_dates(numbers: np.ndarray) -> bool:
+    """202401 (a month or week), 2024031 or 240131 instead of a count of days, which goes wrong
+    from one year or month to the next. Counts have numbers there that are none of these."""
+
+    def all_in(part: np.ndarray, first: int, last: int) -> bool:
+        return bool(((part >= first) & (part <= last)).all())
+
+    if len(numbers) == 0:
+        return False
+    short, long = numbers // 100, numbers // 1000
+    return (
+        (np.ptp(short) > 0 and all_in(short, 1900, 2199) and all_in(numbers % 100, 1, 53))
+        or (np.ptp(long) > 0 and all_in(long, 1900, 2199) and all_in(numbers % 1000, 1, 366))
+        or (np.ptp(short) > 0 and all_in(numbers, 10101, 991231)
+            and all_in(short % 100, 1, 12) and all_in(numbers % 100, 1, 31))
+    )
 
 
 def _seeds(estimator: BaseMasaModel, n_folds: int) -> list[int] | None:
@@ -631,12 +666,30 @@ def _check_splits(
                     f"out, {why[0]}, so it cannot select the best epoch; {why[1]}, or use other "
                     "folds"
                 )
-            if less := est._too_few(seen):
+            less = est._too_few(seen)
+            if less is None and len(seen) < 10:
+                less = (
+                    f"only {len(seen)} rows, too few to choose an epoch by; set n_epochs and leave "
+                    "out restore_best and early_stopping_rounds"
+                )
+            if less:
                 few[i] = less
     if few:
         fold, less = next(iter(few.items()))
         others = f" ({len(few)} of {len(splits)} folds have too few)" if len(few) > 1 else ""
         warnings.warn(f"fold {fold} holds out {less}, or use fewer folds{others}", stacklevel=3)
+
+
+def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The targets, and which rows have none. No fold may use these, but they have a place."""
+    table = y if isinstance(y, pd.Series | pd.DataFrame) else np.asarray(y)
+    if isinstance(y, tuple) or getattr(table.dtype if table.ndim == 1 else None, "names", None):
+        return estimator._read_target(y), np.empty(0, dtype=np.int64)
+    gone = np.asarray(pd.isna(table)).reshape(len(table), -1).any(axis=1)
+    if gone.any() and not gone.all():
+        rows = np.where(gone, np.flatnonzero(~gone)[0], np.arange(len(table)))
+        y = table.iloc[rows] if hasattr(table, "iloc") else table[rows]
+    return estimator._read_target(y), np.flatnonzero(gone)
 
 
 def _targets(estimator: BaseMasaModel, y: np.ndarray, rows: np.ndarray) -> np.ndarray:

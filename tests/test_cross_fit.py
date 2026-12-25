@@ -815,7 +815,7 @@ def test_what_folds_by_time_refuse():
         ("59 values, but time has 60", dict(known=time[1:], as_of=59)),
         ("test_days", dict(test_days=0)),
         ("test_days", dict(test_days=1.5)),
-        ("gap", dict(gap=-1)),
+        ("gap", dict(gap=-2)),
         ("n_splits", dict(n_splits=0)),
         ("both be dates or both be numbers", dict(known=dates, as_of=dates[59])),
         ("both be dates or both be numbers", dict(known=time, as_of=dates[59])),
@@ -829,13 +829,91 @@ def test_what_folds_by_time_refuse():
         with pytest.raises(ValueError, match="time must hold dates or whole numbers.*to_datetime"):
             time_folds(wrong, test_days=7)
     for wrong in (dates.dt.strftime("%Y%m%d").astype(int), dates.astype("int64"),
-                  (dates + 20 * (dates - dates[0])).dt.strftime("%Y%m").astype(int)):  # 4 years
+                  (dates + 20 * (dates - dates[0])).dt.strftime("%Y%m").astype(int),  # 4 years
+                  (dates + 20 * (dates - dates[0])).dt.strftime("%Y%V").astype(int),
+                  (dates + 20 * (dates - dates[0])).dt.strftime("%Y%j").astype(int),
+                  np.repeat([202450, 202451, 202452, 202501, 202502, 202503], 10),
+                  dates.dt.strftime("%y%m%d").astype(int)):
         with pytest.raises(ValueError, match="time does not count days"):
             time_folds(wrong, test_days=7)
     with pytest.warns(UserWarning, match="3 of 5 folds.*day 18 .* 2 rows .* 7") as given:
         folds = time_folds(time, known=time + 16, as_of=61, test_days=7)
     assert given[0].filename == __file__ and len(folds) == 3
     assert len(folds[0][0]) == 9  # at least the seven that it holds out
+
+
+def test_day_numbers_that_look_a_little_like_dates_are_taken():
+    for first in (0, 1, 19_000, 45_292, 190_054, 738_000, 2_460_000):  # of several calendars
+        folds = time_folds(first + np.arange(400), test_days=7)
+        assert len(folds) == 5
+    weeks = 202401 + np.arange(52)  # of one year: they count
+    assert len(time_folds(weeks, test_days=4)) == 5
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_a_prediction_on_the_day_of_the_table(seed):
+    """For whether a customer of today leaves within some days, all until today is known."""
+    r = np.random.default_rng(seed)
+    time = np.sort(r.integers(0, 60, 200))
+    known = time + r.integers(0, 6)
+    folds = time_folds(time, known=known, as_of=59, test_days=3, gap=-1)
+    for train, held in folds:
+        first = time[held].min()
+        begin = time[folds[-1][1]].max() + 1 - 3 * np.ceil(
+            (time[folds[-1][1]].max() + 1 - first) / 3)
+        assert train.tolist() == np.flatnonzero((known <= first) & (time < begin)).tolist()
+
+
+def test_a_row_that_never_gets_its_target_is_named():
+    """Three shops, the sales of the next 7 days. One was closed on day 100."""
+    day, shop = np.repeat(np.arange(400), 3), np.tile(np.arange(3), 400)
+    there = (shop < 2) | (day <= 100)
+    day, shop = day[there], shop[there]
+    known = np.where((shop == 2) & (day > 93), np.nan, day + 7.0)
+    known[known > 399] = np.nan
+    call = dict(known=known, as_of=399, test_days=7)
+    with pytest.warns(UserWarning, match="row 284, of day 94, has waited 305 days .* 7") as given:
+        time_folds(day, **call)
+    assert len(given) == 1 and given[0].filename == __file__
+    stays = ~((shop == 2) & (day > 93))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        folds = time_folds(day[stays], **{**call, "known": known[stays]})
+        assert day[stays][folds[-1][1]].max() == 392
+        slow = np.random.default_rng(0).integers(0, 30, 400)  # days complete out of order
+        time_folds(np.arange(400), known=np.arange(400) + slow, as_of=399, test_days=7)
+
+
+def test_rows_without_a_target_yet(table):
+    """Leaving them out would leave the quick ones of their day."""
+    X, y = table
+    time = np.arange(150) // 3
+    known = time + np.tile([0, 5, 5], 50)
+    y = y.copy()
+    y[known > 49] = np.nan
+    folds = time_folds(time, known=known, as_of=49, test_days=5, n_splits=2)
+    fitted = cross_fit(MasaRegressor(**KW), X, y, cv=folds)
+    whole = cross_fit(MasaRegressor(**KW), X, table[1], cv=folds)
+    np.testing.assert_array_equal(fitted.oof_prediction_, whole.oof_prediction_)
+    assert fitted.oof_score_ == whole.oof_score_
+    kinds = pd.Series(np.where(np.isnan(y), None, np.where(y > 0, "up", "down")))
+    fitted = cross_fit(MasaClassifier(**KW), X, kinds, cv=folds)
+    assert fitted.classes_.tolist() == ["down", "up"]
+    row = np.flatnonzero(np.isnan(y))[0]
+    for target in (y, pd.Series(y), y[:, None], kinds):
+        est = MasaClassifier(**KW) if target is kinds else MasaRegressor(**KW)
+        with pytest.raises(ValueError, match=f"row {row} has no target"):
+            cross_fit(est, X, target, cv=3)
+
+
+def test_few_rows_do_not_choose_an_epoch_unnoticed(table):
+    X, y = table
+    folds = time_folds(np.arange(150) // 3, test_days=1, n_splits=3)
+    with pytest.warns(UserWarning, match="fold 0 holds out only 3 rows.*3 of 3 folds"):
+        cross_fit(MasaRegressor(**KW, restore_best=True), X, y, cv=folds)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cross_fit(MasaRegressor(**KW), X, y, cv=folds)
 
 
 def test_the_folds_by_time_of_the_readme(table):

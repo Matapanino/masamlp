@@ -533,7 +533,7 @@ class IntegratedBrier(BaseMetric):
                 "too few of the scored rows could be seen at the first of the times"
             )
         if self.times[kept][-1] <= 0:
-            raise UndefinedMetricError("none of the times that the scored rows reach is after time 0")
+            raise UndefinedMetricError("no time that the scored rows reach is after time 0")
         if y_pred.ndim == 1:
             if not (event * (time <= self.times[kept][-1])).any():
                 raise UndefinedMetricError(
