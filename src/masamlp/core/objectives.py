@@ -49,6 +49,11 @@ def transform_members(raw: Tensor, transform_name: str) -> Tensor:
     raise ValueError(f"Unknown transform {transform_name!r}")
 
 
+def prediction_dtype(pred: Tensor, raw: Tensor) -> Tensor:
+    """``pred`` in float32, or in float64 where the transform of ``raw`` asked for that."""
+    return pred if pred.dtype == torch.float64 != raw.dtype else pred.float()
+
+
 def apply_transform(raw: Tensor, transform_name: str) -> Tensor:
     """Raw outputs -> prediction scale, ``(n, out_dim)``. Per-member
     ``(n, k, out_dim)`` inputs are transformed member-wise and averaged over
@@ -312,9 +317,12 @@ class GroupedHazard(BaseObjective):
     def transform(self, raw_pred: Tensor) -> Tensor:
         """For the metrics: the probability of the event in each interval and, in a last
         column, after them all. Members average their survival curves, and unlike the factors
-        these probabilities have the same mean as the curves."""
+        these probabilities have the same mean as the curves. In float64: a row that enters late
+        may have outlived a hazard at which a float32 probability is 0."""
+        if raw_pred.device.type == "mps":  # has no float64
+            raw_pred = raw_pred.cpu()
         base = torch.from_numpy(self.base_hazard).to(raw_pred.device)
-        hazard = transform_members(raw_pred, self.transform_name) * base
+        hazard = transform_members(raw_pred, self.transform_name).double() * base
         total = hazard.cumsum(dim=-1)
         before = torch.cat([torch.zeros_like(total[..., :1]), total[..., :-1]], dim=-1)
         inside = torch.exp(-before) * -torch.expm1(-hazard)

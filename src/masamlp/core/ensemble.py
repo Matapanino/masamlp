@@ -35,7 +35,7 @@ from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
-from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective
+from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, prediction_dtype
 from masamlp.core.optimizers import (
     StackedAdamW,
     load_optimizer_state,
@@ -506,7 +506,7 @@ def fit_vectorized(
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:
-            pred = objective.transform(raw[j]).float().cpu().numpy()
+            pred = prediction_dtype(objective.transform(raw[j]), raw).cpu().numpy()
             if pred.ndim == 2 and pred.shape[1] == 1:
                 pred = pred[:, 0]
             preds[j] = pred
@@ -769,7 +769,7 @@ def fit_vectorized(
     # are shared rather than stacked and absent from ``state_dict``; member 0
     # already holds the last schedule values and the others recompute theirs. The
     # others also get what the training wrote into member 0's.
-    written = dict(models[0].named_buffers())
+    written = dict(models[0].named_buffers(remove_duplicate=False))
     with torch.no_grad():
         for j, model in enumerate(models):
             model.load_state_dict(member_state(j))

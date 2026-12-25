@@ -114,7 +114,8 @@ class CompetingRisks(BaseEstimator):
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
     ) -> np.ndarray:
         """The probability that the row has had its event by each of ``times``, and by this
-        cause: ``(n, len(causes), len(times))``, at ``times_`` if ``None``.
+        cause: ``(n, len(causes), len(times))``, at ``times_`` if ``None``. ``times`` may also
+        be ``(n, t)``, with times of its own for each row.
 
         ``alive_at``, a number or one for each row: how long the row is known to be without any
         event already."""
@@ -144,20 +145,19 @@ class CompetingRisks(BaseEstimator):
         return np.array(out)
 
     def _probabilities(self, X: Any, times: Any, alive_at: Any) -> tuple[np.ndarray, np.ndarray]:
-        times = self.times_ if times is None else np.asarray(times, dtype=np.float64).reshape(-1)
-        if np.isnan(times).any():
-            raise ValueError("times must not contain NaN")
         check_is_fitted(self, "estimators_")
         X = X if isinstance(X, pd.DataFrame) else as_matrix(X)
-        alive_at = self.estimators_[0]._check_alive_at(alive_at, len(X))
-        for est in self.estimators_:
-            est._warn_of_unwatched_times(X, alive_at, times)
+        one, *others = self.estimators_
+        one._warn_of_times(X, alive_at, times, others)
+        alive_at = one._check_alive_at(alive_at, len(X))
+        times = self.times_ if times is None else one._read_times(times, len(X))
         steps = np.unique(np.concatenate([est._curve.times for est in self.estimators_]))
         share = np.ones((len(self.estimators_), len(steps)))
         share[:, np.searchsorted(steps, self._ties)] = self._shares
         place = np.searchsorted(steps, times, side="right")
-        each = np.empty((len(X), len(self.estimators_), len(times)))
-        left = np.empty((len(X), len(times)))
+        place = np.broadcast_to(place, (len(X), place.shape[-1]))
+        each = np.empty((len(X), len(self.estimators_), place.shape[1]))
+        left = np.empty(place.shape)
         size = max(_VALUES_AT_ONCE // share.size, 1)
         for i in range(0, len(X), size):
             part = slice(i, i + size)
@@ -171,8 +171,10 @@ class CompetingRisks(BaseEstimator):
             # The probability of an event at this step, shared by the hazards of the causes.
             event = -np.exp(total - until) * np.expm1(-total)
             event = event * hazard / np.where(total > 0, total, 1.0)
-            each[part] = np.insert(np.cumsum(event, axis=2), 0, 0.0, axis=2)[:, :, place]
-            left[part] = np.insert(np.exp(-until[:, 0]), 0, 1.0, axis=1)[:, place]
+            event = np.insert(np.cumsum(event, axis=2), 0, 0.0, axis=2)
+            each[part] = np.take_along_axis(event, place[part][:, None], axis=2)
+            alive = np.insert(np.exp(-until[:, 0]), 0, 1.0, axis=1)
+            left[part] = np.take_along_axis(alive, place[part], axis=1)
         return each, left
 
 

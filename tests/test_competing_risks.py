@@ -117,6 +117,40 @@ def test_rows_that_enter_late_and_rows_known_to_be_alive():
         known[1], np.maximum(want - then, 0) / (1 - then.sum()), rtol=1e-6, atol=1e-12)
 
 
+def test_times_of_its_own_for_each_row(monkeypatch):
+    X, time, event = table()
+    model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, event))
+    age = np.linspace(0, 1, 400)
+    times = age[:, None] + [0.3, 0.8, 5.0]
+    monkeypatch.setattr("masamlp.competing._VALUES_AT_ONCE", 500)
+    for name in ("predict_cumulative_incidence", "predict_survival_function"):
+        got = getattr(model, name)(X, times, alive_at=age)
+        for i in (0, 17, 399):
+            alone = getattr(model, name)(X[[i]], times[i], alive_at=age[i])[0]
+            np.testing.assert_allclose(got[i], alone, rtol=1e-5)
+    with pytest.raises(ValueError, match="one line for each of the 400 rows"):
+        model.predict_cumulative_incidence(X, times[:3])
+    with pytest.warns(UserWarning, match="399 of the 400 rows .* count from 0") as given:
+        model.predict_cumulative_incidence(X, [0.0], alive_at=age)
+    assert len(given) == 1 and given[0].filename == __file__
+
+
+def test_a_stretch_of_time_that_nobody_was_watched_counts_for_all_causes():
+    """Each cause alone would miss less than one event in a hundred rows, but not both."""
+    time = 1 - 76 * np.log(1 - (np.arange(1000) + 0.5) / 1000)  # evenly spread
+    event = np.where(time < 100, 1 + np.arange(1000) % 2, 0)
+    y = np.ones(1000), np.minimum(time, 100), event
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(np.zeros((1000, 1)), y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for est in model.estimators_:
+            est.predict_survival_function(np.zeros((5, 1)))
+        model.predict_cumulative_incidence(np.zeros((5, 1)), alive_at=1)
+    with pytest.warns(UserWarning, match="from 0.0 to 1.0: .* for 5 of the 5 rows") as given:
+        model.predict_cumulative_incidence(np.zeros((5, 1)))
+    assert len(given) == 1 and given[0].filename == __file__
+
+
 def test_rows_in_parts_and_every_form_of_input(monkeypatch):
     X, time, event = table()
     model = CompetingRisks(MasaSurvival(**TRAINED), causes=(2, 1)).fit(X, (time, event))

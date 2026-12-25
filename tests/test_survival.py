@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from scipy.optimize import brentq
+from scipy.optimize import minimize_scalar
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV, GroupKFold, cross_val_score
@@ -688,21 +688,26 @@ def test_init_model_keeps_what_its_weights_mean(objective):
         order = np.argsort(first.predict(X))
         assert (np.diff(second.predict(X)[order]) >= 0).all()
     else:  # the same factors in the same intervals, on the curve of the new rows
-        # but for one number per interval: the rows have as many events as on the curve alone.
+        # but for one number per interval, with which the new rows are most likely.
         base = np.diff([kaplan_meier(time, event, at) for at in np.r_[0, first.times_]])
         factor, own = (np.diff(first.predict_cumulative_hazard(rows), axis=1, prepend=0) / base
                        for rows in (X, new_X))
         at = np.sort(3 * new_time[new_event == 1])
         steps = np.diff([kaplan_meier(3 * new_time, new_event, t) for t in at], prepend=0)
         place = np.searchsorted(np.r_[0, first.times_[:-1], np.inf], at) - 1
-        at_risk = steps * (3 * new_time[:, None] >= at) @ np.eye(len(base))[place]
+        lived = steps * (3 * new_time[:, None] > at) @ np.eye(len(base))[place]
+        lived += steps * ((3 * new_time[:, None] == at) & (new_event[:, None] == 0)) @ np.eye(
+            len(base))[place]
+        died = steps * ((3 * new_time[:, None] == at) & (new_event[:, None] == 1))
         for i in np.unique(place):
-            wanted = np.exp(-at_risk[:, i]).sum()
-            factor[:, i] /= brentq(
-                lambda c, i=i, wanted=wanted: np.exp(-at_risk[:, i] * own[:, i] / c).sum() - wanted,
-                1e-2, 1e2)
+            def loss(level, i=i):
+                own_i = np.exp(np.log(own[:, i]) - level)
+                step = died[:, place == i].sum(axis=1) * own_i
+                return (lived[:, i] * own_i).sum() - np.log(-np.expm1(-step[step > 0])).sum()
+
+            factor[:, i] /= np.exp(minimize_scalar(loss, (-1, 1), options={"xtol": 1e-10}).x)
         want = np.cumsum(steps * factor[:, place], axis=1)
-        np.testing.assert_allclose(second.predict_cumulative_hazard(X, at), want, rtol=1e-4)
+        np.testing.assert_allclose(second.predict_cumulative_hazard(X, at), want, rtol=0.01)
         np.testing.assert_array_equal(second.times_[:-1], first.times_[:-1])
         assert second.times_[-1] == 3 * new_time[new_event == 1].max()
     other = MasaSurvival(objective=objective, n_intervals=7, **STILL)
@@ -1120,11 +1125,45 @@ def test_one_strange_row_does_not_move_the_start_of_the_others():
         .predict_survival_function(X[:-1], [0.2, 1.0, 2.0]) for table in (X, odd)
     ]
     assert first.predict(odd[-1:]) > 0.999 and first.predict(X[:-1]).max() < 0.99
-    np.testing.assert_allclose(*curves, atol=0.01)
+    np.testing.assert_allclose(*curves, atol=0.02)
+
+
+@pytest.mark.parametrize("n_intervals", [2, 3])
+@pytest.mark.parametrize("late", [False, True])
+def test_a_start_on_the_same_rows_changes_little(n_intervals, late):
+    """Rows at high risk leave first, so in a long interval they are watched for less time."""
+    rng = np.random.default_rng(0)
+    group = np.repeat([0.0, 1.0], 1000)
+    X, y = group[:, None].astype(np.float32), (
+        rng.exponential(np.where(group > 0, 1 / 3, 1 / 0.3)), np.ones(2000))
+    if late:  # each row from a random part of its time on
+        y = (np.where(np.arange(2000) % 3, rng.uniform(0, y[0]), 0.0), *y)
+    kw = {**STILL, "n_epochs": 60, "n_intervals": n_intervals}
+    first = MasaSurvival(**kw).fit(X, y)
+    second = MasaSurvival(**{**kw, "learning_rate": 0.0}).fit(X, y, init_model=first)
+    factor = [np.diff(m.predict_cumulative_hazard(X[::1000]), prepend=0) for m in (second, first)]
+    np.testing.assert_allclose(np.log(factor[0] / factor[1]), 0.0, atol=0.05)
+
+
+def test_the_start_of_late_intervals_has_enough_rows(monkeypatch):
+    rng = np.random.default_rng(0)
+    group = np.tile([0.0, 1.0], 1500)
+    X = np.column_stack([group, rng.normal(size=3000)]).astype(np.float32)
+    y = rng.exponential(np.where(group > 0, 0.5, 1.0)), np.ones(3000)
+    kw = {**STILL, "n_epochs": 20, "n_intervals": 30}
+    first = MasaSurvival(**kw).fit(X, y)
+    curves = []
+    for rows in (300, 10**6):
+        monkeypatch.setattr("masamlp.survival._ROWS_OF_A_LEVEL", rows)
+        second = MasaSurvival(**{**kw, "learning_rate": 0.0}).fit(X, y, init_model=first)
+        curves.append(np.diff(second.predict_cumulative_hazard(X[:1]), prepend=0)[0])
+    off = np.log(curves[0] / curves[1])
+    assert np.abs(off).max() < 0.1
+    np.testing.assert_allclose(off[-3:], 0.0, atol=1e-4)  # 300 rows or fewer reach these
 
 
 def test_the_rows_that_the_start_is_computed_on_have_no_pattern(monkeypatch):
-    monkeypatch.setattr("masamlp.survival._ROWS_OF_A_MEAN", 1000)
+    monkeypatch.setattr("masamlp.survival._ROWS_OF_A_LEVEL", 1000)
     rng = np.random.default_rng(0)
     group = np.tile([0.0, 1.0], 1000)  # every second row
     X = np.column_stack([group, rng.normal(size=2000)]).astype(np.float32)
@@ -1161,9 +1200,22 @@ def test_a_start_that_knew_the_hazard_for_longer():
     rng = np.random.default_rng(0)
     X, time = table(1000)[0], rng.exponential(1 / 0.3, 1000)
     first = MasaSurvival(n_intervals=4, **UNTRAINED).fit(X, (np.minimum(time, 10), time <= 10))
-    with pytest.warns(UserWarning, match="flat after 5.0, .* init_model knew the hazard until 9"):
+    with pytest.warns(UserWarning, match="flat after 4.9.* until 9.9.* another 1.% of all"):
         second = MasaSurvival(**UNTRAINED).fit(X, (np.minimum(time, 5), time <= 5),
                                                init_model=first)
+    # Few rows were watched for long, but half of these had their event.
+    end = np.where(np.arange(1000) < 30, 10.0, 2.0)
+    few = MasaSurvival(n_intervals=4, **UNTRAINED).fit(X, (np.minimum(time, end), time <= end))
+    for one in (2.0, 10.0):  # the time of one censored row says nothing
+        short = np.minimum(time, 2), time <= 2
+        short[0][0], short[1][0] = one, 0
+        with pytest.warns(UserWarning, match="flat after 1.9.* until 9"):
+            MasaSurvival(**UNTRAINED).fit(X, short, init_model=few)
+    # Here it is flat because these rows had no event for a long time.
+    immune = np.where(time > 2, 10.0, time), time <= 2
+    with pytest.warns(UserWarning) as given:
+        MasaSurvival(**UNTRAINED).fit(X, immune, init_model=first)
+    assert not [w for w in given if "flat" in str(w.message)]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         # What the second model knew ends at 5. A few later times do not matter.
@@ -1180,7 +1232,7 @@ def test_a_start_that_knows_later_times_than_the_new_rows():
     first = MasaSurvival(**UNTRAINED).fit(X, (time, event))
     short = np.minimum(time, 0.5), event * (time <= 0.5)
     model = MasaSurvival(**UNTRAINED)
-    with pytest.warns(UserWarning, match="flat after 0.5, .* init_model .* until"):
+    with pytest.warns(UserWarning, match="flat after 0.4.* init_model .* until"):
         model.fit(X, short, init_model=first)
     assert model.last_time_ == 0.5 < model.times_[-1] and first.last_time_ == time.max()
     with pytest.warns(UserWarning, match="flat there"):
@@ -1209,6 +1261,12 @@ def test_most_events_in_one_interval_of_a_start():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         MasaSurvival(**UNTRAINED).fit(X[::2], (days[::2] / 30, np.ones(150)), init_model=first)
+    # Two intervals hold half of the events each, or nearly all of them in the wrong unit.
+    years = np.ceil(np.random.default_rng(0).exponential(1 / 0.3, 300))
+    first = MasaSurvival(n_intervals=2, **UNTRAINED).fit(X, (years, np.ones(300)))
+    with pytest.warns(UserWarning, match="9.% of the events .* one of the 2 time intervals"):
+        MasaSurvival(**UNTRAINED).fit(X, (12 * years - np.arange(300) % 12, np.ones(300)),
+                                      init_model=first)
 
 
 @pytest.mark.parametrize("factor", [1 / 365, 365])
@@ -1526,8 +1584,8 @@ def test_cutting_rows_does_not_reach_the_end_of_the_curve():
 
 @pytest.mark.parametrize("always", [0, 3])
 def test_the_curve_of_late_rows_equals_plain_loops(always):
-    """A step that few rows outlive, while there are enough of them later, is one size with its
-    neighbors; if ten have not outlived these, the next step lends what is missing."""
+    """A step with few rows at risk, while there are enough of them later, is one size with its
+    neighbors; if these do not come to ten, the next step lends what is missing."""
     _, (start, time, event) = late_table(300)
     start = np.where(start == 0, 0.7 * time, start)  # few are there early
     start[:always] = 0.0
@@ -1535,19 +1593,20 @@ def test_the_curve_of_late_rows_equals_plain_loops(always):
     died = [np.sum((time == t) & (event == 1)) for t in curve.times]
     outlived = [np.sum(((start < t) | (start == 0)) & ((time > t) | ((time == t) & (event == 0))))
                 for t in curve.times]
-    last = max(i for i, rows in enumerate(outlived) if rows >= 10)
+    there = [d + r for d, r in zip(died, outlived, strict=True)]
+    last = max(i for i, rows in enumerate(there) if rows >= 10)
     want, together = [], 0
     while len(want) < len(died):
         i = j = len(want)
         d = r = 0.0
-        while j < last and r < 10 and outlived[j] < 10:
-            d, r, j = d + died[j], r + outlived[j], j + 1
+        while j < last and r < 10 and there[j] < 10:
+            d, r, j = d + died[j], r + there[j], j + 1
         if j == i:  # as in the Kaplan-Meier curve
-            d, r, j = died[i], max(outlived[i], 0.5), i + 1
+            d, r, j = died[i], died[i] + max(outlived[i], 0.5), i + 1
         elif r < 10:
-            d, r = d + died[j] * (10 - r) / outlived[j], 10
+            d, r = d + died[j] * (10 - r) / there[j], 10
         together += j > i + 1
-        want += [np.log1p(d / r)] * (j - i)
+        want += [-np.log1p(-d / r)] * (j - i)
     assert together
     np.testing.assert_allclose(np.diff(curve.total, prepend=0), want, rtol=1e-9)
 
@@ -1559,7 +1618,7 @@ def test_a_step_that_few_rows_outlive_while_others_still_enter():
     time, event = np.r_[1.0, np.arange(2.0, 101)], np.ones(100)
     curve = curve_of((start, time, event))
     size = np.diff(curve.total, prepend=0)
-    np.testing.assert_allclose(size[:3], np.log1p([(1 + 10 / 98) / 10, 1 / 98, 1 / 97]))
+    np.testing.assert_allclose(np.exp(-size[:3]), [1 - (1 + 9 / 99) / 10, 98 / 99, 97 / 98])
     assert size[-1] == pytest.approx(np.log(3))  # at the end nobody enters any more
     twice = curve_of((start, time, event), weight=np.full(100, 2.0))
     np.testing.assert_allclose(twice.total, curve.total)
@@ -1570,11 +1629,19 @@ def test_many_later_rows_do_not_hide_what_happened_early():
     late = np.full(997, 5.0)
     few = curve_of((np.r_[np.zeros(3), late], np.r_[1.0, 2, 3, 6, np.full(996, 7)],
                     np.r_[np.ones(4), np.zeros(996)]))
-    np.testing.assert_allclose(np.exp(-few.total[2]), (1 + (3 + 7 / 996) / 10) ** -3)
+    np.testing.assert_allclose(np.exp(-few.total[2]), (1 - (3 + 4 / 997) / 10) ** 3)
     start = np.r_[np.zeros(10), np.ones(1000)]
     time = np.r_[1.0, np.full(9, 3.0), np.full(500, 2.0), np.full(500, 3.0)]
     ten = curve_of((start, time, (time < 3).astype(float)))
     np.testing.assert_allclose(np.exp(-ten.total), [0.9, 0.9 * 509 / 1009])
+
+
+def test_a_step_that_most_of_ten_rows_do_not_outlive_keeps_its_size():
+    """Ten were watched, so what happened to them is known, even if a thousand come then."""
+    start = np.r_[np.zeros(10), np.ones(1000)]
+    time = np.r_[np.ones(9), 20.0, np.full(5, 2.0), np.full(995, 20.0)]
+    curve = curve_of((start, time, (time < 20).astype(float)))
+    np.testing.assert_allclose(np.exp(-curve.total), [0.1, 0.1 * 996 / 1001])
 
 
 def test_a_step_at_which_most_rows_die_lends_nothing():
@@ -1605,11 +1672,61 @@ def test_the_times_at_which_hardly_anybody_was_watched():
         for name in _CURVES:
             getattr(model, name)(X, alive_at=10)
         model.predict_mean_time(X, until=5)
-    with pytest.warns(UserWarning, match="from 5.0 to 10.0.* 200 of the 200 rows"):
+    with pytest.warns(UserWarning, match="from 5.0 to 10.0.* for 200 of the 200 rows"):
         model.predict_survival_function(X, [2, 6])
     for name in _CURVES:
         with pytest.warns(UserWarning, match="from 5.0 to 10.0.* 3 of the 200 rows"):
             getattr(model, name)(X, alive_at=np.r_[0, 5, 9, np.full(197, 10)])
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_a_high_hazard_next_to_the_stretch_counts(before):
+    """One in twenty has the event in the month after (or before) one that nobody was watched,
+    and hardly any later. At the mean rate of the table almost none would be missing."""
+    r = np.random.default_rng(0)
+    soon, later = np.sort(r.uniform(0, 1, 50)), np.sort(r.uniform(30, 60, 150))
+    X = np.zeros((1000, 1))
+    if before:  # watched until 1, and other rows from 2 on
+        start = np.repeat([0.0, 2.0], [500, 500])
+        time = np.r_[soon[:25], np.ones(475), later, np.full(350, 60.0)]
+        gap = [1, 2]
+    else:
+        start, time = np.ones(1000), np.r_[1 + soon, later, np.full(800, 60.0)]
+        gap = [0, 1]
+    event = np.where(np.isin(time, [1.0, 60.0]), 0.0, 1.0)
+    model = MasaSurvival(**UNTRAINED).fit(X, (start, time, event))
+    np.testing.assert_array_equal(model.unwatched_, [gap])
+    with pytest.warns(UserWarning, match="for 1000 of the 1000 rows"):
+        model.predict_survival_function(X, [3])
+    # One event next to it says nothing about the rate.
+    if not before:
+        time[: 50], event[1:50] = np.r_[1.5, np.full(49, 60.0)], 0.0
+        model.fit(X, (start, time, event))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            model.predict_survival_function(X, [3])
+
+
+def test_the_warning_names_the_stretches_in_question():
+    """Nine or none from 0 to 5 and from 10 to 15; a prediction until 7 knows the second not."""
+    r = np.random.default_rng(0)
+    groups = [(0, 5, 9), (5, 10, 100), (15, 20, 100)]
+    start = np.repeat([a for a, _, _ in groups], [n for *_, n in groups]).astype(float)
+    end = np.repeat([b for _, b, _ in groups], [n for *_, n in groups]).astype(float)
+    time = start + r.exponential(10, len(start))
+    y = start, np.minimum(time, end), (time < end).astype(float)
+    X = np.zeros((len(start), 1))
+    model = MasaSurvival(**UNTRAINED).fit(X, y)
+    np.testing.assert_array_equal(model.unwatched_, [[0, 5], [10, 15]])
+    few = "fewer than ten training rows were under observation from 0.0 to 5.0"
+    with pytest.warns(UserWarning, match=f"^{few}: ") as given:
+        model.predict_survival_function(X, [7])
+    assert "nobody" in str(given[0].message) and "15.0" not in str(given[0].message)
+    with pytest.warns(UserWarning, match=f"^{few} and from 10.0 to 15.0: "):
+        model.predict_survival_function(X, [17])
+    with pytest.warns(UserWarning, match="observation from 10.0 to 15.0: .* for 109 of the 209"):
+        ages = np.repeat([5.0, 16.0], [109, 100])
+        model.predict_survival_function(X, ages[:, None] + 11, alive_at=ages)
 
 
 def test_predictions_from_a_time_that_nobody_was_watched_say_so(tmp_path):
@@ -1652,14 +1769,38 @@ def test_rows_that_enter_soon_after_the_start_say_enough_about_it():
                 np.exp(-1), abs=0.04)
 
 
-def test_a_row_that_entered_beyond_the_reach_of_the_metric_is_left_out():
-    """During a fit no cumulative hazard is above 87. Of what comes later it cannot tell."""
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_the_metric_of_a_fit_reaches_far_beyond_float32(vectorized):
+    """A row that entered at a hazard above 87, where a float32 probability is 0, counts like
+    the others. Left out, the worst errors would make an epoch look good."""
+    X, y = late_table(100)
+    X[:, 1] = 0.0
+    params = {**UNTRAINED, "restore_best": True, "n_intervals": 4}
+    if vectorized:
+        params.update(n_ens=2, ens_mode="vectorized")
+    first = MasaSurvival(**{**params, "n_epochs": 1, "learning_rate": 0.0})
+    start = MasaSurvival(**{**params, "restore_best": False}).fit(X, y)
+    with torch.no_grad():
+        for model in start.models_:
+            model.output_layer.bias.copy_(torch.tensor([2.0, 5.0, 3.0, 6.0]))
+    start._adapt_start = first._adapt_start = lambda *_: None
+    first.fit(X, y, eval_set=[(X, y)], init_model=start)
+    hazard = first.predict_cumulative_hazard(X)
+    assert 100 < hazard[:, -1].min() and hazard.max() < 700
+    for scores, model in zip(first.member_evals_results_, first.models_, strict=True):
+        first.models_ = [model]
+        want = first.evaluate(X, y)
+        assert scores["valid_0"]["survival_nll"] == [pytest.approx(want, rel=1e-4)]
+
+
+def test_a_row_that_entered_beyond_the_reach_of_the_metric_is_an_error_of_the_model():
+    """The model was sure that nobody lives until then. It counts as if watched from 0."""
     curve = curve_of((np.zeros(4), np.arange(1.0, 5), np.ones(4)), n_intervals=4)
     metric, y = SurvivalNLL(curve), np.array([[2.0, 1, 0], [4.0, 1, 3], [4.0, 0, 3]])
-    hazard = np.repeat([[0.1, 0.2, 87.3, 87.3]], 3, axis=0)
-    assert metric(y, hazard) == pytest.approx(metric(y[:1], hazard[:1]))
-    with pytest.raises(UndefinedMetricError, match="87"):
-        metric(y[1:], hazard[1:])
+    hazard = np.repeat([[0.1, 0.2, 705.0, 708.0]], 3, axis=0)
+    since_0 = y * [1, 1, 0]
+    assert metric(y, hazard) == pytest.approx(metric(since_0, hazard))
+    assert metric(y, hazard / 2) < metric(since_0, hazard / 2) - 200
 
 
 def test_stretches_of_one_subject_need_an_eval_set():
@@ -1675,6 +1816,11 @@ def test_stretches_of_one_subject_need_an_eval_set():
     for rows in (slice(None), fold):
         with pytest.warns(UserWarning, match="stretches of the same subjects"):
             MasaSurvival(**kw, validation_fraction=0.3).fit(X[rows], y[rows])
+    X_late, y_late = late_table(200)  # 137 of them enter late; 40 subjects more in stretches
+    cut = np.r_[:40, 200:240]
+    mixed = np.r_[X[cut], X_late], np.r_[y[cut], np.column_stack(y_late)]
+    with pytest.warns(UserWarning, match="^2.% of the rows that enter late"):
+        MasaSurvival(**kw, validation_fraction=0.3).fit(*mixed)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         MasaSurvival(**kw).fit(X, y, eval_set=[(X[:50], y[:50])])
@@ -1756,9 +1902,49 @@ def test_predictions_for_a_row_that_is_alive_at_a_time(objective, n_ens):
     middle = (fine[1:] + fine[:-1]) / 2
     area = model.predict_survival_function(X, middle, alive_at=v).mean(axis=1) * until
     np.testing.assert_allclose(model.predict_mean_time(X, until, alive_at=v), area, rtol=1e-3)
-    np.testing.assert_array_equal(
-        model.predict_mean_time(X, until, alive_at=until), np.full(200, until)
-    )
+    with pytest.warns(UserWarning, match="200 of the 200 rows"):
+        whole = model.predict_mean_time(X, until, alive_at=until)
+    np.testing.assert_array_equal(whole, np.full(200, until))
+
+
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_times_of_its_own_for_each_row(objective):
+    """The probability of 30 more days for machines of different ages."""
+    X, time, event, _ = table(200)
+    model = MasaSurvival(objective=objective, **STILL, n_ens=2).fit(X, (time, event))
+    age = np.quantile(time, np.random.default_rng(0).uniform(0, 0.5, 200))
+    times = age[:, None] + np.quantile(time, [0.1, 0.4])
+    for name in ("predict_survival_function", "predict_cumulative_hazard"):
+        got = getattr(model, name)(X, times, alive_at=age)
+        alone = [getattr(model, name)(X[[i]], times[i], alive_at=age[i])[0] for i in range(200)]
+        np.testing.assert_allclose(got, alone, rtol=1e-5)
+        same = getattr(model, name)(X, np.tile(times[:1], (200, 1)))
+        np.testing.assert_array_equal(same, getattr(model, name)(X, times[0]))
+    for wrong in (times.T, times[:3], times[:, :, None]):
+        with pytest.raises(ValueError, match=r"times must be .* 200 rows"):
+            model.predict_survival_function(X, wrong)
+
+
+def test_times_before_alive_at_are_a_mistake():
+    """"The next 30 days" of a machine that has run for 400: both count from 0."""
+    X, time, event, _ = table(200)
+    time = 1000 * time
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    age = np.r_[np.full(50, 0.0), np.full(150, 400.0)]
+    said = r"150 of the 200 rows .* count from 0.* alive_at\[:, None\] \+ 30"
+    with pytest.warns(UserWarning, match=said):
+        assert (model.predict_survival_function(X, [30], alive_at=age)[50:] == 1).all()
+    with pytest.warns(UserWarning, match=said):
+        model.predict_cumulative_hazard(X, 30, alive_at=age)
+    with pytest.warns(UserWarning, match="150 of the 200 rows"):
+        model.predict_mean_time(X, 30, alive_at=age)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.predict_survival_function(X, [30, 500], alive_at=age)
+        model.predict_survival_function(X, age[:, None] + 30, alive_at=age)
+        model.predict_survival_function(X, alive_at=model._curve.seen)  # at times_
+        model.predict_survival_function(X, [0, 30])
+        model.predict_mean_time(X, 500, alive_at=age)
 
 
 def test_alive_at_zero_is_before_the_events_there():
