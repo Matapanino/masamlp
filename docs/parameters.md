@@ -263,7 +263,8 @@ fit, and a vectorized one ignores `amp_predict`.
 `predict`, `predict_proba` and the per-member predictions return the mixture. During `fit`
 every kept epoch needs memory on the CPU for a copy of the weights. Afterwards each one with
 a weight costs what another member costs: a forward pass, its weights and, in a retrieval
-model, its own encoding of the training rows. `models_`, `best_iteration_`, `best_score_` and
+model, its own encoding of the training rows. A model that you registered encodes them anew for
+every prediction, because it takes turns with the weights of its epochs. `models_`, `best_iteration_`, `best_score_` and
 `evals_result_` describe the best epoch, from which a fit with this model as `init_model`
 starts too.
 

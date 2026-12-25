@@ -258,6 +258,13 @@ def inner_network(name: str, params: dict) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _made_by(builder: Callable[..., nn.Module], model: nn.Module) -> nn.Module:
+    """Mark a network of a registered builder. It can do anything, also if its parts are ours."""
+    if not str(getattr(builder, "__module__", "")).startswith("masamlp."):
+        model.from_registered_builder = True
+    return model
+
+
 def build_model(
     name: str,
     model_params: dict[str, object] | None,
@@ -298,7 +305,7 @@ def build_model(
             "num_embedding": num_embedding,
             **embed_kwargs,
         }
-        return builder(embedding_config=config, out_dim=out_dim, **params)
+        return _made_by(builder, builder(embedding_config=config, out_dim=out_dim, **params))
     if getattr(builder, "embedding_kind", "flat") == "fields":
         if num_embedding is not None or embed_kwargs:
             raise ValueError(
@@ -306,7 +313,7 @@ def build_model(
                 "embedding model_params do not apply"
             )
         slots = private_embed_kwargs["_field_slots"]
-        return builder(cat_cardinalities, slots, out_dim, **params)
+        return _made_by(builder, builder(cat_cardinalities, slots, out_dim, **params))
     if hasattr(builder, "n_extra_numeric"):
         # Inputs the model computes itself, next to the numeric columns and
         # past the numeric embedding, whose bins and indices the caller set.
@@ -322,7 +329,7 @@ def build_model(
         n_num + n_extra, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
     embedding.n_extra = n_extra
-    return builder(embedding=embedding, out_dim=out_dim, **params)
+    return _made_by(builder, builder(embedding=embedding, out_dim=out_dim, **params))
 
 
 def build_trunk(
@@ -353,7 +360,7 @@ def build_trunk(
         if params.get(option) is not None:
             raise ValueError(f"trunk_params cannot hold {option}: the trunk has inputs of its own")
     _check_model_params(name, builder, params)
-    trunk = builder(embedding=embedding, out_dim=out_dim, **params)
+    trunk = _made_by(builder, builder(embedding=embedding, out_dim=out_dim, **params))
     if hasattr(trunk, "training_terms"):  # an option may add them to the instance
         raise ValueError(f"trunk={name!r} does not work here: it brings a loss of its own")
     return trunk

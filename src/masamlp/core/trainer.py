@@ -52,7 +52,7 @@ from masamlp.core.schedules import (
     resolve_snapshots,
 )
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
-from masamlp.core.snapshots import copy_network, is_built_in, on_cpu
+from masamlp.core.snapshots import is_built_in, on_cpu
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
 from masamlp.utils.random import seed_everything
@@ -776,8 +776,6 @@ class Trainer:
             set_threads(config.n_threads)
 
         kept = {} if config.snapshots is not None else None
-        if kept is not None:
-            copy_network(model)  # what cannot be copied fails now, not after the training
         model.to(device)
         extra_modules = objective.torch_modules()
         for module in extra_modules:

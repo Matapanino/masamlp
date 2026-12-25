@@ -19,11 +19,11 @@ train together (`ens_mode="vectorized"`) share this buffer, but read neither an 
 a persistent buffer that `set_schedule_t` changes. A persistent buffer that the training itself
 changes, like the running mean of a batch norm, needs `ens_mode="loop"`: only there does the
 best epoch, or a fit that goes on from a checkpoint, get its own value back.
-`snapshots` predicts with copies of the network. Do not keep a view of a weight, and let a
-hook write into the module that it gets, not into the network it was made for. If a copy
-predicts something else than the network, the fit warns and keeps its best epoch alone.
-Name buffers that hold training rows in a class attribute `static_state_keys`: the copies then
-share them, and epochs and checkpoints are kept without them. This is only for what the training
+`snapshots` puts the weights of each epoch into the network in turn, as `restore_best` does with
+those of the best one. So what the network makes of its weights has to follow
+`load_state_dict`. Other threads that predict with such a network wait meanwhile.
+Name buffers that hold training rows in a class attribute `static_state_keys`: epochs and
+checkpoints are then kept without them. This is only for what the training
 never changes: all epochs, the best one too, would get the last value of a memory that it fills.
 
 Because objectives never reduce, the trainer's single weighted reduction

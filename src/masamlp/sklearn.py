@@ -51,7 +51,6 @@ stay linear, and two of them also feed the skip::
 from __future__ import annotations
 
 import copy
-import dataclasses
 import inspect
 import os
 import re
@@ -93,7 +92,7 @@ from masamlp.core.objectives import (
     transform_members,
 )
 from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snapshots
-from masamlp.core.snapshots import mix_epochs
+from masamlp.core.snapshots import EpochWeights, exclusive, loaded, mix_epochs, network_of
 from masamlp.core.trainer import (
     EvalSet,
     TrainerConfig,
@@ -1179,25 +1178,19 @@ class BaseMasaModel(BaseEstimator):
         valid: EvalSet,
         metric: BaseMetric,
         inverse: Callable[[np.ndarray], np.ndarray] | None,
-    ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module]]]:
+    ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module | EpochWeights]]]:
         """The epochs that ``snapshots`` mixes for each member, chosen on what ``predict``
         returns for ``valid``. The fit can have scored other predictions: model="gpt" with
         fewer column orders, a vectorized one without ``amp_predict``."""
 
-        def predict(model: torch.nn.Module, other_rows: bool = False) -> np.ndarray:
-            data, rows = valid.data, valid.rows
-            if other_rows:  # with another mean, minimum and maximum
-                order = torch.arange(len(data) - 1, len(data) // 2 - 1, -1)
-                data = data.slice(order.to(data.x_num.device))
-                data = dataclasses.replace(data, x_num=-2 * data.x_num)
-                rows = None if rows is None else rows[order]
+        def predict(model: torch.nn.Module) -> np.ndarray:
             return predict_transformed(
                 model,
-                data,
+                valid.data,
                 lambda raw: apply_transform(raw, objective.transform_name),
                 self.eval_batch_size,
                 autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
-                rows=rows,
+                rows=valid.rows,
             )
 
         def score(pred: np.ndarray) -> float:
@@ -1528,10 +1521,9 @@ class BaseMasaModel(BaseEstimator):
         what it returns."""
         self._check_fitted()
         mixtures = self._mixtures()
-        preds = iter(
-            self._network_predictions([net for nets in mixtures for net, _ in nets],
-                                      X, transform, rows)
-        )
+        networks = [net for nets in mixtures for net, _ in nets]
+        with exclusive(networks):
+            preds = iter(self._network_predictions(networks, X, transform, rows))
 
         def mean(weights: list[float]) -> np.ndarray:
             # In float64: three probabilities near 1 can add up to more than 1 in float32.
@@ -1543,7 +1535,7 @@ class BaseMasaModel(BaseEstimator):
             for nets in mixtures
         ]
 
-    def _mixtures(self) -> list[list[tuple[torch.nn.Module, float]]]:
+    def _mixtures(self) -> list[list[tuple[torch.nn.Module | EpochWeights, float]]]:
         """The networks that make each member's prediction, with their weights: the one of
         its best epoch, and those that ``snapshots`` mixes with it."""
         members = getattr(self, "models_", None) or [self.model_]
@@ -1559,7 +1551,7 @@ class BaseMasaModel(BaseEstimator):
 
     def _network_predictions(
         self,
-        members: list[torch.nn.Module],
+        networks: list[torch.nn.Module | EpochWeights],
         X: Any,
         transform: Callable[[torch.Tensor], torch.Tensor],
         rows: torch.Tensor | None,
@@ -1567,6 +1559,7 @@ class BaseMasaModel(BaseEstimator):
         """Run every network over X, batched, on its prediction device."""
         x_num, x_cat = self.preprocessor_.transform(X)
         data = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
+        members = [network_of(network) for network in networks]
         member_cuda = {d for m in members if (d := module_device(m)).type == "cuda"}
         if (
             isinstance(self.device, str)
@@ -1579,7 +1572,7 @@ class BaseMasaModel(BaseEstimator):
             from masamlp.core.parallel import predict_members_grouped
 
             return predict_members_grouped(
-                members,
+                networks,
                 data,
                 transform,
                 self.eval_batch_size,
@@ -1596,22 +1589,23 @@ class BaseMasaModel(BaseEstimator):
         if any(module_device(model) != device for model in members):
             move_corpus(members, device)
         with preserve_threads(self.n_threads if device.type == "cpu" else None):
-            for model in members:
-                if module_device(model) != device:
+            for network, member in zip(networks, members, strict=True):
+                if module_device(member) != device:
                     # Skipping the no-op move keeps the retrieval models'
                     # eval cache alive across predict calls (.to() always
                     # runs _apply, which invalidates it).
-                    model.to(device)
-                preds.append(
-                    predict_transformed(
-                        model,
-                        data,
-                        transform,
-                        self.eval_batch_size,
-                        autocast_dtype=autocast_dtype,
-                        rows=rows,
+                    member.to(device)
+                with loaded(network) as model:
+                    preds.append(
+                        predict_transformed(
+                            model,
+                            data,
+                            transform,
+                            self.eval_batch_size,
+                            autocast_dtype=autocast_dtype,
+                            rows=rows,
+                        )
                     )
-                )
         return preds
 
     def _member_averages(
