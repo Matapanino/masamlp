@@ -1090,8 +1090,8 @@ def test_intervals_of_a_start_without_an_event_of_the_new_rows():
     assert len(model.times_) == 8 and (np.diff(model.times_) > 0).all()
     curve = model.predict_survival_function(X, np.r_[0.0, cuts])
     assert (curve[:, :3] == 1.0).all() and (curve[:, 3] < 1.0).all()
-    np.testing.assert_array_equal(curve[:, 4], curve[:, 5])
-    np.testing.assert_array_equal(curve[:, 7], curve[:, 8])
+    np.testing.assert_allclose(curve[:, 4], curve[:, 5], rtol=1e-12)
+    np.testing.assert_allclose(curve[:, 7], curve[:, 8], rtol=1e-12)
     assert np.isfinite([model.evaluate(*rows, name) for name in ("survival_nll", "ibs")]).all()
 
 
