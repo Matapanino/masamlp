@@ -31,13 +31,18 @@ first, whatever the columns are called. Times are not negative, and the event is
 at that time, 0 if the row was censored then. `cross_val_score` and `GridSearchCV` cannot
 split a tuple, so give them another form.
 
-`sample_weight`, `eval_set`, early stopping, `n_ens`, `init_model`, `refit` and saving work
-as for the other estimators. Weights also count in the curves of the training rows.
-`validation_fraction` keeps the share of events. A row of weight 0 still needs a valid time and
-event. An `init_model` needs the same `objective`. With `"hazard"` the new model starts from its
-factors and time intervals, which apply to the curve of the new rows: leave `n_intervals` at
-`None` and give the times in the same unit. The last interval gets all later events. A curve of
-few events is coarse. If both tables describe the same kind of rows, train on both together.
+`sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
+estimators. Weights also count in the curves of the training rows. `validation_fraction` keeps
+the share of events. A row of weight 0 still needs a valid time and event.
+
+`init_model` needs the same `objective`. With `"hazard"` the new model gets the network and the
+time intervals of the old one, but not its curve, which comes from the new rows. The start keeps
+how rows differ from each other. What the new rows have in common, such as a higher risk than
+the old ones, is in their curve already, so it is taken out of the factors. Leave `n_intervals`
+at `None` and give the times in the same unit. The last interval gets all later events. If the
+new rows were observed for a shorter time, the curves are flat after it, whatever the old model
+knew. A curve of few events is coarse. If both tables describe the same kind of rows, train on
+both together.
 
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
@@ -79,7 +84,9 @@ Several members, also the inner ones of `tabm`, average `S`.
 `n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The
 intervals end at event times and hold the same share of the events, because the events of an
 interval decide how well its factor can be learned. Ends on the same time are merged, so with
-few distinct times there are fewer intervals. `times_` holds the ends. With one
+few distinct times there are fewer intervals. After a start from an `init_model` with
+`"hazard"` they are its intervals, up to the end of the last one, and hold other shares of the
+events. `times_` holds the ends, and `last_time_` the longest time of the training rows. With one
 interval the hazards of the rows are proportional, but the baseline is the curve of all rows,
 which is not that of a row with factor 1: rows at high risk have their events early, when the
 common steps are small, so the factors make the rows look more alike than they are.

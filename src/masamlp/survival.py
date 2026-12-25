@@ -10,9 +10,15 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import torch
 
 from masamlp.core.metrics import BaseMetric, UndefinedMetricError
-from masamlp.core.objectives import BaseObjective, CoxPartialLikelihood, GroupedHazard
+from masamlp.core.objectives import (
+    _MAX_LOG,
+    BaseObjective,
+    CoxPartialLikelihood,
+    GroupedHazard,
+)
 from masamlp.core.survival import (
     _TINY,
     ConcordanceIndex,
@@ -26,6 +32,7 @@ from masamlp.core.survival import (
     mean_log_odds,
     read_steps,
 )
+from masamlp.core.trainer import predict_transformed
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel
@@ -34,6 +41,7 @@ OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
+_ROWS_OF_A_MEAN = 20_000
 
 
 class MasaSurvival(BaseMasaModel):
@@ -53,11 +61,9 @@ class MasaSurvival(BaseMasaModel):
 
     ``n_intervals`` is the number of intervals; ``None`` takes a tenth of the number of
     events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
-    and hold the same share of the events; ends that fall on the same time are one. The
-    predicted cumulative hazard rises in steps at the event times of the training rows and
-    stays flat after the last of them. Beyond the longest time of a training row nothing is
-    known. Where ``"hazard"`` goes on from an ``init_model``, its factors and intervals come
-    from that model, and the curve that they multiply from the new rows.
+    and hold the same share of the events; ends that fall on the same time are one. With
+    ``"hazard"``, a fit from ``init_model`` takes these intervals and the network from that
+    model, and the curve that the factors multiply from the new rows.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
@@ -189,6 +195,11 @@ class MasaSurvival(BaseMasaModel):
         """The ends of the time intervals."""
         return self._curve.cuts
 
+    @property
+    def last_time_(self) -> float:
+        """The longest time of the training rows: they say nothing about later ones."""
+        return self._curve.seen
+
     # ------------------------------------------------------------------ #
     # Fitting
     # ------------------------------------------------------------------ #
@@ -242,18 +253,58 @@ class MasaSurvival(BaseMasaModel):
         else:  # its outputs are factors in these intervals
             self._n_intervals = init_model._n_intervals
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_)
-            if len(self.times_) > 1 and np.count_nonzero(self._curve.hazard) == 1:
-                warnings.warn(
-                    f"all events are in one of the {len(self.times_)} time intervals of "
-                    "init_model, so one factor stands for all times; the times need the same "
-                    "unit",
-                    stacklevel=3,
-                )
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
-        return GroupedHazard(self._curve.hazard), self._curve.locate(time, event)
+        located = self._curve.locate(time, event)
+        if init_model is not None:
+            self._warn_of_other_times(located[seen])
+        return GroupedHazard(self._curve.hazard), located
+
+    def _warn_of_other_times(self, located: np.ndarray) -> None:
+        """Where the intervals of ``init_model`` do not suit the times of these rows."""
+        events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64))
+        share, n_intervals = events.max() / events.sum(), len(self.times_)
+        if n_intervals > 1 and (share == 1 or (n_intervals > 2 and share > 0.5)):
+            warnings.warn(
+                f"{share:.0%} of the events are in one of the {n_intervals} time intervals of "
+                "init_model, where one factor stands for all times; the times need the same unit",
+                stacklevel=4,
+            )
+        if self.times_[-1] > self.last_time_:
+            warnings.warn(
+                f"the curves are flat after {self.last_time_!r}, the longest time of the training "
+                f"rows; init_model knew the hazard until {float(self.times_[-1])!r}",
+                stacklevel=4,
+            )
+
+    def _adapt_start(self, model: torch.nn.Module, train: TabularData) -> None:
+        """The factors that ``model`` learned say how rows differ from the curve of the rows
+        that it learned from. The curve of these rows already holds what they have in common,
+        so take the mean factor among the rows at risk out of each interval."""
+        bias = getattr(getattr(model, "output_layer", None), "bias", None)
+        size = len(self.times_)
+        if self.objective == "cox" or bias is None or bias.shape[-1:] != (size,):
+            return
+        rows = np.arange(len(train))
+        if train.weight is not None:
+            rows = np.flatnonzero(train.weight.numpy() > 0)
+        # Some are enough for a mean.
+        rows = rows[np.linspace(0, len(rows) - 1, min(len(rows), _ROWS_OF_A_MEAN)).astype(int)]
+        some = train.slice(torch.from_numpy(rows))
+        raw = predict_transformed(model, some, lambda out: out, self.eval_batch_size)
+        raw = np.minimum(raw, _MAX_LOG).reshape(len(rows), -1, size)
+        at_risk = self._curve.at_risk(some.y.numpy().astype(np.float64))
+        if some.weight is not None:
+            at_risk *= some.weight.numpy()[:, None]
+        everyone = at_risk.sum(axis=0)
+        factor = np.stack([(at_risk * np.exp(raw[:, m])).sum(axis=0) for m in range(raw.shape[1])])
+        overall = factor.sum(axis=1, keepdims=True) / everyone.sum()
+        mean = np.where(everyone > 0, factor / np.where(everyone > 0, everyone, 1.0), overall)
+        shift = np.log(mean) if bias.ndim > 1 else np.log(mean).mean(axis=0)
+        with torch.no_grad():
+            bias.sub_(torch.from_numpy(shift).to(bias))
 
     def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         self._log_base = None
@@ -435,21 +486,21 @@ class MasaSurvival(BaseMasaModel):
                 )
                 grid = grid[grid <= seen]
             brier = IntegratedBrier(grid)
+            reached = brier.reached(y)
             if times is not None:
-                reached = brier.reached(y)
                 if not reached.all():
                     warnings.warn(
                         f"{metric} goes without the times {grid[~reached].tolist()}, because too "
                         f"few of the {len(y)} rows could have been observed that long",
                         stacklevel=2,
                     )
-                grid = grid[reached]
-                if (unknown := grid[grid > seen]).size:
-                    warnings.warn(
-                        f"the times {unknown.tolist()} are after {seen!r}, the longest "
-                        "time at which the training rows say anything: the curves are flat there",
-                        stacklevel=2,
-                    )
+            grid = grid[reached]
+            if (unknown := grid[grid > seen]).size:
+                warnings.warn(
+                    f"the times {unknown.tolist()} are after {seen!r}, the longest "
+                    "time at which the training rows say anything: the curves are flat there",
+                    stacklevel=2,
+                )
             error = brier(y, self.predict_cumulative_hazard(X, brier.times))
             if metric == "ibs":
                 return error

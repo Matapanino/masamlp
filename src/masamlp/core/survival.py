@@ -86,7 +86,9 @@ class PopulationCurve:
             last = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
             cuts = times[np.unique(np.r_[last, len(times) - 1])]
         else:
-            cuts = np.r_[cuts[:-1], max(cuts[-1], times[-1])]
+            last = max(times[-1], min(cuts[-1], seen))
+            if last > np.r_[-np.inf, cuts][-2]:  # else no row reaches the last interval
+                cuts = np.r_[cuts[:-1], last]
         ends = np.searchsorted(times, cuts, side="right")
         return cls(times, np.cumsum(np.log1p(events / outlived)), cuts, ends, seen)
 
@@ -121,6 +123,13 @@ class PopulationCurve:
         lived = total[outlived] - self._starts[interval]
         size = np.where(died, np.diff(total, append=0.0)[step], 0.0)
         return np.column_stack([interval, lived, size])
+
+    def at_risk(self, located: np.ndarray) -> np.ndarray:
+        """The size of the steps in each interval at which a row was under observation, from
+        what :meth:`locate` says of it. ``(n, intervals)``."""
+        last, lived, size = located.T[:, :, None]
+        interval = np.arange(len(self.cuts))
+        return np.where(interval < last, self.hazard, (interval == last) * (lived + size))
 
 
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:

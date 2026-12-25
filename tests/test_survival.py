@@ -684,13 +684,17 @@ def test_init_model_keeps_what_its_weights_mean(objective):
         order = np.argsort(first.predict(X))
         assert (np.diff(second.predict(X)[order]) >= 0).all()
     else:  # the same factors in the same intervals, on the curve of the new rows
-        cuts = np.r_[0, first.times_[:-1], np.inf]
-        factor = np.diff(first.predict_cumulative_hazard(X), axis=1, prepend=0) / np.diff(
-            [kaplan_meier(time, event, at) for at in np.r_[0, first.times_]]
-        )
+        # but for one number per interval: the rows at risk there have the mean factor 1.
+        base = np.diff([kaplan_meier(time, event, at) for at in np.r_[0, first.times_]])
+        factor, own = (np.diff(first.predict_cumulative_hazard(rows), axis=1, prepend=0) / base
+                       for rows in (X, new_X))
         at = np.sort(3 * new_time[new_event == 1])
         steps = np.diff([kaplan_meier(3 * new_time, new_event, t) for t in at], prepend=0)
-        want = np.cumsum(steps * factor[:, np.searchsorted(cuts, at) - 1], axis=1)
+        place = np.searchsorted(np.r_[0, first.times_[:-1], np.inf], at) - 1
+        at_risk = steps * (3 * new_time[:, None] >= at) @ np.eye(len(base))[place]
+        some = np.unique(place)
+        factor[:, some] /= ((at_risk * own).sum(axis=0)[some] / at_risk.sum(axis=0)[some])
+        want = np.cumsum(steps * factor[:, place], axis=1)
         np.testing.assert_allclose(second.predict_cumulative_hazard(X, at), want, rtol=1e-4)
         np.testing.assert_array_equal(second.times_[:-1], first.times_[:-1])
         assert second.times_[-1] == 3 * new_time[new_event == 1].max()
@@ -1050,6 +1054,67 @@ def test_a_refitted_model_is_a_start_too(objective):
     model = MasaSurvival(objective=objective, validation_fraction=0.4, restore_best=True, **STILL)
     final = model.fit(X, (time, event)).refit(X, (time, event))
     MasaSurvival(objective=objective, **STILL).fit(X, (time, event), init_model=final)
+
+
+@pytest.mark.parametrize("extra", [
+    {}, {"n_ens": 2}, {"model": "tabm", "model_params": {"k": 3, "d": 16, "dropout": 0.0}},
+])
+def test_a_start_for_rows_whose_risk_a_column_explains(extra):
+    """Their higher risk is in the new curve already, and must not count twice."""
+    rng = np.random.default_rng(0)
+    group = np.repeat([0.0, 1.0], 300)
+    X = np.column_stack([group, rng.normal(size=600)]).astype(np.float32)
+    time, event = np.ceil(rng.exponential(np.where(group > 0, 1.0, 4.0)) * 5) / 5, np.ones(600)
+    late = time > 3
+    time[late], event[late] = 3, 0
+    kw = {**STILL, "n_epochs": 60, "n_intervals": 3, **extra}
+    first = MasaSurvival(**kw).fit(X, (time, event))
+    for one in (0, 1):
+        rows = group == one
+        own = X[rows], (time[rows], event[rows])
+        second = MasaSurvival(**{**kw, "learning_rate": 0.0}).fit(*own, init_model=first)
+        at = [0.4, 1.0, 2.0, 3.0]
+        want = np.exp([-kaplan_meier(time[rows], event[rows], t) for t in at])
+        curve = second.predict_survival_function(X[rows], at)
+        np.testing.assert_allclose(curve.mean(axis=0), want, atol=0.02)
+        # The rows still differ as they did.
+        assert np.corrcoef(second.predict(own[0]), first.predict(own[0]))[0, 1] > 0.95
+
+
+def test_a_start_that_knows_later_times_than_the_new_rows():
+    X, time, event, _ = table(300)
+    first = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    short = np.minimum(time, 0.5), event * (time <= 0.5)
+    model = MasaSurvival(**UNTRAINED)
+    with pytest.warns(UserWarning, match="flat after 0.5, .* init_model .* until"):
+        model.fit(X, short, init_model=first)
+    assert model.last_time_ == 0.5 < model.times_[-1] and first.last_time_ == time.max()
+    with pytest.warns(UserWarning, match="flat there"):
+        given = model.evaluate(X, (time, event), "ibs", times=model.times_)
+    with pytest.warns(UserWarning, match="flat there"):
+        assert model.evaluate(X, (time, event), "ibs") == given
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaSurvival(objective="cox", **UNTRAINED).fit(
+            X, short, init_model=MasaSurvival(objective="cox", **UNTRAINED).fit(X, (time, event)))
+        # The last interval ends where these rows do, if they reach it at all.
+        end = (first.times_[-2] + first.times_[-1]) / 2
+        most = np.minimum(time, end), event * (time <= end)
+        model.fit(X, most, init_model=first)
+        assert model.times_[-1] == model.last_time_ == end
+        model.evaluate(X, most, "ibs")
+
+
+def test_most_events_in_one_interval_of_a_start():
+    """Such as days instead of months, where the first few events still find others."""
+    X, *_ = table(300)
+    days = np.arange(4.0, 1204.0, 4.0)
+    first = MasaSurvival(**UNTRAINED).fit(X, (days / 30, np.ones(300)))
+    with pytest.warns(UserWarning, match="97% of the events .* one of the 30 time intervals"):
+        MasaSurvival(**UNTRAINED).fit(X, (days, np.ones(300)), init_model=first)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaSurvival(**UNTRAINED).fit(X[::2], (days[::2] / 30, np.ones(150)), init_model=first)
 
 
 @pytest.mark.parametrize("factor", [1 / 365, 365])
