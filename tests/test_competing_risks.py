@@ -598,7 +598,8 @@ def test_a_cause_whose_training_diverges(tmp_path, monkeypatch):
     broken[0] = True
     seen[2].clear()
     model.set_params(estimator__restore_best=True)
-    with pytest.warns(UserWarning, match="non-finite at epoch 3.* its best epoch before") as given:
+    said = "^for the cause 2: the training diverged at epoch 3: .* The best epoch before"
+    with pytest.warns(UserWarning, match=said) as given:
         model.fit(X, y, callbacks=calls, eval_set=[(X, y)])
     assert given[0].filename == __file__
     assert model.estimators_[1].best_iteration_ < 3 and seen[2] == [0, 1, 2]

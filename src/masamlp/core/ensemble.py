@@ -551,13 +551,12 @@ def fit_vectorized(
 
     def drop_diverged(members: list[int], epoch: int, text: str) -> None:
         if members and not tolerate_divergence:
-            if stoppers is None or shared_epoch or any(stoppers[j].best_epoch < 0 for j in members):
+            # In fp16 the members share one loss scale: one of them stops the updates of all.
+            alone = stoppers is not None and not shared_epoch and not scaler.is_enabled()
+            if not alone or any(stoppers[j].best_epoch < 0 for j in members):
                 raise NonFiniteError(text)
-            warn(
-                f"{text}. The training of the members {members} ended at epoch {epoch}, and their "
-                f"best epochs before, {[stoppers[j].best_epoch for j in members]}, are kept"
-            )
         for j in members:
+            results[j].diverged_at = epoch
             if tolerate_divergence:
                 lost.add(j)
                 results[j].diverged = True
@@ -620,6 +619,7 @@ def fit_vectorized(
         for j, evals_result in enumerate(saved["evals_results"]):
             results[j].evals_result = evals_result
             results[j].diverged = j in lost
+            results[j].diverged_at = saved["diverged_at"][j]
         restore_rng(saved["rng"], device, gen)
         if config.verbose > 0:
             print(f"resumed after {first_epoch} epochs from {checkpoint.path}")
@@ -779,6 +779,7 @@ def fit_vectorized(
                     "scaler": scaler.state_dict(),
                     "stoppers": [stopper.state() for stopper in stoppers or []],
                     "evals_results": [result.evals_result for result in results],
+                    "diverged_at": [result.diverged_at for result in results],
                     "rng": rng_state(device, gen),
                     **({} if config.snapshots is None else {
                         "snapshots": kept_epochs}),

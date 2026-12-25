@@ -190,8 +190,12 @@ that `first` was trained on gives scores that are too good.
 
 A learning rate that is too high for the data can make the loss infinite after some good epochs.
 With `restore_best` or `early_stopping_rounds` the fit then ends at its best epoch before that and
-warns, and the other members of an ensemble go on. Without them, or if no epoch was good, it is a
-`NonFiniteError`: lower the `learning_rate`, or set `grad_clip`. In `refit` it is one as well.
+warns, and the other members of an ensemble go on. `diverged_at_` holds the epoch for each member,
+or `None`. The member still counts in the mean, so compare its score in `best_scores_` with those
+of the others: an epoch before the end can be a bad one. Without `restore_best` and
+`early_stopping_rounds`, with `epoch_selection="ensemble"`, for `ens_mode="vectorized"` in float16
+or if no epoch was good, it is a `NonFiniteError`: lower the `learning_rate`, or set `grad_clip`.
+In `refit` it is one as well.
 After a change, fit again before the `refit`, because its epochs were chosen with the old settings.
 
 ## Continue an interrupted fit

@@ -99,7 +99,7 @@ def save_model_dir(est: Any, path: str) -> None:
         "used_sample_weight": getattr(est, "used_sample_weight_", False),
         "used_ple_bins": getattr(est, "used_ple_bins_", False),
     }
-    for key in ("best_iterations", "best_scores", "member_evals_results"):
+    for key in ("best_iterations", "best_scores", "diverged_at", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
     weights = getattr(est, "snapshot_weights_", None)
     if weights is not None:  # as pairs: the keys of a JSON object are strings
@@ -275,6 +275,7 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.evals_result_ = fitted["evals_result"]
     est.best_iterations_ = fitted.get("best_iterations")
     est.best_scores_ = fitted.get("best_scores")
+    est.diverged_at_ = fitted.get("diverged_at")
     est.member_evals_results_ = fitted.get("member_evals_results")
     if "classes" in fitted:
         est.classes_ = np.asarray(fitted["classes"])

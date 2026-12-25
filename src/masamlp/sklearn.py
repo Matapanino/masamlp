@@ -1265,6 +1265,21 @@ class BaseMasaModel(BaseEstimator):
                 "Training loss became non-finite for every member; try a lower learning_rate"
             )
 
+        ended = [i for i, r in enumerate(results) if r.diverged_at is not None and not r.diverged]
+        if ended:
+            who = f" of the members {ended}" if self.n_ens > 1 else ""
+            at, best = (
+                ", ".join(str(getattr(results[i], name)) for i in ended)
+                for name in ("diverged_at", "best_iteration")
+            )
+            mean = " and counts in the mean of the members" if self.n_ens > 1 else ""
+            warn(
+                f"the training{who} diverged at epoch {at}: the loss or the predictions were not "
+                f"finite. The best epoch before, {best}, is kept{mean}, also if it is a bad one: "
+                "see best_scores_. Try a lower learning_rate or grad_clip",
+                each=True,
+            )
+
         if init_model is not None and len(init_model.models_) == 1:
             start = init_model.models_[0]
             copies = [i for i, member in enumerate(members)
@@ -1309,6 +1324,7 @@ class BaseMasaModel(BaseEstimator):
         self.member_evals_results_ = [result.evals_result for result in results]
         self.best_iterations_ = [result.best_iteration for result in results]
         self.best_scores_ = [result.best_score for result in results]
+        self.diverged_at_ = [result.diverged_at for result in results]
         # The unsuffixed attributes describe the first member.
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]

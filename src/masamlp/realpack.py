@@ -263,6 +263,7 @@ def _keep_members(est: BaseMasaModel, chosen: list[int]) -> BaseMasaModel:
         "member_evals_results_",
         "best_iterations_",
         "best_scores_",
+        "diverged_at_",
         "_member_results",
     ):
         setattr(result, name, [getattr(est, name)[j] for j in chosen])

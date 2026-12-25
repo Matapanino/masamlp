@@ -45,6 +45,25 @@ def test_warnings_about_times():
     assert lines(lambda: both.predict_cumulative_incidence(X, late)) == {__file__}
 
 
+def test_warnings_of_a_thread_name_the_line_that_started_it():
+    """The members of several GPUs are trained in one thread for each."""
+    import torch
+
+    from masamlp.core.parallel import _run_per_device
+    from masamlp.utils.notices import once, warn
+
+    def train(*_):
+        warn("the same for all")
+        warn("one of them", each=True)
+
+    with warnings.catch_warnings(record=True) as given:
+        warnings.simplefilter("always")
+        with once(set(), "fold 1"):
+            _run_per_device([torch.device("cpu"), torch.device("meta")], train, "test")
+    assert {w.filename for w in given} == {__file__}
+    assert sorted(str(w.message) for w in given) == ["fold 1: one of them", "the same for all"]
+
+
 def test_nothing_in_the_package_counts_frames_by_hand():
     import pathlib
 

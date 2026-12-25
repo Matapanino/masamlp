@@ -1,10 +1,13 @@
 """A training that diverges after a good epoch keeps that one."""
 
+import re
+
 import numpy as np
 import pytest
+import torch
 
 import masamlp.core.trainer as trainer
-from masamlp import MasaRegressor
+from masamlp import CompetingRisks, MasaRegressor, MasaSurvival, cross_fit
 from masamlp.core.metrics import NonFiniteError
 
 RNG = np.random.default_rng(0)
@@ -24,10 +27,13 @@ def fitted(**kwargs):
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
 def test_the_other_members_are_not_lost(mode):
-    with pytest.warns(UserWarning, match="non-finite at epoch .* best epoch.* kept") as given:
+    with pytest.warns(UserWarning, match=r"members \[1\] diverged at epoch .* is kept") as given:
         model = fitted(**TWO, ens_mode=mode)
     assert len(given) == 1 and given[0].filename == __file__
     first, second = model.best_iterations_
+    assert model.diverged_at_[0] is None and second < model.diverged_at_[1] < 29
+    at, best = re.search(r"at epoch (\d+).* before, (\d+), is", str(given[0].message)).groups()
+    assert (int(at), int(best)) == (model.diverged_at_[1], second)
     histories = [scores["valid_0"]["rmse"] for scores in model.member_evals_results_]
     assert first == 29 and len(histories[0]) == 30
     assert second == np.argmin(histories[1]) and len(histories[1]) < 29
@@ -61,7 +67,7 @@ def test_predictions_that_are_not_finite_end_the_training_too(monkeypatch, ema_d
         return predict(*args, **kwargs) * (np.nan if len(calls) == 5 else 1.0)
 
     monkeypatch.setattr(trainer, "predict_transformed", breaks)
-    said = "predictions must be finite.* ended at epoch 4, and its best epoch before, 3, is kept"
+    said = "the training diverged at epoch 4: .* The best epoch before, 3, is kept, also"
     with pytest.warns(UserWarning, match=said):
         model = fitted(learning_rate=0.01, ema_decay=ema_decay)
     assert model.best_iteration_ == 3 and len(calls) == 5
@@ -70,11 +76,48 @@ def test_predictions_that_are_not_finite_end_the_training_too(monkeypatch, ema_d
     np.testing.assert_allclose(model.predict(X), want.predict(X), rtol=1e-6)
 
 
-def test_the_same_call_ends_the_same_way_from_its_checkpoint(tmp_path):
-    predictions = []
+@pytest.mark.parametrize("several", [{"learning_rate": 1.0}, dict(TWO, ens_mode="loop"),
+                                     dict(TWO, ens_mode="vectorized")])
+def test_the_same_call_ends_the_same_way_from_its_checkpoint(tmp_path, several):
+    predictions, ends = [], []
     for _ in range(2):
-        model = MasaRegressor(**KW, restore_best=True, learning_rate=1.0)
+        model = MasaRegressor(**KW, restore_best=True, **several)
         with pytest.warns(UserWarning, match="is kept"):
             model.fit(X[:150], Y[:150], eval_set=[(X[150:], Y[150:])], checkpoint_dir=tmp_path)
         predictions.append(model.predict(X))
+        ends.append(model.diverged_at_)
     np.testing.assert_array_equal(*predictions)
+    assert ends[0] == ends[1] and ends[0][-1] is not None
+    model.save_model(tmp_path / "saved")
+    assert MasaRegressor.load_model(tmp_path / "saved").diverged_at_ == ends[0]
+
+
+def test_members_of_a_later_group_keep_their_number():
+    with pytest.warns(UserWarning, match=r"members \[2\] diverged"):
+        model = fitted(n_ens=3, ens_mode="vectorized", ens_chunk_size=2,
+                       member_params=[{"learning_rate": lr} for lr in (0.01, 0.01, 1.0)])
+    assert [at is not None for at in model.diverged_at_] == [False, False, True]
+
+
+def test_every_fold_that_diverged_is_named():
+    with pytest.warns(UserWarning) as given:
+        folds = cross_fit(MasaRegressor(**KW, restore_best=True, learning_rate=1.0), X, Y, cv=3)
+    said = sorted(str(w.message)[:28] for w in given if "diverged" in str(w.message))
+    assert said == [f"fold {i}: the training diverge" for i in range(3)]
+    assert all(est.diverged_at_ != [None] for est in folds.estimators_)
+
+
+def test_the_cause_that_diverged_is_named():
+    y = np.stack([np.arange(1.0, 201), np.tile([0, 1, 2, 1], 50)], axis=1)
+    both = CompetingRisks(MasaSurvival(**{**KW, "learning_rate": 300.0}, restore_best=True), [1, 2])
+    with pytest.warns(UserWarning, match="for the cause [12]: the training diverged at epoch"):
+        both.fit(X[:150], y[:150], eval_set=[(X[150:], y[150:])])
+
+
+def test_one_loss_scale_for_all_members_cannot_tell_which_one_diverged(monkeypatch):
+    """In float16 the first infinite gradient stops the updates of every member."""
+    enabled = torch.amp.GradScaler.is_enabled
+    monkeypatch.setattr(torch.amp.GradScaler, "is_enabled", lambda self: True)
+    with pytest.raises(NonFiniteError, match="non-finite at epoch"):
+        fitted(**TWO, ens_mode="vectorized")
+    monkeypatch.setattr(torch.amp.GradScaler, "is_enabled", enabled)

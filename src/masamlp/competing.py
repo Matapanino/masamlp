@@ -553,7 +553,7 @@ def _what_chose(est: MasaSurvival) -> dict[str, Any]:
 def _one_of_several(cause: int, folder: Path | None, said: set[str]) -> Iterator[None]:
     """Around the fit of one cause: what was said of all causes together, or while another one
     was trained, is not said again, and an error names the cause."""
-    with once(said), warnings.catch_warnings():
+    with once(said, f"for the cause {cause}"), warnings.catch_warnings():
         warnings.filterwarnings("ignore", "valid_0 has (no|only) ")
         warnings.filterwarnings("ignore", GAPS)
         try:

@@ -163,6 +163,8 @@ class TrainResult:
     best_score: float | None = None
     # An ensemble that tolerates divergence can outlive a member that blew up.
     diverged: bool = False
+    # The epoch at which the training diverged, of a member that keeps its best one before.
+    diverged_at: int | None = None
     # Whether every epoch was one step on all rows.
     full_batch: bool = False
     # With ``snapshots``, until the estimator has mixed them: weights by finished epochs.
@@ -913,10 +915,7 @@ class Trainer:
             """The training ends: at its best epoch before, or without a model."""
             if best_state is None or not keep_best:
                 raise NonFiniteError(text)
-            warn(
-                f"{text}. The training ended at epoch {epoch}, and its best epoch before, "
-                f"{stopper.best_epoch}, is kept"
-            )
+            result.diverged_at = epoch
 
         def evaluate(epoch: int) -> bool:
             """False if the training diverged."""

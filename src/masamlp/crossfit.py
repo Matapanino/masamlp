@@ -291,7 +291,7 @@ def cross_fit(
         if folders is not None:
             extra["checkpoint_dir"] = folders[i]
         try:
-            with once(said), warnings.catch_warnings():
+            with once(said, f"fold {i}"), warnings.catch_warnings():
                 warnings.filterwarnings("ignore", "valid_0 has (no|only) ")  # said above
                 warnings.filterwarnings("ignore", GAPS)
                 est.fit(
