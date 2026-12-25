@@ -114,8 +114,11 @@ def cross_fit(
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
             that has seen the rows makes the out-of-fold predictions too good. A callback that
             remembers something has to start afresh at epoch 0. Its ``info.stop()`` ends the
-            training of one network, not of the folds after it, and a call that goes on from
-            ``checkpoint_dir`` trains that network further; ``early_stopping_rounds`` does not.
+            training of one network, or of those that train together, not of the folds after
+            it: past a deadline, each of these would stop after its first epoch. To interrupt
+            the whole call, raise an exception in the callback, and continue from the
+            ``checkpoint_dir`` with the same call. Such a call also trains networks further
+            that ``info.stop()`` had ended, but not those of ``early_stopping_rounds``.
 
     The members of fold ``i`` get the seeds that follow those of fold ``i - 1``, without those
     that ``member_params`` gives to members of its own.

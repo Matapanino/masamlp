@@ -94,7 +94,7 @@ class FitCheckpoint:
             )
         else:
             message += "Use"
-        raise AnotherFit(f"{message} a new checkpoint_dir, or delete the old one")
+        raise AnotherFit(f"{message} a new checkpoint_dir, or delete the member*.pt in the old one")
 
     def due(self) -> bool:
         return time.monotonic() >= self._next_save

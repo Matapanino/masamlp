@@ -169,16 +169,14 @@ The estimators are in `estimators_`, their rows in `splits_`.
   epoch, so `oof_score_` is slightly too good. Without them it is clean.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
-- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. For
-  one series, sort the rows by time and give `cv=TimeSeriesSplit(5, gap=gap)`. With several
-  series or rows per time, split the times instead, as below. If the target tells what happens
-  later, such as the sales of the next 7 rows, the last training rows know a part of the first
-  held-out targets. So let `gap` be the number of rows that the target looks ahead, or below the
-  number of different times: as many as in the series that needs the most for its next 7 rows.
-  No `gap` helps against a feature made of past targets, such as the last known sales of the
-  next 7 rows: it has to be old enough that all of it was known at the time of its row. The last
-  fold learns from the most rows: for new ones, prefer `fitted.estimators_[-1].refit(X, y)` to
-  the mean of all.
+- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows.
+  Split the times instead, as below. If the target tells what happens later, such as the sales
+  of the next 7 days, the last training rows would know a part of the first held-out targets. So
+  each fold learns only from rows whose target was `known` before its first held-out time. No
+  split helps against a feature made of past targets: all of it must be known when you make the
+  prediction. For a forecast 16 days ahead, the sales of the last 7 days have to end 16 days
+  before the row. The last fold learns from the most rows: for new ones, prefer
+  `fitted.estimators_[-1].refit(X, y)` to the mean of all.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
   `clone(estimator).fit(X, y)`. Give either one what `cross_fit` got for the fit, such as
@@ -187,10 +185,13 @@ The estimators are in `estimators_`, their rows in `splits_`.
 ```python
 from sklearn.model_selection import TimeSeriesSplit
 
-# rows of several series, or several per time; `gap` counts different times
+# time: of each row, in any order and of any number of series. known: when its target was
+# complete; for the sales of the next 7 days, the last of these. The same as time if at once.
+time, known = np.asarray(time), np.asarray(known)
 times = np.unique(time)
-folds = TimeSeriesSplit(5, gap=gap).split(times)
+folds = TimeSeriesSplit(5).split(times)
 cv = [tuple(np.flatnonzero(np.isin(time, times[part])) for part in fold) for fold in folds]
+cv = [(train[known[train] < time[held].min()], held) for train, held in cv]
 fitted = cross_fit(estimator, X, y, cv=cv)
 ```
 

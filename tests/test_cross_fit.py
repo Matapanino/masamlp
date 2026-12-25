@@ -694,11 +694,14 @@ def test_the_folds_by_time_of_the_readme(table):
     """Several series, with rows in any order: every fold learns from times before its own."""
     X, y = table
     text = (Path(__file__).parents[1] / "README.md").read_text()
-    code = text.split("# rows of several series")[1].split("```")[0].split("fitted =")[0]
+    code = text.split("# time: of each row")[1].split("```")[0].split("fitted =")[0]
     time = pd.Series(np.random.default_rng(1).permutation(np.repeat(np.arange(30), 5)))
-    names = {"np": np, "time": time, "gap": 2, "TimeSeriesSplit": TimeSeriesSplit}
-    exec("\n" + code.split("\n", 1)[1], names)
+    time.index = known_at = np.arange(150)[::-1]  # labels that are not positions
+    known = pd.Series(time.to_numpy() + 2, index=known_at)
+    names = {"np": np, "time": time, "known": known, "TimeSeriesSplit": TimeSeriesSplit}
+    exec("\n" + code.split("\n", 2)[2], names)
     assert len(names["cv"]) == 5
+    time = time.to_numpy()
     for train, held in names["cv"]:
         assert time[train].max() == time[held].min() - 3
     last = cross_fit(MasaRegressor(**KW), X, y, cv=names["cv"])
