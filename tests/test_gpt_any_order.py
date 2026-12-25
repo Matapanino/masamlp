@@ -233,7 +233,8 @@ def test_the_label_alone():
     params = {**_ANY, "gen_weight": 0.0, "p_label_last": 1.0, "p_label_first": 0.0}
     start = MasaClassifier(**{**_KW, "model_params": params, "n_epochs": 0}).fit(X, y).model_
     # From some starts, the loss of the label alone stays at the prior for many updates.
-    model = MasaClassifier(**{**_KW, "model_params": params}, random_state=0).fit(X, y)
+    kw = {**_KW, "model_params": params, "n_epochs": 50, "random_state": 0}
+    model = MasaClassifier(**kw).fit(X, y)
     assert _error(model, X, truth) < 0.05
     torch.testing.assert_close(model.model_.head_bias, start.head_bias)
     assert not torch.equal(model.model_.label_head.bias, start.label_head.bias)
