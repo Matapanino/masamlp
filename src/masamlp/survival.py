@@ -208,6 +208,12 @@ class MasaSurvival(BaseMasaModel):
         """The longest time of the training rows: they say nothing about later ones."""
         return self._curve.seen
 
+    @property
+    def watched_until_(self) -> float:
+        """The last time that ten training rows reached (half of them, if there are less than
+        20), or 0 if there never were so many under observation at once."""
+        return self._curve.enough_until
+
     def n_at_risk(self, times: Any = None) -> np.ndarray:
         """How many training rows were under observation just before each of ``times``, at
         ``times_`` if ``None``: those that had come by then and neither had their event nor were
@@ -522,10 +528,12 @@ class MasaSurvival(BaseMasaModel):
                 "the times",
                 stacklevel=level,
             )
-        few = np.any([one._curve.rests_on_few(start, asked) for one in models], axis=0)
+        unsure = np.any([one._curve.rests_on_few(start, asked) for one in models], axis=0)
+        few = unsure.any(axis=1)
         if not few.any():
             return
-        low, high = start[few].min(), np.maximum(start, end)[few].max()
+        those = asked[unsure] if asked.shape == unsure.shape else asked.ravel()[unsure.any(axis=0)]
+        low, high = start[few].min(), max(start[few].max(), those.max())
         *early, last = [
             (a, b) for a, b in curve.stretches.tolist() if b > low and (a < high or a == low)
         ]
@@ -535,14 +543,15 @@ class MasaSurvival(BaseMasaModel):
         text = (
             f"fewer than {curve.few} training rows were under observation {' and '.join(where)}: "
             "the curves know only what happened to these few, and are flat where there was nobody. "
-            f"For {few.sum()} of the {len(few)} rows this makes the values for that time and for "
-            "all later ones unsure. n_at_risk(times) says how many there were"
-        )
+            f"For {few.sum()} of the {len(few)} rows this makes the values for "
+            + (f"time {high:.6g}" if those.min() == those.max() else
+               f"times from {those.min():.6g} to {those.max():.6g}")
+            + " unsure. n_at_risk(times) says how many there were"
+        )  # fmt: skip
         if last[1] == np.inf:
-            text += (
-                f". Ask for times up to {last[0]:.6g}, or add training rows that were watched for "
-                "longer"
-            )
+            text += ". Training rows that were watched for longer would help"
+            if last[0] > start[few].max():
+                text += f", or ask for times up to {last[0]:.6g}"
         if (early or last[1] < np.inf) and (start[few] == 0).any():
             text += (
                 ". For rows that are known to be without the event at a later time, give it as "
@@ -602,20 +611,22 @@ class MasaSurvival(BaseMasaModel):
     ) -> np.ndarray:
         """The mean time without the event up to ``until``, ``(n,)``: a row whose event comes
         later counts as ``until`` (the restricted mean survival time). It is the area under the
-        survival curve. The mean without such an end is not known where rows are censored. By
-        default it is the last time that ten training rows reached (half of them, if there are
-        less than 20), which differs between models. ``alive_at`` as in
-        :meth:`predict_survival_function`; the time counts from 0 all the same."""
+        survival curve. The mean without such an end is not known where rows are censored.
+        ``until`` defaults to ``watched_until_`` and, with ``alive_at``, to ``last_time_``: both
+        differ between models. ``alive_at`` as in :meth:`predict_survival_function`; the time
+        counts from 0 all the same."""
         self._check_fitted()
-        known = self._curve.seen
+        known, end = self._curve.seen, until
         if until is None:
-            until = self._curve.enough_until or known
+            until = known
+            if np.ndim(alive_at) == 0 and alive_at == 0:
+                until = self.watched_until_ or known
         elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= known:
             raise ValueError(
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
             )
-        self._warn_of_times(X, alive_at, until)
+        self._warn_of_times(X, alive_at, end, None if end else np.full(len(X), until))
         output = self._predict_members_transformed(X).astype(np.float64)
         start, past = self._read_alive_at(alive_at, output)
         start = np.minimum(start, until)

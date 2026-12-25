@@ -1755,7 +1755,7 @@ def test_the_times_at_which_hardly_anybody_was_watched():
         model.predict_survival_function(X, [2, 6])
     for name in _CURVES:
         with pytest.warns(UserWarning, match="from 5 to 10.* 3 of the 200 rows"):
-            getattr(model, name)(X, alive_at=np.r_[0, 5, 9, np.full(197, 10)])
+            getattr(model, name)(X, alive_at=np.r_[0, 5, 8, np.full(197, 10)])
 
 
 def test_what_happened_to_the_few_who_were_watched_counts():
@@ -1792,18 +1792,21 @@ def test_what_a_prediction_rests_on():
         few = [there(t) < curve.few for t in whole]  # t stands for the time from t - 1 to t
         hit = [few[t] and bool(((time == t) & (event == 1)).any()) for t in whole]
         end = max((t for t in whole if not few[t]), default=0)  # only few after it
-        for a, b in rng.integers(0, 30, (20, 2)):
-            a, b = min(a, time.max()), max(a, b)
-            asked = range(a + 1 if a else 0, b + 1)
-            before = (any(hit[t] for t in asked) or a >= end
-                      or sum(few[t] for t in asked if t) > 0.01 * (b - a))
-            others = rng.integers(0, b + 1, 3)  # an earlier time counts by itself
-            itself = [few[t] and t > a for t in (b, *others)]
-            both = curve.rests_on_few(np.array([a, a]), np.array([[b] * 4, [b, *others]]))
-            assert both.tolist() == [before or itself[0], before or any(itself)]
-            assert curve.rests_on_few(np.array([a]), np.r_[others, b]).tolist() == [both[1]]
-            seen.add((before, itself[0], any(itself)))
-    assert {(True, True, True), (False, False, False)} < seen
+        a, times = np.minimum(rng.integers(0, 30, 20), time.max()), rng.integers(0, 32, (20, 4))
+
+        def unsure(a, b, few=few, hit=hit, end=end):  # each time by itself
+            way = range(a + 1 if a else 0, b + 1)
+            return bool(a >= end or any(hit[t] for t in way) or b > a and (
+                few[b] or sum(few[t] for t in way if t) > 0.1 * (b - a)))
+
+        got = curve.rests_on_few(a, times)
+        assert got.tolist() == [
+            [unsure(s, t) for t in line] for s, line in zip(a, times, strict=True)]
+        for line in times[:3]:
+            table = np.tile(line, (20, 1))
+            np.testing.assert_array_equal(curve.rests_on_few(a, line), curve.rests_on_few(a, table))
+        seen.update(got.ravel().tolist())
+    assert seen == {True, False}
 
 
 def test_an_early_time_counts_whatever_else_is_asked():
@@ -1812,13 +1815,17 @@ def test_an_early_time_counts_whatever_else_is_asked():
     time = 1 + r.exponential(300, 1000)
     X, y = np.zeros((1000, 1)), (np.ones(1000), np.minimum(time, 400), (time < 400).astype(float))
     model = MasaSurvival(**UNTRAINED).fit(X, y)
-    for times in ([1], [1, 30, 365], np.tile([365.0, 1, 30], (1000, 1))):
-        with pytest.warns(UserWarning, match="from 0 to 1: .* For 1000 of the 1000 rows"):
+    said = "from 0 to 1: .* For 1000 of the 1000 rows .* the values for {} unsure"
+    for times, which in (([1], "time 1"), ([9], "time 9"), ([9, 365], "time 9"),
+                         ([1, 9, 365], "times from 1 to 9"),
+                         (np.tile([365.0, 1, 9], (1000, 1)), "times from 1 to 9"),
+                         (np.linspace(0, 365, 1000), "times from 0.365365 to 9.86486")):
+        with pytest.warns(UserWarning, match=said.format(which)):
             model.predict_survival_function(X, times)
-    with warnings.catch_warnings():  # a day is less than 1 % of these
+    with warnings.catch_warnings():  # a day is less than a tenth of these
         warnings.simplefilter("error")
-        model.predict_survival_function(X, [200, 365])
-        model.predict_survival_function(X)
+        model.predict_survival_function(X, [11])
+        model.predict_survival_function(X, [11, 365])
 
 
 def test_what_the_warning_advises():
@@ -1833,13 +1840,20 @@ def test_what_the_warning_advises():
         with pytest.warns(UserWarning, match="^fewer than 10 ") as given:
             model.predict_survival_function(X[:2], times, alive_at=alive_at)
         text = str(given[0].message)
-        return "alive_at" in text, "Ask for times up to" in text
+        return "alive_at" in text, "ask for times up to" in text
 
     end = model._curve.stretches[-1, 0]
     assert said([1.5], 0) == (True, False) == said([1.5], [0, 3])
-    assert said([1.5], 0.1) == (False, False)
+    assert said([1.0], 0.1) == (False, False)
     assert said([end + 0.1], 2.0) == (False, True)
     assert said([end + 0.1], 0) == (True, True)
+    assert said([end + 0.1], [0, end]) == (True, False)  # not a time that is over for one
+    never = MasaSurvival(**UNTRAINED).fit(  # nor time 0: there never were ten
+        X, (start + np.arange(300) * 10, y[1] + np.arange(300) * 10, y[2]))
+    assert never.watched_until_ == 0
+    with pytest.warns(UserWarning, match="^fewer than 10 ") as given:
+        never.predict_survival_function(X[:2], [50])
+    assert "ask for times up to" not in str(given[0].message)
 
 
 def test_a_short_time_with_few_rows_counts_if_something_happened_in_it():
@@ -1890,12 +1904,13 @@ def test_the_end_of_a_curve():
     with pytest.warns(UserWarning, match=said.format(3, 3)):  # also seen from 0
         model.predict_survival_function(X[:3], [3000, 3980])
     for name in _CURVES:
-        with pytest.warns(UserWarning, match=said.format(1, 3)):  # and without a time
+        mean = name == "predict_mean_time"  # of all rows it takes the time after it in
+        with pytest.warns(UserWarning, match=said.format(3 if mean else 1, 3)):
             getattr(model, name)(X[:3], alive_at=[0, 100, 3950])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model.predict_survival_function(X[:3], [3000, tenth])
-        for name in _CURVES:  # all curves end like this, so without a time it is not said
+        for name in _CURVES[:-1]:  # all curves end like this: without a time it is not said
             getattr(model, name)(X[:3], alive_at=[0, 0, 100])
     with pytest.warns(UserWarning) as given:  # said once
         model.predict_survival_function(X[:1], [4010], alive_at=3950)
@@ -1923,6 +1938,26 @@ def test_most_rows_of_a_table_leave_before_its_last_events():
         warnings.simplefilter("error")
         mean = model.predict_mean_time(X)
     np.testing.assert_array_equal(mean, model.predict_mean_time(X, 1000))
+    assert model.watched_until_ == 1000
+
+
+def test_the_mean_time_of_rows_that_are_under_way():
+    """Ten rows reached 11. A mean up to there told a row that is known to be without the event
+    at 15 that it had it 4 before, and one at 10 that 1 was left."""
+    X, time = np.zeros((20, 1)), np.arange(1.0, 21)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, np.ones(20)))
+    assert model.watched_until_ == 11 and model.last_time_ == 20
+    np.testing.assert_array_equal(model.predict_mean_time(X), model.predict_mean_time(X, 11))
+    ages = np.arange(20.0)
+    with pytest.warns(UserWarning, match=r"after 11 \(nobody after 20\)") as given:
+        mean = model.predict_mean_time(X, alive_at=ages)
+    assert len(given) == 1 and "times count from 0" not in str(given[0].message)
+    left = [np.mean(time[time > a] - a) for a in ages]
+    np.testing.assert_allclose(mean - ages, left, rtol=0.1)
+    with pytest.warns(UserWarning):
+        np.testing.assert_array_equal(mean, model.predict_mean_time(X, 20, alive_at=ages))
+        # What other rows are asked together with it changes nothing for a row.
+        assert model.predict_mean_time(X[:2], alive_at=[0, 0])[0] == mean[0]
 
 
 def test_the_mean_time_after_a_fit_from_a_model_with_longer_times():
@@ -2008,9 +2043,9 @@ def test_the_warning_names_the_stretches_in_question():
 
 def test_predictions_from_a_time_that_nobody_was_watched_say_so(tmp_path):
     X, (start, time, event) = late_table(300)
-    late = start > 0.1
+    late = start > 0.3
     X, y = X[late], (start[late], time[late], event[late])
-    tenth = float(np.sort(y[0])[9])
+    tenth = min(a for a in y[0] if ((y[0] <= a) & (y[1] > a)).sum() == 10)
     model = MasaSurvival(**STILL, validation_fraction=0.3, restore_best=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -2019,9 +2054,10 @@ def test_predictions_from_a_time_that_nobody_was_watched_say_so(tmp_path):
         np.testing.assert_array_equal(model._curve.stretches[:-1], [[0, tenth]])
         assert len(MasaSurvival(**UNTRAINED).fit(X, y[1:])._curve.stretches) == 1
         for at in (tenth, np.full(len(X), tenth)):
-            for name in _CURVES:  # the median of some comes where hardly any row is left
-                early = {"q": 0.05} if name == "predict_quantile" else {}
-                getattr(model, name)(X, alive_at=at, **early)
+            for name in _CURVES:  # some have their median where hardly any row is left
+                early = {"predict_quantile": {"q": 0.05},
+                         "predict_mean_time": {"until": model.watched_until_}}
+                getattr(model, name)(X, alive_at=at, **early.get(name, {}))
     with pytest.raises(ValueError, match="alive_at must be a number or"):
         model.predict_quantile(X, alive_at=[1.0, 2.0])
     model.save_model(tmp_path / "m")

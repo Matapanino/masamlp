@@ -170,7 +170,7 @@ def test_times_of_its_own_for_each_row(monkeypatch):
 
 def test_the_few_rows_of_a_time_count_by_what_happened_to_them_by_any_cause():
     """One of five has the event 2 before a thousand others come. The time that it takes is less
-    than 1% of the whole, and the curve of the event 1 alone has nothing in it."""
+    than a tenth of the whole, and the curve of the event 1 alone has nothing in it."""
     rng = np.random.default_rng(0)
     start = np.r_[np.zeros(5), np.ones(1000)]
     time = np.r_[0.5, np.full(4, 200.0), np.minimum(1 + rng.exponential(300, 1000), 200)]
@@ -180,13 +180,13 @@ def test_the_few_rows_of_a_time_count_by_what_happened_to_them_by_any_cause():
     model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (start, time, event))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        model.estimators_[0].predict_survival_function(X[:5])
+        model.estimators_[0].predict_survival_function(X[:5], [50])
         model.predict_cumulative_incidence(X[:5], alive_at=1)
     assert model.n_at_risk([0, 0.5, 0.6, 1.1]).tolist() == [5, 5, 4, 1004]
     np.testing.assert_array_equal(model.n_at_risk(), model.n_at_risk(model.times_))
     for predict in (model.predict_cumulative_incidence, model.predict_survival_function):
         with pytest.warns(UserWarning, match="from 0 to 1: .* For 5 of the 5 rows") as given:
-            predict(X[:5])
+            predict(X[:5], [50])
         assert len(given) == 1 and given[0].filename == __file__
 
 

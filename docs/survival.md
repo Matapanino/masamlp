@@ -58,12 +58,12 @@ classification without label smoothing. They are a starting point, not a tuned s
   `last_time_`, the longest time of a training row, this means that no event was seen, and
   beyond it read them as "not known", not as "no more events".
 - A flat piece is no proof either. Ten rows that were watched for a year without an event still
-  allow a risk of up to 26 % for that year, and `n` rows one of about `3 / n` (95 % limits).
+  allow a risk of up to 26 % for that year, and `n` rows one of about `3 / n` (one-sided 95 %
+  limits).
 - Curves, quantiles and mean times warn if fewer than ten training rows (half of them, if there
-  are less than 20) were watched at a time that you ask about, or on the way to the last of these
-  times at an event or for more than 1 % of the way. If you name no time, the end of the curve
-  does not count, where few rows are left in every table. `predict`, `score` and `evaluate` do
-  not warn of this.
+  are less than 20) were watched at a time that you ask about, or on the way to it at an event or
+  for more than a tenth of the way. If you name no time, the last of `times_` does not count, because few rows are left there in every table. `predict`, `score` and
+  `evaluate` do not warn of this.
 - Censoring must not tell anything about the event beyond what the columns do. The weights of
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
@@ -124,9 +124,9 @@ an error.
   `late.n_at_risk([0, 0.01, 0.1])` counts them. An error there moves the whole curve after it,
   but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
-  too high from there on, at all later times. A gap of less than 1 % of the time that you ask
-  about gives no warning, and only you can know whether it matters: if one in ten patients dies
-  in the first day and all of yours joined after it, the curves from 0 on leave that out.
+  too high from there on, at all later times. A gap of less than a tenth of the time that you
+  ask about gives no warning, and only you can know whether it matters: if one in ten patients
+  dies in the first day and all of yours joined after it, the curves from 0 on leave that out.
 - Early event times at which so few rows were watched share one size of step with their
   neighbors, so that a single event seldom takes much of the curve away.
 - If a validation set chooses the epoch, let `"survival_nll"` do it, the default. `"c_index"`
@@ -343,11 +343,13 @@ common steps are small, so the factors make the rows look more alike than they a
 
 Curves rise only at the event times of the training rows, and `predict_quantile` returns one
 of these. `predict_mean_time` is the area under the survival curve up to `until` (the restricted
-mean survival time), by default up to the last time that ten training rows reached (half of them,
-if there are less than 20). A mean without such an end would need the times that censoring hides,
-and one up to the longest time of all can rest on a handful of rows for a large part. To compare
-models, or to put the means of several folds together, give all the same `until`: the default
-differs with the rows.
+mean survival time). A mean without such an end would need the times that censoring hides, and
+one up to the longest time of all can rest on a handful of rows for a large part. So `until`
+defaults to `watched_until_`, the last time that ten training rows reached (half of them, if
+there are less than 20). Rows that are under way may be older than that: with `alive_at` it
+defaults to `last_time_`, and a warning says from where on few rows were left. To compare models,
+or to put the means of several folds together, give all the same `until`: the defaults differ
+with the rows.
 
 Only the order of the times counts in the training. Another unit, or any increasing
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects

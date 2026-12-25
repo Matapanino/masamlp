@@ -169,23 +169,22 @@ class PopulationCurve:
         return float(self.stretches[-1, 0])
 
     def rests_on_few(self, start: np.ndarray, times: np.ndarray) -> np.ndarray:
-        """Whether less than ``few`` rows were under observation, for each row with a ``start``
-        ``(n,)`` and ``times`` ``(t,)`` or ``(n, t)``: at one of its times after the start, or
-        in a part of the time from the start to the last of them in which something happened
-        or that takes more than 1% of it, or from the start on for ever."""
-        itself = np.where(self.n_at_risk(times) < self.few, times, -np.inf)
-        itself = itself.max(axis=-1, initial=-np.inf) > start
-        at, end = np.maximum(self.watched[0], 0.0), times.max(axis=-1, initial=0.0)
-        end = np.maximum(start, end)
-        few = np.diff(at, prepend=0.0) * (self.n_at_risk(at) < self.few)
-        length = np.interp([start, end], at, np.cumsum(few))
+        """Which of ``times`` ``(t,)`` or ``(n, t)`` rest on less than ``few`` rows, for each row
+        with a ``start`` ``(n,)``: ``(n, t)``. Less were under observation at that time, or in a
+        part of the way from the start to it in which something happened or that is more than a
+        tenth of the way. From the end of the curve on all times do."""
+        at = np.maximum(self.watched[0], 0.0)
+        length = np.cumsum(np.diff(at, prepend=0.0) * (self.n_at_risk(at) < self.few))
         steps = self.times, np.cumsum(self.n_at_risk(self.times) < self.few)
+        before = np.interp(start, at, length)
         # Of all that counts from 0 on the events at 0 are a part.
-        had = [read_steps(steps, t, 0) for t in (np.where(start > 0, start, -np.inf), end)]
-        return (
-            itself | (had[1] > had[0]) | (length[1] - length[0] > 0.01 * (end - start))
-            | (start >= self.enough_until)
-        )  # fmt: skip
+        had = read_steps(steps, np.where(start > 0, start, -np.inf), 0)
+        found = np.empty((len(start), times.shape[-1]), dtype=bool)
+        for k, t in enumerate(times.T):
+            way = np.interp(t, at, length) - before > 0.1 * (t - start)
+            found[:, k] = ((self.n_at_risk(t) < self.few) | way) & (t > start)
+            found[:, k] |= read_steps(steps, t, 0) > had
+        return found | (start >= self.enough_until)[:, None]
 
     @property
     def _starts(self) -> np.ndarray:
