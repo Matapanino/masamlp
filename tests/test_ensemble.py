@@ -380,6 +380,38 @@ def test_a_schedule_may_put_one_tensor_in_the_place_of_several(clf_data):
     np.testing.assert_allclose(together, alone, atol=1e-5)
 
 
+def test_a_member_that_ends_early_where_two_buffers_are_one_tensor(clf_data):
+    """The other member follows a later value of ``t``, at which they are apart again."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Joined(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("a", torch.zeros(()), False)
+            self.register_buffer("b", torch.zeros(()), False)
+
+        def set_schedule_t(self, t):
+            if t < 0.5:
+                self.a = self.b = torch.tensor(1.0)
+            else:
+                self.a.fill_(2.0)
+                self.b.fill_(2.0)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat) * self.a) * self.b
+
+    X, y, _, _ = clf_data
+    register_model("joined")(Joined)
+    kw = dict(model="joined", n_ens=2, n_epochs=3, batch_size=None, device="cpu", random_state=0)
+    try:
+        together, alone = (MasaClassifier(**kw, ens_mode=mode).fit(X, y).predict_proba(X)
+                           for mode in ("vectorized", "loop"))
+    finally:
+        del _MODEL_REGISTRY["joined"]
+    np.testing.assert_allclose(together, alone, atol=1e-5)
+
+
 def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
     """Of a buffer outside the state, members that train together have one for all."""
     from masamlp.models import _MODEL_REGISTRY, register_model
