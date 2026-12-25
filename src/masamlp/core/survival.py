@@ -494,6 +494,27 @@ class ConcordanceIndex(BaseMetric):
         return concordance_index(y_true[:, 0], y_true[:, 1], risk, entries(y_true))
 
 
+def event_auc(
+    y_true: np.ndarray, risk: np.ndarray, at: float, event_name: str = "event"
+) -> float:
+    """The area under the ROC curve for the question whether a row has its event until ``at``:
+    how often one that has it gets a higher ``risk`` than one that has not, ties count one
+    half. An event 2, one of another cause, says that this one will never happen. A row
+    censored before does not count; the others get the weights of :class:`IntegratedBrier`."""
+    time, event = y_true.T
+    alive = np.where(event > 0, time, np.nextafter(time, np.inf)) > at
+    had = ~alive & (event == 1)
+    censoring = censoring_curve(time, event)
+    left = read_steps(censoring, np.where(alive, at, time), 1.0, before=True)
+    weight = (alive | (event > 0)) / np.maximum(left, _TINY)
+    rank = np.unique(risk, return_inverse=True)[1]
+    cases, others = (np.bincount(rank, weight * rows) for rows in (had, ~had))
+    if not cases.any() or not others.any():
+        which = "no row" if others.any() else "every row"
+        raise UndefinedMetricError(f"'auc' is undefined: {which} has its {event_name} until {at!r}")
+    return float(cases @ (np.cumsum(others) - others / 2) / (cases.sum() * others.sum()))
+
+
 class IntegratedBrier(BaseMetric):
     """Integrated Brier score: the squared error of the survival curve against 1 (still
     without the event) or 0, averaged over the time from 0 to the last cut by the trapezoidal

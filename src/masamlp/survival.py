@@ -30,6 +30,7 @@ from masamlp.core.survival import (
     cox_baseline,
     cox_hazard,
     entries,
+    event_auc,
     hazard_from_probabilities,
     mean_log_odds,
     read_steps,
@@ -642,25 +643,30 @@ class MasaSurvival(BaseMasaModel):
         with ``"cox"``. ``"survival_nll"`` and ``"ibs"``: smaller is better. ``"c_index"`` is
         :meth:`score`. ``"ipa"``: the share of the ``"ibs"`` of the Kaplan-Meier curve of all
         training rows that is gone, 1 for a perfect prediction and below 0 for one that is
-        worse than this curve.
+        worse than this curve. ``"auc"``: how often a row that has its event until a time has a
+        higher predicted probability of it than one that has not; larger is better.
 
         ``times``: where ``"ibs"`` and ``"ipa"`` compare the curves, by default at ``times_``,
-        which differ between models. ``"survival_nll"`` counts in steps of the curve of the
-        training rows, and compares models with the same training rows and weights only."""
+        which differ between models, and the one time of ``"auc"``. ``"survival_nll"`` counts in
+        steps of the curve of the training rows, and compares models with the same training rows
+        and weights only."""
         self._check_fitted()
-        if metric not in (*METRICS, "ipa"):
+        if metric not in (*METRICS, "ipa", "auc"):
             raise ValueError(
-                f"Unknown survival metric {metric!r}. Available: {(*METRICS, 'ipa')}"
+                f"Unknown survival metric {metric!r}. Available: {(*METRICS, 'ipa', 'auc')}"
             )
-        if times is not None:
+        if times is not None and metric != "auc":
             if metric not in ("ibs", "ipa"):
-                raise ValueError('times is for "ibs" and "ipa" only')
+                raise ValueError('times is for "ibs", "ipa" and "auc" only')
             times = check_rising(times)
         y = as_survival_target(y)
         if len(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
         if metric == "c_index":
             return self._c_index(X, y)
+        if metric == "auc":
+            times = time_of_auc(times, y, self._curve.seen)
+            return event_auc(y, self._cumulative_hazard(X, times)[:, 0], float(times[0]))
         if metric in ("ibs", "ipa"):
             seen, grid = self._curve.seen, self.times_ if times is None else times
             if metric == "ipa" and grid[-1] > seen:
@@ -733,6 +739,34 @@ def check_rising(times: Any) -> np.ndarray:
     return times
 
 
+def time_of_auc(times: Any, y: np.ndarray, seen: float) -> np.ndarray:
+    """The one time ``(1,)`` of ``"auc"``, which the rows ``y`` have to reach."""
+    try:
+        times = check_rising(np.atleast_1d(np.asarray(times, dtype=np.float64)))
+    except (TypeError, ValueError):
+        times = np.empty(0)
+    if len(times) != 1:
+        raise ValueError("'auc' needs one time: evaluate(X, y, \"auc\", times=...)")
+    if entries(y) is not None:
+        raise UndefinedMetricError("'auc' needs rows that were observed from time 0")
+    if not IntegratedBrier(times).reached(y).all():
+        raise UndefinedMetricError(
+            f"'auc' is undefined: too few of the {len(y)} rows could have been observed until "
+            f"{times[0]!r}"
+        )
+    _warn_after(times, seen)
+    return times
+
+
+def _warn_after(times: np.ndarray, seen: float) -> None:
+    if (unknown := times[times > seen]).size:
+        warnings.warn(
+            f"the times {unknown.tolist()} are after {seen!r}, the longest "
+            "time at which the training rows say anything: the curves are flat there",
+            stacklevel=4,
+        )
+
+
 def brier_score(
     times: np.ndarray, y: np.ndarray, seen: float, name: str, given: bool
 ) -> IntegratedBrier:
@@ -746,12 +780,7 @@ def brier_score(
             f"few of the {len(y)} rows could have been observed that long",
             stacklevel=3,
         )
-    if (unknown := times[reached & (times > seen)]).size:
-        warnings.warn(
-            f"the times {unknown.tolist()} are after {seen!r}, the longest "
-            "time at which the training rows say anything: the curves are flat there",
-            stacklevel=3,
-        )
+    _warn_after(times[reached], seen)
     return brier
 
 

@@ -16,7 +16,7 @@ from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV, GroupKFold, cross_val_score
 
 from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackRegressor, make_metric
-from masamlp.core.metrics import UndefinedMetricError
+from masamlp.core.metrics import UndefinedMetricError, get_metric
 from masamlp.core.objectives import CoxPartialLikelihood, GroupedHazard
 from masamlp.core.survival import (
     ConcordanceIndex,
@@ -27,6 +27,7 @@ from masamlp.core.survival import (
     concordance_index,
     cox_baseline,
     entries,
+    event_auc,
     hazard_from_probabilities,
 )
 from masamlp.models import _MODEL_REGISTRY, register_model
@@ -1523,6 +1524,83 @@ def test_ipa_needs_an_error_to_take_away():
         model.evaluate(X, y, "ipa", times=[0.5])
 
 
+def auc_by_pairs(time, event, risk, at):
+    """Over all pairs of a row with the event 1 until ``at`` and one without. A row counts for
+    those like it that were censored before: the inverse of the censoring curve."""
+    alive = np.where(event > 0, time, np.nextafter(time, np.inf)) > at
+    had = (time <= at) & (event == 1)
+    rest = alive | (time <= at) & (event == 2)
+
+    def uncensored(t):  # Kaplan-Meier of the censoring just before t
+        left = 1.0
+        for end in np.unique(time[(event == 0) & (time < t)]):
+            here = time == end
+            left *= 1 - (here & (event == 0)).sum() / ((time > end) | here & (event == 0)).sum()
+        return left
+
+    weight = np.array([1 / uncensored(at if a else t) for a, t in zip(alive, time, strict=True)])
+    pairs = np.outer(weight * had, weight * rest)
+    right = (risk[:, None] > risk) + 0.5 * (risk[:, None] == risk)
+    return (pairs * right).sum() / pairs.sum()
+
+
+@pytest.mark.parametrize("grid", [None, 4])
+def test_auc_is_about_the_event_until_a_time(grid):
+    X, time, event, _ = table(300)
+    time = time if grid is None else np.ceil(time * grid) / grid
+    model = MasaSurvival(**STILL).fit(X, (time, event))
+    at = float(np.median(time))
+    risk = np.round(model.predict_cumulative_hazard(X, [at])[:, 0], 1)
+    assert event_auc(pair(time, event), risk, at) == pytest.approx(
+        auc_by_pairs(time, event, risk, at), rel=1e-9)
+    risk = model.predict_cumulative_hazard(X, [at])[:, 0]
+    got = model.evaluate(X, (time, event), "auc", times=at)
+    assert got == model.evaluate(X, (time, event), "auc", times=[at])
+    assert got == pytest.approx(auc_by_pairs(time, event, risk, at), rel=1e-9) and got > 0.6
+    # Nobody is censored: that of a classifier.
+    everybody = np.ones(300, dtype=int)
+    want = get_metric("auc")((time <= at).astype(float), risk)
+    got = model.evaluate(X, (time, everybody), "auc", times=at)
+    assert got == pytest.approx(want, rel=1e-9)
+
+
+def test_auc_prefers_the_true_risk_where_the_concordance_index_does_not():
+    """Half of the rows have their event early or never, the others all have it, but later."""
+    rng = np.random.default_rng(0)
+    group = rng.integers(0, 2, 20_000)
+    early = np.where(rng.random(20_000) < 0.4, rng.uniform(0, 1, 20_000), 10.0)
+    time = np.where(group == 1, early, rng.uniform(0.9, 2, 20_000))
+    end = rng.uniform(0, 12, 20_000)
+    y = pair(np.minimum(time, end), (time <= end).astype(int))
+    truth, wrong = group.astype(float), 1.0 - group  # by 1.0: .4 against .09
+    assert event_auc(y, truth, 1.0) > 0.6 > 0.4 > event_auc(y, wrong, 1.0)
+    index = [concordance_index(y[:, 0], y[:, 1], risk) for risk in (truth, wrong)]
+    assert index[0] < index[1]
+    full = event_auc(pair(time, np.ones(20_000)), truth, 1.0)
+    assert event_auc(y, truth, 1.0) == pytest.approx(full, abs=0.01)
+
+
+def test_when_there_is_no_auc():
+    X, time, event, _ = table(300)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    for times in (None, [0.5, 1.0], [[0.5]], -1.0, np.nan):
+        with pytest.raises(ValueError, match="'auc' needs one time"):
+            model.evaluate(X, (time, event), "auc", times=times)
+    first = time[event == 1].min()
+    with pytest.raises(UndefinedMetricError, match="no row has its event until"):
+        model.evaluate(X, (time, event), "auc", times=first / 2)
+    ends = np.minimum(time, 0.5), np.ones(300, dtype=int)
+    with pytest.raises(UndefinedMetricError, match="every row has its event until 0.5"):
+        model.evaluate(X, ends, "auc", times=0.5)
+    short = np.minimum(time, 0.5), np.where(time <= 0.5, event, 0)
+    with pytest.raises(UndefinedMetricError, match="too few of the 300 rows"):
+        model.evaluate(X, short, "auc", times=1.0)
+    late = MasaSurvival(**UNTRAINED).fit(X, short)
+    with pytest.warns(UserWarning, match=r"times \[1.0\] are after 0.5, the longest") as given:
+        late.evaluate(X, (time, event), "auc", times=1.0)
+    assert len(given) == 1 and given[0].filename == __file__
+
+
 def test_evaluate_says_what_it_cannot_do():
     X, time, event, _ = table(80)
     model = MasaSurvival(**UNTRAINED)
@@ -1532,9 +1610,9 @@ def test_evaluate_says_what_it_cannot_do():
     with pytest.raises(NotFittedError):
         model.predict_mean_time(X)
     model.fit(X, (time, event))
-    with pytest.raises(ValueError, match="Unknown survival metric 'auc'"):
-        model.evaluate(X, (time, event), "auc")
-    with pytest.raises(ValueError, match='times is for "ibs" and "ipa"'):
+    with pytest.raises(ValueError, match="Unknown survival metric 'brier'"):
+        model.evaluate(X, (time, event), "brier")
+    with pytest.raises(ValueError, match='times is for "ibs", "ipa" and "auc"'):
         model.evaluate(X, (time, event), "c_index", times=[1.0])
     for times in ([], [1.0, 1.0], [2.0, 1.0], [-1.0, 1.0], [np.nan], [np.inf], [[1.0, 2.0]]):
         with pytest.raises(ValueError, match="times must rise"):
@@ -2238,9 +2316,9 @@ def test_what_late_rows_cannot_have():
     with pytest.raises(ValueError, match='start after 0 need objective="hazard"'):
         MasaSurvival(objective="cox", **STILL).fit(X, y)
     model = MasaSurvival(**STILL).fit(X, y)
-    for metric in ("ibs", "ipa"):
+    for metric in ("ibs", "ipa", "auc"):
         with pytest.raises(ValueError, match="observed from time 0"):
-            model.evaluate(X, y, metric)
+            model.evaluate(X, y, metric, times=0.5 if metric == "auc" else None)
     with pytest.raises(ValueError, match="observed from time 0"):
         MasaSurvival(**STILL, eval_metric="ibs", restore_best=True).fit(X, y, eval_set=[(X, y)])
     cox = MasaSurvival(objective="cox", **STILL, restore_best=True)
