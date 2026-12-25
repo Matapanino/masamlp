@@ -37,6 +37,10 @@ CUSTOM_SETTINGS = ("objective", "eval_metric", "batch_transform")
 Fingerprint = dict[tuple[str | int, ...], str]
 
 
+class AnotherFit(ValueError):
+    """The file is that of a fit with other data or settings."""
+
+
 class FitCheckpoint:
     """One training run's file. ``fingerprint`` identifies its data and settings;
     differences below the names in ``ignore`` do not count."""
@@ -90,7 +94,7 @@ class FitCheckpoint:
             )
         else:
             message += "Use"
-        raise ValueError(f"{message} a new checkpoint_dir, or delete the old one")
+        raise AnotherFit(f"{message} a new checkpoint_dir, or delete the member*.pt in the old one")
 
     def due(self) -> bool:
         return time.monotonic() >= self._next_save

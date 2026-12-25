@@ -1023,9 +1023,13 @@ class BaseMasaModel(BaseEstimator):
         results: list[Any] = [None] * self.n_ens
         groups = [[member] for member in range(self.n_ens)]
         if vectorized:
+            groups = self._vectorized_groups(member_model_params)
+        if checkpoint_dir is not None and len(groups) > 1:
+            for group in groups:  # one of another fit is an error before any member trains
+                checkpoints[group[0]].load()
+        if vectorized:
             from masamlp.core.ensemble import fit_vectorized
 
-            groups = self._vectorized_groups(member_model_params)
             if shared_epoch and len(groups) > 1:
                 raise ValueError(
                     "epoch_selection='ensemble' needs members with the same network graph and "

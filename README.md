@@ -146,6 +146,60 @@ A plain `fit` on all rows has no rows left to choose an epoch with, and keeps th
 For classification its probabilities can be much worse than those of the best epoch: a
 network that fits its training rows too closely grows too sure of itself.
 
+### One fit per fold
+
+```python
+from masamlp import cross_fit
+
+fitted = cross_fit(MasaClassifier(**params, restore_best=True), X, y, cv=5)
+fitted.oof_prediction_          # of every row, by the estimator that did not train on it
+fitted.oof_score_, fitted.fold_scores_
+fitted.predict_proba(X_test)    # the mean of the five estimators
+```
+
+Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
+estimator chooses its epoch on other rows and every row trains four of the five.
+With `checkpoint_dir=folder`, the same call goes on where it was interrupted.
+The estimators are in `estimators_`, their rows in `splits_`.
+
+- **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
+  same folds, and all regressors do. For any other blend, such as a classifier with a
+  regressor, another target or another library, give the others `cv=fitted.splits_`.
+- **Scores.** With `restore_best` or `early_stopping_rounds` the held-out rows also choose the
+  epoch, so `oof_score_` is slightly too good. Without them it is clean, unless a column of `X`
+  was made from the targets of all rows, such as a mean per category. Make such a column for each
+  fold, from its training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.
+  `sample_weight` counts in the training only, but rows of weight 0 are not scored.
+- **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
+- **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
+- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
+  `time_folds`, as below: each of its folds holds out `horizon` days and learns only from rows
+  whose target was complete before the first of them, as you will today.
+  - `known` is the day on which the target of a row is complete: for the sales of the next 7
+    days, the last of these; for whether something happens within 30 days, the end of the 30,
+    also where it happened sooner. Without it, the target counts as complete on the day itself.
+  - `today` is the last day that the targets have seen, not the date of the calendar. Rows with
+    a later `known` are in no fold. Leave them out of a later `refit` too.
+  - `skip` is the number of days between today and the first one that you predict: 0, the
+    default, if that is tomorrow.
+  - Features may use only what you know when you predict: sales from at least `skip + horizon`
+    days before the row.
+  - Rows that no fold held out are NaN in `oof_prediction_`. A fold with few rows to learn from
+    counts in `oof_score_` like the others, so look at `fold_scores_` as well.
+  - For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
+    learned from the most rows.
+- **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
+  `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
+  `clone(estimator).fit(X, y)`. Give either one what `cross_fit` got for the fit, such as
+  `sample_weight`, `ple_bins` and `init_model`; `refit` takes no `callbacks`.
+
+```python
+from masamlp import time_folds
+
+folds = time_folds(time, known=known, today=today, horizon=7)  # one day or date for each row
+fitted = cross_fit(estimator, X, y, cv=folds)
+```
+
 ### Start from a fitted model
 
 ```python

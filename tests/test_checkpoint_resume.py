@@ -135,6 +135,39 @@ def test_another_device_keeps_its_own_kernel(tmp_path, data, monkeypatch, ens):
     assert steps == {3 * _KW["n_epochs"]}  # it continued
 
 
+def test_the_files_of_all_members_are_checked_before_one_is_trained(tmp_path, data):
+    x, y, xv, yv = data
+    kw = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, n_ens=2).fit(x, y, **kw)
+    (tmp_path / "member000.pt").unlink()
+    with pytest.raises(ValueError, match="member001.pt belongs to another fit"):
+        MasaClassifier(**_KW, n_ens=2).fit(x[1:], y[1:], **kw,
+                                          callbacks=[lambda _: pytest.fail("trained")])
+
+
+def test_devices_that_train_at_the_same_time_check_all_files_first(tmp_path, data, monkeypatch):
+    """Else one of them would begin the wrong fit while the other finds that it is wrong."""
+    from masamlp.core.checkpoint import FitCheckpoint
+
+    x, y, xv, yv = data
+    kw, read = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path), []
+    MasaClassifier(**_KW, n_ens=2).fit(x, y, **kw)
+    load = FitCheckpoint.load
+    monkeypatch.setattr(FitCheckpoint, "load",
+                        lambda self: read.append(self.path.name) or load(self))
+    est = MasaClassifier(**_KW, n_ens=2)
+    est.fit(x, y, **kw)
+    assert read[:2] == ["member000.pt", "member001.pt"]
+
+
+def test_a_file_that_a_vectorized_fit_does_not_read_is_no_error(tmp_path, data):
+    x, y, xv, yv = data
+    kw = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, n_ens=2, ens_mode="loop").fit(x, y, **kw)
+    (tmp_path / "member000.pt").unlink()
+    MasaClassifier(**_KW, n_ens=2, ens_mode="vectorized").fit(x, y, **kw)
+
+
 def test_another_fit_does_not_reuse_the_folder(tmp_path, data):
     x, y, xv, yv = data
     est = MasaRegressor(**_KW).fit(x, x[:, 0], checkpoint_dir=tmp_path)
