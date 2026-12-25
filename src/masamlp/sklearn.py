@@ -533,7 +533,8 @@ class BaseMasaModel(BaseEstimator):
                 auxiliary rows. Its preprocessing (scales, categories, PLE bins),
                 class order, target scale and the keys that ``gnn`` found
                 in the data are kept,
-                because the weights depend on them; the optimizer and the schedule
+                because the weights depend on them (``MasaSurvival`` takes its curve
+                from the new rows instead); the optimizer and the schedule
                 start anew. ``model_params`` may change dropout rates, learning-rate
                 factors, initialization and loss terms, but nothing else that the
                 network computes. It has ``n_ens`` members, or one that every member
@@ -923,6 +924,7 @@ class BaseMasaModel(BaseEstimator):
                 _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
+                self._adapt_start(model, train)
             members.append(model)
         if fresh is not None:
             seed_everything(fresh)
@@ -1231,6 +1233,9 @@ class BaseMasaModel(BaseEstimator):
     def _refit_params(self) -> dict[str, Any]:
         """What ``fit`` chose from the number of its rows and :meth:`refit` keeps."""
         return {"batch_size": getattr(self, "batch_size_", self.batch_size)}
+
+    def _adapt_start(self, model: torch.nn.Module, train: TabularData) -> None:
+        """Hook: change what ``model`` got from an ``init_model`` before it trains."""
 
     def _check_init_model(self, init_model: Any) -> None:
         """What the weights of ``init_model`` need in order to mean the same here."""

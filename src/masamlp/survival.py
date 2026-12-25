@@ -10,9 +10,15 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import torch
 
 from masamlp.core.metrics import BaseMetric, UndefinedMetricError
-from masamlp.core.objectives import BaseObjective, CoxPartialLikelihood, GroupedHazard
+from masamlp.core.objectives import (
+    _MAX_LOG,
+    BaseObjective,
+    CoxPartialLikelihood,
+    GroupedHazard,
+)
 from masamlp.core.survival import (
     _TINY,
     ConcordanceIndex,
@@ -27,6 +33,7 @@ from masamlp.core.survival import (
     mean_log_odds,
     read_steps,
 )
+from masamlp.core.trainer import predict_transformed
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel
@@ -35,6 +42,7 @@ OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
+_ROWS_OF_A_MEAN = 20_000
 
 
 class MasaSurvival(BaseMasaModel):
@@ -44,6 +52,8 @@ class MasaSurvival(BaseMasaModel):
     structured array with a boolean and a numeric field, as scikit-survival uses. The event
     is 1 if it happened at that time and 0 if the row was only observed until then.
     scikit-learn's cross-validation cannot split a tuple; it needs one of the other forms.
+    If rows were not watched from time 0 on, give the start of their observation before the
+    time: ``(start, time, event)``. All times count from the same 0.
 
     ``objective``:
 
@@ -56,9 +66,9 @@ class MasaSurvival(BaseMasaModel):
     events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
     and hold the same share of the events; ends that fall on the same time are one. The
     predicted cumulative hazard rises in steps at the event times of the training rows and
-    stays flat after the last of them. Beyond the longest time of a training row nothing is
-    known. Where ``"hazard"`` goes on from an ``init_model``, its factors and intervals come
-    from that model, and the curve that they multiply from the new rows.
+    stays flat after the last of them. Beyond ``last_time_``, the longest time of a training
+    row, nothing is known. With ``"hazard"``, a fit from ``init_model`` takes the network and
+    the intervals from that model, and the curve that the factors multiply from the new rows.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
@@ -190,6 +200,17 @@ class MasaSurvival(BaseMasaModel):
         """The ends of the time intervals."""
         return self._curve.cuts
 
+    @property
+    def last_time_(self) -> float:
+        """The longest time of the training rows: they say nothing about later ones."""
+        return self._curve.seen
+
+    @property
+    def first_time_(self) -> float:
+        """0, or if nearly all training rows entered after 0, the time from which on ten of
+        them (a tenth, if they are less than 100) had. Of earlier times they say little."""
+        return self._curve.known
+
     # ------------------------------------------------------------------ #
     # Fitting
     # ------------------------------------------------------------------ #
@@ -246,18 +267,58 @@ class MasaSurvival(BaseMasaModel):
         else:  # its outputs are factors in these intervals
             self._n_intervals = init_model._n_intervals
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_, late)
-            if len(self.times_) > 1 and np.count_nonzero(self._curve.hazard) == 1:
-                warnings.warn(
-                    f"all events are in one of the {len(self.times_)} time intervals of "
-                    "init_model, so one factor stands for all times; the times need the same "
-                    "unit",
-                    stacklevel=3,
-                )
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
-        return GroupedHazard(self._curve.hazard), self._curve.locate(time, event, entry)
+        located = self._curve.locate(time, event, entry)
+        if init_model is not None:
+            self._warn_of_other_times(located[seen])
+        return GroupedHazard(self._curve.hazard), located
+
+    def _warn_of_other_times(self, located: np.ndarray) -> None:
+        """Where the intervals of ``init_model`` do not suit the times of these rows."""
+        events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64))
+        share, n_intervals = events.max() / events.sum(), len(self.times_)
+        if n_intervals > 1 and (share == 1 or (n_intervals > 2 and share > 0.5)):
+            warnings.warn(
+                f"{share:.0%} of the events are in one of the {n_intervals} time intervals of "
+                "init_model, where one factor stands for all times; the times need the same unit",
+                stacklevel=4,
+            )
+        if self.times_[-1] > self.last_time_:
+            warnings.warn(
+                f"the curves are flat after {self.last_time_!r}, the longest time of the training "
+                f"rows; init_model knew the hazard until {float(self.times_[-1])!r}",
+                stacklevel=4,
+            )
+
+    def _adapt_start(self, model: torch.nn.Module, train: TabularData) -> None:
+        """The factors that ``model`` learned say how rows differ from the curve of the rows
+        that it learned from. The curve of these rows already holds what they have in common,
+        so take the mean factor among the rows at risk out of each interval."""
+        bias = getattr(getattr(model, "output_layer", None), "bias", None)
+        size = len(self.times_)
+        if self.objective == "cox" or bias is None or bias.shape[-1:] != (size,):
+            return
+        rows = np.arange(len(train))
+        if train.weight is not None:
+            rows = np.flatnonzero(train.weight.numpy() > 0)
+        # Some are enough for a mean.
+        rows = rows[np.linspace(0, len(rows) - 1, min(len(rows), _ROWS_OF_A_MEAN)).astype(int)]
+        some = train.slice(torch.from_numpy(rows))
+        raw = predict_transformed(model, some, lambda out: out, self.eval_batch_size)
+        raw = np.minimum(raw, _MAX_LOG).reshape(len(rows), -1, size)
+        at_risk = self._curve.at_risk(some.y.numpy().astype(np.float64))
+        if some.weight is not None:
+            at_risk *= some.weight.numpy()[:, None]
+        everyone = at_risk.sum(axis=0)
+        factor = np.stack([(at_risk * np.exp(raw[:, m])).sum(axis=0) for m in range(raw.shape[1])])
+        overall = factor.sum(axis=1, keepdims=True) / everyone.sum()
+        mean = np.where(everyone > 0, factor / np.where(everyone > 0, everyone, 1.0), overall)
+        shift = np.log(mean) if bias.ndim > 1 else np.log(mean).mean(axis=0)
+        with torch.no_grad():
+            bias.sub_(torch.from_numpy(shift).to(bias))
 
     def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         self._log_base = None
@@ -273,6 +334,19 @@ class MasaSurvival(BaseMasaModel):
         X, y, weight, ((X_held, held),) = super()._hold_out(*args, **kwargs)
         if held.shape[1] == 3:  # fit reads the eval_set like one from outside: start first
             held = held[:, [2, 0, 1]]
+        time, event, *start = args[1].T
+        if start:
+            starts, count = np.unique(start[0][start[0] > 0], return_counts=True)
+            ends = np.sort(time[event == 0])
+            same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
+            if (same >= count).all():
+                warnings.warn(
+                    "every row that enters late starts where another one ends without the event. "
+                    "If the rows are stretches of the same subjects, validation_fraction puts "
+                    "some of them on both sides, and the validation is too good: give an "
+                    "eval_set with all rows of its subjects",
+                    stacklevel=5,
+                )
         return X, y, weight, [(X_held, held)]
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
@@ -356,6 +430,21 @@ class MasaSurvival(BaseMasaModel):
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
     ) -> np.ndarray:
         """``-log`` of :meth:`predict_survival_function`, ``(n, len(times))``."""
+        self._warn_of_unknown_start(alive_at)
+        return self._cumulative_hazard(X, times, alive_at)
+
+    def _warn_of_unknown_start(self, alive_at: Any) -> None:
+        self._check_fitted()
+        known = self._curve.known
+        if known > 0 and np.any(np.less(alive_at, known)):
+            warnings.warn(
+                f"hardly any training row was watched before {known!r}, so the curves say little "
+                "about the time until then, and are 1 where nobody was; for rows known to be "
+                f"without the event at a time from {known!r} on, give it as alive_at",
+                stacklevel=3,
+            )
+
+    def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
         output = self._predict_members_transformed(X).astype(np.float64)
         times = self.times_ if times is None else np.asarray(times, dtype=np.float64).reshape(-1)
         if np.isnan(times).any():
@@ -372,7 +461,8 @@ class MasaSurvival(BaseMasaModel):
 
         ``alive_at``, a number or one for each row: how long the row is known to be without the
         event already. The probability is 1 up to then."""
-        return np.exp(-self.predict_cumulative_hazard(X, times, alive_at=alive_at))
+        self._warn_of_unknown_start(alive_at)
+        return np.exp(-self._cumulative_hazard(X, times, alive_at))
 
     def predict_quantile(self, X: Any, q: float = 0.5, *, alive_at: Any = 0.0) -> np.ndarray:
         """The time by which the event has happened with probability ``q``, ``(n,)``: the
@@ -381,6 +471,7 @@ class MasaSurvival(BaseMasaModel):
         :meth:`predict_survival_function`; the time counts from 0 all the same."""
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")
+        self._warn_of_unknown_start(alive_at)
         output = self._predict_members_transformed(X).astype(np.float64)
         enough = self._read_alive_at(alive_at, output)[1] - np.log1p(-q)
 
@@ -405,7 +496,7 @@ class MasaSurvival(BaseMasaModel):
         under the survival curve. The mean without such an end is not known where rows are
         censored. ``alive_at`` as in :meth:`predict_survival_function`; the time counts from 0
         all the same."""
-        self._check_fitted()
+        self._warn_of_unknown_start(alive_at)
         known = self._curve.seen
         if until is None:
             until = known
@@ -436,14 +527,14 @@ class MasaSurvival(BaseMasaModel):
         ``times_``. The sooner a row is likely to have its event, the larger. If hazards are
         proportional it orders the rows as their hazard ratio does. It rounds to 1 for rows
         that are all but sure to have had their event; :meth:`score` still orders those."""
-        return -np.expm1(-self.predict_cumulative_hazard(X)).mean(axis=1)
+        return -np.expm1(-self._cumulative_hazard(X)).mean(axis=1)
 
     def score(self, X: Any, y: Any) -> float:
         """Harrell's concordance index of :meth:`predict`."""
         return self._c_index(X, as_survival_target(y))
 
     def _c_index(self, X: Any, y: np.ndarray) -> float:
-        risk = mean_log_odds(self.predict_cumulative_hazard(X))
+        risk = mean_log_odds(self._cumulative_hazard(X))
         return concordance_index(y[:, 0], y[:, 1], risk, entries(y))
 
     def evaluate(
@@ -489,22 +580,22 @@ class MasaSurvival(BaseMasaModel):
                 )
                 grid = grid[grid <= seen]
             brier = IntegratedBrier(grid)
+            reached = brier.reached(y)
             if times is not None:
-                reached = brier.reached(y)
                 if not reached.all():
                     warnings.warn(
                         f"{metric} goes without the times {grid[~reached].tolist()}, because too "
                         f"few of the {len(y)} rows could have been observed that long",
                         stacklevel=2,
                     )
-                grid = grid[reached]
-                if (unknown := grid[grid > seen]).size:
-                    warnings.warn(
-                        f"the times {unknown.tolist()} are after {seen!r}, the longest "
-                        "time at which the training rows say anything: the curves are flat there",
-                        stacklevel=2,
-                    )
-            error = brier(y, self.predict_cumulative_hazard(X, brier.times))
+            grid = grid[reached]
+            if (unknown := grid[grid > seen]).size:
+                warnings.warn(
+                    f"the times {unknown.tolist()} are after {seen!r}, the longest "
+                    "time at which the training rows say anything: the curves are flat there",
+                    stacklevel=2,
+                )
+            error = brier(y, self._cumulative_hazard(X, brier.times))
             if metric == "ibs":
                 return error
             everybody = read_steps((self._curve.times, self._curve.total), brier.times, 0.0)
@@ -546,7 +637,7 @@ class MasaSurvival(BaseMasaModel):
         model = super().load_model(path)
         with np.load(Path(path) / _CURVES) as stored:
             steps = (stored[name] for name in ("times", "total", "cuts", "ends"))
-            model._curve = PopulationCurve(*steps, float(stored["seen"]))
+            model._curve = PopulationCurve(*steps, float(stored["seen"]), float(stored["known"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
@@ -578,18 +669,19 @@ def as_survival_target(y: Any) -> np.ndarray:
                 "y must be a tuple (time, event) or (start, time, event), an array or DataFrame "
                 f"with these columns, or a structured array, got shape {y.shape}"
             )
+    order = "the start comes first, then the time" if start else "the time comes first"
     try:
         time = np.asarray(time, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as err:
         raise ValueError(f"times must be numbers: {err}") from err
     if not (np.isfinite(time) & (time >= 0)).all():
-        raise ValueError("times must be finite and not negative, and the time comes first in y")
+        raise ValueError(f"times must be finite and not negative, and {order} in y")
     try:
         event = np.asarray(event, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as err:
         raise ValueError(f"events must be 0 (censored) or 1: {err}") from err
     if not np.isin(event, (0.0, 1.0)).all():
-        raise ValueError("events must be 0 (censored) or 1, and the time comes first in y")
+        raise ValueError(f"events must be 0 (censored) or 1, and {order} in y")
     if len(time) != len(event):
         raise ValueError(f"y has {len(time)} times and {len(event)} events")
     y = np.column_stack([time, event])
@@ -601,9 +693,11 @@ def as_survival_target(y: Any) -> np.ndarray:
         raise ValueError(f"starts must be numbers: {err}") from err
     if len(start) != len(y):
         raise ValueError(f"y has {len(start)} starts and {len(y)} times")
-    if not ((start >= 0) & ((start < time) | (time == 0) & (start == 0))).all():
+    wrong = ~((start >= 0) & ((start < time) | (time == 0) & (start == 0)))
+    if wrong.any():
         raise ValueError(
-            "of three columns of y, the first is the start: not negative, and before the time, "
-            "which comes second"
+            "in y the start comes first, then the time, then the event. A start must not be "
+            "negative, and must be before the time (both count from the same 0), which is not so "
+            f"in {wrong.sum()} of the {len(y)} rows"
         )
     return np.column_stack([y, start]) if start.any() else y

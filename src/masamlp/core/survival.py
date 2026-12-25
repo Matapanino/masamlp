@@ -47,20 +47,26 @@ def _counts(
 
 
 def _put_together(
-    events: np.ndarray, outlived: np.ndarray, early: int, enough: float
+    events: np.ndarray, outlived: np.ndarray, enough: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Give each of the first ``early`` steps that fewer than ``enough`` rows outlive the sums
-    over it and the next ones, up to the first at which enough have, and these the same."""
-    total, stop = np.cumsum(outlived), 0
-    few = np.flatnonzero(outlived[:early] < enough)
-    events, outlived = events.copy(), outlived.copy()
-    for start in few:
-        if start >= stop:
-            before = total[start] - outlived[start]
-            stop = np.searchsorted(total, before + enough) + 1
-            events[start:stop] = events[start:stop].sum()
-            outlived[start:stop] = outlived[start:stop].sum()
-    return events, outlived
+    """Steps that fewer than ``enough`` rows outlive, although a later one has enough, share
+    one size with their neighbors: that of the sums over them. If these do not come to
+    ``enough``, the next step lends the part of its events and rows that is missing. It keeps
+    its own size, and so do the last steps, which few rows outlive because the others are
+    gone."""
+    died, lived = events.copy(), outlived.copy()
+    enough = min(enough, outlived.max())
+    last, stop = np.flatnonzero(outlived >= enough)[-1], 0
+    for start in np.flatnonzero(outlived[:last] < enough):
+        if start < stop:
+            continue
+        stop, d, n = start, 0.0, 0.0
+        while n < enough and outlived[stop] < enough:
+            d, n, stop = d + events[stop], n + outlived[stop], stop + 1
+        if n < enough:
+            d, n = d + events[stop] * (enough - n) / outlived[stop], enough
+        died[start:stop], lived[start:stop] = d, n
+    return died, lived
 
 
 def censoring_curve(
@@ -77,13 +83,14 @@ class PopulationCurve:
     """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
     steps up to ``total`` at ``times``, the times of their events. ``cuts`` are the ends of the
     time intervals, ``ends`` the numbers of steps up to these, ``seen`` is the longest time of
-    all."""
+    all, and ``known`` the one from which on enough rows were under observation."""
 
     times: np.ndarray
     total: np.ndarray
     cuts: np.ndarray
     ends: np.ndarray
     seen: float
+    known: float = 0.0
 
     @classmethod
     def fit(
@@ -99,26 +106,25 @@ class PopulationCurve:
         because an interval says as much about the hazard as it has events. Or the intervals
         end at ``cuts``; some may have no step, and the last one gets all later steps.
 
-        A row counts at the events after its ``entry``. While rows still enter, few may be at
-        risk, and a step there would take most of the curve away for all later times. So events
-        are put together until the rows that outlive each add up to ten (or to a tenth of the
-        rows, if these are less than 100), and share one size of step."""
+        A row counts at the events after its ``entry``. Before most rows have entered, few may
+        be at risk, and one step there could take most of the curve away for all later times.
+        So such steps share one size, see :func:`_put_together`. Enough are ten rows, or a tenth
+        of them if they are less than 100."""
         times, events, censored, later = _counts(time, event, weight)
         seen = float(times[-1])
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         one = 1.0 if weight is None else float(np.mean(weight, dtype=np.float64))  # row
-        died = events
+        died, known = events, 0.0
         if entry is not None:
             order = np.argsort(entry)
             size = np.ones(len(entry)) if weight is None else weight[order].astype(np.float64)
             entered = np.r_[0.0, np.cumsum(size)]
             first = np.searchsorted(entry[order], times)  # of the rows that enter then or later
             outlived = outlived - (entered[-1] - entered[first])
-            died, outlived = _put_together(
-                events, outlived, np.searchsorted(times, entry.max(), side="right"),
-                min(10.0, 0.1 * len(time)) * one,
-            )  # fmt: skip
+            enough = min(10.0, 0.1 * len(time))
+            died, outlived = _put_together(events, outlived, enough * one)
+            known = max(float(entry[order[int(np.ceil(enough)) - 1]]), 0.0)
         # Else the curve would end at 0 and H0 at infinity.
         outlived = np.where(outlived < 1e-9 * one, 0.5 * one, outlived)
         if cuts is None:
@@ -127,9 +133,11 @@ class PopulationCurve:
             last = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
             cuts = times[np.unique(np.r_[last, len(times) - 1])]
         else:
-            cuts = np.r_[cuts[:-1], max(cuts[-1], times[-1])]
+            last = max(times[-1], min(cuts[-1], seen))
+            if last > np.r_[-np.inf, cuts][-2]:  # else no row reaches the last interval
+                cuts = np.r_[cuts[:-1], last]
         ends = np.searchsorted(times, cuts, side="right")
-        return cls(times, np.cumsum(np.log1p(died / outlived)), cuts, ends, seen)
+        return cls(times, np.cumsum(np.log1p(died / outlived)), cuts, ends, seen, known)
 
     @property
     def _starts(self) -> np.ndarray:
@@ -170,6 +178,17 @@ class PopulationCurve:
         lived = total[outlived] - self._starts[interval]
         size = np.where(died, np.diff(total, append=0.0)[step], 0.0)
         return np.column_stack([interval, lived, size])
+
+    def at_risk(self, located: np.ndarray) -> np.ndarray:
+        """The size of the steps in each interval at which a row was under observation, from
+        what :meth:`locate` says of it. ``(n, intervals)``."""
+        interval = np.arange(len(self.cuts))
+
+        def until(last: np.ndarray, size: np.ndarray) -> np.ndarray:
+            return np.where(interval < last, self.hazard, (interval == last) * size)
+
+        last, lived, size, *before = located.T[:, :, None]
+        return until(last, lived + size) - (until(*before) if before else 0.0)
 
 
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:
@@ -315,7 +334,8 @@ class SurvivalNLL(BaseMetric):
     it is a proper loss where the concordance index only sees the order of the rows.
 
     Of a mean of several curves only the values at the cuts are known. In between it is taken
-    to rise like the curve of all training rows."""
+    to rise like the curve of all training rows. During a fit no cumulative hazard is above 87,
+    so of a row that entered when it should be higher the metric says nothing."""
 
     name = "survival_nll"
 
@@ -325,6 +345,10 @@ class SurvivalNLL(BaseMetric):
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         time, event = y_true.T[:2]
         if y_pred.ndim == 1:
+            if entries(y_true) is not None:
+                raise UndefinedMetricError(
+                    "the partial likelihood here needs rows that were observed from time 0"
+                )
             if not event.any():
                 raise UndefinedMetricError("the partial likelihood needs an event")
             return float(np.mean(event * (_log_at_risk(time, y_pred, None) - y_pred)))

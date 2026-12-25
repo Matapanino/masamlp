@@ -156,7 +156,8 @@ model = MasaClassifier(**params).fit(X, y, eval_set=[(X_valid, y_valid)], init_m
 
 The second fit starts from the weights of the first one. It also keeps its scales,
 categories, bins, class order and target scale, because the weights depend on them, and with
-`gnn` the columns that connect rows.
+`gnn` the columns that connect rows. (`MasaSurvival` takes the curve of the new rows instead:
+see [docs/survival.md](docs/survival.md).)
 A category that only the second table has is treated as unknown. Training settings
 such as the learning rate, dropout or number of epochs may differ. Compare the result
 with a model trained on `X` alone, and with one trained on both tables at once.

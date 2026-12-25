@@ -31,13 +31,18 @@ first, whatever the columns are called. Times are not negative, and the event is
 at that time, 0 if the row was censored then. `cross_val_score` and `GridSearchCV` cannot
 split a tuple, so give them another form.
 
-`sample_weight`, `eval_set`, early stopping, `n_ens`, `init_model`, `refit` and saving work
-as for the other estimators. Weights also count in the curves of the training rows.
-`validation_fraction` keeps the share of events. A row of weight 0 still needs a valid time and
-event. An `init_model` needs the same `objective`. With `"hazard"` the new model starts from its
-factors and time intervals, which apply to the curve of the new rows: leave `n_intervals` at
-`None` and give the times in the same unit. The last interval gets all later events. A curve of
-few events is coarse. If both tables describe the same kind of rows, train on both together.
+`sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
+estimators. Weights also count in the curves of the training rows. `validation_fraction` keeps
+the share of events. A row of weight 0 still needs a valid time and event.
+
+`init_model` needs the same `objective`. With `"hazard"` the new model gets the network and the
+time intervals of the old one, but not its curve, which comes from the new rows. The start keeps
+how rows differ from each other. What the new rows have in common, such as a higher risk than
+the old ones, is in their curve already, so it is taken out of the factors. Leave `n_intervals`
+at `None` and give the times in the same unit. The last interval gets all later events. If the
+new rows were observed for a shorter time, the curves are flat after it, whatever the old model
+knew. A curve of few events is coarse. If both tables describe the same kind of rows, train on
+both together.
 
 Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
 
@@ -81,7 +86,9 @@ Several members, also the inner ones of `tabm`, average `S`.
 `n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The
 intervals end at event times and hold the same share of the events, because the events of an
 interval decide how well its factor can be learned. Ends on the same time are merged, so with
-few distinct times there are fewer intervals. `times_` holds the ends. With one
+few distinct times there are fewer intervals. After a start from an `init_model` with
+`"hazard"` they are its intervals, up to the end of the last one, and hold other shares of the
+events. `times_` holds the ends, and `last_time_` the longest time of the training rows. With one
 interval the hazards of the rows are proportional, but the baseline is the curve of all rows,
 which is not that of a row with factor 1: rows at high risk have their events early, when the
 common steps are small, so the factors make the rows look more alike than they are.
@@ -118,25 +125,33 @@ late.predict_survival_function(X_late, [0.5, 1], alive_at=start[in_table])
 ```
 
 A tuple, a DataFrame and a structured array with one boolean and two numeric fields work too.
-Time and start count from the same 0, and the start is before the time. A start of 0 means
-"watched from the beginning". A row then counts in the curve, the loss, `"survival_nll"` and
-`"c_index"` only after its start.
+Time and start count from the same 0, the one that the predictions are about, such as the
+diagnosis. A patient who joined 3 months after it and died 60 months after joining is
+`(3, 63, 1)`, not `(3, 60, 1)`. A start of 0 means "watched from the beginning". A row counts in
+the curve, the loss and `"survival_nll"` only after its start, and in `"c_index"` only in pairs
+with events after it.
 
 `alive_at`, a number or one for each row, is for a row that is known to have had no event until
 then: its curve is 1 up to that time and `S(t) / S(alive_at)` after it. It works for every model
 and in `predict_quantile` and `predict_mean_time` too, whose times still count from 0.
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone. An
-  error there moves the whole curve after it, but not one with a later `alive_at`. Before the
-  first start nothing is known, and the curve is 1.
-- While rows still enter, event times that few rows outlive share one size of step, so that a
-  single event does not take half of the curve away.
+  error there moves the whole curve after it, but not one with a later `alive_at`. Where nobody
+  was watched nothing is known, and the curve is 1. If nearly all rows entered after 0,
+  `first_time_` says from when on ten of them had, and a prediction from an earlier time warns.
+- Early event times that fewer than ten rows outlive share one size of step with their
+  neighbors, so that a single event does not take half of the curve away. In the same way, the
+  end of a curve from a late `alive_at` rests on the few rows that were watched that long.
+- Choose epochs by `"survival_nll"`, the default. `"c_index"` compares rows by their whole
+  curves from 0 on, also by the part before a row entered.
 - The start must not tell anything about the event beyond what the columns do.
 - If the columns of a subject change, cut its time into one row per stretch: `(0, 5, 0)` and
   `(5, 9, 1)`, each with the columns as they were known at its start. Predictions take the
-  columns to stay as they are. Rows of one subject belong on the same side of every split, and
-  `validation_fraction` splits by row: make the `eval_set` yourself.
-- `"cox"`, `"ibs"` and `"ipa"` do not take such rows.
+  columns to stay as they are. Rows of one subject belong on the same side of every split:
+  `GroupKFold` does that. `validation_fraction` splits by row, so make the `eval_set` yourself.
+  `evaluate` gives the mean of the rows, not of the subjects.
+- `"cox"`, `"ibs"` and `"ipa"` do not take such rows. To see how much the columns help, compare
+  the `"survival_nll"` with that of a model whose only column is constant.
 
 ## Metrics
 
