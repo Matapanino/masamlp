@@ -11,6 +11,15 @@ owns the mechanics:
 | metric | `(y_true: np.ndarray, y_pred: np.ndarray) -> float` with `name`, `minimize` | `get_metric` / `make_metric` |
 | model | `nn.Module(embedding, out_dim, **model_params)` with `forward(x_num, x_cat) -> (n, out_dim)` and an `output_layer` | `register_model` / `build_model` |
 
+What a registered model needs in order to predict belongs into its `state_dict()`: parameters
+and persistent buffers that `__init__` makes. Checkpoints and saved models hold nothing else.
+The value that a model gets through `set_schedule_t(t)` is for the training, like a dropout
+rate. Keep it in a buffer with `persistent=False` and write it in place (`fill_`): members that
+train together (`ens_mode="vectorized"`) share this buffer, but read neither an attribute nor a
+persistent buffer that `set_schedule_t` changes. A persistent buffer that the training itself
+changes, like the running mean of a batch norm, needs `ens_mode="loop"`: only there does the
+best epoch, or a fit that goes on from a checkpoint, get its own value back.
+
 Because objectives never reduce, the trainer's single weighted reduction
 `(loss * w).sum() / w.sum()` gives every objective — built-in or custom —
 correct `sample_weight` and `class_weight` semantics. This is the load-bearing

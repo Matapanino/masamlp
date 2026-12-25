@@ -142,6 +142,10 @@ length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 all rows were one batch in the original fit: then they are in `refit` too.
 `batch_size="auto"` keeps the size it chose for the original fit.
 
+A plain `fit` on all rows has no rows left to choose an epoch with, and keeps the last one.
+For classification its probabilities can be much worse than those of the best epoch: a
+network that fits its training rows too closely grows too sure of itself.
+
 ### Start from a fitted model
 
 ```python

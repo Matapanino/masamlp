@@ -362,6 +362,19 @@ def test_numpy_and_python_random_numbers_continue(tmp_path, data):
     np.testing.assert_array_equal(fit(None, tmp_path).predict_proba(xv), whole)
 
 
+def test_a_file_that_the_system_does_not_give_is_not_called_damaged(tmp_path, data, monkeypatch):
+    """Its owner would delete a good one."""
+    x, y, *_ = data
+    MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(torch, "load", denied)
+    with pytest.raises(PermissionError):
+        MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+
+
 def test_an_unreadable_file_is_named(tmp_path, data):
     x, y, *_ = data
     for content in (b"", b"not a checkpoint"):
