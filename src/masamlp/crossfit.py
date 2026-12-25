@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-import re
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,8 @@ from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _defines_auc
 from masamlp.utils.validation import as_sample_weight, as_target, check_consistent_length
+
+Splits = list[tuple[np.ndarray, np.ndarray]]
 
 
 class CrossFitted:
@@ -101,7 +103,9 @@ def cross_fit(
         groups: Optional group of every row. No group may be on both sides of a fold. A number
             of folds keeps them together; for a regression, those folds are not shuffled.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
-            call continues where it was interrupted, with the folds that it began with.
+            call continues where it was interrupted. A splitter without a seed then goes on
+            with the folds of the first call, and a warning says so; an iterable has to give
+            the same folds again.
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
             that has seen the rows makes the out-of-fold predictions too good, and a callback
             that remembers something has to start afresh at epoch 0.
@@ -137,9 +141,12 @@ def cross_fit(
         if len(none := np.flatnonzero(pd.isna(np.asarray(groups, dtype=object)))):
             raise ValueError(f"row {none[0]} is without a group; give such rows one of their own")
         groups = np.asarray(groups)
-    splits = _splits(cv, X, y, groups, classes)
+    if isinstance(cv, Iterable):
+        cv = check_cv(list(cv))  # a generator gives its folds only once
+    split = partial(_splits, cv, X, y, groups, classes)
+    splits = split()
     if checkpoint_dir is not None:
-        splits = _first_splits(Path(checkpoint_dir) / "folds.npz", splits, cv, len(y))
+        splits = _first_splits(Path(checkpoint_dir) / "folds.npz", splits, split, len(y))
     known = np.asarray(getattr(start, "classes_", ())).tolist()
     _check_splits(splits, estimator, y, weight, groups, classes, known)
     rows = np.unique(np.concatenate([train for train, _ in splits]))
@@ -200,9 +207,7 @@ def cross_fit(
     return fitted
 
 
-def _splits(
-    cv: Any, X: Any, y: np.ndarray, groups: Any, classes: np.ndarray | None
-) -> list[tuple[np.ndarray, np.ndarray]]:
+def _splits(cv: Any, X: Any, y: np.ndarray, groups: Any, classes: np.ndarray | None) -> Splits:
     number = isinstance(cv, int | np.integer)
     if classes is not None and (number or y.dtype == object):
         # scikit-learn does not take labels of type object, and fit does.
@@ -218,43 +223,49 @@ def _splits(
             cv = StratifiedGroupKFold(cv, shuffle=True, random_state=0)
         else:
             cv = GroupKFold(cv)
-    elif isinstance(cv, Iterable):
-        cv = check_cv(list(cv))
     return [(np.asarray(train), np.asarray(held)) for train, held in cv.split(X, y, groups)]
 
 
 def _first_splits(
-    path: Path, splits: list[tuple[np.ndarray, np.ndarray]], cv: Any, n_rows: int
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """The folds of the call that is continued, kept in its folder: a splitter without a seed,
-    or a generator, gives others on every call."""
-    changes = not isinstance(cv, int | np.integer | list | tuple)
-    kind = re.sub(r" at 0x[0-9a-fA-F]+", "", repr(cv)) if changes else ""
+    path: Path, splits: Splits, split: Callable[[], Splits], n_rows: int
+) -> Splits:
+    """The folds that the run in this folder began with. A splitter without a seed goes on with
+    them; whatever gives the same folds on every call has to give those."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         rows = {f"a{i}": s[0] for i, s in enumerate(splits)}
         rows |= {f"b{i}": s[1] for i, s in enumerate(splits)}
         unfinished = path.with_suffix(".tmp.npz")
-        np.savez_compressed(unfinished, kind=kind, n_rows=n_rows, **rows)
+        np.savez_compressed(unfinished, n_rows=n_rows, **rows)
         os.replace(unfinished, path)
         return splits
     with np.load(path) as kept:
-        first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range((len(kept.files) - 2) // 2)]
-        same = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
-        if not (changes and kind == str(kept["kind"])):
-            same = same and all(
-                np.array_equal(one[0], two[0]) and np.array_equal(one[1], two[1])
-                for one, two in zip(first, splits, strict=True)
-            )
-    if not same:
-        raise ValueError(
-            f"{path.parent} holds the checkpoints of a call with other folds; use another folder"
+        first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
+        fits = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
+    if _same(first, splits):
+        return splits
+    if fits and not _same(splits, split()):
+        warnings.warn(
+            f"cv gives other folds on every call; cross_fit goes on with those in {path}",
+            stacklevel=3,
         )
-    return first
+        return first
+    raise ValueError(
+        f"{path.parent} holds the checkpoints of a call with other folds. Use another folder; or "
+        "continue that call with a cv that gives its folds again, such as a list or a splitter "
+        "with a seed"
+    )
+
+
+def _same(ones: Splits, others: Splits) -> bool:
+    return len(ones) == len(others) and all(
+        np.array_equal(one[0], other[0]) and np.array_equal(one[1], other[1])
+        for one, other in zip(ones, others, strict=True)
+    )
 
 
 def _check_splits(
-    splits: list[tuple[np.ndarray, np.ndarray]],
+    splits: Splits,
     estimator: BaseMasaModel,
     y: np.ndarray,
     weight: np.ndarray | None,

@@ -342,15 +342,13 @@ def test_the_members_of_every_fold_have_seeds_of_their_own(table):
     assert [e.random_state for e in fitted.estimators_] == [3, 6, 8, 10]
 
 
-@pytest.mark.parametrize("kind", ["splitter", "generator", "state"])
+@pytest.mark.parametrize("kind", ["splitter", "state"])
 def test_a_run_goes_on_with_the_folds_that_it_began_with(table, tmp_path, kind):
     X, y = table
 
     def cv():  # other folds on every call
-        if kind == "state":
-            return KFold(3, shuffle=True, random_state=np.random.RandomState())
-        splitter = KFold(3, shuffle=True)
-        return splitter if kind == "splitter" else splitter.split(X)
+        state = np.random.RandomState() if kind == "state" else None
+        return KFold(3, shuffle=True, random_state=state)
 
     seen = []
 
@@ -362,8 +360,10 @@ def test_a_run_goes_on_with_the_folds_that_it_began_with(table, tmp_path, kind):
     est = MasaRegressor(**KW)
     with pytest.raises(KeyboardInterrupt):
         cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path, callbacks=[stop])
-    fitted = cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path)
-    again = cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path)
+    with pytest.warns(UserWarning, match="other folds on every call"):
+        fitted = cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path)
+    with pytest.warns(UserWarning, match="other folds on every call"):
+        again = cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path)
     np.testing.assert_array_equal(fitted.oof_prediction_, again.oof_prediction_)
     plain = cross_fit(est, X, y, cv=fitted.splits_)
     np.testing.assert_array_equal(fitted.oof_prediction_, plain.oof_prediction_)
@@ -486,3 +486,49 @@ def test_an_init_model_is_checked_before_the_target(table, no_fit, start, error,
     X, y = table
     with pytest.raises(error, match=match):
         cross_fit(MasaClassifier(**KW), X, y > 0.5, init_model=start)
+
+
+def test_a_generator_has_to_give_the_same_folds_again(table, tmp_path):
+    X, y = table
+    est, call = MasaRegressor(**KW), dict(checkpoint_dir=tmp_path)
+    whole = cross_fit(est, X, y, cv=KFold(3).split(X), **call)
+    again = cross_fit(est, X, y, cv=KFold(3).split(X), **call)
+    np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
+    by_group = GroupKFold(3).split(X, y, np.arange(150) % 50)
+    for cv in (by_group, KFold(3, shuffle=True).split(X)):
+        with pytest.raises(ValueError, match="other folds.* a list or a splitter with a seed"):
+            cross_fit(est, X, y, cv=cv, **call)
+
+
+def test_the_folds_of_a_splitter_are_compared_not_its_name(table, tmp_path):
+    X, y = table
+
+    class Gap:
+        def __init__(self, gap):
+            self.gap = gap
+
+        def split(self, X, y=None, groups=None):
+            yield np.arange(100 - self.gap), np.arange(100, 150)
+
+    est, call = MasaRegressor(**KW), dict(checkpoint_dir=tmp_path)
+    cross_fit(est, X, y, cv=Gap(10), **call)
+    cross_fit(est, X, y, cv=Gap(10), **call)
+    with pytest.raises(ValueError, match="other folds"):
+        cross_fit(est, X, y, cv=Gap(20), **call)
+
+
+def test_a_warning_names_the_folds_that_replace_random_ones(table, tmp_path, recwarn):
+    X, y = table
+
+    def fit(n_splits, seed):
+        cv = KFold(n_splits, shuffle=True, random_state=np.random.RandomState(seed))
+        return cross_fit(MasaRegressor(**KW), X, y, cv=cv, checkpoint_dir=tmp_path)
+
+    first = fit(3, 0)
+    fit(3, 0)
+    assert not [w for w in recwarn if "folds" in str(w.message)]
+    with pytest.warns(UserWarning, match="other folds on every call.*folds.npz"):
+        other = fit(3, 1)
+    np.testing.assert_array_equal(other.splits_[0][1], first.splits_[0][1])
+    with pytest.raises(ValueError, match="other folds"):
+        fit(4, 1)
