@@ -264,10 +264,13 @@ def _buffer_names(model: nn.Module) -> dict[str, str]:
 
 
 def _check_same_buffers(before: dict[str, str], after: dict[str, str]) -> None:
-    changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+    changed = sorted(
+        before.keys() ^ after.keys()
+        | {n for n, first in before.items() if after.get(n) != after.get(first)}
+    )
     if changed:
         raise ValueError(
-            f"set_schedule_t of this model filled an empty buffer or separated a shared one: "
+            "set_schedule_t of this model filled or emptied a buffer, or separated a shared one: "
             f"{changed}. Members that train together would not see the new value; register each "
             'buffer with a tensor of its own, or use ens_mode="loop"'
         )
@@ -624,9 +627,6 @@ def fit_vectorized(
                     )
             if model_has_schedule:
                 models[0].set_schedule_t(t)
-                if held_at_first is not None:
-                    _check_same_buffers(held_at_first, _buffer_names(models[0]))
-                    held_at_first = None
                 for name, (held, last) in places.items():
                     live_buffers[name] = held[last]
                     if name in shared:
@@ -679,6 +679,8 @@ def fit_vectorized(
             epoch_losses += losses * (n_batch / n)
             used_rows += n_batch
 
+        if model_has_schedule:
+            _check_same_buffers(held_at_first, _buffer_names(models[0]))
         # One host sync per epoch keeps the GPU pipeline full.
         used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
         epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
