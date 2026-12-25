@@ -91,7 +91,7 @@ from masamlp.core.objectives import (
     make_objective,
     transform_members,
 )
-from masamlp.core.schedules import cycle_ends, resolve_epoch_count
+from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snapshots
 from masamlp.core.trainer import (
     EvalSet,
     TrainerConfig,
@@ -179,6 +179,7 @@ class BaseMasaModel(BaseEstimator):
         eval_metric: Any = None,
         early_stopping_rounds: int | str | None = None,
         restore_best: bool = False,
+        snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
@@ -234,6 +235,7 @@ class BaseMasaModel(BaseEstimator):
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
         self.restore_best = restore_best
+        self.snapshots = snapshots
         self.validation_fraction = validation_fraction
         self.epoch_selection = epoch_selection
         self.eval_every = eval_every
@@ -533,7 +535,9 @@ class BaseMasaModel(BaseEstimator):
         and ``member_evals_results_`` hold one entry per member;
         ``evals_result_``/``best_iteration_`` report the first member, and
         ``model_`` is ``models_[0]``. ``member_params`` gives each member its
-        own training settings or architecture.
+        own training settings or architecture. With ``snapshots``, every member
+        predicts with a mixture of epochs, whose weights ``snapshot_weights_`` lists;
+        ``models_`` and the ``best_*`` attributes stay those of the best epoch.
         ``ens_mode="vectorized"`` trains all members in one vmapped pass for a
         ~k× speedup, but only for BatchNorm-free models (grn/realmlp/
         ft_transformer/gandalf/lnn); resnet/danet/modernnca keep the default
@@ -573,6 +577,10 @@ class BaseMasaModel(BaseEstimator):
                     f"{self.early_stopping_rounds!r}"
                 )
             cycle_ends(self.lr_scheduler, self.n_epochs)
+        resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        if self.snapshots is not None and self.epoch_selection == "ensemble":
+            raise ValueError("snapshots gives every member epochs of its own; it needs "
+                             "epoch_selection='member'")
         fraction = self.validation_fraction
         if fraction is not None and (not isinstance(fraction, Real) or not 0 < fraction < 1):
             raise ValueError(
@@ -586,7 +594,10 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         y_arr = as_target(y)
-        selects_epoch = self.early_stopping_rounds is not None or self.restore_best
+        selects_epoch = (
+            self.early_stopping_rounds is not None or self.restore_best
+            or self.snapshots is not None
+        )
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
                 raise ValueError(
@@ -598,8 +609,8 @@ class BaseMasaModel(BaseEstimator):
             )
         elif self.validation_fraction is not None and not eval_set:
             warnings.warn(
-                "validation_fraction holds out nothing: only early_stopping_rounds and "
-                "restore_best use validation rows",
+                "validation_fraction holds out nothing: only early_stopping_rounds, "
+                "restore_best and snapshots use validation rows",
                 stacklevel=3,
             )
 
@@ -673,15 +684,15 @@ class BaseMasaModel(BaseEstimator):
         metrics = self._resolve_metrics(objective)
 
         if selects_epoch and not eval_set:
-            option = "restore_best" if self.early_stopping_rounds is None else (
-                "early_stopping_rounds"
-            )
+            option = "restore_best" if self.restore_best else "snapshots"
+            if self.early_stopping_rounds is not None:
+                option = "early_stopping_rounds"
             raise ValueError(
                 f"{option} requires eval_set; pass eval_set=[(X_val, y_val)], or set "
                 "validation_fraction to hold out a share of the training rows"
             )
         patience = self.early_stopping_rounds
-        if patience is None and self.restore_best:
+        if patience is None and selects_epoch:
             patience = max(1, self.n_epochs)  # tracks the best epoch, never stops
 
         train = TabularData(
@@ -984,6 +995,7 @@ class BaseMasaModel(BaseEstimator):
                 xla_fuse_steps=self.xla_fuse_steps,
                 compile=self.compile,
                 early_stopping_rounds=patience,
+                snapshots=as_list(self.snapshots),  # members are compared by their settings
                 eval_every=self.eval_every,
                 random_state=seed,
                 seed_scope=seed_scope,
@@ -1135,6 +1147,10 @@ class BaseMasaModel(BaseEstimator):
         self.member_evals_results_ = [result.evals_result for result in results]
         self.best_iterations_ = [result.best_iteration for result in results]
         self.best_scores_ = [result.best_score for result in results]
+        self.snapshot_weights_ = self._snapshot_models = None
+        if self.snapshots is not None:
+            self.snapshot_weights_ = [result.snapshot_weights for result in results]
+            self._snapshot_models = [result.snapshot_models for result in results]
         # The unsuffixed attributes describe the first member.
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]
@@ -1161,6 +1177,12 @@ class BaseMasaModel(BaseEstimator):
         that way. Otherwise more rows mean more optimizer steps per epoch.
         """
         check_is_fitted(self, "models_")
+        if self.snapshots is not None:
+            raise ValueError(
+                "refit cannot repeat snapshots: their weights were chosen on validation rows, "
+                "and all rows leave none. set_params(snapshots=None) first, to train every "
+                "member to its best epoch"
+            )
         best = getattr(self, "best_iterations_", None)
         if best is None:  # fitted before 0.16
             if self.n_ens > 1:
@@ -1440,14 +1462,44 @@ class BaseMasaModel(BaseEstimator):
         transform: Callable[[torch.Tensor], torch.Tensor],
         rows: torch.Tensor | None = None,
     ) -> list[np.ndarray]:
-        """Run every fitted outer-ensemble member over X (batched, on the
-        members' prediction device(s)) and return one array per member, order
-        preserved. ``transform`` maps raw outputs to what the caller wants —
-        ``apply_transform`` for averaged predictions, ``transform_members``
-        for the per-member API."""
+        """One array per fitted outer-ensemble member, order preserved. ``transform`` maps
+        raw outputs to what the caller wants — ``apply_transform`` for averaged
+        predictions, ``transform_members`` for the per-member API. ``snapshots`` average
+        what it returns."""
         self._check_fitted()
-        x_num, x_cat = self.preprocessor_.transform(X)
+        mixtures = self._mixtures()
+        preds = iter(
+            self._network_predictions([net for nets in mixtures for net, _ in nets],
+                                      X, transform, rows)
+        )
+        return [
+            next(preds) if len(nets) == 1 else sum(weight * next(preds) for _, weight in nets)
+            for nets in mixtures
+        ]
+
+    def _mixtures(self) -> list[list[tuple[torch.nn.Module, float]]]:
+        """The networks that make each member's prediction, with their weights: the one of
+        its best epoch, and those that ``snapshots`` mixes with it."""
         members = getattr(self, "models_", None) or [self.model_]
+        if getattr(self, "snapshot_weights_", None) is None:
+            return [[(model, 1.0)] for model in members]
+        return [  # a member that diverged at once has no weights
+            [(others.get(epoch, model), weight) for epoch, weight in weights.items()]
+            or [(model, 1.0)]
+            for model, others, weights in zip(
+                members, self._snapshot_models, self.snapshot_weights_, strict=True
+            )
+        ]
+
+    def _network_predictions(
+        self,
+        members: list[torch.nn.Module],
+        X: Any,
+        transform: Callable[[torch.Tensor], torch.Tensor],
+        rows: torch.Tensor | None,
+    ) -> list[np.ndarray]:
+        """Run every network over X, batched, on its prediction device."""
+        x_num, x_cat = self.preprocessor_.transform(X)
         data = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
         member_cuda = {d for m in members if (d := module_device(m)).type == "cuda"}
         if (
@@ -1512,7 +1564,7 @@ class BaseMasaModel(BaseEstimator):
             return torch.cat([pred, pred.new_full((len(pred), 1), k)], dim=1)
 
         preds = self._member_predictions(X, transform, rows)
-        weights = [int(pred[0, -1]) for pred in preds]
+        weights = [round(float(pred[0, -1])) for pred in preds]  # snapshots average k too
         if len(set(weights)) == 1:
             weights = [1] * len(weights)
         return [p[:, 0] if p.shape[1] == 2 else p[:, :-1] for p in preds], weights

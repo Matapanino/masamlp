@@ -136,6 +136,11 @@ class _RealPack(BaseEstimator):
         candidates = self._template()
         if candidates.n_epochs < 1:
             raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
+        if candidates.snapshots is not None:
+            raise ValueError(
+                "RealPack ranks and refits members by their best epoch; its estimator needs "
+                "snapshots=None"
+            )
         if candidates.epoch_selection != "member":
             raise ValueError("RealPack ranks members one by one; use epoch_selection='member'")
         members = self._sample(candidates)

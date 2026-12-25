@@ -12,6 +12,8 @@ New:
   not. A model of yours registered as `"gnn"` needs another name now.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
+- Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
+  ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
 - `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
   brought no better epoch.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -33,6 +33,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         eval_metric: Any = None,
         early_stopping_rounds: int | str | None = None,
         restore_best: bool = False,
+        snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
@@ -92,6 +93,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
             restore_best=restore_best,
+            snapshots=snapshots,
             validation_fraction=validation_fraction,
             epoch_selection=epoch_selection,
             eval_every=eval_every,

@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from masamlp.core.snapshots import with_weights
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
@@ -64,9 +65,10 @@ def save_model_dir(est: Any, path: str) -> None:
     if isinstance(params.get("class_weight"), dict):
         # As pairs: the keys of a JSON object are strings, class labels need not be.
         params["class_weight"] = list(params["class_weight"].items())
-    columns = params.get("categorical_features")
-    if columns is not None and not isinstance(columns, str):  # an array or pd.Index, for example
-        params["categorical_features"] = as_list(columns)
+    for name in ("categorical_features", "snapshots"):
+        value = params.get(name)
+        if value is not None and not isinstance(value, str):  # an array or pd.Index, for example
+            params[name] = as_list(value)
     params, dropped = _json_safe_params(params)
     # A loaded model that is saved again still lacks what the first save dropped.
     dropped += [name for name in est._missing_params() if name not in dropped]
@@ -98,6 +100,10 @@ def save_model_dir(est: Any, path: str) -> None:
     }
     for key in ("best_iterations", "best_scores", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
+    weights = getattr(est, "snapshot_weights_", None)
+    if weights is not None:  # as pairs: the keys of a JSON object are strings
+        weights = [list(member.items()) for member in weights]
+    fitted["snapshot_weights"] = weights
     # Members of one architecture share the entry above; only a mixed
     # ensemble needs its own list to be rebuilt.
     member_params = getattr(est, "resolved_member_model_params_", None)
@@ -143,10 +149,17 @@ def save_model_dir(est: Any, path: str) -> None:
     def _cpu_state(module: torch.nn.Module) -> dict[str, torch.Tensor]:
         return {k: v.detach().cpu() for k, v in module.state_dict().items()}
 
-    if len(members) == 1:
-        torch.save(_cpu_state(members[0]), out / _STATE)
-    else:
-        torch.save({"members": [_cpu_state(m) for m in members]}, out / _STATE)
+    state: dict[str, Any] = {"members": [_cpu_state(m) for m in members]}
+    if weights is not None:  # without the rows of a retrieval model, which its member has
+        state["snapshots"] = [
+            {epoch: {k: v for k, v in _cpu_state(model).items()
+                     if k not in getattr(model, "static_state_keys", ())}
+             for epoch, model in models.items()}
+            for models in est._snapshot_models
+        ]
+    elif len(members) == 1:
+        state = state["members"][0]
+    torch.save(state, out / _STATE)
 
 
 def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:
@@ -199,7 +212,8 @@ def load_model_dir(path: str, cls: type) -> Any:
     member_params = fitted.get("resolved_member_model_params", [resolved_params] * n_members)
     est.resolved_member_model_params_ = member_params
     state = torch.load(src / _STATE, weights_only=True, map_location="cpu")
-    states = state["members"] if n_members > 1 else [state]
+    weights = fitted.get("snapshot_weights")
+    states = [state] if n_members == 1 and weights is None else state["members"]
 
     def build(params: dict[str, Any] | None, state: dict[str, torch.Tensor]) -> torch.nn.Module:
         model = build_model(
@@ -237,6 +251,13 @@ def load_model_dir(path: str, cls: type) -> Any:
         model.eval()
         est.models_.append(model)
     est.model_ = est.models_[0]
+    est.snapshot_weights_ = est._snapshot_models = None
+    if weights is not None:
+        est.snapshot_weights_ = [dict(member) for member in weights]
+        est._snapshot_models = [
+            {epoch: with_weights(model, kept) for epoch, kept in snapshots.items()}
+            for model, snapshots in zip(est.models_, state["snapshots"], strict=True)
+        ]
 
     est.dropped_params_ = manifest.get("dropped_params", [])
     est.batch_size_ = fitted.get("batch_size", est.batch_size)

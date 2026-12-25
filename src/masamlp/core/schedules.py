@@ -8,7 +8,7 @@ The opt-in ``flat_anneal``, ``cos_log_15``, ``invsqrtp1e-3`` and
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from numbers import Integral
 
 import numpy as np
@@ -95,10 +95,36 @@ def cycle_ends(lr_scheduler: str, n_epochs: int) -> list[int]:
     if not ends:
         raise ValueError(
             f"lr_scheduler={lr_scheduler!r} has no cycle that ends before the last of "
-            f"{n_epochs} epochs; use one that has, such as 'coslog4', or give a number of "
-            "epochs: early_stopping_rounds=10"
+            f"{n_epochs} epochs; use one that has, such as 'coslog4', or give numbers of "
+            "epochs: snapshots=[10, 20] or early_stopping_rounds=10"
         )
     return ends
+
+
+def resolve_snapshots(
+    snapshots: str | Sequence[int] | None, lr_scheduler: str, n_epochs: int
+) -> list[int]:
+    """Validate ``snapshots`` and return the numbers of finished epochs that it names.
+    ``"cycles"`` also means the last epoch that runs, which only the fit knows."""
+    if snapshots is None:
+        return []
+    if isinstance(snapshots, str) and snapshots == "cycles":
+        return cycle_ends(lr_scheduler, n_epochs)
+    try:
+        epochs = list(snapshots)
+    except TypeError:  # a single number
+        epochs = []
+    if (
+        not epochs
+        or not all(isinstance(epoch, Integral) and not isinstance(epoch, bool)
+                   and 1 <= epoch <= n_epochs for epoch in epochs)
+        or len(set(epochs)) < len(epochs)
+    ):
+        raise ValueError(
+            "snapshots must be None, 'cycles' or different integers in "
+            f"[1, n_epochs={n_epochs}], got {snapshots!r}"
+        )
+    return [int(epoch) for epoch in epochs]
 
 
 def resolve_epoch_count(n_epochs: int, stop_epoch: int | None) -> int:

@@ -44,8 +44,15 @@ from masamlp.core.device import (
 )
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
 from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, BinaryLogistic
-from masamlp.core.schedules import coslog4, cycle_ends, resolve_epoch_count, resolve_schedule
+from masamlp.core.schedules import (
+    coslog4,
+    cycle_ends,
+    resolve_epoch_count,
+    resolve_schedule,
+    resolve_snapshots,
+)
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
+from masamlp.core.snapshots import mix_epochs
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
 from masamlp.utils.random import seed_everything
@@ -123,6 +130,9 @@ class TrainerConfig:
     optimizer_fused: bool = False
     # Optional executed-epoch count; n_epochs remains the schedule horizon.
     stop_epoch: int | None = None
+    # Epochs whose predictions are mixed with the best one's: "cycles" (of lr_scheduler), or
+    # numbers of finished epochs. Only with early_stopping_rounds, which finds the best one.
+    snapshots: str | Sequence[int] | None = None
 
 
 @dataclass
@@ -150,6 +160,17 @@ class TrainResult:
     diverged: bool = False
     # Whether every epoch was one step on all rows.
     full_batch: bool = False
+    # With ``snapshots``, what :func:`~masamlp.core.snapshots.mix_epochs` returns.
+    snapshot_weights: dict[int, float] = field(default_factory=dict)
+    snapshot_models: dict[int, nn.Module] = field(default_factory=dict)
+
+
+def valid_score(
+    metric: BaseMetric, valid: EvalSet, inverse_target: Callable[[np.ndarray], np.ndarray] | None
+) -> Callable[[np.ndarray], float]:
+    """Scores prediction-scale outputs for ``valid``, before ``inverse_target``."""
+    to_target = inverse_target or (lambda pred: pred)
+    return lambda pred: evaluate_metric(metric, valid.y_metric, to_target(pred))
 
 
 # Rows per evaluation chunk of the built-in models on a CPU, where activations that leave
@@ -872,9 +893,26 @@ class Trainer:
             if tracking else None
         )
         best_state: dict[str, Tensor] | None = None
+        snapshots = config.snapshots if tracking else None
+        keep_after = resolve_snapshots(snapshots, config.lr_scheduler, config.n_epochs)
+        keep_last = isinstance(snapshots, str)
+        always_due = {*cycles, *keep_after}
+        # Finished epochs -> weights and predictions on valid_0.
+        kept: dict[int, tuple[dict[str, Tensor], Tensor]] = {}
+        best_pred = valid_pred = None
+
+        def current_state() -> dict[str, Tensor]:
+            # Static buffers (retrieval corpora, possibly hundreds of MB) never change
+            # during fit — keep them out of every snapshot. It stays on the device: a
+            # host copy would sync once per parameter.
+            return {
+                k: v.detach().clone()
+                for k, v in model.state_dict().items()
+                if k not in static_keys
+            }
 
         def evaluate(epoch: int) -> None:
-            nonlocal best_state, should_stop
+            nonlocal best_state, best_pred, valid_pred, should_stop
             for es in eval_sets:
                 pred = predict_transformed(
                     run_model,
@@ -884,6 +922,8 @@ class Trainer:
                     autocast_dtype=predict_dtype,
                     rows=es.rows,
                 )
+                if snapshots is not None and es is eval_sets[0]:
+                    valid_pred = torch.from_numpy(pred)  # mixed, then mapped back: as in predict
                 if inverse_target is not None:
                     pred = inverse_target(pred)
                 for name, metric in zip(metric_names, metrics, strict=True):
@@ -893,15 +933,7 @@ class Trainer:
             if stopper is not None:
                 monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
                 if stopper.update(monitor, epoch):
-                    # Static buffers (retrieval corpora, possibly hundreds of
-                    # MB) never change during fit — keep them out of the
-                    # per-improvement snapshot. It stays on the device: a host
-                    # copy would sync once per parameter.
-                    best_state = {
-                        k: v.detach().clone()
-                        for k, v in model.state_dict().items()
-                        if k not in static_keys
-                    }
+                    best_state, best_pred = current_state(), valid_pred
                 should_stop = stopper.should_stop
 
         ema_decay = config.ema_decay
@@ -994,7 +1026,7 @@ class Trainer:
                 scaler.load_state_dict(saved["scaler"])
             if stopper is not None:
                 stopper.load_state(saved["stopper"])
-            best_state = saved["best_state"]
+            best_state, best_pred, kept = saved["best_state"], saved["best_pred"], saved["kept"]
             result.evals_result = saved["evals_result"]
             restore_rng(saved["rng"], device, gen, config.seed_scope == "global")
             if config.verbose > 0:
@@ -1113,13 +1145,15 @@ class Trainer:
             # when enabled, then restore the live weights for the next epoch.
             last = epoch == executed_epochs - 1
             due = bool(eval_sets) and (
-                epoch % config.eval_every == 0 or last or epoch + 1 in cycles
+                epoch % config.eval_every == 0 or last or epoch + 1 in always_due
             )
             saved_params = None
             if ema_params is not None and (due or on_epoch is not None):
                 saved_params = _swap_in_params(model, ema_params)
             if due:
                 evaluate(epoch)
+                if epoch + 1 in keep_after or (keep_last and (last or should_stop)):
+                    kept[epoch + 1] = current_state(), valid_pred
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or last):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
@@ -1156,18 +1190,23 @@ class Trainer:
                         "scaler": scaler.state_dict(),
                         "stopper": stopper.state() if stopper is not None else None,
                         "best_state": best_state,
+                        "best_pred": best_pred,
+                        "kept": kept,
                         "evals_result": result.evals_result,
                         "rng": rng_state(device, gen),
                     }
                 )
             if stopped:
                 raise StoppedFit
-            if halted and eval_sets and not due:
+            if halted and eval_sets and (not due or keep_last):
                 # The callback made it the last epoch. The file above does not hold this
                 # score: a fit that goes on from there would have had none here.
                 if ema_params is not None:
                     saved_params = _swap_in_params(model, ema_params)
-                evaluate(epoch)
+                if not due:
+                    evaluate(epoch)
+                if keep_last:
+                    kept[epoch + 1] = current_state(), valid_pred
                 if ema_params is not None:
                     _swap_in_params(model, saved_params)
             if should_stop or halted:
@@ -1195,6 +1234,11 @@ class Trainer:
             model.to(device)
             result.best_iteration = stopper.best_epoch
             result.best_score = float(stopper.best_value)
+            if snapshots is not None:
+                result.snapshot_weights, result.snapshot_models = mix_epochs(
+                    model, stopper.best_epoch + 1, best_pred, kept,
+                    valid_score(metrics[0], eval_sets[0], inverse_target), metrics[0].minimize,
+                )  # fmt: skip
         elif ema_params is not None:
             # No early stopping: the final weights are the EMA parameters.
             _swap_in_params(model, ema_params)

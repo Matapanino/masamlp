@@ -103,6 +103,7 @@ options, is [docs/parameters.md](docs/parameters.md)):
 | `objective` | `None` | Training loss: task default, a built-in name (`"huber"`, `"quantile"`, ...), or a custom per-sample torch loss. |
 | `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name or `make_metric(fn, minimize=True/False)`; the first one drives early stopping. |
 | `early_stopping_rounds` | `None` | Patience in epochs, or `"cycle"` for a schedule with cycles; restores the best epoch's weights. Needs an `eval_set`, or `validation_fraction` to hold out training rows. |
+| `snapshots` | `None` | `"cycles"` or a list of epochs: mix the predictions after several epochs of one fit, weighted on the `eval_set` ([how](docs/parameters.md#several-epochs-of-one-fit)). |
 | `n_epochs` | `256` | Planned training length used by the schedules. |
 | `stop_epoch` | `None` | Stop after this many epochs while keeping the original schedule. |
 | `batch_size` | `"auto"` | Full-batch ≤ 4096 rows, else minibatches of 1024. |

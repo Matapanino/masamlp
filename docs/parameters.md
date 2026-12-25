@@ -115,9 +115,10 @@ Built-in metrics (string values):
 |---|---|---|
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set` or `validation_fraction`. |
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
-| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds` or `restore_best` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
+| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycles"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set` or `validation_fraction`, and includes `restore_best`. |
+| `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds`, `restore_best` or `snapshots` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
-| `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. With `early_stopping_rounds="cycle"`, the ends of the cycles are always scored. |
+| `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. The epochs that `snapshots` keeps and, with `early_stopping_rounds="cycle"`, the ends of the cycles are always scored. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
 | `stop_epoch` | `None` | Optional number of epochs to execute, an integer from 1 through `n_epochs`. Keeps every schedule on the original `n_epochs` horizon. For a refit selected at epoch 5 (`best_iteration_=4`) of a 6-epoch search, use `n_epochs=6, stop_epoch=5`. Early stopping, when enabled, may stop earlier. This does not select an epoch or refit automatically. |
 | `batch_size` | `"auto"` | `"auto"`: full-batch when the training set has ≤ 4096 rows, else minibatches of 1024. `None`: always full-batch. An int is used as-is (capped at the row count). Batch normalization cannot train on one row, so in a model that has it, a single row left at the end of an epoch joins the batch before it. |
@@ -222,6 +223,46 @@ With `ens_mode="vectorized"` all members share the changed batch. With
 `share_training_batches=False` the tensors have an extra member dimension after
 the rows. The function is not stored by `save_model`; a loaded model predicts
 without it, and `refit` asks for it again.
+
+### Several epochs of one fit
+
+```python
+params = realmlp_td_params("classification")          # lr_scheduler="coslog4"
+model = MasaClassifier(**params, snapshots="cycles", early_stopping_rounds="cycle")
+model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+model.snapshot_weights_                               # such as [{51: 0.3, 119: 0.7}]
+```
+
+A network makes other mistakes after another cycle of its learning rate, so that the mean
+of a few epochs often predicts better than the best one, at no cost in training. It adds to
+`n_ens`, whose members each get a mixture of their own.
+
+- `snapshots="cycles"` keeps the weights where a cycle of `lr_scheduler` ends (after every
+  epoch at which the learning rate is at a local minimum) and after the last epoch that
+  runs. It needs a schedule with such an epoch before the end: `"coslog4"`, `"cos_log_15"`
+  or `"sqrt_cos"`. With any other, name the epochs.
+- `snapshots=[10, 20, 30]` keeps the weights after the 10th, 20th and 30th epoch, counted
+  like `stop_epoch`. Those that an early stop leaves out are ignored.
+
+The kept epochs and the best one then get weights by greedy selection on `valid_0`: ten
+times, the epoch that most improves the first metric of the mean joins it, and the best mean
+on the way is taken. It starts from the best epoch, so the mixture is never worse there, and
+an epoch that does not help gets no weight. `snapshot_weights_` holds the result, one dict
+per member of finished epochs and their weights.
+
+`predict`, `predict_proba` and the per-member predictions return the mixture. They take as
+many forward passes as epochs have a weight. During `fit` every kept epoch needs memory for a
+copy of the weights, afterwards those with a weight do; the training rows of a retrieval
+model are not copied. `models_`, `best_iteration_`, `best_score_` and `evals_result_`
+describe the best epoch, from which a fit with this model as `init_model` starts too.
+
+The weights are fitted to the validation rows. With very few of them (some dozens, or a
+class with a handful of rows) the mixture can fit their noise and be worse than the best
+epoch on new rows, and its score on `valid_0` is optimistic: compare models on other rows.
+
+`refit` cannot choose weights without validation rows. `model.set_params(snapshots=None)`
+before `refit` trains on all rows to the best epoch. `epoch_selection="ensemble"` and
+RealPack do not work with `snapshots`.
 
 ### Shared per-step schedules
 
