@@ -485,12 +485,14 @@ class MasaSurvival(BaseMasaModel):
         return times
 
     def _warn_of_times(
-        self, X: Any, alive_at: Any, times: Any = None, others: Sequence[MasaSurvival] = ()
-    ) -> None:
+        self, X: Any, alive_at: Any, times: Any = None,
+        others: Sequence[MasaSurvival] | None = None,
+    ) -> None:  # fmt: skip
         """Where all of ``times`` are over at ``alive_at`` or some come after all training rows,
         or a curve has to pass a stretch of time that says too little, for the events of the
         model and ``others`` together, which are of the same rows."""
         self._check_fitted()
+        level = 3 if others is None else 4
         start, end = self._check_alive_at(alive_at, len(X)), np.full(len(X), np.inf)
         if times is not None:
             end = np.broadcast_to(self._read_times(times, len(X)).max(axis=-1, initial=0), len(X))
@@ -501,16 +503,16 @@ class MasaSurvival(BaseMasaModel):
                 "the times that you ask about, because times count from 0, not from alive_at. "
                 f"For the next 30 days of each row, predict_survival_function takes {later} as "
                 "the times",
-                stacklevel=4 if others else 3,
+                stacklevel=level,
             )
         if times is not None and (over := end > self.last_time_).any():
             warnings.warn(
                 f"the training rows say nothing about times after {self.last_time_!r}, the longest "
                 "of theirs: the curves are flat there, as if nothing happened any more. You ask "
                 f"about such a time for {over.sum()} of the {len(over)} rows",
-                stacklevel=4 if others else 3,
+                stacklevel=level,
             )
-        missed = sum(model._curve.missed(start, end) for model in (self, *others))
+        missed = sum(model._curve.missed(start, end) for model in (self, *(others or ())))
         if (some := missed.sum(axis=1) > 0.01).any():
             crossed = self.unwatched_[missed[some].any(axis=0)].tolist()
             stretches = " and ".join(f"from {a!r} to {b!r}" for a, b in crossed)
@@ -520,12 +522,14 @@ class MasaSurvival(BaseMasaModel):
                 "so all their later values, not only those of that time, may be far off (too high "
                 f"if there was nobody), for {some.sum()} of the {len(some)} rows. For rows known "
                 "to be without the event at a later time, give it as alive_at",
-                stacklevel=4 if others else 3,
+                stacklevel=level,
             )
 
     def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
         output = self._predict_members_transformed(X).astype(np.float64)
-        times = self._read_times(times, len(output))
+        return self._hazard_since(output, self._read_times(times, len(output)), alive_at)
+
+    def _hazard_since(self, output: np.ndarray, times: np.ndarray, alive_at: Any) -> np.ndarray:
         start, past = self._read_alive_at(alive_at, output)
         hazard = self._mean_hazard(output, self._steps(times)) - past[:, None]
         return np.where(times <= np.where(start > 0, start, -1.0)[:, None], 0.0, hazard.clip(0.0))
@@ -637,12 +641,7 @@ class MasaSurvival(BaseMasaModel):
         if times is not None:
             if metric not in ("ibs", "ipa"):
                 raise ValueError('times is for "ibs" and "ipa" only')
-            times = np.asarray(times, dtype=np.float64)
-            if (
-                times.ndim != 1 or not len(times) or not np.isfinite(times).all()
-                or times[0] < 0 or (np.diff(times) <= 0).any()
-            ):  # fmt: skip
-                raise ValueError("times must rise, be finite and not negative")
+            times = check_rising(times)
         y = as_survival_target(y)
         if len(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
@@ -659,22 +658,7 @@ class MasaSurvival(BaseMasaModel):
                     stacklevel=2,
                 )
                 grid = grid[grid <= seen]
-            brier = IntegratedBrier(grid)
-            reached = brier.reached(y)
-            if times is not None:
-                if not reached.all():
-                    warnings.warn(
-                        f"{metric} goes without the times {grid[~reached].tolist()}, because too "
-                        f"few of the {len(y)} rows could have been observed that long",
-                        stacklevel=2,
-                    )
-            grid = grid[reached]
-            if (unknown := grid[grid > seen]).size:
-                warnings.warn(
-                    f"the times {unknown.tolist()} are after {seen!r}, the longest "
-                    "time at which the training rows say anything: the curves are flat there",
-                    stacklevel=2,
-                )
+            brier = brier_score(grid, y, seen, metric, given=times is not None)
             error = brier(y, self._cumulative_hazard(X, brier.times))
             if metric == "ibs":
                 return error
@@ -723,6 +707,38 @@ class MasaSurvival(BaseMasaModel):
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
+
+
+def check_rising(times: Any) -> np.ndarray:
+    times = np.asarray(times, dtype=np.float64)
+    if (
+        times.ndim != 1 or not len(times) or not np.isfinite(times).all()
+        or times[0] < 0 or (np.diff(times) <= 0).any()
+    ):  # fmt: skip
+        raise ValueError("times must rise, be finite and not negative")
+    return times
+
+
+def brier_score(
+    times: np.ndarray, y: np.ndarray, seen: float, name: str, given: bool
+) -> IntegratedBrier:
+    """That at ``times``, which warns of those that the rows ``y`` do not reach, if the user has
+    ``given`` them, and of those after ``seen``, the longest time of the training rows."""
+    brier = IntegratedBrier(times)
+    reached = brier.reached(y)
+    if given and not reached.all():
+        warnings.warn(
+            f"{name} goes without the times {times[~reached].tolist()}, because too "
+            f"few of the {len(y)} rows could have been observed that long",
+            stacklevel=3,
+        )
+    if (unknown := times[reached & (times > seen)]).size:
+        warnings.warn(
+            f"the times {unknown.tolist()} are after {seen!r}, the longest "
+            "time at which the training rows say anything: the curves are flat there",
+            stacklevel=3,
+        )
+    return brier
 
 
 def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:

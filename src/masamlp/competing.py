@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import warnings
 from collections.abc import Sequence
@@ -10,26 +11,26 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 from sklearn.base import BaseEstimator, clone
 from sklearn.utils.validation import check_is_fitted
 
-from masamlp.core.survival import IntegratedBrier
-from masamlp.data.preprocessing import as_matrix
-from masamlp.survival import MasaSurvival, as_survival_target
+from masamlp.core.metrics import UndefinedMetricError
+from masamlp.core.serialization import _MANIFEST
+from masamlp.core.survival import ConcordanceIndex
+from masamlp.survival import MasaSurvival, as_survival_target, brier_score, check_rising
 from masamlp.utils.validation import as_sample_weight
 
-_VALUES_AT_ONCE = 5_000_000  # of rows x causes x event times, as float64
+_VALUES_AT_ONCE = 5_000_000  # of rows x causes (or members) x event times, as float64
 
 
 class CompetingRisks(BaseEstimator):
     """The probability of each of several events, of which the first one ends a row.
 
     ``fit`` trains a clone of ``estimator`` for each cause, with the rows that ended by another
-    one as censored. That is all that such a row tells about this cause. But the curve of one
-    such model alone is no forecast: it is that of a world without the other causes.
-    :meth:`predict_cumulative_incidence` puts all of them together. Its probabilities and
-    that of no event at all add up to 1, for every row and time.
+    one as censored (cause-specific hazards). That is all that such a row tells about this
+    cause. But the curve of one such model alone is no forecast: it takes no notice of the rows
+    that the other causes take away. :meth:`predict_cumulative_incidence` puts all of them
+    together. Its probabilities and that of no event at all add up to 1, for every row and time.
 
     Args:
         estimator: A ``MasaSurvival``. It is not changed.
@@ -52,18 +53,25 @@ class CompetingRisks(BaseEstimator):
         sample_weight: Any = None,
         eval_set: list[tuple[Any, Any]] | None = None,
         *,
+        init_model: CompetingRisks | None = None,
         checkpoint_dir: str | os.PathLike[str] | None = None,
         **fit_params: Any,
     ) -> CompetingRisks:
         """``y`` is as for ``MasaSurvival``, with an event of 0 or one of ``causes``: a tuple
         ``(time, event)`` or ``(start, time, event)``, or an array or DataFrame with these
-        columns. Every cause chooses its own epoch on the ``eval_set``, and has its own folder
-        in ``checkpoint_dir``. The other arguments go to every ``fit``."""
-        if not isinstance(self.estimator, MasaSurvival):
-            raise TypeError(
-                f"CompetingRisks needs a MasaSurvival, got {type(self.estimator).__name__}"
-            )
+        columns.
+
+        If the ``estimator`` chooses its epoch (``restore_best`` or ``early_stopping_rounds``),
+        every cause chooses its own on the ``eval_set``. ``validation_fraction`` holds out one
+        set of rows for all causes, with the share of each. ``init_model`` is a fitted
+        ``CompetingRisks`` with the same causes. Every cause has its own folder in
+        ``checkpoint_dir``. The other arguments go to every ``fit``: the causes are trained one
+        after the other, and a callback gets the epochs of all of them."""
+        estimator = self.estimator
+        if not isinstance(estimator, MasaSurvival):
+            raise TypeError(f"CompetingRisks needs a MasaSurvival, got {type(estimator).__name__}")
         causes = self._causes()
+        self._check_init_model(init_model, causes)
         y = as_survival_target(y, causes)
         weight = as_sample_weight(sample_weight, len(y))
         used = np.ones(len(y), dtype=bool) if weight is None else weight > 0
@@ -76,20 +84,61 @@ class CompetingRisks(BaseEstimator):
                 "change that to 0, and leave it out of causes",
                 stacklevel=2,
             )
+        fraction = estimator.validation_fraction
+        chooses = estimator.restore_best or estimator.early_stopping_rounds is not None
+        if chooses and not eval_set and isinstance(fraction, Real) and 0 < fraction < 1:
+            if checkpoint_dir is not None and estimator.random_state is None:
+                raise ValueError(
+                    "checkpoint_dir with validation_fraction needs a random_state: without "
+                    "one, every fit holds out other rows"
+                )
+            X, y, weight, eval_set = estimator._hold_out(X, y, weight)
+            estimator = clone(estimator).set_params(validation_fraction=None)
         sets = [(X_other, as_survival_target(other, causes)) for X_other, other in eval_set or []]
+        if chooses and sets:
+            self._check_c_index(sets[0][1], causes)
         estimators = []
-        for cause in causes:
+        for k, cause in enumerate(causes):
             if checkpoint_dir is not None:
                 fit_params["checkpoint_dir"] = Path(checkpoint_dir) / f"cause{cause}"
-            estimators.append(clone(self.estimator).fit(
+            if init_model is not None:
+                fit_params["init_model"] = init_model.estimators_[k]
+            estimators.append(clone(estimator).fit(
                 X, _only(y, cause), weight,
                 eval_set=[(X_other, _only(other, cause)) for X_other, other in sets] or None,
                 **fit_params,
             ))  # fmt: skip
         self.estimators_ = estimators
-        self._ties, self._shares = _shares_of_ties(y[used], weight if weight is None
-                                                   else weight[used], causes)  # fmt: skip
+        self._ties, self._least = _least_left(y, weight, causes)
         return self
+
+    def _check_init_model(self, init_model: Any, causes: list[int]) -> None:
+        if init_model is None:
+            return
+        if not isinstance(init_model, CompetingRisks):
+            raise TypeError(
+                f"init_model must be a fitted CompetingRisks, got {init_model!r:.80}"
+            )
+        if not hasattr(init_model, "estimators_"):
+            raise ValueError("init_model must be fitted")
+        if (theirs := init_model._causes()) != causes:
+            raise ValueError(f"init_model has causes={theirs}, not {causes}")
+
+    def _check_c_index(self, y: np.ndarray, causes: list[int]) -> None:
+        """Before the first cause is trained, not only before the one that lacks the events."""
+        metric = self.estimator.eval_metric
+        if (metric[0] if isinstance(metric, list | tuple) and metric else metric) != "c_index":
+            return
+        for cause in causes:
+            own = y.copy()
+            own[:, 1] = y[:, 1] == cause
+            try:
+                ConcordanceIndex()(own, np.zeros(len(own)))
+            except UndefinedMetricError as err:
+                raise ValueError(
+                    f"eval_metric 'c_index' is undefined on valid_0 for the cause {cause}, "
+                    f"because {err}, so it cannot select the best epoch; validate on more rows"
+                ) from err
 
     def _causes(self) -> list[int]:
         causes = self.causes
@@ -115,10 +164,12 @@ class CompetingRisks(BaseEstimator):
     ) -> np.ndarray:
         """The probability that the row has had its event by each of ``times``, and by this
         cause: ``(n, len(causes), len(times))``, at ``times_`` if ``None``. ``times`` may also
-        be ``(n, t)``, with times of its own for each row.
+        be ``(n, t)``, with times of its own for each row. What happens to a row after its first
+        event is not in it: a death after a relapse does not count as a death.
 
         ``alive_at``, a number or one for each row: how long the row is known to be without any
         event already."""
+        self._warn_of_times(X, alive_at, times)
         return self._probabilities(X, times, alive_at)[0]
 
     def predict_survival_function(
@@ -126,16 +177,43 @@ class CompetingRisks(BaseEstimator):
     ) -> np.ndarray:
         """The probability of no event of any cause up to each of ``times``,
         ``(n, len(times))``."""
+        self._warn_of_times(X, alive_at, times)
         return self._probabilities(X, times, alive_at)[1]
+
+    def _warn_of_times(self, X: Any, alive_at: Any, times: Any) -> None:
+        check_is_fitted(self, "estimators_")
+        one, *others = self.estimators_
+        one._warn_of_times(X, alive_at, times, others)
+
+    def score(self, X: Any, y: Any) -> float:
+        """The mean log-likelihood of when the rows had their event and by which cause, larger
+        is better: minus the sum of the ``"survival_nll"`` of all causes. It counts in steps of
+        the curves of the training rows, and compares models with the same training rows and
+        weights only, as in a ``GridSearchCV``."""
+        check_is_fitted(self, "estimators_")
+        causes = self._causes()
+        y = as_survival_target(y, causes)
+        return -sum(
+            est.evaluate(X, _only(y, cause))
+            for cause, est in zip(causes, self.estimators_, strict=True)
+        )
 
     def evaluate(self, X: Any, y: Any, times: Any = None) -> np.ndarray:
         """The integrated Brier score of each cause, ``(len(causes),)``, smaller is better: the
         squared error of the :meth:`predict_cumulative_incidence` against 1 (has had its event,
-        by this cause) or 0, averaged over the time as by the ``"ibs"`` of ``MasaSurvival``."""
+        by this cause) or 0, averaged over the time as by the ``"ibs"`` of ``MasaSurvival``.
+        Like this it needs rows that were observed from time 0; :meth:`score` does not.
+
+        ``times``: where to compare, by default at ``times_``, which differ between models."""
+        check_is_fitted(self, "estimators_")
         causes = self._causes()
-        times = self.times_ if times is None else np.asarray(times, dtype=np.float64)
+        grid = self.times_ if times is None else check_rising(times)
         y = as_survival_target(y, causes)
-        each, brier = self.predict_cumulative_incidence(X, times), IntegratedBrier(times)
+        if len(X) != len(y):
+            raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
+        seen = self.estimators_[0].last_time_
+        brier = brier_score(grid, y, seen, "the Brier score", given=times is not None)
+        each, _ = self._probabilities(X, grid, 0.0)
         out = []
         for k, cause in enumerate(causes):
             own = y.copy()
@@ -145,37 +223,72 @@ class CompetingRisks(BaseEstimator):
         return np.array(out)
 
     def _probabilities(self, X: Any, times: Any, alive_at: Any) -> tuple[np.ndarray, np.ndarray]:
-        check_is_fitted(self, "estimators_")
-        X = X if isinstance(X, pd.DataFrame) else as_matrix(X)
-        one, *others = self.estimators_
-        one._warn_of_times(X, alive_at, times, others)
+        """By cause ``(n, causes, t)``, and that of no event ``(n, t)``."""
+        one = self.estimators_[0]
         alive_at = one._check_alive_at(alive_at, len(X))
         times = self.times_ if times is None else one._read_times(times, len(X))
         steps = np.unique(np.concatenate([est._curve.times for est in self.estimators_]))
-        share = np.ones((len(self.estimators_), len(steps)))
-        share[:, np.searchsorted(steps, self._ties)] = self._shares
+        steps = steps[steps <= times.max(initial=0.0)]
+        least, tied = np.zeros(len(steps)), self._ties[self._ties <= times.max(initial=0.0)]
+        least[np.searchsorted(steps, tied)] = self._least[: len(tied)]
         place = np.searchsorted(steps, times, side="right")
         place = np.broadcast_to(place, (len(X), place.shape[-1]))
-        each = np.empty((len(X), len(self.estimators_), place.shape[1]))
+        outputs = [est._predict_members_transformed(X) for est in self.estimators_]
+        each = np.empty((len(X), len(outputs), place.shape[1]))
         left = np.empty(place.shape)
-        size = max(_VALUES_AT_ONCE // share.size, 1)
+        size = max(len(outputs), outputs[0].shape[1]) * max(len(steps), 1)
+        size = max(_VALUES_AT_ONCE // size, 1)
         for i in range(0, len(X), size):
             part = slice(i, i + size)
-            rows = X.iloc[part] if isinstance(X, pd.DataFrame) else X[part]
             hazard = np.stack([
-                est._cumulative_hazard(rows, steps, alive_at[part]) for est in self.estimators_
+                est._hazard_since(output[part].astype(np.float64), steps, alive_at[part])
+                for est, output in zip(self.estimators_, outputs, strict=True)
             ], axis=1)  # fmt: skip
-            hazard = np.diff(hazard, axis=2, prepend=0.0) * share
-            total = hazard.sum(axis=1, keepdims=True)
-            until = np.cumsum(total, axis=2)
-            # The probability of an event at this step, shared by the hazards of the causes.
-            event = -np.exp(total - until) * np.expm1(-total)
-            event = event * hazard / np.where(total > 0, total, 1.0)
-            event = np.insert(np.cumsum(event, axis=2), 0, 0.0, axis=2)
+            # The model of a cause counts who ended by another one at the same time as alive
+            # until then. So this is the probability of an event by the cause at this step, for
+            # a row that got there. Where the effects are strong, their sum may be more than 1.
+            event = -np.expm1(-np.diff(hazard, axis=2, prepend=0.0))
+            total = event.sum(axis=1)
+            stays = np.maximum(1.0 - total, least)
+            event *= np.divide(1.0 - stays, total, np.ones_like(total), where=total > 0)[:, None]
+            alive = np.insert(np.cumprod(stays, axis=1), 0, 1.0, axis=1)
+            event = np.insert(np.cumsum(event * alive[:, None, :-1], axis=2), 0, 0.0, axis=2)
             each[part] = np.take_along_axis(event, place[part][:, None], axis=2)
-            alive = np.insert(np.exp(-until[:, 0]), 0, 1.0, axis=1)
             left[part] = np.take_along_axis(alive, place[part], axis=1)
         return each, left
+
+    def save_model(self, path: str | os.PathLike[str]) -> None:
+        """Save to a directory, with the ``MasaSurvival`` of each cause in one of its own."""
+        from masamlp import __version__
+
+        check_is_fitted(self, "estimators_")
+        path = Path(path)
+        path.mkdir(parents=True, exist_ok=True)
+        for k, est in enumerate(self.estimators_):
+            est.save_model(path / f"cause{k}")
+        (path / _MANIFEST).write_text(json.dumps({
+            "library": "masamlp",
+            "version": __version__,
+            "estimator": type(self).__name__,
+            "causes": np.asarray(self._causes()).tolist(),
+            "validation_fraction": self.estimator.validation_fraction,
+            "ties": self._ties.tolist(),
+            "least": self._least.tolist(),
+        }))  # fmt: skip
+
+    @classmethod
+    def load_model(cls, path: str | os.PathLike[str]) -> CompetingRisks:
+        stored = json.loads((Path(path) / _MANIFEST).read_text())
+        if (kind := stored.get("estimator")) != cls.__name__:
+            raise ValueError(f"{path} holds a {kind}, not a {cls.__name__}")
+        folders = [Path(path) / f"cause{k}" for k in range(len(stored["causes"]))]
+        estimators = [MasaSurvival.load_model(folder) for folder in folders]
+        estimator = clone(estimators[0])
+        estimator.set_params(validation_fraction=stored["validation_fraction"])
+        model = cls(estimator, stored["causes"])
+        model.estimators_ = estimators
+        model._ties, model._least = np.array(stored["ties"]), np.array(stored["least"])
+        return model
 
 
 def _only(y: np.ndarray, cause: float) -> np.ndarray:
@@ -184,14 +297,15 @@ def _only(y: np.ndarray, cause: float) -> np.ndarray:
     return np.column_stack([*start, time, event == cause])
 
 
-def _shares_of_ties(
+def _least_left(
     y: np.ndarray, weight: np.ndarray | None, causes: list[int]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The times at which rows had events of several causes, and by how much the step of each
-    cause has to grow there, ``(causes, times)``: alone, it counts the rows that ended by
-    the others at the same time as if they had outlived it."""
+    """The times at which rows had events of several causes, and the share of the rows there
+    that is left at least. The curve of one cause never takes all, because half a row outlives
+    its last event. Together the causes could, so the same is true for them here."""
     time, event, *start = y.T
     weight = np.ones(len(y)) if weight is None else weight.astype(np.float64)
+    half = 0.5 * weight[weight > 0].mean()
     times, place = np.unique(time, return_inverse=True)
     died = np.stack([np.bincount(place, weight * (event == c), len(times)) for c in causes])
     at_risk = np.cumsum(np.bincount(place, weight, len(times))[::-1])[::-1]
@@ -201,10 +315,6 @@ def _shares_of_ties(
         later = np.r_[np.cumsum(weight[order][::-1])[::-1], 0.0]
         at_risk = at_risk - later[np.searchsorted(entered[order], times)]
     tied = (died > 0).sum(axis=0) > 1
-    died, at_risk = died[:, tied], at_risk[tied]
-    everyone = died.sum(axis=0)
-    left = at_risk - everyone
-    left = np.where(left < 1e-9 * weight.mean(), 0.5 * weight.mean(), left)  # as in the curves
-    alone = np.log1p(died / (at_risk - died))
-    share = np.where(died > 0, np.log1p(everyone / left) * died / everyone, 1.0)
-    return times[tied], np.divide(share, alone, out=np.ones_like(share), where=died > 0)
+    at_risk, left = at_risk[tied], (at_risk - died.sum(axis=0))[tied]
+    left = np.where(left < 2e-9 * half, half, np.minimum(left, half))
+    return times[tied], left / (at_risk + half)

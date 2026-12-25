@@ -182,34 +182,53 @@ is flat there, and the oldest machine seems to be the safest.
 ## Competing events
 
 A patient dies of the disease or of something else, a customer cancels or moves to another
-product, a machine fails in part A or in part B: a row can end in one of several ways, and what
-it would have done later is never seen. `CompetingRisks` gives the probability of each:
+product, a machine fails in part A or in part B: a row can end in one of several ways, and only
+the first one counts. `CompetingRisks` gives the probability of each, which others call the
+cumulative incidence function (CIF) or the absolute risk:
 
 ```python
 from masamlp import CompetingRisks
 
 cause = np.where(event, rng.integers(1, 3, 1000), 0)  # 0: censored, 1: relapse, 2: death
-both = CompetingRisks(MasaSurvival(model="realmlp"), causes=[1, 2]).fit(X, (time, cause))
+one = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
+both = CompetingRisks(one, causes=[1, 2]).fit(X, (time, cause))
 both.predict_cumulative_incidence(X, [0.5, 1])        # (rows, causes, times)
 both.predict_survival_function(X, [0.5, 1])           # neither until then
 both.evaluate(X, (time, cause), times=[0.5, 1, 2])    # Brier score of each cause
+both.score(X, (time, cause))                          # to compare settings: larger is better
 ```
 
-It trains one `MasaSurvival` per cause, on all rows, with those that ended by another cause as
-censored: up to then nothing had happened by this one. These models are in `estimators_`. The
-curve of one of them alone is not a forecast. It tells what would happen if the other causes did
-not exist, so `1 - S` is too high, and those of all causes can add up to more than 1. With two
-causes of equal and constant risk, half of the rows end by each, but `1 - S` goes to 1 for both.
+A row ends with its first event. So "death" here is a death without a relapse before it, and
+`predict_survival_function` is the probability of neither. For death as such, before or after a
+relapse, fit a plain `MasaSurvival` to the time of the death.
 
-The cumulative incidences and the probability of no event add up to 1 at every time. Without
-effects of the columns they are the Aalen-Johansen estimates, also where several causes have
-events at the same time. Every cause has its own intervals and, with an `eval_set`, its own best
-epoch, so that a frequent one does not decide for a rare one; a cause with few events still
-learns little. Rows that enter late, `alive_at` and times for each row work as above.
+**How it works.** It trains one `MasaSurvival` per cause, in `estimators_`, on all rows, with those
+that ended by another cause as censored: up to then nothing had happened by this one. These are
+cause-specific hazards; it is not the model of Fine and Gray. The cumulative incidences and the
+probability of no event add up to 1 at every time. Without effects of the columns they are the
+Aalen-Johansen estimates, also where several causes have events at the same time. The causes may
+depend on each other. Only the rows with event 0 have to be censored for reasons that have
+nothing to do with what would have come, given the columns.
 
-To see what a column does to a cause, look at the model of this cause in `estimators_`. In the
-cumulative incidence the effects are mixed: what makes one cause more likely leaves fewer rows
-for the others.
+**One curve alone is not a forecast.** `1 - S` of one of the `estimators_` leaves out that the other
+causes take rows away, so it is too high, and those of all causes can add up to more than 1. With
+two causes of equal and constant risk, half of the rows end by each, but `1 - S` goes to 1 for
+both. It would be what happens in a world without the other causes only if the causes had
+nothing to do with each other, given the columns, and no data can show that.
+
+**Who will have it by when** is a question for `predict_cumulative_incidence(X, [t])[:, k, 0]`. Do
+not sort rows by the prediction of one of the `estimators_`: a customer who may cancel soon but
+will move to another product even sooner has a high risk to cancel at any moment, and yet seldom
+does. To see what a column does to the incidence, predict twice, with two values of it.
+
+**Settings.** With `restore_best` or `early_stopping_rounds` every cause gets its own best epoch,
+so that a frequent one does not decide for a rare one. All of them validate on the same rows: an
+`eval_set`, or what `validation_fraction` holds out. Without one of these two options every cause
+keeps its last epoch, even with an `eval_set`. A cause with few events still learns little.
+`score` is the log-likelihood of when the rows ended and by which cause, for a `GridSearchCV` over
+`estimator__learning_rate` and the like. It also takes rows that enter late, which `evaluate` does
+not. `init_model` is another `CompetingRisks` with the same causes. `alive_at`, times for each
+row, `save_model` and `load_model` work as above.
 
 ## Metrics
 

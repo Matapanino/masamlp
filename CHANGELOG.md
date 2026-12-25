@@ -11,7 +11,8 @@ New:
   start before their time, and predictions can start from a time at which a row is known to be
   `alive_at`. The RealMLP presets take `"survival"`. See [docs/survival.md](docs/survival.md).
 - Add `CompetingRisks` for rows that can end in one of several ways: it trains a `MasaSurvival`
-  per cause and puts them together to the probability of each cause by a time.
+  per cause and puts them together to the probability of each cause by a time (cumulative
+  incidence, from cause-specific hazards).
 
 ## Unreleased
 
