@@ -65,6 +65,17 @@ def numbers(data):
     )
 
 
+@pytest.fixture
+def three_epochs(monkeypatch):
+    """The best one, the first and the last count alike, for tests of what their networks do.
+    How many the real choice takes can depend on the last bits of the training."""
+    def choose(preds, score, minimize):
+        best, first, *_, last = [next(iter(preds)), *sorted(set(preds) - {next(iter(preds))})]
+        return {epoch: 1 / 3 for epoch in sorted((best, first, last))}
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+
+
 def _record(states):
     def callback(info):
         for member in info.members:
@@ -515,7 +526,7 @@ def _expect_by_swapping(est, states, x):
 
 
 @pytest.mark.parametrize("keeps", ["all", "mean", "largest", "mean of enough rows"])
-def test_a_hook_that_keeps_something_of_the_rows(data, registered, keeps):
+def test_a_hook_that_keeps_something_of_the_rows(data, registered, keeps, three_epochs):
     """Other rows than those of ``valid_0`` get what belongs to them."""
     @registered
     class Watched(_Registered):
@@ -538,7 +549,7 @@ def test_a_hook_that_keeps_something_of_the_rows(data, registered, keeps):
     x, y, xv, yv = data
     est, states = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)), {}
     est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
-    assert len(est.snapshot_weights_[0]) > 1
+    assert len(est.snapshot_weights_[0]) == 3
     _expect_by_swapping(est, states, 3 * x + 1)
 
 
@@ -564,7 +575,7 @@ def test_a_network_that_looks_a_column_up(data, registered):
         est.fit(x, y, eval_set=[(xv, yv)])
 
 
-def test_what_a_network_saves_while_it_predicts_is_not_left_over(data, registered):
+def test_what_a_network_saves_while_it_predicts_is_not_left_over(data, registered, three_epochs):
     @registered
     class Scaled(_Registered):
         def __init__(self, *args, **kwargs):
@@ -580,7 +591,7 @@ def test_what_a_network_saves_while_it_predicts_is_not_left_over(data, registere
     states = {}
     est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25))
     est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
-    assert len(est.snapshot_weights_[0]) > 1
+    assert len(est.snapshot_weights_[0]) == 3
     for name, value in states[0][est.best_iteration_ + 1].items():
         assert torch.equal(est.model_.state_dict()[name], value)
 
@@ -635,7 +646,7 @@ def test_copies_share_the_rows_and_what_is_made_of_them(data):
 
 @pytest.mark.parametrize("part", ["whole", "trunk"])
 @pytest.mark.parametrize("how", ["hook", "pre-hook", "forward", "activation"])
-def test_a_built_in_network_that_a_function_changes(data, registered, how, part):
+def test_a_built_in_network_that_a_function_changes(data, registered, how, part, three_epochs):
     """All its parts are built in, but copies would go on reading the scale of the first one."""
     @registered
     def scaled(embedding, out_dim):
@@ -663,17 +674,17 @@ def test_a_built_in_network_that_a_function_changes(data, registered, how, part)
         kw.update(model="gnn", model_params={"trunk": "registered", "trunk_params": {}})
     est, states = MasaClassifier(**kw, snapshots=range(1, 25)), {}
     est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
-    assert len(est.snapshot_weights_[0]) > 1
+    assert len(est.snapshot_weights_[0]) == 3
     assert all(isinstance(net, EpochWeights) for net in est._snapshot_models[0].values())
     if part == "whole":
         _expect_by_swapping(est, states, xv)
 
 
-def test_threads_that_predict_at_once_do_not_mix_up_the_weights(data, registered):
+def test_threads_that_predict_at_once_do_not_mix_up_the_weights(data, registered, three_epochs):
     registered(type("Same", (_Registered,), {}))
     x, y, xv, yv = data
     est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
-    assert len(est.snapshot_weights_[0]) > 1
+    assert len(est.snapshot_weights_[0]) == 3
     want = est.predict_proba(xv)
     with ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda _: est.predict_proba(xv), range(40)):
@@ -681,7 +692,7 @@ def test_threads_that_predict_at_once_do_not_mix_up_the_weights(data, registered
 
 
 @pytest.mark.parametrize("model", ["realmlp", "modernnca"])
-def test_built_in_networks_have_copies(data, model):
+def test_built_in_networks_have_copies(data, model, three_epochs):
     """Which keep the encoded rows of a retrieval model from one prediction to the next."""
     x, y, xv, yv = data
     est = MasaClassifier(**{**_KW, "model": model, "model_params": _RETRIEVAL.get(model)},
@@ -689,7 +700,7 @@ def test_built_in_networks_have_copies(data, model):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         est.fit(x, y, eval_set=[(xv, yv)])
-    assert any(est._snapshot_models)
+    assert len(est.snapshot_weights_[0]) == 3
     assert all(type(net) is type(est.model_) for net in est._snapshot_models[0].values())
 
 
@@ -809,7 +820,7 @@ def test_a_model_that_learns_something_else_while_it_trains(tmp_path, data, regi
     assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
 
 
-def test_a_model_that_cannot_be_copied(tmp_path, data, registered):
+def test_a_model_that_cannot_be_copied(tmp_path, data, registered, three_epochs):
     @registered
     class Locked(_Registered):
         def __init__(self, embedding, out_dim):
@@ -818,7 +829,7 @@ def test_a_model_that_cannot_be_copied(tmp_path, data, registered):
 
     x, y, xv, yv = data
     est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
-    assert len(est.snapshot_weights_[0]) > 1
+    assert len(est.snapshot_weights_[0]) == 3
     est.save_model(tmp_path / "m")
     loaded = MasaClassifier.load_model(tmp_path / "m")
     np.testing.assert_array_equal(loaded.predict_proba(xv), est.predict_proba(xv))
