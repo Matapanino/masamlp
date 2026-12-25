@@ -67,17 +67,23 @@ class MasaSurvival(BaseMasaModel):
       within each batch. After the training, every member gets a baseline of its own.
 
     ``n_intervals`` is the number of intervals; ``None`` takes a tenth of the number of
-    events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
-    and hold the same share of the events; ends that fall on the same time are one. The
+    events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times and hold
+    the same share of the events; ends that fall on the same time are one. The
     predicted cumulative hazard rises in steps at the event times of the training rows and
     stays flat after the last of them. :meth:`n_at_risk` counts the training rows on which a
     time rests; beyond ``last_time_``, the longest of theirs, there are none. With
     ``"hazard"``, a fit from ``init_model`` takes the network and the intervals from that model,
     and the curve that the factors multiply from the new rows.
 
+    ``times`` are the times that count where none are asked for: :meth:`predict` gives the
+    probability of the event by then, averaged over them, so with ``times=[365]`` that of the
+    first year. ``None`` takes the ends of the intervals, which depend on the training rows.
+    ``times`` does not change the fit, and may be set after it.
+
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
-    cumulative hazard at ``times_``, or with ``"cox"`` the log hazard ratio of each row.
+    cumulative hazard at the end of each interval, or with ``"cox"`` the log hazard ratio of
+    each row. ``"ibs"`` compares there, too.
 
     Several members (``n_ens``, or the inner ones of ``tabm``) average their survival
     curves. See ``docs/survival.md``.
@@ -90,6 +96,7 @@ class MasaSurvival(BaseMasaModel):
         model_params: dict[str, Any] | None = None,
         objective: str = "hazard",
         n_intervals: int | None = None,
+        times: Any = None,
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
@@ -199,12 +206,12 @@ class MasaSurvival(BaseMasaModel):
             random_state=random_state,
         )
         self.n_intervals = n_intervals
+        self.times = times
 
     @property
     def times_(self) -> np.ndarray:
-        """The ends of the time intervals. The estimators of a ``cross_fit`` share others,
-        which only depend on ``y``, so that what they say of these times can be compared."""
-        return self._curve.cuts if self._common is None else self._common
+        """``times``, or the ends of the time intervals without it."""
+        return self._curve.cuts if self.times is None else check_rising(self.times)
 
     @property
     def last_time_(self) -> float:
@@ -239,7 +246,9 @@ class MasaSurvival(BaseMasaModel):
     ) -> tuple[BaseObjective, np.ndarray]:
         if self.objective not in OBJECTIVES:
             raise ValueError(f"objective must be one of {OBJECTIVES}, got {self.objective!r}")
-        n_intervals, self._common = self.n_intervals, None
+        n_intervals = self.n_intervals
+        if self.times is not None:
+            check_rising(self.times)
         if n_intervals is not None and (
             isinstance(n_intervals, bool)
             or not isinstance(n_intervals, Integral)
@@ -292,7 +301,7 @@ class MasaSurvival(BaseMasaModel):
 
     def _warn_of_other_times(self, located: np.ndarray) -> None:
         """Where the intervals of ``init_model`` do not suit the times of these rows."""
-        n_intervals = len(self.times_)
+        n_intervals = len(self._curve.cuts)
         events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64), minlength=n_intervals)
         several = np.diff(self._curve.ends, prepend=0) > 1  # one factor suits a single time
         share = (events * several).max() / events.sum()
@@ -308,7 +317,7 @@ class MasaSurvival(BaseMasaModel):
         that it learned from. The curve of these rows already holds what they have in common,
         so take that out of the factors in each interval."""
         bias = getattr(getattr(model, "output_layer", None), "bias", None)
-        size = len(self.times_)
+        size = len(self._curve.cuts)
         if self.objective == "cox":
             return
         if bias is None or bias.shape[-1:] != (size,):
@@ -367,19 +376,33 @@ class MasaSurvival(BaseMasaModel):
         return y[:, [2, 0, 1]] if y.shape[1] == 3 else y  # the start comes first outside
 
     def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
-        late = follow = 0
+        """In a table of stretches, rows enter late where others end without the event, or a day
+        later. Rows of other subjects do so by chance, and just as often two or three days later.
+        If the held out rows are without some of these others, subjects are on both sides."""
+        late = held_late = ended = 0
+        follow, chance = np.zeros((2, 2)), 0.0  # of all rows and of those held out, by the gap
         for train, held in sides:
-            if train.shape[1] < 3 or held.shape[1] < 3:
+            if train.shape[1] < 3 or not (held[:, 2:] > 0).any():
                 continue
-            starts, count = np.unique(held[held[:, 2] > 0, 2], return_counts=True)
-            ends = np.sort(train[train[:, 1] == 0, 0])
-            same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
-            late, follow = late + count.sum(), follow + np.minimum(same, count).sum()
-        if follow < 0.1 * max(late, 1):
+            rows = np.concatenate([train, held])
+            steps = np.diff(np.unique(rows[:, [0, 2]]))
+            day = steps[steps > 1e-9 * rows[:, 0].max()].min(initial=np.inf)  # or another unit
+            late, held_late = late + (rows[:, 2] > 0).sum(), held_late + (held[:, 2] > 0).sum()
+            ended += (rows[:, 1] == 0).sum()
+            follow += [[_follow(y, day, gap) for gap in (0, 1)] for y in (rows, held)]
+            chance += np.mean([_follow(rows, day, gap) for gap in (-3, -2, 3, 4)])
+        if late == 0:
+            return None
+        found, inside = follow[:, follow[0].argmax()]
+        if found - chance < max(0.2 * late, 5 * np.sqrt(chance + 1)) and not (
+            found >= 0.95 * late and late >= ended / 3  # the same few times for all subjects
+        ):
+            return None
+        if found / late - inside / held_late < max(0.01, 3 / held_late):
             return None
         return (
-            f"{follow / late:.0%} of the validation rows that enter late start where a training "
-            "row ends without the event. If these are stretches of the same subjects"
+            f"{found / late:.0%} of the rows that enter late begin where another row ends without "
+            "the event. If these are stretches of the same subjects"
         )
 
     def _too_few(self, y: np.ndarray) -> str | None:
@@ -388,11 +411,24 @@ class MasaSurvival(BaseMasaModel):
         found = {0: "no event", 1: "only 1 event"}.get(events, f"only {events} events")
         return f"{found}, too few to choose an epoch by; validate on rows with more events"
 
-    def _common_times(self, y: np.ndarray, weight: np.ndarray | None) -> np.ndarray:
-        rows = np.ones(len(y), dtype=bool) if weight is None else weight > 0
-        y, weight = y[rows], None if weight is None else weight[rows]
-        (time, event), size = y.T[:2], max(5, min(30, int(y[:, 1].sum()) // 10))
-        return PopulationCurve.fit(time, event, weight, size, entry=entries(y)).cuts
+    def _common_times(
+        self, y: np.ndarray, weight: np.ndarray | None, splits: Iterable[tuple[np.ndarray, ...]]
+    ) -> np.ndarray:
+        if self.times is not None:
+            return check_rising(self.times)
+        counts = np.ones(len(y), dtype=bool) if weight is None else weight > 0
+        events = np.sort(y[counts & (y[:, 1] > 0), 0])
+        known = np.ones(len(events), dtype=bool)  # by the rows on both sides of every fold
+        for train, held in splits:
+            rows, scored = y[train[counts[train]]], y[held[counts[held]]]
+            curve = PopulationCurve.fit(rows[:, 0], rows[:, 1], None, 1, entry=entries(rows))
+            known &= events <= curve.enough_until
+            if entries(scored) is None:
+                known &= IntegratedBrier(events).reached(scored[:, :2])
+        events = events[known] if known.any() else events
+        size = max(5, min(30, len(events) // 10))
+        last = np.ceil(np.arange(1, size + 1) * len(events) / size).astype(np.int64) - 1
+        return np.unique(events[last])
 
     def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
         """The first metric, by the predicted curves: with ``"cox"`` they need the baseline,
@@ -406,7 +442,7 @@ class MasaSurvival(BaseMasaModel):
         if self.objective == "cox":
             output = self._predict_members_transformed(X)[:, :, 0].mean(axis=1)
         else:
-            output = self._cumulative_hazard(X)
+            output = self._cumulative_hazard(X, self._curve.cuts)
         return evaluate_metric(metric, y, output)
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
@@ -424,7 +460,7 @@ class MasaSurvival(BaseMasaModel):
         if name == "c_index":
             return ConcordanceIndex()
         if name == "ibs":
-            return IntegratedBrier(self.times_)
+            return IntegratedBrier(self._curve.cuts)
         return SurvivalNLL(self._curve)
 
     def _why_undefined(
@@ -517,8 +553,8 @@ class MasaSurvival(BaseMasaModel):
     ) -> None:  # fmt: skip
         """Where all of ``times`` are over at ``alive_at``, or a curve rests on few training
         rows at one of them or before, or up to the one that was ``found`` ``(n,)``. Without
-        ``times`` it is about ``times_``, but the last of these counts only as far as there were
-        enough rows: hardly any row comes to the end of a curve. It is for the events of the
+        ``times`` it is about ``times_``, but the end of the curve counts only as far as there were
+        enough rows: hardly any row comes to it. It is for the events of the
         model and ``others`` together, which are of the same rows."""
         self._check_fitted()
         level = 3 if others is None else 4
@@ -529,9 +565,10 @@ class MasaSurvival(BaseMasaModel):
         elif times is not None:
             asked = self._read_times(times, len(X))
         else:
-            asked = np.concatenate(
-                [np.r_[one.times_[:-1], min(one.times_[-1], enough)] for one in models]
-            )
+            asked = np.concatenate([
+                one.times_ if one.times is not None
+                else np.r_[one.times_[:-1], min(one.times_[-1], enough)] for one in models
+            ])
         end = np.broadcast_to(asked.max(axis=-1, initial=0), len(X))
         if times is not None and (over := (start > 0) & (end <= start)).any():
             later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
@@ -722,7 +759,8 @@ class MasaSurvival(BaseMasaModel):
                     stacklevel=2,
                 )
                 grid = grid[grid <= seen]
-            brier = brier_score(grid, y, seen, metric, given=times is not None)
+            given = times is not None or self.times is not None
+            brier = brier_score(grid, y, seen, metric, given)
             error = brier(y, self._cumulative_hazard(X, brier.times))
             if metric == "ibs":
                 return error
@@ -758,8 +796,6 @@ class MasaSurvival(BaseMasaModel):
         arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
-        if self._common is not None:
-            arrays["common"] = self._common
         np.savez(Path(path) / _CURVES, **arrays)
 
     @classmethod
@@ -769,9 +805,18 @@ class MasaSurvival(BaseMasaModel):
             names = ("times", "total", "cuts", "ends", "watched")
             model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
-            model._common = stored["common"] if "common" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
+
+
+def _follow(y: np.ndarray, day: float, gap: int) -> int:
+    """How many rows enter that many days after another one ended without the event. Only one
+    may follow each."""
+    starts, ends = (np.rint(x / day) for x in (y[y[:, 2] > 0, 2], y[y[:, 1] == 0, 0]))
+    starts, count = np.unique(starts - gap, return_counts=True)
+    ends = np.sort(ends)
+    same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
+    return int(np.minimum(same, count).sum())
 
 
 def check_rising(times: Any) -> np.ndarray:

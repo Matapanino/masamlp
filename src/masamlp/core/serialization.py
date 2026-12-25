@@ -65,7 +65,7 @@ def save_model_dir(est: Any, path: str) -> None:
     if isinstance(params.get("class_weight"), dict):
         # As pairs: the keys of a JSON object are strings, class labels need not be.
         params["class_weight"] = list(params["class_weight"].items())
-    for name in ("categorical_features", "snapshots"):
+    for name in ("categorical_features", "snapshots", "times"):
         value = params.get(name)
         if value is not None and not isinstance(value, str):  # an array or pd.Index, for example
             params[name] = as_list(value)

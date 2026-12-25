@@ -2134,7 +2134,7 @@ def test_stretches_of_one_subject_need_an_eval_set():
     X_late, y_late = late_table(200)  # 137 of them enter late; 40 subjects more in stretches
     cut = np.r_[:40, 200:240]
     mixed = np.r_[X[cut], X_late], np.r_[y[cut], np.column_stack(y_late)]
-    with pytest.warns(UserWarning, match="^1.% of the validation rows that enter late"):
+    with pytest.warns(UserWarning, match="^2.% of the rows that enter late"):
         MasaSurvival(**kw, validation_fraction=0.3).fit(*mixed)
     with warnings.catch_warnings():
         warnings.simplefilter("error")

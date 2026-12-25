@@ -140,7 +140,7 @@ from masamlp.utils.validation import (
 #: Settings that change how a fit runs but not what it learns: a checkpoint
 #: may be resumed with other values.
 NEUTRAL_PARAMS = frozenset(
-    ("device", "eval_batch_size", "n_threads", "verbose", "compile", "xla_fuse_steps")
+    ("device", "eval_batch_size", "n_threads", "verbose", "compile", "xla_fuse_steps", "times")
 )
 #: Settings that a fit from ``init_model`` must share with it: they decide what
 #: the network's inputs and outputs mean, which its weights do not record.
@@ -374,9 +374,11 @@ class BaseMasaModel(BaseEstimator):
         validation targets."""
         return None
 
-    def _common_times(self, y: np.ndarray, weight: np.ndarray | None) -> np.ndarray | None:
-        """Where the fits of ``cross_fit`` answer, if each had times of its own otherwise. Then
-        their predictions still have no common scale, and every one is scored alone."""
+    def _common_times(
+        self, y: np.ndarray, weight: np.ndarray | None, splits: Iterable[tuple[np.ndarray, ...]]
+    ) -> np.ndarray | None:
+        """The ``times`` for the fits of ``cross_fit``, if each had some of its own otherwise.
+        Even so their curves are not on one scale, and every one is scored alone."""
         return None
 
     def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:

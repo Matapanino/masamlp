@@ -449,6 +449,7 @@ The mean of several members (`n_ens`) needs it less.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `n_intervals` | `None` | Number of intervals into which event times cut the time axis; the hazard of a row is a constant multiple of the common one inside each. `None` = a tenth of the number of events, at least 2 (`"cox"`: 5) and at most 30. Each holds the same share of the events; ends that fall on the same time are merged, so there can be fewer. |
+| `times` | `None` | The times that count where none are asked for, such as `[90, 365]`: `predict` averages the probability of the event over them. `None` = the ends of the intervals, which depend on the training rows; `cross_fit` gives all its fits the same. Does not change the training. |
 
 Its `objective` is `"hazard"` (default) or `"cox"`, and its
 `eval_metric` is `"survival_nll"` (default), `"c_index"`, `"ibs"` or a metric of your own. See

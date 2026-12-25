@@ -67,9 +67,9 @@ classification without label smoothing. They are a starting point, not a tuned s
   limits).
 - Curves, quantiles and mean times warn if fewer than ten training rows (half of them, if there
   are less than 20) were watched at a time that you ask about, or on the way to it at an event or
-  for more than a tenth of the way. If you name no time, the last of `times_` does not count,
-  because few rows are left there in every table. `predict`, `score` and `evaluate` do not warn
-  of this.
+  for more than a tenth of the way. If you name no time, neither here nor as the option `times`,
+  the end of the last interval does not count, because few rows are left there in every table.
+  `predict`, `score` and `evaluate` do not warn of this.
 - Censoring must not tell anything about the event beyond what the columns do. The weights of
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
@@ -245,10 +245,13 @@ np.mean([est.predict_survival_function(X_new, [0.5, 1]) for est in fitted.estima
 - `out_of_fold` asks for every row the estimator that held it out: here for the curves at two
   times.
 - `oof_prediction_` is the risk that `predict` gives: the probability of the event, averaged over
-  `times_`. All these estimators have the same `times_`, which depend on `y` alone, so the risks of
-  all folds, and of other settings, can be compared.
+  `times`. If you do not set these, all estimators get the same ones, event times of `y` that the
+  rows on both sides of every fold reached. So the risks of all folds, and of other settings with
+  the same `cv`, can be compared. `fitted.estimators_[0].refit(X, (time, event))` keeps the times,
+  and a limit that suits the out-of-fold risks suits this model, too.
 - A score is what `evaluate` says of one estimator and the rows that it held out, `oof_score_`
-  the mean of the folds. To compare two settings, give both the same `cv`.
+  the mean of the folds. To compare two settings, give both the same `cv`. Do not compare the
+  folds with each other: each counts in steps of the curve of its own training rows.
 - Every fold gets its share of the events. If a subject has several rows, give its number for
   each row as `groups`.
 
@@ -316,8 +319,8 @@ search.fit(X, np.column_stack([time, event])).best_params_
 ```
 
 A metric of your own gets the two columns time and event as `y_true`, and the start as a third
-one if any row has one after 0. `y_pred` is the cumulative hazard at `times_`, one column for
-each; with `"cox"` it is the log hazard ratio, and that of members that share an epoch (`tabm`, or
+one if any row has one after 0. `y_pred` is the cumulative hazard at the end of each interval, one
+column for each; with `"cox"` it is the log hazard ratio, and that of members that share an epoch (`tabm`, or
 `epoch_selection="ensemble"`) the mean of theirs.
 
 Without an event in the `eval_set`, `"c_index"` is undefined and becomes `nan`, and so do the
@@ -353,7 +356,11 @@ that of `"hazard"` if you need the curves and not only the order.
 Several members, also the inner ones of `tabm`, average `S`.
 
 `predict` is the probability `1 - S` that the event has happened by then, averaged over
-`times_`. With `"cox"` and a single member it orders the rows like their hazard ratio.
+`times_`. These are the option `times`, or the ends of the intervals without it, which are others
+for other training rows. `MasaSurvival(times=[365])` predicts the probability of an event in the
+first year. The option does not change the training, and `model.set_params(times=[90, 365])` works
+after it as well. With `"cox"` and a single member any `times` order the rows like their hazard
+ratio.
 
 ## Intervals
 
@@ -362,11 +369,11 @@ intervals end at event times and hold the same share of the events, because the 
 interval decide how well its factor can be learned. Ends on the same time are merged, so with
 few distinct times there are fewer intervals. After a start from an `init_model` with
 `"hazard"` they are its intervals, up to the end of the last one, and hold other shares of the
-events. `times_` holds the ends, and `last_time_` the longest time of the training rows. With one
-interval the hazards of the rows are proportional.
+events. `times_` holds the ends if you set no `times`, and `last_time_` the longest time of the
+training rows. With one interval the hazards of the rows are proportional.
 
-`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets
-`times_`, over which `predict` averages and `"ibs"` integrates.
+`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets the
+times over which `predict` averages and `"ibs"` integrates.
 
 Curves fall only at the event times of the training rows, and `predict_quantile` returns one
 of these. `predict_mean_time` is the area under the survival curve up to `until` (the restricted

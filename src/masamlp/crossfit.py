@@ -49,12 +49,15 @@ class CrossFitted:
         oof_prediction_: For every row of ``X`` the prediction of the estimator that held it
             out, or the mean if several did; NaN if none did. Class probabilities
             ``(n, n_classes)`` for a classifier. For a ``MasaSurvival`` the risk: the probability
-            of the event, averaged over the ``times_`` that all ``estimators_`` have in common.
+            of the event, averaged over its ``times``. Without these all ``estimators_`` get the
+            same, which the rows on both sides of every fold reached.
         oof_score_: Their score by the first metric of the estimator, over all rows that were
             held out and have a weight. For a ``MasaSurvival`` the mean of ``fold_scores_``,
             weighted by these rows.
         fold_scores_: The score of every estimator on the rows that it held out, by the same
-            metric; NaN where it is undefined, as an AUC of rows of a single class.
+            metric; NaN where it is undefined, as an AUC of rows of a single class. Those of a
+            ``MasaSurvival`` cannot be compared with each other, only with those of another one
+            in the same folds.
         classes_: The classes, for a classifier.
     """
 
@@ -129,9 +132,10 @@ def cross_fit(
     ``snapshots`` the weights of several epochs, which makes them slightly optimistic, more so
     the fewer rows a fold holds out; without these they are clean. Two things make them far too
     good: rows in time order with a number for ``cv``, because the folds then learn from later
-    rows (take :func:`time_folds` for these), and a column of ``X`` made from the targets of all
-    rows, such as a mean per category. Make it for each fold, from its training rows alone, and
-    fit the folds one by one, with ``cv=[(train, held_out)]``.
+    rows (take :func:`time_folds` for these; what a ``MasaSurvival`` needs besides is in
+    docs/survival.md), and a column of ``X`` made from the targets of all rows, such as a mean
+    per category. Make it for each fold, from its training rows alone, and fit the folds one by
+    one, with ``cv=[(train, held_out)]``.
 
     Args:
         estimator: ``MasaClassifier``, ``MasaRegressor``, ``MasaSurvival`` or a subclass of
@@ -210,7 +214,6 @@ def cross_fit(
     if isinstance(cv, int | np.integer) or type(cv).__module__.startswith("sklearn."):
         # It does not take labels of every type, and fit does.
         given = labels if stratified else y, groups
-    times = estimator._common_times(y, weight)
     split = partial(_splits, cv, X, *given, stratified)
     splits = split()
     if isinstance(cv, int | np.integer):
@@ -219,6 +222,7 @@ def cross_fit(
     if folds is not None:
         splits = _first_splits(folds, splits, split, len(y))
     _check_splits(splits, estimator, y, weight, groups, classes, start)
+    times = estimator._common_times(y, weight, splits)
     if folds is not None:
         _keep_splits(folds, splits, len(y))
         splits = _first_splits(folds, splits, split, len(y))  # maybe of another process
@@ -253,6 +257,8 @@ def cross_fit(
         est = estimators[i] = clone(estimator)
         if seeds is not None:
             est.set_params(random_state=seeds[i])
+        if times is not None:
+            est.set_params(times=times.tolist())
         chosen = held if weight is None else held[weight[held] > 0]
         extra = dict(fit_params)
         if folders is not None:
@@ -276,8 +282,6 @@ def cross_fit(
                 f"on in {checkpoint_dir}"
             ) from err
         done.append(i)
-        if times is not None:
-            est._common = times
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         preds[i] = pred
         scored = slice(None) if weight is None else weight[held] > 0

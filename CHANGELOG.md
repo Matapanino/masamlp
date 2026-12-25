@@ -28,7 +28,7 @@ New:
   `cv=fitted.splits_`. `time_folds` makes folds for rows in time order, which learn only from
   targets that were complete before the days that they hold out. `fitted.out_of_fold(predict)`
   gives any other out-of-fold prediction, such as quantiles or survival curves. All folds of a
-  `MasaSurvival` answer at the same `times_`.
+  `MasaSurvival` get the same `times`.
 - `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
   solved in closed form instead of trained, chooses its bandwidth, ridge and number of
   rounds on held-out training rows, and turns its least squares fit of classes into

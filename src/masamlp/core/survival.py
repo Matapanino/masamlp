@@ -530,14 +530,14 @@ class IntegratedBrier(BaseMetric):
         censoring = censoring_curve(time, event)
         if not kept.any():
             raise UndefinedMetricError(
-                "too few of the scored rows could be seen at the first of times_"
+                "too few of the scored rows could be seen at the first of the times"
             )
         if self.times[kept][-1] <= 0:
-            raise UndefinedMetricError("none of times_ that the scored rows reach is after time 0")
+            raise UndefinedMetricError("none of the times that the scored rows reach is after time 0")
         if y_pred.ndim == 1:
             if not (event * (time <= self.times[kept][-1])).any():
                 raise UndefinedMetricError(
-                    "the baseline of the scored rows needs an event before the last of times_ "
+                    "the baseline of the scored rows needs an event before the last of the times "
                     "that one of them could reach"
                 )
             base = cox_baseline(time, event, y_pred, None, self.times)

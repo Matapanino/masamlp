@@ -1,5 +1,6 @@
 """cross_fit with MasaSurvival: scores that mean something, folds with events, curves."""
 
+import pickle
 import warnings
 
 import numpy as np
@@ -9,6 +10,7 @@ from sklearn.base import clone
 from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold
 
 from masamlp import CompetingRisks, MasaClassifier, MasaRegressor, MasaSurvival, cross_fit
+from masamlp.core.survival import IntegratedBrier
 
 KW = dict(
     model="realmlp", n_epochs=4, batch_size=64, device="cpu", random_state=3, restore_best=True
@@ -32,7 +34,8 @@ def no_fit(monkeypatch):
 
 
 def far_off(y, hazard):
-    """A metric of one's own: it gets the cumulative hazard at ``times_``, or log ratios."""
+    """A metric of one's own: it gets the cumulative hazard where the intervals end, or log
+    ratios."""
     return float(np.mean(np.abs(y[:, 1] - hazard.reshape(len(y), -1)[:, 0])))
 
 
@@ -53,8 +56,6 @@ def test_the_scores_are_those_of_the_fits(table, objective, metric):
             if name == "ibs":
                 own = est.evaluate(X[held], y[held], name, times=cuts)
                 assert own == pytest.approx(history[est.best_iteration_], rel=1e-4)
-        elif metric is far_off and objective == "hazard":
-            assert score == far_off(y[held], est.predict_cumulative_hazard(X[held], est.times_))
         elif name == "survival_nll" and objective == "cox":  # the partial likelihood: no baseline
             assert score != pytest.approx(history[est.best_iteration_], rel=0.1)
         else:
@@ -63,27 +64,72 @@ def test_the_scores_are_those_of_the_fits(table, objective, metric):
     assert fitted.oof_score_ == pytest.approx(np.average(fitted.fold_scores_, weights=held))
 
 
-def test_all_folds_and_settings_answer_at_the_same_times(table, tmp_path):
+def test_all_folds_and_settings_answer_at_the_same_times(table):
     """Otherwise the risk of a row, or its Brier score, depends on the fold that held it out."""
     X, y = table
     X = X * 1e-9  # nothing to learn: all rows are alike
     ones = cross_fit(MasaSurvival(**KW, eval_metric="ibs"), X, y, cv=3)
-    others = cross_fit(MasaSurvival(**KW, objective="cox", n_intervals=9), X, y, cv=3)
+    weight = np.random.default_rng(0).uniform(0.1, 9, len(y))
+    other = MasaSurvival(**KW, objective="cox", n_intervals=9)
+    others = cross_fit(other, X, y, sample_weight=weight, cv=3)
     times = ones.estimators_[0].times_
     assert len({len(est._curve.cuts) for est in (*ones.estimators_, *others.estimators_)}) > 1
     for est in (*ones.estimators_, *others.estimators_):
         np.testing.assert_array_equal(est.times_, times)
     curves = ones.out_of_fold(lambda est, rows: est.predict_survival_function(X[rows]))
     np.testing.assert_allclose(1 - curves.mean(axis=1), ones.oof_prediction_, rtol=1e-6)
-    est = ones.estimators_[0]
+
+
+@pytest.mark.parametrize("objective", ["hazard", "cox"])
+def test_copies_of_a_fold_give_risks_on_the_same_scale(table, objective, tmp_path):
+    """A limit that suits the out-of-fold risks has to suit the final model."""
+    X, y = table
+    X = X * 1e-9
+    fitted = cross_fit(MasaSurvival(**KW, objective=objective, n_intervals=3), X, y, cv=3)
+    est, level = fitted.estimators_[0], np.median(fitted.oof_prediction_)
     est.save_model(tmp_path / "m")
     loaded = MasaSurvival.load_model(tmp_path / "m")
     np.testing.assert_array_equal(loaded.predict(X), est.predict(X))
-    rows = ones.splits_[0][0]
-    again = clone(est).fit(X[rows], y[rows], eval_set=[(X, y)])
-    assert again.times_.tolist() == est._curve.cuts.tolist() != times.tolist()
-    est.fit(X[rows], y[rows], eval_set=[(X, y)])
-    np.testing.assert_array_equal(est.times_, again.times_)
+    rows = fitted.splits_[0][0]
+    for more in (
+        est.refit(X, y),
+        loaded.refit(X, y),
+        clone(est).fit(X[rows], y[rows], eval_set=[(X, y)]),
+        pickle.loads(pickle.dumps(est)),
+    ):
+        assert list(more.times_) == list(est.times_)
+        assert np.median(more.predict(X)) == pytest.approx(level, rel=0.1)
+    assert np.median(clone(est).set_params(times=None).fit(X, y, eval_set=[(X, y)]).predict(X)) > (
+        1.1 * level
+    )
+
+
+def test_every_fold_knows_the_common_times(table):
+    """One hospital watched its patients for one year, the other for five."""
+    rng = np.random.default_rng(1)
+    place = np.arange(400) % 2
+    time, end = rng.exponential(5, 400), np.where(place, 5.0, 1.0)
+    y = np.column_stack([np.minimum(time, end), time <= end])
+    est = MasaSurvival(**{**KW, "n_epochs": 1}, eval_metric="ibs")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # nor does a time that nobody asked for warn
+        fitted = cross_fit(est, rng.normal(size=(400, 2)), y, groups=place, cv=2)
+        for one in fitted.estimators_:
+            one.predict_survival_function(rng.normal(size=(5, 2)))
+    assert fitted.estimators_[0].times_[-1] <= 1.0
+    X, y = table
+    for cv in (KFold(3), KFold(3, shuffle=True, random_state=0)):
+        fitted = cross_fit(MasaSurvival(**KW, eval_metric="ibs"), X, y, cv=cv)
+        for one, (_, held) in zip(fitted.estimators_, fitted.splits_, strict=True):
+            assert one.n_at_risk().min() >= 10
+            assert IntegratedBrier(one.times_).reached(y[held]).all()
+
+
+def test_times_of_ones_own(table):
+    X, y = table
+    fitted = cross_fit(MasaSurvival(**KW, times=[0.5]), X, y, cv=3)
+    chance = fitted.out_of_fold(lambda est, rows: est.predict_survival_function(X[rows], [0.5]))
+    np.testing.assert_allclose(fitted.oof_prediction_, 1 - chance[:, 0], rtol=1e-6)
 
 
 def test_a_start_from_a_fold_has_the_intervals_of_its_network(table):
@@ -167,21 +213,38 @@ def test_groups_of_stretches(table):
         assert not set(subject[train]) & set(subject[held])
 
 
-def test_stretches_of_the_same_subjects_need_groups(table):
-    X, y = table
-    n = len(y) // 2
-    half = y[:n, 0] / 2  # every subject has two rows: until its half time, and from there on
-    y = np.column_stack(
-        [np.r_[np.zeros(n), half], np.r_[half, y[:n, 0]], np.r_[np.zeros(n), y[:n, 1]]]
-    )
-    subject = np.tile(np.arange(n), 2)
+@pytest.mark.parametrize("gap, day", [(0, 1), (1, 1), (0, 1 / 365.25)])
+def test_stretches_of_the_same_subjects_need_groups(gap, day):
+    """Every subject has three rows. The days are whole numbers."""
+    rng = np.random.default_rng(0)
+    ends = np.cumsum(rng.integers(5, 120, (80, 3)), axis=1)
+    start = np.column_stack([np.zeros(80), ends[:, :2] + gap])
+    event = np.column_stack([np.zeros((80, 2)), rng.random(80) < 0.6])
+    y = np.stack([start * day, ends * day, event], axis=2).reshape(-1, 3)
+    subject, X = np.repeat(np.arange(80), 3), rng.normal(size=(240, 2))
+    est = MasaSurvival(**{**KW, "n_epochs": 1})
     for cv in (3, KFold(3, shuffle=True, random_state=0)):
-        with pytest.warns(UserWarning, match="[67].% of the validation rows that enter late.*gro"):
-            cross_fit(MasaSurvival(**KW), X, y, cv=cv)
+        with pytest.warns(UserWarning, match="100% of the rows that enter late.*as groups"):
+            cross_fit(est, X, y, cv=cv)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cross_fit(MasaSurvival(**KW), X, y, groups=subject, cv=3)
-        cross_fit(MasaSurvival(**KW), X, y, cv=list(GroupKFold(3).split(X, y, subject)))
+        cross_fit(est, X, y, groups=subject, cv=3)
+        cross_fit(est, X, y, cv=list(GroupKFold(3).split(X, y, subject)))
+    with pytest.warns(UserWarning, match="100% of the rows that enter late.*give an eval_set"):
+        est.set_params(validation_fraction=0.3).fit(X, y)
+
+
+@pytest.mark.parametrize("day", [1, 1 / 365.25])
+def test_subjects_who_enter_late_on_the_days_on_which_others_leave(day, no_fit):
+    """By chance most of them find a row that ends when they begin."""
+    rng = np.random.default_rng(0)
+    start = np.where(np.arange(1500) % 2, rng.integers(1, 365, 1500), 0)
+    time = start + 1 + rng.integers(0, 200, 1500)
+    y = np.column_stack([start * day, np.minimum(time, 366) * day, rng.random(1500) < 0.3])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(AssertionError, match="a fit has begun"):
+            cross_fit(MasaSurvival(**KW), np.zeros((1500, 1)), y, cv=3)
 
 
 def test_a_fold_without_events_is_found_before_the_first_fit(table, no_fit):
@@ -194,6 +257,9 @@ def test_a_fold_without_events_is_found_before_the_first_fit(table, no_fit):
     y[splits[0][1], 1] = 1
     with pytest.raises(ValueError, match="fold 0.*no event among the training rows"):
         cross_fit(MasaSurvival(**KW, eval_metric="c_index"), X, y, cv=splits)
+    y[:, 1] = 0
+    with pytest.raises(ValueError, match="no event"):
+        cross_fit(MasaSurvival(**KW), X, y, cv=3)
 
 
 def test_rows_of_weight_0_are_not_scored(table):
