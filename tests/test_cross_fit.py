@@ -1,6 +1,8 @@
 """cross_fit: one fit per fold, predictions for the rows that each held out, and their mean."""
 
 import pickle
+from datetime import date
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -438,3 +440,28 @@ def test_a_classifier_and_a_regressor_share_folds_only_through_splits(table):
     assert [h.tolist() for _, h in other.splits_] != held  # not stratified
     same = cross_fit(MasaRegressor(**KW), X, labels, cv=first.splits_)
     assert [h.tolist() for _, h in same.splits_] == held
+
+
+@pytest.mark.parametrize("cv", [3, StratifiedKFold(3)])
+@pytest.mark.parametrize(
+    "names",
+    [
+        [Decimal(0), Decimal(1)],
+        [date(2024, 1, 1), date(2024, 1, 2)],
+        [pd.Interval(0, 1), pd.Interval(1, 2)],
+    ],
+)
+def test_labels_of_a_type_that_scikit_learn_does_not_know(table, names, cv):
+    X, y = table
+    codes = (y > 0.5).astype(int)
+    labels = np.array([names[code] for code in codes], dtype=object)
+    fitted = cross_fit(MasaClassifier(**KW), X, labels, cv=cv)
+    plain = cross_fit(MasaClassifier(**KW), X, codes, cv=cv)
+    assert fitted.classes_.tolist() == names
+    np.testing.assert_array_equal(fitted.oof_prediction_, plain.oof_prediction_)
+
+
+def test_fractions_as_names_of_classes(table):
+    X, y = table
+    labels = np.where(y > 0.5, 0.5, 1.0).astype(object)
+    assert cross_fit(MasaClassifier(**KW), X, labels, cv=3).classes_.tolist() == [0.5, 1.0]

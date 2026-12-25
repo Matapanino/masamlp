@@ -200,9 +200,12 @@ def cross_fit(
 def _splits(
     cv: Any, X: Any, y: np.ndarray, groups: Any, classes: np.ndarray | None
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    if y.dtype == object:  # which fit takes, and scikit-learn does not
-        y = np.asarray(y.tolist())
-    if isinstance(cv, int | np.integer):
+    number = isinstance(cv, int | np.integer)
+    if classes is not None and (number or y.dtype == object):
+        # scikit-learn does not take labels of type object, and fit does.
+        named = np.asarray(y.tolist())
+        y = np.searchsorted(classes, y) if number or named.dtype == object else named
+    if number:
         # One seed for all, so that the predictions of several estimators can be blended and
         # their scores compared fold by fold.
         if groups is None:
