@@ -725,14 +725,6 @@ class BaseMasaModel(BaseEstimator):
                 "'embedding' keeps the columns with many categories whole",
                 stacklevel=3,
             )
-        levels = sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
-        if self.model == "xrfm" and levels > WIDE_INPUT:
-            warnings.warn(
-                f"model='xrfm' turns the categories into {levels} inputs, all held in memory "
-                "for every training row; leave out the columns with many categories, or "
-                "replace them by numbers",
-                stacklevel=2,
-            )
         x_num, x_cat = pre.transform(X)
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)

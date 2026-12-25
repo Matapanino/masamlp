@@ -933,8 +933,7 @@ which matter more than others, or only in combination, and with a target that is
 noise: there the learned metric gains most. On a noisy target, `n_rounds=0` is as good and
 much faster. Its errors differ from those of a trained network, so the mean of both is often
 better than either. Where thousands of rows with little noise follow a complicated pattern,
-the networks are better. Every category level becomes one 0/1 input, so leave out ids with
-many levels or replace them by numbers.
+the networks are better. Every category level counts as one 0/1 input.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
 its square: 10,000 rows take 1.2 GB and 20,000 rows 4.8 GB. Choosing the settings adds one

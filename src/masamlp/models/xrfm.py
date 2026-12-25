@@ -20,7 +20,8 @@ from torch import Tensor, nn
 from masamlp.core.metrics import NonFiniteError
 from masamlp.data.dataset import TabularData
 
-# metric="auto" also tries the full matrix up to this many inputs.
+# metric="auto" also tries the full matrix up to this many inputs. With more of them and a
+# diagonal metric, categories stay codes: their 0/1 inputs are never written out.
 FULL_METRIC_WIDTH = 256
 # Entries of a kernel matrix held at once by a prediction or the normal equations (float64).
 BLOCK = 2**24
@@ -28,8 +29,12 @@ BLOCK = 2**24
 _DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
 
 
-def distances(x: Tensor, z: Tensor, metric: Tensor) -> Tensor:
-    """``sqrt((x - z)' M (x - z))`` for all pairs; a 1-D ``metric`` is a diagonal one."""
+def distances(x: Tensor, z: Tensor, metric: Tensor, sizes: Sequence[int] = ()) -> Tensor:
+    """``sqrt((x - z)' M (x - z))`` for all pairs; a 1-D ``metric`` is a diagonal one. Then
+    the last columns may be codes: each stands for ``size - 1`` 0/1 inputs, code 0 for none."""
+    (x, codes_x), (z, codes_z) = (_with_codes(rows, sizes) for rows in (x, z))
+    metric, *factors = metric.split([metric.shape[-1] - sum(sizes) + len(sizes),
+                                     *(size - 1 for size in sizes)], dim=-1)
 
     def stretch(rows: Tensor) -> Tensor:
         return rows * metric if metric.ndim == 1 else rows @ metric
@@ -37,7 +42,21 @@ def distances(x: Tensor, z: Tensor, metric: Tensor) -> Tensor:
     stretched = stretch(z)
     squared = (x @ stretched.T).mul_(-2)
     squared.add_((stretch(x) * x).sum(1, keepdim=True)).add_((stretched * z).sum(1))
+    size = max(1, BLOCK // len(z))
+    for factor, of_x, of_z in zip(factors, codes_x, codes_z, strict=True):
+        factor = F.pad(factor, (1, 0))
+        own = factor[of_x]
+        squared.add_(own[:, None]).add_(factor[of_z])
+        for part, code, twice in zip(
+            squared.split(size), of_x.split(size), (2 * own).split(size), strict=True
+        ):
+            part.sub_((code[:, None] == of_z) * twice[:, None])
     return squared.clamp_min_(0).sqrt_()
+
+
+def _with_codes(rows: Tensor, sizes: Sequence[int]) -> tuple[Tensor, tuple[Tensor, ...]]:
+    numbers, codes = rows.tensor_split([rows.shape[1] - len(sizes)], dim=1)
+    return numbers, codes.long().unbind(1)
 
 
 def kernel(distance: Tensor, bandwidth: float, exponent: float) -> Tensor:
@@ -49,11 +68,14 @@ def kernel(distance: Tensor, bandwidth: float, exponent: float) -> Tensor:
 
 
 def evaluate(
-    x: Tensor, z: Tensor, coef: Tensor, metric: Tensor, bandwidth: float, exponent: float
+    x: Tensor, z: Tensor, coef: Tensor, metric: Tensor, bandwidth: float, exponent: float,
+    sizes: Sequence[int] = (),
 ) -> Tensor:
     """``kernel(x, z) @ coef``, in blocks of rows."""
-    return torch.cat([kernel(distances(rows.double(), z, metric), bandwidth, exponent) @ coef
-                      for rows in x.split(max(1, BLOCK // max(1, len(z))))])
+    return torch.cat([
+        kernel(distances(rows.double(), z, metric, sizes), bandwidth, exponent) @ coef
+        for rows in x.split(max(1, BLOCK // max(1, len(z))))
+    ])
 
 
 def squared_error(guess: Tensor, y: Tensor, weight: Tensor) -> float:
@@ -77,20 +99,30 @@ def typical_distance(distance: Tensor, weight: Tensor, length: float) -> float:
 
 def gradient_metric(
     x: Tensor, z: Tensor, coef: Tensor, weight: Tensor, metric: Tensor, bandwidth: float,
-    exponent: float,
+    exponent: float, sizes: Sequence[int] = (),
 ) -> Tensor | None:
     """Weighted sum over the rows ``x`` of the outer products of the gradients of
     ``kernel(x, z) @ coef`` (of their squares for a diagonal metric), divided by its
     largest entry. ``None`` for a constant fit."""
     total = torch.zeros_like(metric)
     size = max(1, BLOCK // len(z))
+    numbers_z, codes_z = _with_codes(z, sizes)
     for rows, w in zip(x.split(size), weight.split(size), strict=True):
-        distance = distances(rows, z, metric)
+        distance = distances(rows, z, metric, sizes)
         alike = distance < 1e-6 * bandwidth  # no direction, and its slope may be infinite
         slope = distance.pow(exponent - 2).mul_(kernel(distance, bandwidth, exponent))
         slope[alike] = 0
+        numbers, codes = _with_codes(rows, sizes)
         for column in coef.T:
-            gradient = (slope @ column)[:, None] * rows - slope @ (column[:, None] * z)
+            level = (slope @ column)[:, None]
+            gradient = level * numbers - slope @ (column[:, None] * numbers_z)
+            if codes:  # of the 0/1 inputs, a row changes only the one of its own code
+                each = slope * column
+                gradient = torch.cat([gradient, *(
+                    torch.zeros(len(rows), count, dtype=z.dtype, device=z.device)
+                    .index_add_(1, of_z, each, alpha=-1).scatter_add_(1, own[:, None], level)[:, 1:]
+                    for own, of_z, count in zip(codes, codes_z, sizes, strict=True)
+                )], dim=1)
             if metric.ndim == 1:
                 total += w @ (gradient * metric).square()
             else:
@@ -194,12 +226,13 @@ def solve(system: Callable[[], Tensor], target: Tensor) -> Tensor:
 
 
 def solve_dense(
-    z: Tensor, y: Tensor, ridge: Tensor, metric: Tensor, bandwidth: float, exponent: float
+    z: Tensor, y: Tensor, ridge: Tensor, metric: Tensor, bandwidth: float, exponent: float,
+    sizes: Sequence[int] = (),
 ) -> Tensor:
     """Coefficients of the kernel regression with one ``ridge`` per row."""
 
     def system() -> Tensor:
-        gram = kernel(distances(z, z, metric), bandwidth, exponent)
+        gram = kernel(distances(z, z, metric, sizes), bandwidth, exponent)
         gram.diagonal().add_(ridge)
         return gram
 
@@ -318,9 +351,11 @@ class TabularXRFM(nn.Module):
         width = n_num + sum(size - 1 for size in self.sizes)
         self.both = metric == "auto" and width <= FULL_METRIC_WIDTH
         full = metric == "full" or self.both
+        self.codes = () if full or width <= FULL_METRIC_WIDTH else tuple(self.sizes)
         self.register_buffer("metric", torch.eye(width) if full else torch.ones(width))
         self.register_buffer("bandwidth", torch.ones(()))
-        self.register_buffer("centers", torch.zeros(0, width))
+        self.register_buffer("centers", torch.zeros(0, width - sum(self.codes)
+                                                    + 2 * len(self.codes)))
         # A float64 as the sum of two float32: MPS cannot hold the former, and with a
         # tiny ridge the coefficients of similar rows are huge and cancel.
         self.register_buffer("coefficients", torch.zeros(2, 0, out_dim))
@@ -341,6 +376,8 @@ class TabularXRFM(nn.Module):
         """float32 inputs, on the device that computes with them in float64."""
         if x_num.device.type not in ("cpu", "cuda"):
             x_num, x_cat = x_num.cpu(), x_cat.cpu()
+        if self.codes:
+            return torch.cat([x_num.float(), x_cat.float()], dim=1)
         x = torch.zeros(len(x_num), len(self.metric), device=x_num.device)
         column = x_num.shape[1]
         x[:, :column] = x_num
@@ -357,15 +394,16 @@ class TabularXRFM(nn.Module):
     def _scale(self, z: Tensor, weight: Tensor, metric: Tensor, some: Tensor) -> float:
         """The typical distance between the rows ``some`` of ``z``."""
         z = z[some]
-        length = float(distances(z, z.new_zeros(1, z.shape[1]), metric).square().mean().sqrt())
-        return typical_distance(distances(z, z, metric), weight[some], length)
+        origin = z.new_zeros(1, z.shape[1])
+        length = float(distances(z, origin, metric, self.codes).square().mean().sqrt())
+        return typical_distance(distances(z, z, metric, self.codes), weight[some], length)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         x = self._inputs(x_num, x_cat)
         # In two steps: torch 2.14 copies MPS float32 to CPU float64 wrongly in one.
         z, metric = self.centers.to(x.device).double(), self.metric.to(x.device).double()
         coef = self.coefficients.to(x.device).double().sum(0)
-        out = evaluate(x, z, coef, metric, float(self.bandwidth), self.exponent)
+        out = evaluate(x, z, coef, metric, float(self.bandwidth), self.exponent, self.codes)
         out += self.offset.to(x.device)
         if self.transform_name != "identity":
             out = soft_logits(out, self.calibration.to(x.device).double())
@@ -418,8 +456,8 @@ class TabularXRFM(nn.Module):
         metric = self._identity(x.device)
         for path_ridge in path:
             bandwidth = factor * self._scale(z, w_z, metric, some)
-            coef = solve_dense(z, y_z, path_ridge / w_z, metric, bandwidth, self.exponent)
-            found = gradient_metric(z, z, coef, w_z, metric, bandwidth, self.exponent)
+            now = (metric, bandwidth, self.exponent, self.codes)
+            found = gradient_metric(z, z, solve_dense(z, y_z, path_ridge / w_z, *now), w_z, *now)
             if found is None:
                 break
             metric = found
@@ -428,24 +466,25 @@ class TabularXRFM(nn.Module):
         metric = self.metric.to(x.device).double()
         bandwidth = factor * self._scale(z, w_z, metric, some)
         self.bandwidth = torch.full_like(self.bandwidth, bandwidth)
-        setting = (metric, float(self.bandwidth), self.exponent)
+        setting = (metric, float(self.bandwidth), self.exponent, self.codes)
 
         if len(z) == len(x):
             if again:  # the final metric has seen the held-out rows, the selected one has not
                 near, w_near = z[rest], weight[rest]
                 width = factor * self._scale(near, w_near, clean, self._some(near, generator))
-                unseen = (clean, width, self.exponent)
+                unseen = (clean, width, self.exponent, self.codes)
                 coef = solve_dense(near, y[rest], ridge / w_near, *unseen)
                 guess = evaluate(x[held], near, coef, *unseen) + level
             coef = solve_dense(z, y_z, ridge / weight, *setting)
         else:  # least squares over all rows with the landmarks as centers
-            normal = kernel(distances(z, z, metric), *setting[1:]).mul_(ridge)
+            shape = setting[1:3]
+            normal = kernel(distances(z, z, metric, self.codes), *shape).mul_(ridge)
             size = max(1, BLOCK // len(z))
             target, ones = torch.zeros_like(y_z), torch.zeros_like(y_z[:, 0])
 
             def add(rows: Tensor) -> None:
                 for part in rows.split(size):
-                    gram = kernel(distances(x[part].double(), z, metric), *setting[1:])
+                    gram = kernel(distances(x[part].double(), z, metric, self.codes), *shape)
                     target.add_(gram.T @ (weight[part, None] * y[part]))
                     ones.add_(gram.T @ weight[part])
                     gram *= weight[part, None].sqrt()
@@ -498,8 +537,10 @@ class TabularXRFM(nn.Module):
             while todo:
                 metric, path = todo.pop()
                 bandwidth = factor * self._scale(z, w_z, metric, some)
-                gram = kernel(distances(z, z, metric), bandwidth, self.exponent)
-                cross = kernel(distances(x_test, z, metric), bandwidth, self.exponent)
+                gram, cross = (
+                    kernel(distances(rows, z, metric, self.codes), bandwidth, self.exponent)
+                    for rows in (z, x_test)
+                )
                 least = math.inf
                 for ridge in self.ridges:
                     coef = solve(lambda k=gram, r=ridge / w_z: _with_ridge(k, r), y_z)
@@ -512,7 +553,8 @@ class TabularXRFM(nn.Module):
                         best, best_guess = (error, factor, path, ridge, metric), guess
                 if len(path) == self.n_rounds:
                     continue
-                found = gradient_metric(z, z, leader, w_z, metric, bandwidth, self.exponent)
+                found = gradient_metric(
+                    z, z, leader, w_z, metric, bandwidth, self.exponent, self.codes)
                 if found is None:  # a constant fit has no direction to learn
                     continue
                 if self.both and not path:  # the first diagonal metric is that of the full one

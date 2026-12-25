@@ -265,7 +265,7 @@ def test_a_fit_holds_one_matrix(monkeypatch, max_centers, transform):
 
 
 def test_categories_become_inputs_without_a_copy():
-    model = build_model("xrfm", {}, 1, [300, 1, 4], 1)
+    model = build_model("xrfm", {"metric": "full"}, 1, [300, 1, 4], 1)
     codes = torch.stack([torch.arange(900) % size for size in (300, 1, 4)], dim=1)
     x_num = _normal(900, 1).float()
     found = []
@@ -274,6 +274,30 @@ def test_categories_become_inputs_without_a_copy():
                 zip(codes.unbind(1), (300, 1, 4), strict=True)]
     torch.testing.assert_close(found[0], torch.cat([x_num, *expected], dim=1), atol=0, rtol=0)
     assert peak < 1.1 * 4 * found[0].numel()
+
+
+@pytest.mark.parametrize("max_centers", [20_000, 60])
+@pytest.mark.parametrize("task", ["identity", "softmax"])
+def test_wide_tables_keep_the_codes_of_their_categories(monkeypatch, max_centers, task):
+    sizes = [90, 1, 5, 2]
+    cat = torch.stack([torch.from_numpy(np.random.default_rng(size).integers(0, size, 200))
+                       for size in sizes], dim=1)
+    x = _normal(200, 3)
+    y = x[:, :2] + cat[:, 2:3] % 3 + _normal(200, 2, seed=1) * 0.1
+    if task == "softmax":
+        y = F.one_hot(y.argmax(1), 2).double()
+    weight = torch.arange(200) % 4 + 1.0
+    made = {}
+    for limit in (94, 93):  # 3 numbers and 94 levels: 97 inputs
+        monkeypatch.setattr(xrfm, "FULL_METRIC_WIDTH", limit + 3)
+        made[limit] = _module(x, y, weight, transform=task, cat=cat, sizes=sizes, metric="diag",
+                              max_centers=max_centers)
+    written, coded = made[94], made[93]
+    assert written.centers.shape[1] == 97 and coded.centers.shape[1] == 3 + 4
+    torch.testing.assert_close(coded.metric, written.metric, atol=1e-5, rtol=0)
+    torch.testing.assert_close(coded.search, written.search, atol=1e-5, rtol=0)
+    new = cat.roll(1, 0)
+    torch.testing.assert_close(coded(x.float(), new), written(x.float(), new), atol=1e-4, rtol=0)
 
 
 def test_a_solution_that_is_not_finite_is_an_error():
@@ -592,13 +616,6 @@ def test_missing_values_and_unseen_categories(mixed):
     assert np.isfinite(unseen).all()
     np.testing.assert_array_equal(unseen, est.predict(new.assign(c=None)))
     assert np.mean((est.predict(df) - y) ** 2) < 0.3 * np.var(y)
-
-
-def test_very_many_categories_are_a_warning(monkeypatch):
-    monkeypatch.setattr(sklearn_mod, "WIDE_INPUT", 29)
-    df = pd.DataFrame({"id": [f"n{i}" for i in range(30)]})
-    with pytest.warns(UserWarning, match="30 inputs, all held in memory"):
-        _est(params=PLAIN).fit(df, np.arange(30.0))
 
 
 def test_only_categories_and_repeated_rows():
