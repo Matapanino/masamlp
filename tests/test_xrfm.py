@@ -53,6 +53,11 @@ def _est(cls=MasaRegressor, params=SMALL, **kwargs):
                   **kwargs})
 
 
+def _factors(model):
+    """How much the metric stretches along each input."""
+    return model.metric if model.metric.ndim == 1 else model.metric.diagonal()
+
+
 def _peak_bytes(work):
     """The most that the tensors made by ``work`` held at once."""
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU],
@@ -194,7 +199,7 @@ def test_a_large_table_learns_its_metric_on_the_landmarks(table, cls):
     est = _est(cls, params, class_weight="balanced") if cls is MasaClassifier else _est(cls, params)
     est.fit(x, y, sample_weight=np.random.default_rng(0).uniform(0.5, 1.5, len(y)))
     assert est.model_.centers.shape == (300, 20)
-    assert set(est.model_.metric.diagonal().topk(2).indices.tolist()) == {0, 1}
+    assert set(_factors(est.model_).topk(2).indices.tolist()) == {0, 1}
     error = np.mean((est._predict_transformed(x_new) - y_new) ** 2) / np.var(y_new)
     assert error < (0.4 if cls is MasaRegressor else 0.8)  # the sign says less than the value
 
@@ -210,6 +215,23 @@ def test_copies_of_a_row_without_a_ridge(max_centers):
     if max_centers == 1000:
         average = (y[:40] + y[40:]) / 2
         torch.testing.assert_close(out[:40].double(), average, atol=1e-2, rtol=0)
+
+
+@pytest.mark.parametrize("ridge", [1e-10, 1e-5, 1e-3, 1.0])
+def test_single_precision_and_its_corrections_are_the_double_solution(monkeypatch, ridge):
+    x = _normal(300, 2)
+    x[-30:] = x[:30]  # copies: without the ridge, the matrix is singular
+    y = torch.stack([x[:, 0].sin(), torch.zeros(300), 1e200 * x[:, 1], 1e-200 * x[:, 0]], dim=1)
+    gram = xrfm.kernel(xrfm.distances(x, x, torch.ones(2).double()), 5.0, 1.0)
+    gram.diagonal().add_(ridge)
+    exact = torch.linalg.solve(gram, y)
+    calls, spd = [], xrfm.solve_spd
+    monkeypatch.setattr(xrfm, "solve_spd", lambda *a: calls.append(1) or spd(*a))
+    found = xrfm.solve(gram.clone, y)
+    assert len(calls) == (ridge == 1e-10)  # float32 takes that matrix for a singular one
+    scale = exact.abs().amax(0).clamp_min(1e-300)
+    torch.testing.assert_close(found / scale, exact / scale, atol=1e-5, rtol=0)
+    assert (found[:, 1] == 0).all()
 
 
 def test_a_kept_matrix_can_change_and_be_solved_again():
@@ -238,7 +260,8 @@ def test_a_fit_holds_one_matrix(monkeypatch, max_centers, transform):
     model = build_model("xrfm", {**params, "transform_name": transform}, 3, [], 1)
     data = TabularData(x.float(), torch.zeros(1300, 0, dtype=torch.int64), x[:, :1].sigmoid())
     peak = _peak_bytes(lambda: model.solve(data, torch.Generator().manual_seed(0)))
-    assert peak < 1.25 * 8 * len(model.centers) ** 2
+    # And its factor in single precision, but for the normal equations of the landmarks.
+    assert peak < (1.75 if max_centers == 2000 else 1.25) * 8 * len(model.centers) ** 2
 
 
 def test_categories_become_inputs_without_a_copy():
@@ -265,20 +288,36 @@ def test_the_learned_metric_finds_the_columns_that_matter(table):
     x, y, x_new, y_new = table
     learned = _est().fit(x, y)
     plain = _est(params={**SMALL, "n_rounds": 0}).fit(x, y)
-    metric = learned.model_.metric
-    assert metric.shape == (20, 20)
-    assert set(metric.diagonal().topk(2).indices.tolist()) == {0, 1}
-    assert metric.diagonal()[2:].max() < 0.1 * metric.diagonal()[:2].min()
+    factors = _factors(learned.model_)
+    assert set(factors.topk(2).indices.tolist()) == {0, 1}
+    assert factors[2:].max() < 0.1 * factors[:2].min()
 
     def error(est):
         return float(np.mean((est.predict(x_new) - y_new) ** 2))
 
     assert error(learned) < 0.5 * error(plain)
-    search = learned.model_.search  # factor, round, ridge, held-out squared error
-    assert search.shape == (2 * 3 * 2, 4)
-    best = search[search[:, 3].argmin()]
-    assert best[1] > 0
-    assert best[3] < 0.5 * search[search[:, 1] == 0][:, 3].min()
+    search = learned.model_.search  # factor, full metric, round, ridge, held-out squared error
+    assert search.shape == (2 * (1 + 2 * 2) * 2, 5)  # the first round is the same for both
+    best = search[search[:, 4].argmin()]
+    assert best[2] > 0
+    assert best[4] < 0.5 * search[search[:, 2] == 0][:, 4].min()
+
+
+def test_the_held_out_rows_choose_between_a_full_and_a_diagonal_metric(monkeypatch, table):
+    """Both paths are those of the fits with that metric alone, and the better one is used."""
+    x, y, x_new, _ = table
+    slanted = (x[:, 0] + x[:, 1]) ** 2 - (x[:, 2] - x[:, 3]) ** 2  # no single column does it
+    for target, dims in ((y, 1), (slanted, 2)):
+        auto, full, diag = (_est(params={**SMALL, "metric": metric}).fit(x, target)
+                            for metric in ("auto", "full", "diag"))
+        tried = auto.model_.search
+        assert len(tried) == len(full.model_.search) + len(diag.model_.search) - 4
+        for alone in (full, diag):
+            own = tried[(tried[:, 1] == alone.model_.search[0, 1]) | (tried[:, 2] == 0)]
+            torch.testing.assert_close(own[:, [0, 2, 3, 4]], alone.model_.search[:, [0, 2, 3, 4]])
+        assert auto.model_.metric.ndim == dims
+        chosen = full if dims == 2 else diag
+        np.testing.assert_allclose(auto.predict(x_new), chosen.predict(x_new), rtol=1e-4)
 
 
 def test_the_final_fit_repeats_the_path_that_was_scored(monkeypatch, table):
@@ -293,11 +332,11 @@ def test_the_final_fit_repeats_the_path_that_was_scored(monkeypatch, table):
 
     monkeypatch.setattr(xrfm, "solve_dense", record)
     model = _module(torch.from_numpy(x), noisy, bandwidths=[3.0], ridges=[1e-2, 1e-1, 1.0, 10.0],
-                    n_rounds=3)
-    tried = model.search.view(-1, 4, 4)  # round, ridge, column
-    best = tried[torch.arange(len(tried)), tried[:, :, 3].argmin(1)]
-    chosen = best[best[:, 3].argmin()]
-    expected = [*best[:int(chosen[1]), 2].tolist(), float(chosen[2])]
+                    n_rounds=3, metric="diag")
+    tried = model.search.view(-1, 4, 5)  # round, ridge, column
+    best = tried[torch.arange(len(tried)), tried[:, :, 4].argmin(1)]
+    chosen = best[best[:, 4].argmin()]
+    expected = [*best[:int(chosen[2]), 3].tolist(), float(chosen[3])]
     assert len(set(expected)) > 1  # otherwise the test shows nothing
     assert used == pytest.approx(expected)
 
@@ -393,7 +432,7 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     model = _module(x, y, transform="sigmoid", max_centers=max_centers,
                     selection_rows=selection_rows, **{**SMALL, "n_rounds": rounds})
     share, truth, _ = seen[-1]
-    ridge = float(model.search[model.search[:, 3].argmin(), 2])
+    ridge = float(model.search[model.search[:, 4].argmin(), 3])
     held = (y - truth.T).abs().argmin(0)
     torch.testing.assert_close(y[held], truth)
     rest = torch.ones(400, dtype=torch.bool).index_fill_(0, held, False)
@@ -454,26 +493,6 @@ def test_the_selection_has_not_seen_the_level_of_the_held_out_rows(monkeypatch):
         _module(x, target, transform="sigmoid", bandwidths=[1.5], ridges=[0.1], n_rounds=0)
     assert guesses[0][4].equal(held.nonzero()[:, 0]) and len(guesses) == 2
     torch.testing.assert_close(guesses[0][5], guesses[1][5])
-
-
-@pytest.mark.parametrize("max_centers", [1000, 80])
-def test_every_ridge_can_be_scored_at_the_final_size(monkeypatch, max_centers):
-    monkeypatch.setattr(xrfm, "_RIDGE_AT_FULL_SIZE", True)
-    x = _normal(400, 3)
-    y = 2 * x[:, :1] + _normal(400, 1, seed=1)
-    errors, squared_error = [], xrfm.squared_error
-    monkeypatch.setattr(xrfm, "squared_error",
-                        lambda *a: errors.append(squared_error(*a)) or errors[-1])
-    ridges = [1e-2, 1e-1, 1.0, 10.0]
-    model = _module(x, y, n_rounds=1, bandwidths=[3.0], ridges=ridges, selection_rows=30,
-                    max_centers=max_centers)
-    assert len(errors) == 2 * 4 + 4
-    ridge = ridges[int(np.argmin(errors[-4:]))]
-    assert ridge != pytest.approx(float(model.search[model.search[:, 3].argmin(), 2]))
-    centers, new = model.centers.double(), _normal(20, 3, seed=2)
-    gram, coef = _solution(x, y - y.mean(), centers, model, ridge)
-    torch.testing.assert_close(_raw(model, new).double(), gram(new, centers) @ coef + y.mean(),
-                               atol=1e-4, rtol=0)
 
 
 def test_calibration_keeps_the_order_and_beats_clipping():
@@ -626,7 +645,7 @@ def test_ensemble_members_draw_their_own_held_out_rows(table):
     np.testing.assert_allclose(est.predict(x_new), np.mean(single, 0), atol=1e-6)
 
     est = _est(n_ens=2).fit(x, y)
-    held_out = [model.search[:, 3] for model in est.models_]
+    held_out = [model.search[:, 4] for model in est.models_]
     assert (held_out[0] - held_out[1]).abs().max() > 1e-3
     np.testing.assert_array_equal(est.predict(x_new), _est(n_ens=2).fit(x, y).predict(x_new))
 
@@ -817,9 +836,9 @@ def test_without_a_seed_the_process_decides(table):
     runs = []
     for seed in (0, 0, 1):
         torch.manual_seed(seed)
-        runs.append(_est(random_state=None).fit(x, y).model_.search.numpy())
+        runs.append(_est(random_state=None).fit(x, y).model_.search[:, 4].numpy())
     np.testing.assert_array_equal(runs[0], runs[1])
-    assert np.abs(runs[0][:, 3] - runs[2][:, 3]).max() > 0
+    assert np.abs(runs[0] - runs[2]).max() > 0
 
 
 def test_a_solution_survives_a_metric_that_fails(table, tmp_path, monkeypatch):
@@ -858,19 +877,3 @@ def test_threads_are_limited_wherever_the_cpu_computes(table, monkeypatch, devic
             torch.get_num_threads()) or own(*a))
     _est(device=device, n_threads=n_threads).fit(x, y).predict(x_new)
     assert set(seen) == {n_threads} and len(seen) >= 2 and torch.get_num_threads() == before
-
-
-def test_the_metric_of_the_selection_can_be_kept(monkeypatch):
-    x = _normal(400, 3)
-    y = (2 * x[:, :1] * x[:, 1:2] + _normal(400, 1, seed=1)).sigmoid()
-    picked, select = [], xrfm.TabularXRFM._select
-    monkeypatch.setattr(xrfm.TabularXRFM, "_select",
-                        lambda *a: picked.append(select(*a)) or picked[-1])
-    monkeypatch.setattr(xrfm, "_METRIC_OF_SELECTION", True)
-    _module(x, y, selection_rows=50, **PLAIN)  # nothing is selected
-    assert not picked
-    for rows, kept in ((50, True), (1000, False)):
-        model = _module(x, y, transform="sigmoid", selection_rows=rows, bandwidths=[1.5],
-                        ridges=[1e-2], n_rounds=2)
-        assert len(picked[-1][1]) > 0  # the selection did learn a metric
-        assert torch.equal(model.metric, picked[-1][3].to(model.metric)) is kept

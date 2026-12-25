@@ -906,7 +906,7 @@ The shared embedding keys do not apply.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `metric` | `"auto"` | `"full"` learns a matrix, which can also stretch along combinations of columns; `"diag"` learns one factor per input. `"auto"` is `"full"` up to 256 inputs. |
+| `metric` | `"auto"` | `"full"` learns a matrix, which can also stretch along combinations of columns; `"diag"` learns one factor per input. `"auto"` tries both and keeps the better one, or only `"diag"` with more than 256 inputs. |
 | `n_rounds` | `4` | Metric updates that are tried. `0`: kernel regression with the plain distance. |
 | `bandwidths` | `(0.5, 1.5, 5.0)` | Kernel widths that are tried, as multiples of the median distance between two rows. One number or a sequence of them; `save_model` needs a list or tuple, not an array. |
 | `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
@@ -928,13 +928,17 @@ space its predictions change most, stretches the space along them, and fits agai
 that do not matter shrink, so they no longer decide which rows are near. This is the
 recursive feature machine, or [xRFM](attribution.md) with a single leaf.
 
-**When to try it.** On small and medium tables, above all when only some of many columns,
-or a few combinations of them, matter. Every category level becomes one 0/1 input, so
-leave out ids with many levels or replace them by numbers.
+**When to try it.** On tables of up to some 10,000 rows with mostly numeric columns, some of
+which matter more than others, or only in combination, and with a target that is not mostly
+noise: there the learned metric gains most. On a noisy target, `n_rounds=0` is as good and
+much faster. Its errors differ from those of a trained network, so the mean of both is often
+better than either. Where thousands of rows with little noise follow a complicated pattern,
+the networks are better. Every category level becomes one 0/1 input, so leave out ids with
+many levels or replace them by numbers.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
-its square: the matrix of 10,000 rows takes 0.8 GB and that of 20,000 rows 3.2 GB. Choosing
-the settings adds one small fit per bandwidth, round and ridge. Beyond `max_centers` rows,
+its square: 10,000 rows take 1.2 GB and 20,000 rows 4.8 GB. Choosing the settings adds one
+small fit per bandwidth, metric, round and ridge. Beyond `max_centers` rows,
 a balanced sample of that size learns the metric and carries the coefficients, which are
 then fitted to all rows; time grows with rows × `max_centers`². A smaller `max_centers` is
 the first thing to change when a fit takes too long. The model keeps its centers, so it
@@ -953,11 +957,11 @@ The loss is squared error, also for classes. Other objectives, `label_smoothing`
 `ens_mode="vectorized"` are errors.
 
 **How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,
-balanced over the target. The bandwidth, the number of rounds and the ridge with the least
-squared error on them are used for a fit to all rows; `eval_set` has no part in it.
-`est.model_.search` lists what was tried: bandwidth, round, ridge, held-out error (in units
-of the scaled target). The rows are drawn one by one, so if several rows belong to one
-person or device, the choice favors settings that recognize them.
+balanced over the target. The bandwidth, the kind of metric, the number of rounds and the
+ridge with the least squared error on them are used for a fit to all rows; `eval_set` has no
+part in it. `est.model_.search` lists what was tried: bandwidth, 1 for a full metric, round,
+ridge, held-out error (in units of the scaled target). The rows are drawn one by one, so if
+several rows belong to one person or device, the choice favors settings that recognize them.
 
 **Probabilities.** The least squares fit of 0/1 classes leaves the range from 0 to 1. The
 held-out rows also fit the scale, the floor and the class shifts that turn it into
