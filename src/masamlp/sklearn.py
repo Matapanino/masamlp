@@ -112,6 +112,7 @@ from masamlp.models import (
     reads_tokens,
     wraps_trunk,
 )
+from masamlp.models.realmlp import RealMLPNet
 from masamlp.models.retrieval import move_corpus
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import (
@@ -745,7 +746,7 @@ class BaseMasaModel(BaseEstimator):
             }
             nets = [(self.model, params)]
             inner, name = inner_network(self.model, params)
-            if params.get(inner):
+            if params.get(inner) and isinstance(params[inner], dict):
                 params[inner] = dict(params[inner])  # a copy: it may be the caller's
                 nets.append((name, params[inner]))
             for name, net in nets:
@@ -862,6 +863,7 @@ class BaseMasaModel(BaseEstimator):
                 out_dim=out_dim,
                 num_embedding=self.num_embedding,
             )
+            self._check_skip_rate(model, member_model_params[member])
             if getattr(model, "needs_data_init", False):
                 # Data-driven initialization (RealMLP-TD's layerwise `std` +
                 # `he+5`). Gated on the model asking for it so a model that
@@ -1218,6 +1220,22 @@ class BaseMasaModel(BaseEstimator):
                 "as many, or one"
             )
 
+    def _check_skip_rate(self, model: torch.nn.Module, params: dict[str, Any]) -> None:
+        """A registered function may pass its params to a network that nobody knows here."""
+        given = any(
+            "linear_skip_lr_factor" in own for own in (params, *params.values())
+            if isinstance(own, dict)
+        )
+        rate = self.linear_skip_lr_factor
+        if (
+            rate != 1.0 and not given and getattr(model, "skip_weight", None) is not None
+            and getattr(model, "linear_skip_lr_factor", rate) != rate
+        ):
+            raise ValueError(
+                f"linear_skip_lr_factor={rate} does not reach the linear skip of model="
+                f"{self.model!r}; set it in model_params, next to linear_skip_idx"
+            )
+
     def _check_init_network(self, init_model: BaseMasaModel, params: list[dict[str, Any]]) -> None:
         """Weights of the same shape may still belong to other columns or functions."""
         options = {  # as the estimator calls them
@@ -1230,6 +1248,13 @@ class BaseMasaModel(BaseEstimator):
         for member, own in enumerate(params):
             ours = network_params(self.model, own)
             theirs = network_params(self.model, fitted[member % len(fitted)])
+            start = init_model.models_[member % len(init_model.models_)]
+            if ours != theirs and isinstance(start, RealMLPNet):  # maybe pickled before 0.17
+                from masamlp.core.serialization import former_meaning
+
+                then = copy.deepcopy(fitted[member % len(fitted)])
+                former_meaning(then, start.state_dict())
+                theirs = network_params(self.model, then)
             other = [options.get(name, name) for name in sorted(ours.keys() | theirs.keys())
                      if ours.get(name) != theirs.get(name)]
             if other:
@@ -1538,19 +1563,13 @@ class BaseMasaModel(BaseEstimator):
 def _check_auc_is_defined(
     metrics: list[BaseMetric], eval_sets: list[EvalSet], out_dim: int, selects_epoch: bool
 ) -> None:
-    """Warn about every eval set that holds a single class, and raise if its AUC is
-    needed to select the epoch."""
+    """Warn about every eval set on which an AUC is undefined, and raise if it is needed
+    there to select the epoch."""
+    aucs = [metric for metric in metrics if isinstance(metric, AUC)]
+    if not aucs:
+        return
     for es in eval_sets:
-        if len(np.unique(es.y_metric if out_dim > 2 else es.y_metric == 1)) > 1:
-            continue
-        # A subclass may score a single class: it is asked with even predictions, in the
-        # shape that the trainer gives them.
-        rows = len(es.y_metric)
-        even = np.full((rows, out_dim) if out_dim > 1 else rows, 1 / max(out_dim, 2), np.float32)
-        undefined = [
-            metric for metric in metrics
-            if isinstance(metric, AUC) and np.isnan(evaluate_metric(metric, es.y_metric, even))
-        ]
+        undefined = [metric for metric in aucs if not _defines_auc(metric, es.y_metric, out_dim)]
         if not undefined:
             continue
         problem = (
@@ -1563,6 +1582,18 @@ def _check_auc_is_defined(
                 "'logloss' first, or validate on rows of every class"
             )
         warnings.warn(f"{problem}; its score there is nan", stacklevel=4)
+
+
+def _defines_auc(metric: AUC, y: np.ndarray, out_dim: int) -> bool:
+    if type(metric).__call__ is AUC.__call__:
+        return len(np.unique(y if out_dim > 2 else y == 1)) > 1
+    # A subclass may read the labels its own way, or score a single class: it is asked with
+    # even predictions, in the shape that the trainer gives them.
+    even = np.full((len(y), out_dim) if out_dim > 1 else len(y), 1 / max(out_dim, 2), np.float32)
+    try:
+        return not np.isnan(evaluate_metric(metric, y, even))
+    except Exception:  # not about the labels: real predictions may well be scored
+        return True
 
 
 def _stratified_draw(

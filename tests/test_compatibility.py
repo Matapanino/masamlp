@@ -3,6 +3,8 @@ registered models, metrics called by hand and hand-made embeddings."""
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,7 +14,7 @@ from torch import nn
 
 from masamlp import MasaClassifier, MasaRegressor
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
-from masamlp.core.metrics import AUC, get_metric
+from masamlp.core.metrics import AUC, get_metric, make_metric
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.models import _MODEL_REGISTRY, ScalingLayer, register_model
 from masamlp.models.realmlp import RealMLPNet
@@ -148,8 +150,29 @@ def test_a_registered_model_keeps_its_own_arguments(tmp_path):
             other = clone(est).set_params(model_params={name: [5] for name in listed})
             with pytest.raises(ValueError, match="other values of"):
                 other.fit(X, Y, init_model=loaded)
+        free = [{"backbone_params": {"dropout": rate}} for rate in (0.1, 0.2)]
+        est.set_params(model_params=free[0]).fit(X, Y)
+        clone(est).set_params(model_params=free[1]).fit(X, Y, init_model=est)
     finally:
         del _MODEL_REGISTRY["widths"]
+
+
+@pytest.mark.parametrize("params", [
+    {"num_scaling": True, "scale_position": "first_layer"},
+    {"tower_groups": [[0, 1, 2]], "hidden_sizes": [8, 7]},
+])
+def test_going_on_from_a_network_whose_arguments_meant_something_else(params):
+    est = MasaRegressor(**KW, model="realmlp", model_params=params).fit(X, Y)
+    then = {"num_scaling": False} if "num_scaling" in params else {"tower_hidden_sizes": [4]}
+    old = copy.deepcopy(est)  # as 0.16.1 pickled it
+    for own in (old.model_params, old.resolved_model_params_, *old.resolved_member_model_params_):
+        own.update(then)
+    now = est.resolved_model_params_ if "num_scaling" in params else {
+        **params, "tower_hidden_sizes": [8, 7]}
+    clone(est).set_params(model_params=now).fit(X, Y, init_model=old)
+    assert old.resolved_model_params_.items() >= then.items()  # untouched
+    with pytest.raises(ValueError, match="other values of"):
+        clone(est).set_params(model_params={**now, "hidden_sizes": [5]}).fit(X, Y, init_model=old)
 
 
 def test_a_registered_model_is_loaded_with_the_arguments_it_was_saved_with(tmp_path, monkeypatch):
@@ -224,6 +247,35 @@ def test_a_subclass_of_auc_gets_only_predictions():
 
     targets = np.stack([labels, Y], axis=1)
     MasaRegressor(**KW, eval_metric=First()).fit(X, targets, eval_set=[(X, targets)])
+    single = np.stack([np.ones(len(X)), labels], axis=1)  # two classes, but not in the first
+    with pytest.warns(UserWarning, match="undefined"):
+        MasaRegressor(**KW, eval_metric=First()).fit(X, single, eval_set=[(X, single)])
+    with pytest.raises(ValueError, match="cannot select the best epoch"):
+        MasaRegressor(**KW, eval_metric=First(), restore_best=True).fit(
+            X, single, eval_set=[(X, single)])
+
+
+def test_labels_are_looked_at_only_for_an_auc():
+    class Gaps(MasaClassifier):
+        def _encode_eval_target(self, y):
+            return np.where(np.arange(len(y)) % 2, super()._encode_eval_target(y), None)
+
+    labels = np.digitize(Y, [-0.4, 0.4])
+    known = make_metric(lambda y_true, y_pred: float(sum(y is not None for y in y_true)),
+                        name="known", minimize=False)
+    est = Gaps(**KW, eval_metric=known).fit(X, labels, eval_set=[(X, labels)])
+    assert est.evals_result_["valid_0"]["known"] == [30.0]
+
+
+def test_an_auc_that_cannot_score_even_predictions_is_left_to_the_training():
+    class Spread(AUC):
+        def __call__(self, y_true, y_pred):
+            if np.ptp(y_pred) == 0:
+                raise ZeroDivisionError
+            return super().__call__(y_true, y_pred / np.ptp(y_pred))
+
+    est = MasaClassifier(**KW, eval_metric=Spread()).fit(X, Y > 0, eval_set=[(X, Y > 0)])
+    assert 0 <= est.evals_result_["valid_0"]["auc"][0] <= 1
 
 
 @pytest.mark.parametrize("predicted", [np.ones(3), np.full((3, 3), 1 / 3)])

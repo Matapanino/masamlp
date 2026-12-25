@@ -149,7 +149,7 @@ def save_model_dir(est: Any, path: str) -> None:
         torch.save({"members": [_cpu_state(m) for m in members]}, out / _STATE)
 
 
-def _former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:
+def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:
     """Rewrite ``params`` whose network had the weights ``state`` before 0.17 as those that
     build it now. Only for weights that do not fit: a registered model may use the same
     names for arguments and layers of its own."""
@@ -232,7 +232,7 @@ def load_model_dir(path: str, cls: type) -> Any:
         try:
             model = build(params, member_state)
         except RuntimeError:  # the weights do not fit: maybe a network from before 0.17
-            _former_meaning(params or {}, member_state)
+            former_meaning(params or {}, member_state)
             model = build(params, member_state)
         model.eval()
         est.models_.append(model)

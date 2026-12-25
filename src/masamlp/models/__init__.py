@@ -179,7 +179,9 @@ def network_params(name: str, params: dict) -> dict:
         full.update({k: p.default for k, p in signature.items() if p.default is not p.empty})
     full.update(params)
     key, inner = inner_network(name, full)
-    if key in full:
+    if key is None and full.get("backbone_params"):
+        key, inner = "backbone_params", "realmlp"  # what a dict of that name is for
+    if key in full and isinstance(full[key] or {}, dict):
         full[key] = network_params(inner, full[key] or {})
     fixed = {
         key: value for key, value in full.items()
