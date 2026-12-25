@@ -755,7 +755,7 @@ def test_an_interrupt_while_the_weights_go_back(
         if len(calls) == at + 1:
             raise KeyboardInterrupt
 
-    for at in range(5):
+    for at in range(4):  # two other epochs, each put in and taken out again
         calls.clear()
         with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
             patch.setattr(torch.nn.Module, "load_state_dict", interrupted)
@@ -764,6 +764,110 @@ def test_an_interrupt_while_the_weights_go_back(
         loaded = MasaClassifier.load_model(tmp_path / f"m{at}")
         np.testing.assert_array_equal(loaded.predict_proba(xv), want)
         np.testing.assert_array_equal(est.predict_proba(xv), want)
+
+
+@pytest.mark.parametrize("how", ["predict", "save_model", "pickle", "deepcopy", "interrupt"])
+def test_weights_that_were_changed_after_the_fit(
+        tmp_path, data, registered, three_epochs, monkeypatch, how):
+    """By more training or an average. They replace those of the best epoch, as they do in a
+    built-in network, and no prediction may take them back."""
+    registered(_Waiting)
+    x, y, xv, yv = data
+    est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    before, bias = est.predict_proba(xv), est.model_.output_layer.bias
+    if how == "interrupt":  # it left other weights in the network, and the next use puts it right
+        load, calls = torch.nn.Module.load_state_dict, []
+
+        def interrupted(net, state, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return load(net, state, **kwargs)
+
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(torch.nn.Module, "load_state_dict", interrupted)
+            est.predict_proba(xv)
+        np.testing.assert_array_equal(est.predict_proba(xv), before)
+    with torch.no_grad():
+        bias.add_(1.0)
+    changed = bias.detach().clone()
+    parts = [weight * _alone(est, state, xv) for state, weight in _states(est)]
+    if how == "save_model":
+        est.save_model(tmp_path / "m")
+        est = MasaClassifier.load_model(tmp_path / "m")
+    elif how in ("pickle", "deepcopy"):
+        est = pickle.loads(pickle.dumps(est)) if how == "pickle" else copy.deepcopy(est)
+    for _ in range(2):
+        got = est.predict_proba(xv)
+        np.testing.assert_allclose(got, sum(parts), atol=1e-6)
+        assert torch.equal(est.model_.output_layer.bias, changed)
+    assert not np.allclose(got, before)
+
+
+def _states(est):
+    """The weights that a prediction mixes: those that the network has now for the best epoch."""
+    now = {name: value.clone() for name, value in est.model_.state_dict().items()}
+    others = est._snapshot_models[0]
+    return [(others[epoch].state_dict() if epoch in others else now, weight)
+            for epoch, weight in est.snapshot_weights_[0].items()]
+
+
+def _alone(est, state, xv):
+    """The prediction of a new network with these weights."""
+    alone = clone(est).set_params(snapshots=None, n_epochs=0)
+    x, y = xv, np.arange(len(xv)) % len(est.classes_)
+    alone.fit(x, y)
+    alone.preprocessor_ = est.preprocessor_
+    alone.model_.load_state_dict(state)
+    return alone.predict_proba(xv).astype(np.float64)
+
+
+def test_the_table_is_prepared_before_other_threads_have_to_wait(data, registered, three_epochs):
+    registered(type("Same", (_Registered,), {}))
+    x, y, xv, yv = data
+    est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    transform, free = est.preprocessor_.transform, []
+
+    def watched(X):
+        with ThreadPoolExecutor(1) as pool:  # an RLock lets its own thread in
+            got = pool.submit(snapshots_mod._SWAPS.acquire, timeout=0.2).result()
+            if got:
+                pool.submit(snapshots_mod._SWAPS.release).result()
+        free.append(got)
+        return transform(X)
+
+    est.preprocessor_.transform = watched
+    est.predict_proba(xv)
+    assert free == [True]
+
+
+def test_a_checkpoint_does_not_copy_the_rows_of_an_init_model(tmp_path, data, monkeypatch):
+    x, y, _, _ = data
+    kw = {**_KW, "n_epochs": 1, "model": "modernnca", "model_params": _RETRIEVAL["modernnca"]}
+    old, seen = MasaClassifier(**kw).fit(x, y), []
+    real = sklearn_mod.fingerprint
+
+    def spy(settings, *args, **kwargs):
+        seen.append(settings["init_model"])
+        return real(settings, *args, **kwargs)
+
+    monkeypatch.setattr(sklearn_mod, "fingerprint", spy)
+    MasaClassifier(**kw).fit(x, y, init_model=old, checkpoint_dir=tmp_path)
+    [[begins]], state = seen, old.model_.state_dict()
+    begins = dict(begins)
+    assert list(begins) == list(state)
+    static = state.keys() & set(old.model_.static_state_keys)
+    assert static and all(begins[name].data_ptr() == state[name].data_ptr() for name in static)
+    assert all(torch.equal(begins[name], value) for name, value in state.items())
+
+
+def test_no_more_networks_than_epochs(data, monkeypatch, three_epochs):
+    """On a GPU there may be no room for another one."""
+    x, y, xv, yv = data
+    made, real = [], snapshots_mod.copy_network
+    monkeypatch.setattr(snapshots_mod, "copy_network", lambda net: made.append(1) or real(net))
+    est = MasaClassifier(**_KW, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    assert len(made) == len(est._snapshot_models[0]) == 2
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")

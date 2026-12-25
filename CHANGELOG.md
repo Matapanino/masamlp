@@ -76,8 +76,9 @@ New:
 Results that change without a new argument:
 
 - A registered function that returns a built-in network predicts `eval_batch_size` rows at a
-  time on a CPU, as the documentation says, and not 1024. That matters only if a prediction
-  depends on the other rows, for example by a hook.
+  time on a CPU, as the documentation says, and not 1024. Predictions change only if they
+  depend on the other rows, for example by a hook, but can take longer:
+  `eval_batch_size=1024` is as before.
 - With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
   persistent buffer, all members keep the buffer that they were trained with, like the first
   one, and not the last value of the schedule.

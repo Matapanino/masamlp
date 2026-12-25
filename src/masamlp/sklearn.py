@@ -100,7 +100,7 @@ from masamlp.core.snapshots import (
     loaded,
     mix_epochs,
     network_of,
-    on_cpu,
+    state_now,
 )
 from masamlp.core.trainer import (
     EvalSet,
@@ -1075,7 +1075,7 @@ class BaseMasaModel(BaseEstimator):
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
             with contextlib.nullcontext() if init_model is None else init_model._at_rest():
                 begins = None if init_model is None else [
-                    list(on_cpu(model.state_dict()).items()) for model in init_model.models_
+                    list(state_now(model).items()) for model in init_model.models_
                 ]
             mark = fingerprint(
                 {"masamlp version": __version__, "class": type(self), "tolerate": tolerate,
@@ -1088,6 +1088,7 @@ class BaseMasaModel(BaseEstimator):
                 trained=[p for module in objective.torch_modules()
                          for p in module.parameters() if p.requires_grad],
             )
+            del begins
             checkpoints = [
                 FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)
                 for i in range(self.n_ens)
@@ -1579,8 +1580,10 @@ class BaseMasaModel(BaseEstimator):
         self._check_fitted()
         mixtures = self._mixtures()
         networks = [net for nets in mixtures for net, _ in nets]
+        x_num, x_cat = self.preprocessor_.transform(X)
+        data = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
         with exclusive(networks):
-            preds = iter(self._network_predictions(networks, X, transform, rows))
+            preds = iter(self._network_predictions(networks, data, transform, rows))
 
         def mean(weights: list[float]) -> np.ndarray:
             # In float64: three probabilities near 1 can add up to more than 1 in float32.
@@ -1591,6 +1594,10 @@ class BaseMasaModel(BaseEstimator):
             next(preds) if len(nets) == 1 else mean([weight for _, weight in nets])
             for nets in mixtures
         ]
+
+    def __getstate__(self) -> dict[str, Any]:
+        with self._at_rest():  # brings up to date what the copy puts into its networks
+            return super().__getstate__()
 
     def _at_rest(self) -> contextlib.AbstractContextManager:
         """Every network has the weights of its best epoch here, also while another thread
@@ -1617,13 +1624,11 @@ class BaseMasaModel(BaseEstimator):
     def _network_predictions(
         self,
         networks: list[torch.nn.Module | EpochWeights],
-        X: Any,
+        data: TabularData,
         transform: Callable[[torch.Tensor], torch.Tensor],
         rows: torch.Tensor | None,
     ) -> list[np.ndarray]:
-        """Run every network over X, batched, on its prediction device."""
-        x_num, x_cat = self.preprocessor_.transform(X)
-        data = TabularData(torch.from_numpy(x_num), torch.from_numpy(x_cat))
+        """Run every network over the encoded rows, batched, on its prediction device."""
         members = [network_of(network) for network in networks]
         member_cuda = {d for m in members if (d := module_device(m)).type == "cuda"}
         if (
