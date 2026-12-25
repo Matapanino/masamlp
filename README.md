@@ -316,6 +316,15 @@ reg = MasaRegressor(model="danet", objective=asymmetric_mse)
 reg.fit(X, y, sample_weight=w)                 # weights just work
 ```
 
+Survival times with right-censoring ([docs/survival.md](docs/survival.md)):
+
+```python
+from masamlp import MasaSurvival
+
+surv = MasaSurvival(model="realmlp").fit(X, (time, event))  # event: 1, or 0 if censored
+surv.predict_survival_function(X_test, times=[30, 90])      # (n, 2) probabilities
+```
+
 Save/load is a plain directory (`manifest.json` + tensors, loaded with
 `weights_only=True` — no pickle execution):
 
