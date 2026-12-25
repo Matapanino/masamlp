@@ -41,9 +41,11 @@ how rows differ from each other. What the new rows have in common, such as a hig
 the old ones, is in their curve already, so it is taken out of the factors: in each interval,
 one number for all rows is moved to where the new rows are most likely (a registered model
 needs an `output_layer` for this). Leave `n_intervals` at `None` and give the times in the same
-unit. The last interval gets all later events. If the new rows were observed for a shorter
-time, the curves are flat after it, whatever the old model knew. A curve of few events is
-coarse. If both tables describe the same kind of rows, train on both together.
+unit: only a large mistake is noticed, not weeks instead of months. The last interval gets all
+later events. With `"cox"` the new model gets the network, and the curve that all rows share comes
+from the new rows as well. If these were observed for a shorter time, the curves of both are flat
+after it, whatever the old model knew. A curve of few events is coarse. If both tables describe
+the same kind of rows, train on both together.
 
 Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
 
