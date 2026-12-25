@@ -87,16 +87,20 @@ def cross_fit(
 
     The out-of-fold predictions are for blending, calibration, thresholds and scores. With
     ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, which
-    makes them slightly optimistic; without them they are clean.
+    makes them slightly optimistic; without them they are clean. Two things make them far too
+    good: rows in time order with a number for ``cv``, because the folds then learn from later
+    rows (the README has a split for these), and a column of ``X`` made from the targets of all
+    rows, such as a mean per category, which has to be made within each fold.
 
     Args:
         estimator: ``MasaClassifier``, ``MasaRegressor`` or a subclass of them, such as
-            ``MasaClassifier(**realmlp_td_params(...))``. It is not changed. Its
-            ``validation_fraction`` is not used.
+            ``MasaClassifier(**realmlp_td_params(...), restore_best=True)``. It is not
+            changed. Its ``validation_fraction`` is not used.
         X: All rows, as for ``fit``.
         y: Their targets. A classifier needs hard labels in a vector.
-        sample_weight: Optional weights. A row without weight is predicted, but has no say in
-            the choice of the epoch or the scores.
+        sample_weight: Optional weights for the training. In the choice of the epoch and the
+            scores all rows count the same, except those of weight 0, which are predicted but do
+            not count.
         cv: The number of folds: shuffled, and stratified by class for a classifier. For equal
             ``y`` and ``groups`` all classifiers get the same folds, and all regressors do,
             whatever their settings. Or a splitter of scikit-learn, or one of your own, whose

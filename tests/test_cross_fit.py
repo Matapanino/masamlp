@@ -710,22 +710,39 @@ def test_index_labels_that_are_row_numbers_are_taken(table):
     assert np.isnan(fitted.oof_prediction_[:100]).all()
 
 
+def folds_of_the_readme(X, y, time, known, today, size="5, test_size=7"):
+    text = (Path(__file__).parents[1] / "README.md").read_text()
+    code = text.split("# time: of each row")[1].split("```")[0].split("fitted =")[0]
+    names = {"np": np, "TimeSeriesSplit": TimeSeriesSplit,
+             "X": X, "y": y, "time": time, "known": known, "today": today}
+    exec("\n" + code.split("\n", 2)[2].replace("5, test_size=7", size), names)
+    return [names[name] for name in ("X", "y", "time", "known", "cv")]
+
+
 def test_the_folds_by_time_of_the_readme(table):
     """Several series, with rows in any order: every fold learns from times before its own."""
     X, y = table
-    text = (Path(__file__).parents[1] / "README.md").read_text()
-    code = text.split("# time: of each row")[1].split("```")[0].split("fitted =")[0]
     time = pd.Series(np.random.default_rng(1).permutation(np.repeat(np.arange(50), 3)))
     time.index = known_at = np.arange(150)[::-1]  # labels that are not positions
     known = pd.Series(time.to_numpy() + 2, index=known_at)
-    names = {"np": np, "time": time, "known": known, "TimeSeriesSplit": TimeSeriesSplit}
-    exec("\n" + code.split("\n", 2)[2], names)
-    assert len(names["cv"]) == 5
-    time = time.to_numpy()
-    for train, held in names["cv"]:
+    X, y, time, known, cv = folds_of_the_readme(X, y, time, known, today=49)
+    assert len(cv) == 5 and len(X) == len(y) == len(time) == 144
+    assert known.max() == 49 and time[cv[-1][1]].max() == 47
+    for train, held in cv:
         assert time[train].max() == time[held].min() - 3
-    last = cross_fit(MasaRegressor(**KW), X, y, cv=names["cv"])
-    assert np.isfinite(last.oof_prediction_[names["cv"][-1][1]]).all()
+    last = cross_fit(MasaRegressor(**KW), X, y, cv=cv)
+    assert np.isfinite(last.oof_prediction_[cv[-1][1]]).all()
+
+
+def test_the_folds_by_time_of_a_short_table(table):
+    """Targets that take 16 days: nothing was known before the first fold, so it is left out."""
+    X, y = table
+    time = np.repeat(np.arange(60), 3)[:150] + 10  # days 10 to 59
+    X, y, time, _, cv = folds_of_the_readme(X, y, time, time + 16, 59, "2, test_size=12")
+    assert time.max() == 43 and len(cv) == 1
+    train, held = cv[0]
+    assert time[held].min() == 32 and time[train].max() == 15
+    assert np.isfinite(cross_fit(MasaRegressor(**KW), X, y, cv=cv).oof_prediction_[held]).all()
 
 
 def test_the_error_says_how_to_go_on_with_the_folds_of_a_generator(table, tmp_path):

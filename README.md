@@ -166,7 +166,9 @@ The estimators are in `estimators_`, their rows in `splits_`.
   same folds, and all regressors do. For any other blend, such as a classifier with a
   regressor, another target or another library, give the others `cv=fitted.splits_`.
 - **Scores.** With `restore_best` or `early_stopping_rounds` the held-out rows also choose the
-  epoch, so `oof_score_` is slightly too good. Without them it is clean.
+  epoch, so `oof_score_` is slightly too good. Without them it is clean, unless a column of `X`
+  was made from the targets of all rows, such as a mean per category: make such a column within
+  each fold. `sample_weight` counts in the training only.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows.
@@ -174,11 +176,13 @@ The estimators are in `estimators_`, their rows in `splits_`.
   target is complete: for the sales of the next 7 days, the last of these; for whether something
   happens within 30 days, the end of the 30, also where it happened sooner. A fold learns only
   from rows that were complete before its first held-out day.
-  - First drop the rows whose `known` is still to come. Their targets can change, and they would
-    count in the scores and in a later `refit`.
-  - `test_size` is the number of days that you predict at once. If the first of them is 16 days
-    ahead, not tomorrow, add 15 days to `known`.
-  - If a fold has no training rows, use fewer folds.
+  - The first lines drop the rows whose `known` is still to come. Their targets can change, and
+    they would count in the scores and in a later `refit`.
+  - `test_size` is the number of days that you predict at once, counted by the `time` of the
+    rows. If the first of these is 16 days ahead, not tomorrow, add 15 days to `known`. The days
+    from a row to its target do not count here: they are in `known` already.
+  - The first days may have too few rows before them to train on. Such folds are left out. If
+    none remains, take fewer days for `test_size` or fewer folds.
   - Features may use only what you know when you predict. To predict the next 16 days at once,
     use sales up to 16 days before the row.
   - For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
@@ -194,10 +198,13 @@ from sklearn.model_selection import TimeSeriesSplit
 # time: of each row, its day, in any order and of any number of series.
 # known: the day on which its target is complete. The same as time if at once.
 time, known = np.asarray(time), np.asarray(known)
+done = known <= today
+X, y, time, known = X[done], y[done], time[done], known[done]
 days = np.unique(time)
 folds = TimeSeriesSplit(5, test_size=7).split(days)
 cv = [tuple(np.flatnonzero(np.isin(time, days[part])) for part in fold) for fold in folds]
 cv = [(train[known[train] < time[held].min()], held) for train, held in cv]
+cv = [(train, held) for train, held in cv if len(train)]
 fitted = cross_fit(estimator, X, y, cv=cv)
 ```
 
