@@ -34,6 +34,19 @@ New:
   probabilities. `xrfm_params()` sets the preprocessing it needs.
 - A registered model may set `solved = True` and implement `solve(train, generator)`, which
   then takes the place of gradient training.
+- `label_position="any"` in the `model_params` of `gpt` trains the label as one more
+  column, read at any position (`p_label_last`, `p_label_first`), next to a loss on the
+  columns (`gen_weight`). The model then predicts `p(y | x)` directly, with Bayes' rule,
+  or with both (`read`).
+- `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
+  hardly repeat as one quantile bin and the number itself, and shows the network also the
+  numbers of a column with few distinct values.
+- `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
+  distribution over about 64 points of the label and returns its mean.
+- Add the `aoarm_params(n_rows)` preset: `gpt` with both options, sized for the table.
+- `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
+  no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
+  large on average. A model saved by 0.16 has to be fitted again for this.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.

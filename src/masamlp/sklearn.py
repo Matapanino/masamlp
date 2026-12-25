@@ -683,7 +683,8 @@ class BaseMasaModel(BaseEstimator):
         if init_model is not None:
             pre: TabularPreprocessor = init_model.preprocessor_
         elif reads_tokens(self.model):
-            pre = FieldTokenizer(self.categorical_features)
+            exact = bool((self.model_params or {}).get("exact_numbers", False))
+            pre = FieldTokenizer(self.categorical_features, exact_numbers=exact)
         else:
             pre = TabularPreprocessor(
                 self.numeric_scaler,
@@ -835,6 +836,16 @@ class BaseMasaModel(BaseEstimator):
         )
         quantile_bins: dict[Any, Any] = {}
         found_keys: dict[Any, Any] = {}
+        label_bins = None
+        if reads_tokens(self.model) and not hasattr(self, "classes_"):
+            from masamlp.models.gpt import find_label_bins
+
+            if out_dim > 1:
+                raise ValueError(f"model={self.model!r} takes one target, got {out_dim}")
+            start = None
+            if init_model is not None:  # the bins belong to its network
+                start = init_model.resolved_model_params_["label_bins"]
+            label_bins = find_label_bins(train.y, train.weight, start)
 
         def corpus_target(y: np.ndarray) -> torch.Tensor:
             """Targets for a model that keeps training rows: class indices for the
@@ -924,6 +935,15 @@ class BaseMasaModel(BaseEstimator):
                     params[option] = self._name_groups(params[option], pre, params)
             if isinstance(pre, FieldTokenizer):
                 params["_field_slots"] = pre.field_slots_
+                if bool(params.get("exact_numbers", False)) != pre.exact_numbers:
+                    raise ValueError(
+                        "exact_numbers decides how the columns are read: it goes into "
+                        "model_params, the same for every member and for init_model"
+                    )
+                if pre.exact_numbers:
+                    params["slot_centers"] = pre.slot_centers_
+                if label_bins is not None:
+                    params["label_bins"] = label_bins
             return params
 
         resolved_params = resolve_params({})
@@ -1446,12 +1466,9 @@ class BaseMasaModel(BaseEstimator):
         return [name for name in dropped if getattr(self, name) is defaults[name]]
 
     def _check_generative(self, objective: BaseObjective) -> None:
-        """Generative models fit p(x | y), so nothing may reshape the loss on y."""
-        if not hasattr(self, "classes_") or self.objective is not None:
-            raise ValueError(
-                f"model={self.model!r} is a generative classifier: it needs MasaClassifier "
-                "with objective=None"
-            )
+        """Generative models have their own loss, so nothing may reshape the one on y."""
+        if self.objective is not None:
+            raise ValueError(f"model={self.model!r} has a loss of its own: it needs objective=None")
         if getattr(self, "_uses_soft_targets_", False):
             raise ValueError(f"model={self.model!r} does not support soft targets")
         if self.num_embedding is not None:

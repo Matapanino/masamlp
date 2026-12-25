@@ -102,6 +102,8 @@ _NON_PARAM_KEYS = frozenset(
         "n_num",
         "slot_sizes",
         "field_slots",
+        "slot_centers",
+        "label_bins",
     }
 )
 
@@ -122,6 +124,11 @@ _FREE_PARAMS = frozenset(
         "pytabkit_decay",
         "official_weight_decay",
         "auxiliary_weight",
+        "p_label_last",
+        "p_label_first",
+        "gen_weight",
+        "read",
+        "label_bins",
         "brier_coefficient",
         "mixture_alpha",
         "shrinkage",

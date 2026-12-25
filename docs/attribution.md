@@ -73,7 +73,9 @@ stopping on any metric), not the model designs.
 - **Autoregressive generative classifier (`gpt`)** — implemented in-house from
   published ideas: averaging over random column orders from Uria, Murray,
   Larochelle, *A Deep and Tractable Density Estimator*, ICML 2014
-  (arXiv:1310.1757); Transformers over table columns with permuted orders and
+  (arXiv:1310.1757), and training any-order autoregressive models from Shih, Sadigh,
+  Ermon, *Training and Inference on Any-Order Autoregressive Models the Right Way*,
+  NeurIPS 2022 (arXiv:2205.13554); Transformers over table columns with permuted orders and
   digit tokens from Borisov et al., *Language Models are Realistic Tabular Data
   Generators* (arXiv:2210.06280), and Solatorio, Dupriez, *REaLTabFormer*
   (arXiv:2302.02041); per-column discretization from Tiwald et al., *TabularARGN*

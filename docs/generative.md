@@ -16,7 +16,8 @@ model.predict_proba(X_test)
 
 Everything around the model works as usual: `sample_weight`, `class_weight`,
 multiclass targets, early stopping, `n_ens`, saving. It needs hard labels and the
-built-in objective, and trains with `ens_mode="loop"`. Regression is not supported.
+built-in objective, and trains with `ens_mode="loop"`. `MasaRegressor` can use it with
+the label [at any position](#the-label-at-any-position).
 
 ## How it reads a row
 
@@ -58,6 +59,59 @@ With `snapshots`, this reaches the networks of the best epochs only.
 any weight counts as half an average row, but `sample` never draws it. If the classes are
 distributed differently at prediction time, adjust the probabilities.
 
+## The label at any position
+
+```python
+from masamlp import MasaClassifier, aoarm_params
+
+model = MasaClassifier(**aoarm_params(n_rows=len(X_train)))
+```
+
+The preset sets `label_position="any"` in `model_params`, which makes the label one more
+column, turns on [exact numbers](#exact-numbers), and scales the network and the number
+of updates to the table.
+
+A training row reads its label last with probability `p_label_last`, first with
+`p_label_first`, and otherwise at a random position, both ends included. So the share of
+the rows that read it last is `p_label_last + (1 - p_label_last - p_label_first) /
+(columns + 1)`: with the defaults 62.5% for a single column, and close to 50% for many.
+The loss is the label's own term plus `gen_weight` times the mean term of the columns. One
+network then holds `p(y | x)`, `p(x | y)` and what lies between: an any-order
+autoregressive model of the row and its label (Uria et al. 2014; Shih et al. 2022).
+
+`read` chooses the prediction. `"last"` (default) takes `p(y | x)` directly where the
+label is read last: one pass per order, whatever the number of classes. `"first"` is
+Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
+`field_log_likelihood` always read the label first. A reading that no row was trained for
+is an error: with `p_label_last=1` or `gen_weight=0`, no column learns to follow the
+label, and with `p_label_first=1` the label never follows the columns.
+
+`MasaRegressor` learns a distribution over about 64 points of the label, fewer for a small
+table, and predicts its mean. The points are the smallest and the largest label and the
+means of the quantile bins between them. A label counts as the two points around it,
+weighted so that they average to it. That needs `read="last"`; `sample` and
+`field_log_likelihood` are for classifiers. With `init_model`, labels beyond the points of
+the fitted model move its outer point out to them, so an outlier among the new labels
+changes the predictions that the fit starts from.
+
+## Exact numbers
+
+`exact_numbers=True` in `model_params` changes how a numeric column with fewer than 20
+rows per distinct value is read. It becomes one token, one of about 64 quantile bins,
+and the network also sees smooth functions of the number itself. The bin is predicted
+with weights that change smoothly from bin to bin, so neighbouring bins learn from each
+other. A column with few distinct values keeps one token per value and gets the same
+additions, if it has more than two values. Categories, and numbers that repeat but take
+several tokens, stay as they are.
+
+Bayes' rule sees the number of a bin only as that bin: the number itself helps to predict
+the columns read after it, but does not enter its own likelihood. So `read="first"`,
+`"both"` and `field_log_likelihood` can miss a difference between the classes inside a bin
+that `read="last"` sees.
+
+`sample` draws a bin and then a number from its range, as the values of `fit` are spread
+there, but without the short decimal form the column may have had.
+
 ## Rows and evidence
 
 ```python
@@ -69,10 +123,11 @@ scores = field_log_likelihood(model, X_test)      # (rows, columns, classes)
 evidence = scores[:, :, 1] - scores[:, :, 0]      # per column, for class 1
 ```
 
-For a single model (`n_ens=1`, no `snapshots`), `evidence` summed over columns plus the log prior odds
-is the model's logit. The separate columns can be useful features for a second-stage
-model. Compute them out of fold for the rows the second stage trains on: a model has seen
-its own training rows with their labels and scores them too well.
+For a single model (`n_ens=1`, no `snapshots`), `evidence` summed over columns plus the log prior
+odds is the model's logit (with `label_position="any"`, that of `read="first"`). The separate
+columns can be useful features for a second-stage model. Compute them out of fold for the
+rows the second stage trains on: a model has seen its own training rows with their labels
+and scores them too well.
 
 Generated categories come back as text, also those of numbers. A column of integers or
 booleans keeps its dtype unless a generated cell of it is missing: then integers are floats
@@ -108,4 +163,6 @@ high incomes, come out like the ones that were seen.
 
 See [the parameter table](parameters.md#gpt--generative-classifier). The preset is a
 starting point for large tables on a GPU. For a few thousand rows, use something
-like `d_model=64`, `n_layers=3` and several times the epochs.
+like `d_model=64`, `n_layers=3` and several times the epochs. `aoarm_params(n_rows)`
+does that by itself, aiming at 1,000 updates or more within 60 epochs; it too is a
+starting point.

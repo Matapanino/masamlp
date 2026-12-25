@@ -20,27 +20,32 @@ from masamlp.models.gpt import TabularGPT
 
 def _members(est: MasaClassifier) -> list[TabularGPT]:
     check_is_fitted(est, "models_")
-    if not isinstance(est.model_, TabularGPT):
+    if not isinstance(est.model_, TabularGPT) or not hasattr(est, "classes_"):
         raise ValueError(f"needs a classifier fitted with model='gpt', got model={est.model!r}")
+    if not all(net.columns_see_label for net in est.models_):
+        raise ValueError(
+            "the columns are read after the label here, which needs a fit with "
+            "p_label_last < 1 and gen_weight > 0"
+        )
     return est.models_
 
 
-def _given_codes(pre: FieldTokenizer, given: pd.DataFrame) -> np.ndarray:
-    """``given`` as :meth:`TabularGPT.sample` takes it. A missing cell is drawn, but not
-    as missing."""
+def _given_codes(pre: FieldTokenizer, given: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """``given`` and its exact numbers, as :meth:`TabularGPT.sample` takes them. A missing
+    cell is drawn, but not as missing."""
     names = pre.feature_names_in_
     wrong = [name for name in given.columns if names.count(name) != 1]
     if wrong:
         raise ValueError(f"given has columns that are unknown or repeated in fit: {wrong}")
     frame = given.reindex(columns=names)
-    _, codes = pre.transform(frame)
+    numbers, codes = pre.transform(frame)
     missing = [
         len(part) + 1 if spec["missing"] and part and name in given else 0
         for name, spec in zip(names, pre.columns_, strict=True)
         for part in spec["parts"]
     ]
     known = np.repeat(frame.notna().to_numpy(), pre.field_slots_, axis=1)
-    return np.where(known, codes, -1 - np.array(missing))
+    return np.where(known, codes, -1 - np.array(missing)), numbers
 
 
 def sample(
@@ -72,13 +77,15 @@ def sample(
     rng = np.random.default_rng(random_state)
     generator = torch.Generator().manual_seed(int(rng.integers(2**63)))
     if given is None:
-        codes = np.full((n, len(members[0].offsets)), -1, dtype=np.int64)
+        n_numbers, n_slots = pre.transform_width()
+        codes = np.full((n, n_slots), -1, dtype=np.int64)
+        numbers = np.zeros((n, n_numbers), dtype=np.float32)
     else:
         given = pre._as_frame(given)
         given = given.set_axis([str(c) for c in given.columns], axis=1)
         if len(given) != n:
             raise ValueError(f"given has {len(given)} rows, but n={n}")
-        codes = _given_codes(pre, given)
+        codes, numbers = _given_codes(pre, given)
     if label is not None:
         index = np.flatnonzero(est.classes_ == label)
         if len(index) == 0:
@@ -102,11 +109,12 @@ def sample(
             for start in range(0, len(share), batch_size):
                 rows = share[start : start + batch_size]
                 keep = torch.from_numpy(codes[rows]).to(module_device(model))
+                z = torch.from_numpy(numbers[rows]).to(keep.device)
                 labels, order = torch.from_numpy(y[rows]).to(keep.device), None
                 if label is None and given is not None:
-                    labels, order = model.sample_labels(keep, generator)
+                    labels, order = model.sample_labels(keep, generator, z)
                     y[rows] = labels.cpu().numpy()
-                new = model.sample(labels, generator, temperature, keep, order)
+                new = model.sample(labels, generator, temperature, keep, z, order)
                 codes[rows] = new.cpu().numpy()
     out = pre.decode(codes, rng)
     if given is not None:
@@ -129,12 +137,13 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     ``(n_rows, n_columns, n_classes)``.
 
     Summed over columns and added to the log prior, it is the log posterior up
-    to a constant (for one network, exactly the model's own). A column's
-    difference between classes is its evidence, which makes a useful feature
-    for a second-stage model.
+    to a constant (for one network, exactly the model's own, but with
+    ``label_position="any"`` that of ``read="first"``, not of the default ``"last"``).
+    A column's difference between classes is its evidence, which makes a useful
+    feature for a second-stage model.
     """
     members = _members(est)
-    _, codes = est.preprocessor_.transform(X)
+    numbers, codes = (torch.from_numpy(a) for a in est.preprocessor_.transform(X))
     slots = est.preprocessor_.field_slots_
     starts = np.cumsum([0, *slots[:-1]])
     total = 0.0
@@ -144,7 +153,9 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
             model.eval()
             device = module_device(model)
             parts = [
-                model.class_log_likelihood(torch.from_numpy(codes[i : i + batch_size]).to(device))
+                model.class_log_likelihood(
+                    codes[i : i + batch_size].to(device), numbers[i : i + batch_size].to(device)
+                )
                 .cpu()
                 .numpy()
                 for i in range(0, max(1, len(codes)), batch_size)
