@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from typing import Any
 
@@ -28,6 +29,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 from torch.func import functional_call, stack_module_state
+from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.nn.modules.batchnorm import _BatchNorm
 
 from masamlp.core.callbacks import EpochHook
@@ -286,6 +288,15 @@ def _check_same_buffers(before: dict[str, str], after: dict[str, str]) -> None:
             f"{changed}. Members that train together would not see the new value; register each "
             'buffer with a tensor of its own, or use ens_mode="loop"'
         )
+
+
+def attention_inside_vmap(device: torch.device) -> AbstractContextManager:
+    """Attention that several members can train with. On a GPU, the backward pass of PyTorch's
+    memory-efficient kernel fails inside vmap ("LSE is not correctly aligned"), and PyTorch takes
+    that kernel wherever flash attention is not possible, such as on a T4 or in float32."""
+    if device.type != "cuda":
+        return nullcontext()
+    return sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.MATH])
 
 
 def fit_vectorized(
@@ -679,7 +690,10 @@ def fit_vectorized(
                 for obj, ls_base in zip(objectives, ls_bases, strict=True):
                     obj.label_smoothing = ls_base * ls_schedule(t)
 
-            with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled):
+            with (
+                torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled),
+                attention_inside_vmap(device),
+            ):
                 raw = vmodel(params, buffers, batch.x_num, batch.x_cat)  # (k, n, out)
             member_batches = not config.share_training_batches
             if same_objective:

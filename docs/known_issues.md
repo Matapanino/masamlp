@@ -80,3 +80,9 @@
   `tab_transformer` (on a table with categories) end in an error of PyTorch
   with `ens_mode="vectorized"`, also without dropout. The default,
   `ens_mode="loop"`, works.
+- **KI-016 — vectorized transformers with flash attention.** On CUDA, the
+  members of a vectorized ensemble use flash attention or the plain formula,
+  because PyTorch cannot train its memory-efficient kernel for several
+  members at once. The plain one is measured on a T4 (PyTorch 2.11). Flash
+  attention, which newer GPUs take in mixed precision, is not. If it fails
+  there, use `ens_mode="loop"` or `amp=False`.

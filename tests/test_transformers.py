@@ -3,6 +3,7 @@ import pytest
 import torch
 
 from masamlp.classifier import MasaClassifier
+from masamlp.core import ensemble
 from masamlp.models import build_model
 from masamlp.models.base import TokenEmbedding
 from masamlp.regressor import MasaRegressor
@@ -85,6 +86,17 @@ def test_tab_transformer_numeric_embedding_extension(mixed_df):
 # numerics (tokenize_numeric=False) so it keeps rejecting the option
 # (test_input_routing.py::test_selective_embedding_rejected_for_non_tokenizing_token_model).
 # ---------------------------------------------------------------------------
+def test_attention_of_several_members_on_cuda():
+    """PyTorch's memory-efficient attention has no backward pass inside vmap on a GPU."""
+    enabled = torch.backends.cuda.mem_efficient_sdp_enabled
+    assert enabled()
+    with ensemble.attention_inside_vmap(torch.device("cuda", 0)):
+        assert not enabled() and torch.backends.cuda.math_sdp_enabled()
+    with ensemble.attention_inside_vmap(torch.device("cpu")):
+        assert enabled()
+    assert enabled()
+
+
 def test_ft_transformer_num_embedding_idx_none_matches_main_pin():
     """Pinned reference recorded from `main` (before 0.9.4's routing change)
     with `python -c` at the bottom of this test file's PR: build_model +
