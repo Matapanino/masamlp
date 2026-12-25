@@ -311,3 +311,66 @@ def test_retrieval_models_do_not_read_the_label_of_a_held_out_row():
     kw = {**KW, "model": "modernnca", "n_epochs": 3, "eval_metric": "auc"}
     fitted = cross_fit(MasaClassifier(**kw), X, y, cv=3)
     assert 0.35 < fitted.oof_score_ < 0.65
+
+
+def test_scores_of_large_targets_are_those_of_the_fit(table):
+    X, y = table
+    y = 1.7e9 + np.round(y * 50)  # seconds since 1970: float32 holds every 128th
+    fitted = cross_fit(MasaRegressor(**KW, restore_best=True), X, y, cv=3)
+    best = [min(est.evals_result_["valid_0"]["rmse"]) for est in fitted.estimators_]
+    np.testing.assert_allclose(fitted.fold_scores_, best, rtol=1e-6)
+    together = np.sqrt(np.mean(np.square(best)))  # folds of one size
+    assert fitted.oof_score_ == pytest.approx(together, rel=1e-6)
+
+
+def test_the_members_of_every_fold_have_seeds_of_their_own(table):
+    X, y = table
+    est = MasaRegressor(**KW, n_ens=2, member_params=[{"random_state": 6}, {}])
+    fitted = cross_fit(est, X, y, cv=4)  # the second member of fold 1 would get 3 + 2 + 1
+    for one in fitted.estimators_:
+        first, second = one.predict_members(X).reshape(len(X), -1).T
+        assert np.abs(first - second).max() > 1e-3
+    assert [e.random_state for e in fitted.estimators_] == [3, 6, 8, 10]
+
+
+def test_folds_that_change_with_every_call_cannot_be_continued(table, no_fit, tmp_path):
+    X, y = table
+    with pytest.raises(ValueError, match="random_state"):
+        cross_fit(
+            MasaRegressor(**KW), X, y, cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path
+        )
+
+
+def test_a_metric_that_a_later_fold_lacks_is_found_before_the_first_fit(table, no_fit):
+    X, _ = table
+    y = np.r_[np.arange(75) % 2, np.ones(75)].astype(float)
+    with pytest.raises(ValueError, match="single class"):
+        cross_fit(
+            MasaRegressor(**KW, eval_metric="auc", restore_best=True), X, y, cv=TimeSeriesSplit(3)
+        )
+    with pytest.raises(ValueError, match="eval_metric"):
+        cross_fit(MasaRegressor(**KW, eval_metric=[]), X, y, cv=3)
+
+
+@pytest.mark.parametrize("missing", [np.nan, None, pd.NaT])
+def test_a_row_without_a_group_is_refused(table, no_fit, missing):
+    X, y = table
+    groups = np.repeat(np.arange(50), 3).astype(object)
+    groups[7] = missing
+    with pytest.raises(ValueError, match="without a group"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=3, groups=groups)
+
+
+def test_labels_of_type_object_and_classes_that_only_the_init_model_knows(table):
+    X, y = table
+    labels = (y > 0.5).astype(int)
+    fitted = cross_fit(MasaClassifier(**KW), X, labels.astype(object), cv=3)
+    again = cross_fit(MasaClassifier(**KW), X, labels, cv=3)
+    np.testing.assert_array_equal(fitted.oof_prediction_, again.oof_prediction_)
+
+    start = MasaClassifier(**KW).fit(X, three(y))
+    order = np.argsort(three(y), kind="stable")  # the last fold holds every "top" row
+    folds = [(np.setdiff1d(order, held), held) for held in np.split(order, [60, 118])]
+    fitted = cross_fit(MasaClassifier(**KW), X, three(y), cv=folds, init_model=start)
+    assert fitted.classes_.tolist() == ["low", "mid", "top"]
+    assert fitted.oof_prediction_.shape == (150, 3)
