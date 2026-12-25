@@ -204,8 +204,8 @@ class TabularGPT(nn.Module):
         self.read = read or ("last" if self.any_order else "first")
         if self.read not in (("last", "first", "both") if self.any_order else ("first",)):
             raise ValueError(
-                f"read must be 'last', 'first' or 'both', the first and the last with "
-                f"label_position='any' only; got {read!r}"
+                "read must be 'last', 'first' or 'both', and 'last' and 'both' need "
+                f"label_position='any'; got read={read!r}"
             )
         if min(p_label_last, p_label_first) < 0 or p_label_last + p_label_first > 1:
             raise ValueError("p_label_last and p_label_first must be shares of the rows")

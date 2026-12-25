@@ -904,7 +904,7 @@ The shared embedding keys do not apply.
 | `dropout` | `0.1` | Dropout on attention weights and both residual branches. |
 | `n_orders` | `8` | Column orders averaged at prediction, 1 or an even number. Cost grows with `n_orders` × classes. Can change [after the fit](generative.md#how-it-reads-a-row). |
 | `n_fit_orders` | `2` | Orders used to score `eval_set` during `fit`. |
-| `label_position` | `"first"` | `"first"` gives the label before the columns and never predicts it. `"any"` makes it one more column, read at any position; the parameters below apply to `"any"` only. |
+| `label_position` | `"first"` | `"first"` gives the label before the columns and never predicts it. `"any"` makes it one more column, read at any position. Only then do `p_label_last`, `p_label_first`, `gen_weight` and `read` have an effect. |
 | `p_label_last` | `0.5` | Share of the training rows that always read the label after all columns. Rows at a random position add to it: `p_label_last + (1 - p_label_last - p_label_first) / (columns + 1)` of all rows read it there. |
 | `p_label_first` | `0.25` | Share that always reads it before all columns. The remaining rows read it at a random position, both ends included. |
 | `gen_weight` | `1.0` | Weight of the columns' mean negative log-likelihood, next to that of the label. `0` with `p_label_last=1` is a plain classifier. |

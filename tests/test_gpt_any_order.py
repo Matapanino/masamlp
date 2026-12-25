@@ -298,7 +298,7 @@ def test_the_label_alone():
     ({"read": "middle"}, "read"),
     ({"p_label_last": 0.9, "p_label_first": 0.2}, "p_label_last"),
     ({"gen_weight": -1.0}, "gen_weight"),
-    ({"label_position": "first", "read": "both"}, "read"),
+    ({"label_position": "first", "read": "both"}, "'last' and 'both' need label_position='any'"),
     # What was never trained cannot be read.
     ({"read": "first", "p_label_last": 1.0, "p_label_first": 0.0}, "read='first'.*p_label_last"),
     ({"read": "both", "p_label_last": 1.0, "p_label_first": 0.0}, "read='both'.*p_label_last"),
