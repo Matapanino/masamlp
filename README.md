@@ -155,6 +155,7 @@ fitted.predict_proba(X_test)    # the mean of the five estimators
 
 Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
 estimator chooses its epoch on other rows and every row trains four of the five.
+With `checkpoint_dir=folder`, the same call goes on where it was interrupted.
 The estimators are in `estimators_`, their rows in `splits_`.
 
 - **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
@@ -163,7 +164,11 @@ The estimators are in `estimators_`, their rows in `splits_`.
 - **Scores.** With `restore_best` or `early_stopping_rounds` the held-out rows also choose the
   epoch, so `oof_score_` is slightly too good. Without them it is clean.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
-- **Rows that belong together.** `groups=` keeps a person or a period on one side.
+- **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
+- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Sort
+  the rows by time and give `cv=TimeSeriesSplit(5)`, whose folds learn from earlier rows only,
+  the last fold from the most. For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the
+  mean of all.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose.
 

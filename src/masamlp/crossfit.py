@@ -80,9 +80,9 @@ def cross_fit(
     """Fit a clone of ``estimator`` per fold and predict the rows that each fold holds out.
 
     The held-out rows are the ``eval_set`` of the fit, so ``restore_best`` and
-    ``early_stopping_rounds`` choose an epoch on other rows in every fold, and every row
-    trains most of the estimators. Preprocessing, target scale and, for the models that
-    answer from training rows, the rows they keep all belong to the fold.
+    ``early_stopping_rounds`` choose an epoch on other rows in every fold. With a number for
+    ``cv``, every row trains all estimators but one. Preprocessing, target scale and, for the
+    models that answer from training rows, the rows they keep all belong to the fold.
 
     The out-of-fold predictions are for blending, calibration, thresholds and scores. With
     ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, which
@@ -98,17 +98,18 @@ def cross_fit(
             the choice of the epoch or the scores.
         cv: The number of folds: shuffled, and stratified by class for a classifier. For equal
             ``y`` and ``groups`` all classifiers get the same folds, and all regressors do,
-            whatever their settings. Or a splitter of scikit-learn or of your own, whose
+            whatever their settings. Or a splitter of scikit-learn, or one of your own, whose
             ``split`` gets ``y`` and ``groups`` as you gave them. Or an iterable of
-            ``(train, held_out)`` row numbers, such as the ``splits_`` of an earlier call: a
-            blend of a classifier with a regressor, or of other targets, needs those.
+            ``(train, held_out)`` row numbers (positions, not labels of an index), such as the
+            ``splits_`` of an earlier call: a blend of a classifier with a regressor, or of
+            other targets, needs those.
         groups: Optional group of every row. No group may be on both sides of a fold. A number
             of folds keeps them together; for a regression, those folds are not shuffled.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
             call continues where it was interrupted. A splitter without a seed then goes on
             with the folds of the first call, and a warning says so; an iterable has to give
             the same folds again. For one run at a time: two in one folder overwrite each
-            other's checkpoints.
+            other's checkpoints, or stop each other.
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
             that has seen the rows makes the out-of-fold predictions too good, and a callback
             that remembers something has to start afresh at epoch 0.
@@ -151,6 +152,8 @@ def cross_fit(
         given = y if classes is None else np.searchsorted(classes, y), groups
     split = partial(_splits, cv, X, *given, classes)
     splits = split()
+    if isinstance(cv, int | np.integer):
+        split = None  # a second call gives the same
     folds = None if checkpoint_dir is None else Path(checkpoint_dir) / "folds.npz"
     if folds is not None:
         splits = _first_splits(folds, splits, split, len(y))
@@ -218,6 +221,7 @@ def cross_fit(
 
 
 def _splits(cv: Any, X: Any, y: Any, groups: Any, classes: np.ndarray | None) -> Splits:
+    numbered = not isinstance(X, pd.DataFrame) or X.index.equals(pd.RangeIndex(len(X)))
     if isinstance(cv, int | np.integer):
         # One seed for all, so that the predictions of several estimators can be blended and
         # their scores compared fold by fold.
@@ -228,21 +232,26 @@ def _splits(cv: Any, X: Any, y: Any, groups: Any, classes: np.ndarray | None) ->
             cv = StratifiedGroupKFold(cv, shuffle=True, random_state=0)
         else:
             cv = GroupKFold(cv)
-    return [(np.asarray(train), np.asarray(held)) for train, held in cv.split(X, y, groups)]
+    splits = []
+    for i, fold in enumerate(cv.split(X, y, groups)):
+        if not numbered and any(isinstance(rows, pd.Index) for rows in fold):
+            raise ValueError(
+                f"fold {i} holds labels of the index of X, and cv has to give row numbers: "
+                "`X.index.get_indexer(labels)` finds them if no label occurs twice"
+            )
+        train, held = fold
+        splits.append((np.asarray(train), np.asarray(held)))
+    return splits
 
 
 def _first_splits(
-    path: Path, splits: Splits, split: Callable[[], Splits], n_rows: int
+    path: Path, splits: Splits, split: Callable[[], Splits] | None, n_rows: int
 ) -> Splits:
     """The folds that the run in this folder began with. A splitter without a seed goes on with
-    them; whatever gives the same folds on every call has to give those."""
+    them; whatever gives the same folds on every call (``split`` is None if that is known) has
+    to give those."""
     if not path.exists():
-        if _has_checkpoints(path.parent) and _random(splits, split):
-            raise ValueError(
-                f"{path} is missing, and cv gives other folds on every call: the checkpoints "
-                "next to it cannot be used. Delete the folder or use another one"
-            )
-        return splits
+        return splits  # next to checkpoints, the first fit finds out whether they are the same
     try:
         with np.load(path) as kept:
             first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
@@ -256,9 +265,10 @@ def _first_splits(
         ) from err
     if _same(first, splits):
         return splits
-    if fits and _random(splits, split):
+    if fits and split is not None and _random(splits, split):
         warnings.warn(
-            f"cv gives other folds on every call; cross_fit goes on with those in {path}",
+            f"cv gives other folds on every call; cross_fit goes on with those in {path}. A "
+            "changed cv, or changed groups, need another folder: here they change nothing",
             stacklevel=3,
         )
         return first

@@ -547,7 +547,7 @@ def test_a_warning_names_the_folds_that_replace_random_ones(table, tmp_path, rec
     first = fit(3, 0)
     fit(3, 0)
     assert not [w for w in recwarn if "folds" in str(w.message)]
-    with pytest.warns(UserWarning, match="other folds on every call.*folds.npz"):
+    with pytest.warns(UserWarning, match="other folds on every call.*folds.npz.*changed cv"):
         other = fit(3, 1)
     np.testing.assert_array_equal(other.splits_[0][1], first.splits_[0][1])
     with pytest.raises(ValueError, match="other folds"):
@@ -597,14 +597,64 @@ def test_random_folds_that_are_alike_by_chance(table, tmp_path):
     np.testing.assert_array_equal(first.oof_prediction_, again.oof_prediction_)
 
 
-def test_checkpoints_whose_random_folds_are_lost(table, tmp_path, monkeypatch):
+def test_checkpoints_whose_random_folds_are_lost(table, tmp_path):
     X, y = table
     call = dict(cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path)
     cross_fit(MasaRegressor(**KW), X, y, **call)
     (tmp_path / "folds.npz").unlink()
-    monkeypatch.setattr(MasaRegressor, "fit", None)
-    with pytest.raises(ValueError, match="folds.npz is missing.*Delete the folder"):
-        cross_fit(MasaRegressor(**KW), X, y, **call)
+    with pytest.raises(ValueError, match="belongs to another fit"):  # by its first fold
+        cross_fit(MasaRegressor(**KW), X, y, **call, callbacks=[lambda _: pytest.fail("trained")])
+
+
+def test_folds_that_only_a_new_process_draws_again_go_on_without_their_file(table, tmp_path):
+    X, y = table
+
+    def call():  # as in a script that sets the seed once
+        np.random.seed(0)
+        return cross_fit(
+            MasaRegressor(**KW), X, y, cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path
+        )
+
+    whole = call()
+    (tmp_path / "folds.npz").unlink()
+    np.testing.assert_array_equal(whole.oof_prediction_, call().oof_prediction_)
+
+
+def test_a_number_of_folds_is_drawn_once(table, tmp_path, monkeypatch):
+    X, y = table
+    est, groups, calls = MasaRegressor(**KW), np.arange(150) % 50, []
+    cross_fit(est, X, y, cv=3, checkpoint_dir=tmp_path)
+    (tmp_path / "folds.npz").unlink()
+    split = GroupKFold.split
+    monkeypatch.setattr(
+        GroupKFold, "split", lambda self, *args: calls.append(1) or split(self, *args)
+    )
+    with pytest.raises(ValueError, match="belongs to another fit"):
+        cross_fit(est, X, y, cv=3, groups=groups, checkpoint_dir=tmp_path)
+    assert calls == [1]
+    cross_fit(est, X, y, cv=3, checkpoint_dir=tmp_path / "other")
+    with pytest.raises(ValueError, match="other folds"):
+        cross_fit(est, X, y, cv=3, groups=groups, checkpoint_dir=tmp_path / "other")
+    assert calls == [1, 1]
+
+
+def test_index_labels_are_not_taken_for_row_numbers(table, no_fit):
+    X, y = table
+    class Past:
+        def split(self, X, y=None, groups=None):
+            yield X.index[:100], X.index[100:]
+
+    with pytest.raises(ValueError, match="labels of the index.*row numbers"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=Past())
+    with pytest.raises(ValueError, match="labels of the index.*row numbers"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=[(X.index[:100], X.index[100:])])
+
+
+def test_index_labels_that_are_row_numbers_are_taken(table):
+    X, y = table
+    X = X.reset_index(drop=True)
+    fitted = cross_fit(MasaRegressor(**KW), X, y, cv=[(X.index[:100], X.index[100:])])
+    assert np.isnan(fitted.oof_prediction_[:100]).all()
 
 
 def test_the_error_says_how_to_go_on_with_the_folds_of_a_generator(table, tmp_path):
