@@ -34,7 +34,7 @@ from masamlp.competing import CompetingRisks
 from masamlp.core.checkpoint import AnotherFit
 from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
-from masamlp.sklearn import BaseMasaModel
+from masamlp.sklearn import BaseMasaModel, _stratified_draw
 from masamlp.utils.validation import as_sample_weight, check_consistent_length
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
@@ -132,12 +132,15 @@ def cross_fit(
     ``snapshots`` the weights of several epochs, which makes them slightly optimistic, more so
     the fewer rows a fold holds out. They are clean without these, or if the estimator has a
     ``validation_fraction``: every fold then sets this share of its training rows aside to choose
-    on, which do not train it. Two things make the predictions far too good: rows in time order
-    with a number for ``cv``, because the folds then learn from later rows (take
-    :func:`time_folds` for these; what a ``MasaSurvival`` needs besides is in docs/survival.md),
-    and a column of ``X`` made from the targets of all rows, such as a mean per category. Make it
-    for each fold, from its training rows alone, and fit the folds one by one, with
-    ``cv=[(train, held_out)]``.
+    on, which do not train it. These are drawn from all of its days: if rows of neighboring days
+    are alike, such as those of one customer, they choose too late an epoch, and with the folds
+    of :func:`time_folds` a fixed ``n_epochs`` is better.
+
+    Two things make the predictions far too good: rows in time order with a number for ``cv``,
+    because the folds then learn from later rows (take :func:`time_folds` for these; what a
+    ``MasaSurvival`` needs besides is in docs/survival.md), and a column of ``X`` made from the
+    targets of all rows, such as a mean per category. Make it for each fold, from its training
+    rows alone, and fit the folds one by one, with ``cv=[(train, held_out)]``.
 
     Args:
         estimator: ``MasaClassifier``, ``MasaRegressor``, ``MasaSurvival`` or a subclass of
@@ -159,7 +162,8 @@ def cross_fit(
             other targets, needs those.
         groups: Optional group of every row. No group may be on both sides of a fold. A number
             of folds keeps them together; for a regression, those folds are not shuffled. A
-            ``validation_fraction`` is then one of the groups.
+            ``validation_fraction`` is then one of the groups, where a group counts as the rarest
+            class that it has.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
             call continues where it was interrupted. A splitter without a seed then goes on
             with the folds of the first call, and a warning says so; an iterable has to give
@@ -240,12 +244,14 @@ def cross_fit(
         fits = own
         if aside:
             fits = [
-                _set_aside(estimator, y, weight, groups, train, None if seeds is None else seeds[i])
+                _set_aside(estimator, y, labels, weight, groups, train, seeds and seeds[i])
                 for i, (train, _) in enumerate(own)
             ]
         _check_fits(fits, estimator, y, weight, classes, start)
         learned = [(train, held) for (train, _), (_, held) in zip(fits, own, strict=True)]
-        times = estimator._common_times(y, weight, learned)
+        there = np.ones(len(y)) if weight is None else weight.copy()
+        there[missing] = 0
+        times = estimator._common_times(y, there, learned)
         if folds is not None:
             _keep_splits(folds, own, len(y))
             splits = _first_splits(folds, own, split, len(y))
@@ -400,8 +406,9 @@ def time_folds(
                 )
             took = (known - time)[~open_].max(initial=0)
             waits = np.flatnonzero(open_ & (last - time > took))
-            whole_days = np.setdiff1d(time, time[open_])
-            if len(waits) and (whole_days > time[waits].min()).sum() >= test_days:
+            without = time[open_ & (last - time <= took)].min(initial=last + 1)
+            gained = time[(time >= time[waits].min(initial=without)) & (time < without)]
+            if len(np.unique(gained)) >= test_days:
                 row = waits[time[waits].argmin()]
                 warnings.warn(
                     f"row {row}, of day {name_of(time[row])}, has waited {last - time[row]} days "
@@ -474,20 +481,23 @@ def _as_days(
 
 
 def _are_written_dates(numbers: np.ndarray) -> bool:
-    """202401 (a month or week), 2024031 or 240131 instead of a count of days, which goes wrong
-    from one year or month to the next. Counts have numbers there that are none of these."""
+    """202401 (a month or week), 2024031, 240131, 2401 or 20241 (a quarter) instead of a count of
+    days, which goes wrong from one year or month to the next. Counts have numbers there that
+    are none of these."""
 
     def all_in(part: np.ndarray, first: int, last: int) -> bool:
         return bool(((part >= first) & (part <= last)).all())
 
     if len(numbers) == 0:
         return False
-    short, long = numbers // 100, numbers // 1000
+    short, long, quarter = numbers // 100, numbers // 1000, numbers % 10
     return (
         (np.ptp(short) > 0 and all_in(short, 1900, 2199) and all_in(numbers % 100, 1, 53))
         or (np.ptp(long) > 0 and all_in(long, 1900, 2199) and all_in(numbers % 1000, 1, 366))
         or (np.ptp(short) > 0 and all_in(numbers, 10101, 991231)
             and all_in(short % 100, 1, 12) and all_in(numbers % 100, 1, 31))
+        or (np.ptp(short) > 0 and all_in(short, 10, 99) and all_in(numbers % 100, 1, 12))
+        or (all_in(numbers // 10, 1900, 2199) and all_in(quarter, 1, 4) and {1, 4} <= {*quarter})
     )
 
 
@@ -651,6 +661,7 @@ def _check_splits(
 def _set_aside(
     estimator: BaseMasaModel,
     y: np.ndarray,
+    labels: np.ndarray,
     weight: np.ndarray | None,
     groups: np.ndarray | None,
     train: np.ndarray,
@@ -658,11 +669,13 @@ def _set_aside(
 ) -> tuple[np.ndarray, np.ndarray]:
     """The rows that a fold trains on without ``validation_fraction`` of them, and these."""
     if groups is not None:
-        there = groups[train] if weight is None else groups[train[weight[train] > 0]]
-        names = np.unique(there)
-        size = int(np.ceil(estimator.validation_fraction * len(names)))
-        some = np.random.default_rng(seed).choice(len(names), size, replace=False)
-        aside = np.isin(groups[train], names[some])
+        there = train if weight is None else train[weight[train] > 0]
+        kinds, kind, counts = np.unique(labels[there], return_inverse=True, return_counts=True)
+        rare_first = np.argsort(counts[kind], kind="stable")
+        names, first = np.unique(groups[there[rare_first]], return_index=True)
+        size = len(names) - int(np.ceil(estimator.validation_fraction * len(names)))
+        kept = _stratified_draw(names, kinds[kind[rare_first[first]]], size, seed, spare_one=True)
+        aside = np.isin(groups[train], np.setdiff1d(names, kept))  # not those without weight
         return train[~aside], train[aside]
     own = clone(estimator).set_params(random_state=seed)
     with warnings.catch_warnings():
@@ -719,9 +732,13 @@ def _check_fits(
                     "folds"
                 )
             less = est._too_few(seen)
-            if less is None and len(seen) < 10:
+            rows, what = len(seen), "rows"
+            if classes is not None:
+                rows -= np.unique(seen, return_counts=True)[1].max()
+                what = "rows outside its largest class"
+            if less is None and rows < 10:
                 less = (
-                    f"only {len(seen)} rows, too few to choose an epoch by; set n_epochs and leave "
+                    f"only {rows} {what}, too few to choose an epoch by; set n_epochs and leave "
                     "out restore_best and early_stopping_rounds"
                 )
             if less:
@@ -737,7 +754,9 @@ def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarr
     table = y if isinstance(y, pd.Series | pd.DataFrame) else np.asarray(y)
     if isinstance(y, tuple) or getattr(table.dtype if table.ndim == 1 else None, "names", None):
         return estimator._read_target(y), np.empty(0, dtype=np.int64)
-    gone = np.asarray(pd.isna(table)).reshape(len(table), -1).any(axis=1)
+    # Before a list of strings turns a missing one into the string "nan".
+    listed = np.asarray(y, dtype=object) if isinstance(y, list) else table
+    gone = np.asarray(pd.isna(listed)).reshape(len(table), -1).any(axis=1)
     if gone.any() and not gone.all():
         rows = np.where(gone, np.flatnonzero(~gone)[0], np.arange(len(table)))
         y = table.iloc[rows] if hasattr(table, "iloc") else table[rows]

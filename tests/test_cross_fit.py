@@ -24,8 +24,10 @@ from sklearn.model_selection import (
 from masamlp import (
     MasaClassifier,
     MasaRegressor,
+    MasaSurvival,
     RealPackClassifier,
     cross_fit,
+    crossfit,
     time_folds,
 )
 from masamlp.core.metrics import get_metric
@@ -290,6 +292,24 @@ def test_a_validation_fraction_keeps_groups_together(table, monkeypatch):
         assert len(np.unique(group[valid])) == 2 and len(np.unique(group[train])) == 6
         assert not set(group[valid]) & set(group[train])
         assert sorted([*train, *valid]) == sorted(fold) and not set(valid) & set(held)
+
+
+def test_the_groups_set_aside_have_the_rare_class_too(table):
+    """3 of 16 patients are ill, in some of their rows: 4 drawn blindly are often all healthy."""
+    X, _ = table
+    group = np.arange(150) % 30
+    ill = (group % 5 == 0) & (np.arange(150) >= 90)
+    for seed in range(8):
+        est = MasaClassifier(**{**KW, "random_state": seed}, restore_best=True,
+                             validation_fraction=0.25, eval_metric="auc")
+        train = np.flatnonzero(group < 16)
+        rows, aside = crossfit._set_aside(est, ill, ill.astype(int), None, group, train, seed)
+        assert len(np.unique(group[aside])) == 4 and not set(group[aside]) & set(group[rows])
+        assert ill[aside].any() and ill[rows].any()
+        assert sorted([*rows, *aside]) == train.tolist()
+        weight = (group != 3).astype(float)
+        rows, aside = crossfit._set_aside(est, ill, ill.astype(int), weight, group, train, seed)
+        assert 3 in group[rows] and 3 not in group[aside]
 
 
 def test_what_a_validation_fraction_in_cross_fit_refuses(table, tmp_path, no_fit):
@@ -878,6 +898,8 @@ def test_what_folds_by_time_refuse():
                   (dates + 20 * (dates - dates[0])).dt.strftime("%Y%V").astype(int),
                   (dates + 20 * (dates - dates[0])).dt.strftime("%Y%j").astype(int),
                   np.repeat([202450, 202451, 202452, 202501, 202502, 202503], 10),
+                  np.repeat([2411, 2412, 2501, 2502, 2503, 2504], 10),
+                  np.repeat([20233, 20234, 20241, 20242, 20243, 20244], 10),
                   dates.dt.strftime("%y%m%d").astype(int)):
         with pytest.raises(ValueError, match="time does not count days"):
             time_folds(wrong, test_days=7)
@@ -891,6 +913,8 @@ def test_day_numbers_that_look_a_little_like_dates_are_taken():
     for first in (0, 1, 19_000, 45_292, 190_054, 738_000, 2_460_000):  # of several calendars
         folds = time_folds(first + np.arange(400), test_days=7)
         assert len(folds) == 5
+    for step in (7, 10):
+        assert len(time_folds(19_723 + step * np.arange(60), test_days=step)) == 5
     weeks = 202401 + np.arange(52)  # of one year: they count
     assert len(time_folds(weeks, test_days=4)) == 5
 
@@ -929,6 +953,15 @@ def test_a_row_that_never_gets_its_target_is_named():
         time_folds(np.arange(400), known=np.arange(400) + slow, as_of=399, test_days=7)
 
 
+def test_rows_that_wait_every_day_are_named():
+    """An invoice of every day is never paid: no day is complete, but the others were."""
+    time = np.repeat(np.arange(10), 3)
+    known = np.where((np.arange(30) % 3 == 2) & (time >= 4), np.nan, time)
+    with pytest.warns(UserWarning, match="row 14, of day 4, has waited 5 days .* 5 such rows"):
+        [(train, held)] = time_folds(time, known=known, as_of=9, test_days=2, n_splits=1)
+    assert np.unique(time[held]).tolist() == [2, 3]
+
+
 def test_rows_without_a_target_yet(table):
     """Leaving them out would leave the quick ones of their day."""
     X, y = table
@@ -949,6 +982,23 @@ def test_rows_without_a_target_yet(table):
         est = MasaClassifier(**KW) if target is kinds else MasaRegressor(**KW)
         with pytest.raises(ValueError, match=f"row {row} has no target"):
             cross_fit(est, X, target, cv=3)
+    listed = ["up" if value > 0 else "down" for value in y]
+    listed[row] = np.nan  # which NumPy would turn into the string "nan"
+    with pytest.raises(ValueError, match=f"row {row} has no target"):
+        cross_fit(MasaClassifier(**KW), X, listed, cv=3)
+
+
+def test_rows_without_a_target_do_not_choose_the_times_of_the_folds(table):
+    X, _ = table
+    time = np.random.default_rng(0).permutation(np.arange(1.0, 151))
+    y = np.column_stack([time, np.ones(150)])
+    y[0, 0] = 0.5
+    folds = [(np.arange(0, 40), np.arange(40, 70)), (np.arange(40, 70), np.arange(0, 40))]
+    want = cross_fit(MasaSurvival(**KW), X[:70], y[:70], cv=folds)
+    y[70:] = np.nan
+    got = cross_fit(MasaSurvival(**KW), X, y, cv=folds)
+    np.testing.assert_array_equal(got.estimators_[0].times_, want.estimators_[0].times_)
+    assert got.oof_score_ == want.oof_score_
 
 
 def test_few_rows_do_not_choose_an_epoch_unnoticed(table):
@@ -959,6 +1009,17 @@ def test_few_rows_do_not_choose_an_epoch_unnoticed(table):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         cross_fit(MasaRegressor(**KW), X, y, cv=folds)
+    folds = time_folds(np.arange(150) // 25, test_days=1, n_splits=2)
+    rare, few = np.arange(150) % 3 == 0, "fold 0 validates on only 5 rows outside .*2 of 2 folds"
+    for labels, warns in ((np.arange(150) % 5 == 0, True), (np.arange(150) % 7, False),
+                          (rare.astype(int) + (np.arange(150) % 6 == 0), True)):
+        est = MasaClassifier(**KW, restore_best=True, eval_metric="accuracy")
+        with warnings.catch_warnings(record=True) as given:
+            warnings.simplefilter("always")
+            cross_fit(est, X, labels, cv=folds)
+        assert len(given) == warns
+    with pytest.warns(UserWarning, match=few):
+        cross_fit(est, X, np.arange(150) % 5 == 0, cv=folds)
 
 
 def test_the_folds_by_time_of_the_readme(table):
