@@ -233,9 +233,10 @@ model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
 model.snapshot_weights_                               # such as [{51: 0.3, 119: 0.7}]
 ```
 
-A network makes other mistakes after another cycle of its learning rate, so that the mean
-of a few epochs often predicts better than the best one, at no cost in training. It works
-with `n_ens`: every member gets a mixture of its own.
+A network makes other mistakes after another cycle of its learning rate. A mean of a few
+epochs, with weights chosen on `valid_0`, therefore often predicts a little better than the
+best epoch, at no cost in training. With equal weights it is often worse. It works with
+`n_ens`: every member gets a mixture of its own.
 
 - `snapshots="cycles"` keeps the weights where a cycle of `lr_scheduler` ends (after every
   epoch at which the learning rate is at a local minimum) and after the last epoch that

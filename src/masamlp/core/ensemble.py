@@ -767,14 +767,15 @@ def fit_vectorized(
                 p[rows] = kept_params[name][rows]
 
     # Unstack back into the individual member modules. Non-persistent buffers
-    # are shared rather than stacked and absent from ``state_dict``; member 0
-    # already holds the last schedule values and the others recompute theirs.
+    # are shared rather than stacked and absent from ``state_dict``: every member
+    # computes the last schedule values anew, also after a finished checkpoint.
     with torch.no_grad():
         for j, model in enumerate(models):
-            model.load_state_dict(member_state(j))
-            if j > 0 and model_has_schedule and global_step:
+            state = member_state(j)
+            if model_has_schedule and global_step:
                 model.set_schedule_t((global_step - 1) / total_steps)
+                if kept_epochs[j] is not None:
+                    kept_epochs[j].schedule_t = (global_step - 1) / total_steps
+            model.load_state_dict(state)
             model.eval()
-            if kept_epochs[j] is not None and model_has_schedule and global_step:
-                kept_epochs[j].schedule_t = (global_step - 1) / total_steps
     return results

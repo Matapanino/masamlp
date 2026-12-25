@@ -372,10 +372,16 @@ def registered():
     del _MODEL_REGISTRY["registered"]
 
 
-@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+@pytest.mark.parametrize("mode", ["loop", "vectorized", "saved"])
 def test_a_model_that_reads_its_schedule_when_it_predicts(tmp_path, data, registered, mode):
+    """If its state holds the value, each epoch has its own; else all have the last one."""
     @registered
     class Cooling(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if mode == "saved":
+                self.register_buffer("scale", self._buffers.pop("scale"))
+
         def set_schedule_t(self, t):
             if "scale" in self._buffers:
                 self.scale.fill_(4 - 3.5 * t)
@@ -384,12 +390,15 @@ def test_a_model_that_reads_its_schedule_when_it_predicts(tmp_path, data, regist
 
     x, y, xv, yv = data
     states = {}
-    kw = {**_KW, "model": "registered", "model_params": {"buffered": mode == "vectorized"},
-          "learning_rate": 1.0}
-    est = MasaClassifier(**kw, n_ens=2, ens_mode=mode, snapshots=range(1, 25))
+    kw = {**_KW, "model": "registered", "model_params": {"buffered": mode != "loop"},
+          "learning_rate": 1.0, "ens_mode": "vectorized" if mode == "vectorized" else "loop"}
+    est = MasaClassifier(**kw, n_ens=2, snapshots=range(1, 25))
     fit = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
     est.fit(x, y, **fit, callbacks=[_record(states)])
     assert max(_check_by_hand(est, states, range(1, 25), xv, yv)) > 1
+    for net, seen in zip(est.models_, states.values(), strict=True):
+        best = seen[est.best_iterations_[est.models_.index(net)] + 1]
+        assert all(torch.equal(value, best[name]) for name, value in net.state_dict().items())
     again = clone(est).fit(x, y, **fit)  # only reads the files of the finished fit
     assert again.snapshot_weights_ == est.snapshot_weights_
     np.testing.assert_array_equal(again.predict_proba(xv), est.predict_proba(xv))
@@ -478,6 +487,19 @@ def test_kept_epochs_do_not_fill_the_device(data, mode):
         callbacks=[lambda info: seen.append(used()) if info.members[0] == 0 else None])
     assert len(seen) == 24
     assert max(seen[4:]) - seen[3] < 4 * 512 * 512 * 2  # less than the weights of two epochs
+
+
+def test_a_mixture_of_certain_epochs_is_a_probability(data):
+    x, y, xv, yv = data
+    est = MasaClassifier(**{**_KW, "n_epochs": 3}, snapshots=[1, 2, 3])
+    est.fit(x, y, eval_set=[(xv, yv)])
+    est.snapshot_weights_ = [{1: 5 / 9, 2: 3 / 9, 3: 1 / 9}]
+    est._snapshot_models = [{e: copy.deepcopy(est.model_) for e in (1, 2, 3)}]
+    for net in est._snapshot_models[0].values():
+        with torch.no_grad():
+            next(m for m in reversed(list(net.modules())) if hasattr(m, "bias")).bias.fill_(99.0)
+    proba = est.predict_proba(xv)
+    assert proba.dtype == np.float32 and proba[:, 1].max() == 1.0 and proba.min() >= 0.0
 
 
 def test_the_greedy_choice():

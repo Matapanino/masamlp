@@ -90,8 +90,6 @@ def mix_epochs(
 ) -> tuple[dict[int, float], dict[int, nn.Module]]:
     """The weights of the finished epochs that count, and the networks after those other
     than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``."""
-    if kept.schedule_t is not None:
-        model.set_schedule_t(kept.schedule_t)
     preds = {best_epoch: predict(model)}  # first, so that it wins ties
     if hasattr(model, "invalidate_eval_cache"):
         model.invalidate_eval_cache()  # or all members would hold their encoded rows at once

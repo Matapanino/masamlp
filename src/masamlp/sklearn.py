@@ -1525,8 +1525,14 @@ class BaseMasaModel(BaseEstimator):
             self._network_predictions([net for nets in mixtures for net, _ in nets],
                                       X, transform, rows)
         )
+
+        def mean(weights: list[float]) -> np.ndarray:
+            # In float64: three probabilities near 1 can add up to more than 1 in float32.
+            total = sum(weight * next(preds).astype(np.float64) for weight in weights)
+            return total.astype(np.float32)
+
         return [
-            next(preds) if len(nets) == 1 else sum(weight * next(preds) for _, weight in nets)
+            next(preds) if len(nets) == 1 else mean([weight for _, weight in nets])
             for nets in mixtures
         ]
 
