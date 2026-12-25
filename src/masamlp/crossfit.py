@@ -293,101 +293,142 @@ def cross_fit(
 def time_folds(
     time: Any,
     *,
-    horizon: int,
+    test_days: int,
     known: Any = None,
-    today: Any = None,
-    skip: int = 0,
+    as_of: Any = None,
+    gap: int = 0,
     n_splits: int = 5,
 ) -> Splits:
     """Folds for the ``cv`` of :func:`cross_fit` that learn only from what was known before.
 
-    Each fold does what you will do today: it holds out ``horizon`` days, one after the other,
-    and learns from all rows whose target was complete ``skip`` days before the first of them.
-    The last fold holds out the last days, those before it the days before.
+    Each fold holds out the rows of ``test_days`` days, one after the other, and learns from all
+    rows whose target was complete ``gap`` days before the first of them. The last fold holds
+    out the last days, those before it the days before.
 
     Args:
         time: The day of every row, in any order: dates, whose time of day does not count, or
             whole numbers, which may just as well count weeks. Several rows may have the same.
-        horizon: How many days you predict at once, counted by ``time``.
+        test_days: For how many days you predict with one model before you train the next: 1 if
+            you train every day. It says nothing about the target. How far that looks ahead
+            belongs into ``known``.
         known: The day on which the target of a row is complete. For the sales of the next 7
             days, the last of these. For whether something happens within 30 days, the end of
-            the 30, also where it happened sooner. By default the day of the row itself.
-        today: The last day that the targets have seen, which is not the date of the calendar
-            if the table was made before. Needed with ``known``. Rows with a later ``known``
-            are in no fold, as their targets can still change.
-        skip: How many days lie between today and the first day that you predict, 0 if that is
-            tomorrow.
+            the 30, also where it happened sooner. Missing where it is not complete yet and
+            nobody knows when it will be. By default the day of the row itself.
+        as_of: The day of the table: the last one that the targets have seen, also if you train
+            later. Needed with ``known``. No fold holds out rows from the first day on that
+            still had a row with a later ``known``: the others of such a day are not like all of
+            it, because they were complete sooner.
+        gap: How many days lie between ``as_of`` and the first day that you predict, 0 if that
+            is the next.
         n_splits: The number of folds. There are fewer, with a warning, if the first ones would
-            have nothing to learn from.
+            learn from fewer rows than they hold out.
 
     Returns:
         A list of ``(train, held_out)`` row numbers, the earliest fold first.
     """
-    whole = ("horizon", horizon, 1), ("skip", skip, 0), ("n_splits", n_splits, 1)
+    whole = ("test_days", test_days, 1), ("gap", gap, 0), ("n_splits", n_splits, 1)
     for name, value, least in whole:
         if isinstance(value, bool) or not isinstance(value, Integral) or value < least:
             raise ValueError(f"{name} must be a whole number, at least {least}, got {value!r}")
-    time, dates = _as_days(time, "time")
+    time, dates, zone = _as_days(time, "time")
     if known is None:
         known = time
     else:
-        if today is None:
+        if as_of is None:
             raise ValueError(
-                "known needs today, the last day that the targets have seen: a row that was not "
+                "known needs as_of, the last day that the targets have seen: a row that was not "
                 "complete by then must not count"
             )
-        known, same = _as_days(known, "known")
+        known, same, _ = _as_days(known, "known", zone, missing=True)
         if same != dates:
             raise ValueError("time and known must both be dates or both be numbers")
         if len(known) != len(time):
             raise ValueError(f"known has {len(known)} values, but time has {len(time)}")
         if (early := known < time).any():
             raise ValueError(f"known of row {early.argmax()} is before its time")
-    done = np.ones(len(time), dtype=bool)
-    if today is not None:
-        [last], same = _as_days([today], "today")
+    days = time  # that a fold may hold out
+
+    def name_of(day: int) -> str:
+        return str(np.datetime64(int(day), "D") if dates else day)
+
+    if as_of is not None:
+        [last], same, _ = _as_days([as_of], "as_of", zone)
         if same != dates:
-            raise ValueError("time and today must both be dates or both be numbers")
-        done = known <= last
-    if not done.any():
-        raise ValueError(f"no row is complete until {today!r}")
+            raise ValueError("time and as_of must both be dates or both be numbers")
+        if (open_ := known > last).any():
+            days = time[time < time[open_].min()]
+            if len(days) == 0:
+                row = np.flatnonzero(open_ & (time == time[open_].min()))[0]
+                raise ValueError(
+                    f"no fold: the target of row {row}, of day {name_of(time[row])}, was not "
+                    f"complete on {name_of(last)}, and no row is of a day before it"
+                )
 
     folds: Splits = []
-    end = time[done].max() + 1  # the day after a window
+    end = days.max() + 1  # the day after a window
     while len(folds) < n_splits:
-        begin = end - horizon
-        train = np.flatnonzero(known < begin - skip)
-        if len(train) == 0:  # and those before have still less
-            day = np.datetime64(int(begin - skip), "D") if dates else begin - skip
-            reason = f"before day {day} no row was complete, so there are no rows to train on"
+        begin = end - test_days
+        held = np.flatnonzero((time >= begin) & (time < end))
+        first = time[held].min()
+        train = np.flatnonzero(known < first - gap)
+        if len(train) < len(held):  # and those before have still less
+            reason = (
+                f"before day {name_of(first - gap)} the targets of {len(train)} rows were "
+                f"complete, and a fold needs as many as it holds out, {len(held)}"
+            )
             if not folds:
-                raise ValueError(f"no fold: {reason}. Take a smaller horizon, or more rows")
+                raise ValueError(f"no fold: {reason}. Take smaller test_days, or more rows")
             warnings.warn(f"{len(folds)} of {n_splits} folds: {reason}", stacklevel=2)
             break
-        folds.append((train, np.flatnonzero(done & (time >= begin) & (time < end))))
-        before = time[done & (time < begin)]
+        folds.append((train, held))
+        before = time[time < begin]
         if len(before) == 0:  # rows that were complete before their day: there are none
             break
-        end = begin - (begin - 1 - before.max()) // horizon * horizon  # past windows without rows
+        # Past windows without rows.
+        end = begin - (begin - 1 - before.max()) // test_days * test_days
     return folds[::-1]
 
 
-def _as_days(values: Any, name: str) -> tuple[np.ndarray, bool]:
-    """Whole numbers that count days, and whether the values were dates."""
+def _as_days(
+    values: Any, name: str, zone: Any = None, missing: bool = False
+) -> tuple[np.ndarray, bool, Any]:
+    """Whole numbers that count days, the largest one for a value that is ``missing``. Whether
+    the values were dates, and their time zone. The days are those of ``zone``."""
     if not isinstance(values, pd.Series | pd.Index):
         values = pd.Series(values)
     days = pd.Series(values).reset_index(drop=True)
-    if is_object_dtype(days) and all(isinstance(day, date) for day in days):
+    gone = days.isna().to_numpy()
+    if is_object_dtype(days) and all(isinstance(day, date) for day in days[~gone]):
         days = pd.to_datetime(days)
-    if is_datetime64_any_dtype(days) and not days.isna().any():
-        if days.dt.tz is not None:
-            days = days.dt.tz_localize(None)
-        return days.to_numpy().astype("datetime64[D]").astype(np.int64), True
-    if is_numeric_dtype(days) and not is_bool_dtype(days):
+    found = None
+    if is_datetime64_any_dtype(days):
+        own = days.dt.tz
+        if own is not None:
+            days = (days if zone is None else days.dt.tz_convert(zone)).dt.tz_localize(None)
+        found = days.to_numpy().astype("datetime64[D]").astype(np.int64), True, own
+    elif is_numeric_dtype(days) and not is_bool_dtype(days):
         numbers = days.to_numpy(dtype=np.float64, na_value=np.nan)
-        if (numbers == np.floor(numbers)).all() and np.isfinite(numbers).all():
-            return numbers.astype(np.int64), False
-    raise ValueError(f"{name} must hold dates or whole numbers, and no missing values")
+        there = numbers[~gone]
+        if np.isfinite(there).all() and (there == np.floor(there)).all():
+            # 20240131, 202401 and seconds are numbers, too, but do not count days.
+            months = np.isin(there // 100, np.arange(1900, 2200)) & np.isin(
+                there % 100, np.arange(1, 13)
+            )
+            if np.ptp(there) > 12 and months.all() or np.abs(there).max(initial=0) > 4e6:
+                raise ValueError(
+                    f"{name} does not count days: the day after {there.max():.0f} is not "
+                    f"{there.max() + 1:.0f}. Turn it into dates with pd.to_datetime, for 20240131 "
+                    'pd.to_datetime(day.astype(str), format="%Y%m%d")'
+                )
+            found = np.where(gone, 0, numbers).astype(np.int64), False, None
+    if found is None or (gone.any() and not missing):
+        raise ValueError(
+            f"{name} must hold dates or whole numbers, and no missing values. pd.to_datetime makes "
+            "dates of text"
+        )
+    found[0][gone] = np.iinfo(np.int64).max
+    return found
 
 
 def _seeds(estimator: BaseMasaModel, n_folds: int) -> list[int] | None:
