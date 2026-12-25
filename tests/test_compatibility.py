@@ -168,6 +168,19 @@ def test_a_registered_model_is_loaded_with_the_arguments_it_was_saved_with(tmp_p
     np.testing.assert_array_equal(loaded.predict(X), est.predict(X))
 
 
+def test_linear_skip_cols_of_a_model_without_a_skip_rate(monkeypatch):
+    class Open(Plain):
+        def __init__(self, embedding, out_dim, **given):
+            super().__init__(embedding, out_dim)
+            self.given = given
+
+    frame = pd.DataFrame(X, columns=["a", "b", "c"])
+    for model in (Plain, Open):
+        monkeypatch.setitem(_MODEL_REGISTRY, "mine", model)
+        est = MasaRegressor(**KW, model="mine", linear_skip_cols=["b"]).fit(frame, Y)
+    assert est.model_.given == {"linear_skip_idx": [1], "linear_skip_lr_factor": 1.0}  # as ever
+
+
 def test_a_skip_rate_that_the_model_cannot_take_is_an_error():
     register_model("plain")(Plain)
     try:

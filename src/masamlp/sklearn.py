@@ -400,7 +400,8 @@ class BaseMasaModel(BaseEstimator):
                     "additive linear skip is implemented on 'realmlp', 'realm' and 'tabm'"
                 )
             params["linear_skip_idx"] = skip_idx
-            params["linear_skip_lr_factor"] = self.linear_skip_lr_factor
+            if model_accepts(self.model, "linear_skip_lr_factor"):
+                params["linear_skip_lr_factor"] = self.linear_skip_lr_factor
         est_idx = self._resolve_numeric_cols(self.estimate_cols, pre, "estimate_cols")
         rel_idx = self._resolve_numeric_cols(self.reliability_cols, pre, "reliability_cols")
         if est_idx is None and rel_idx is not None:
