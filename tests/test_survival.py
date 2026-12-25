@@ -15,7 +15,14 @@ from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV, GroupKFold, cross_val_score
 
-from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackRegressor, make_metric
+from masamlp import (
+    CompetingRisks,
+    MasaClassifier,
+    MasaRegressor,
+    MasaSurvival,
+    RealPackRegressor,
+    make_metric,
+)
 from masamlp.core.metrics import UndefinedMetricError, get_metric
 from masamlp.core.objectives import CoxPartialLikelihood, GroupedHazard
 from masamlp.core.survival import (
@@ -948,8 +955,12 @@ def test_wrong_member_params_get_the_message_of_the_other_estimators():
 
 def test_realpack_has_no_survival_kind():
     X, time, event, _ = table(60)
-    with pytest.raises(TypeError, match="RealPack has no kind for MasaSurvival"):
-        RealPackRegressor(MasaSurvival(**STILL)).fit(X, pair(time, event), eval_set=[(X, time)])
+    alone = MasaSurvival(**STILL)
+    for est in (alone, CompetingRisks(alone, causes=[1, 2])):
+        with pytest.raises(TypeError, match=f"RealPack has no kind for {type(est).__name__}"):
+            RealPackRegressor(est).fit(X, pair(time, event), eval_set=[(X, time)])
+    with pytest.raises(ValueError, match="'xrfm' does not work with MasaSurvival.*squared error"):
+        MasaSurvival(**{**STILL, "model": "xrfm"}).fit(X, pair(time, event))
 
 
 @pytest.mark.parametrize("preset", [realmlp_params, realmlp_td_params, realm_td_params])

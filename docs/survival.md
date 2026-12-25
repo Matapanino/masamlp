@@ -74,7 +74,8 @@ classification without label smoothing. They are a starting point, not a tuned s
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
   known to lie between two visits.
-- `tabr`, `modernnca`, `gnn` and `gpt` are not supported, nor are the `RealPack` estimators.
+- The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the option
+  `snapshots` and the `RealPack` estimators.
 
 ## Rows that enter late
 

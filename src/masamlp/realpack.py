@@ -24,7 +24,6 @@ from masamlp.core.callbacks import EpochInfo
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
-from masamlp.survival import MasaSurvival
 from masamlp.utils.validation import as_target
 
 
@@ -70,8 +69,9 @@ class _RealPack(BaseEstimator):
 
     def _template(self) -> BaseMasaModel:
         if self.estimator is not None:
-            if isinstance(self.estimator, MasaSurvival):
-                raise TypeError("RealPack has no kind for MasaSurvival")
+            kinds = MasaClassifier, MasaRegressor
+            if not isinstance(self.estimator, kinds):
+                raise TypeError(f"RealPack has no kind for {type(self.estimator).__name__}")
             return clone(self.estimator)
         params = {**realmlp_td_params(self._task), "n_epochs": 32, "ens_mode": "vectorized"}
         return (MasaClassifier if self._task == "classification" else MasaRegressor)(**params)

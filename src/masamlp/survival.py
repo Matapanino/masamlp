@@ -256,10 +256,10 @@ class MasaSurvival(BaseMasaModel):
         ):
             raise ValueError(f"n_intervals must be None or a positive int, got {n_intervals!r}")
         builder = _MODEL_REGISTRY.get(self.model)
-        if any(hasattr(builder, name) for name in ("set_candidates", "computes_loss")):
+        if any(hasattr(builder, name) for name in ("set_candidates", "computes_loss", "solve")):
             raise ValueError(
                 f"model={self.model!r} does not work with MasaSurvival: it reads the targets of "
-                "training rows or has a loss of its own"
+                "training rows, has a loss of its own or is solved for the squared error"
             )
         members = [m.get("model_params") for m in self.member_params or [] if isinstance(m, dict)]
         for name in ("brier_coefficient", "mixture_alpha"):

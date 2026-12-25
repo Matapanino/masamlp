@@ -655,7 +655,8 @@ class BaseMasaModel(BaseEstimator):
                     f"{self.early_stopping_rounds!r}"
                 )
             cycle_ends(self.lr_scheduler, self.n_epochs)
-        resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        if not is_solved(self.model):  # which has no epochs, as the error below says
+            resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
                              "epoch_selection='member'")
