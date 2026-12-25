@@ -798,6 +798,10 @@ def test_what_does_not_work_says_so(data):
                        ens_mode="vectorized").fit(x, y, **fit)
     with pytest.raises(ValueError, match="'cycle' or None, got 'cycles'"):
         MasaClassifier(**_KW, early_stopping_rounds="cycles").fit(x, y, **fit)
+    for stops, member in ((dict(stop_epoch=9), 0),
+                          (dict(n_ens=2, member_params=[{}, {"stop_epoch": 9}]), 1)):
+        with pytest.raises(ValueError, match=f"snapshots.*member {member} .*stop_epoch=9"):
+            MasaClassifier(**_KW, **stops, snapshots=[10, 20]).fit(x, y, **fit)
     with pytest.raises(ValueError, match="RealPack.*snapshots=None"):
         RealPackClassifier(MasaClassifier(**_KW, snapshots="cycles"), n_members=2, top_k=1).fit(
             x, y, **fit)
@@ -816,6 +820,33 @@ def test_refit_repeats_the_best_epoch_only(data):
     cycle = MasaClassifier(**_KW, early_stopping_rounds="cycle").fit(x, y, eval_set=[(xv, yv)])
     want = MasaClassifier(**_KW, stop_epoch=cycle.best_iteration_ + 1).fit(x, y)
     np.testing.assert_array_equal(cycle.refit(x, y).predict_proba(xv), want.predict_proba(xv))
+
+
+def test_a_subclass_that_fixes_the_option_can_be_refit(data):
+    class Mixed(MasaClassifier):
+        def __init__(self, *, restore_best=False, early_stopping_rounds=None, batch_size=32,
+                     stop_epoch=None):
+            super().__init__(**{**_KW, "batch_size": batch_size}, restore_best=restore_best,
+                             early_stopping_rounds=early_stopping_rounds, stop_epoch=stop_epoch,
+                             snapshots="cycles", validation_fraction=0.3)
+
+    x, y, xv, _ = data
+    est = Mixed().fit(x, y)
+    with pytest.raises(ValueError, match=r"set_params\(snapshots=None\).*model\.snapshots = None"):
+        est.refit(x, y)
+    est.snapshots = None
+    want = MasaClassifier(**_KW, stop_epoch=est.best_iteration_ + 1).fit(x, y)
+    np.testing.assert_array_equal(est.refit(x, y).predict_proba(xv), want.predict_proba(xv))
+
+
+def test_one_member_has_no_common_epoch_to_choose(data):
+    x, y, xv, yv = data
+    a, b = (
+        MasaClassifier(**_KW, snapshots="cycles", epoch_selection=how).fit(
+            x, y, eval_set=[(xv, yv)])
+        for how in ("member", "ensemble")
+    )
+    assert a.snapshot_weights_ == b.snapshot_weights_
 
 
 def test_holds_out_validation_rows_like_restore_best(data):

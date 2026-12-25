@@ -580,7 +580,7 @@ class BaseMasaModel(BaseEstimator):
                 )
             cycle_ends(self.lr_scheduler, self.n_epochs)
         resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
-        if self.snapshots is not None and self.epoch_selection == "ensemble":
+        if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
                              "epoch_selection='member'")
         fraction = self.validation_fraction
@@ -744,6 +744,14 @@ class BaseMasaModel(BaseEstimator):
         overrides = self._member_overrides(objective)
         if shared_epoch and len({o.get("stop_epoch", self.stop_epoch) for o in overrides}) > 1:
             raise ValueError("epoch_selection='ensemble' needs the same stop_epoch for all members")
+        if self.snapshots is not None and not isinstance(self.snapshots, str):
+            for member, override in enumerate(overrides):
+                stop = override.get("stop_epoch", self.stop_epoch)
+                if stop is not None and min(self.snapshots) > stop:
+                    raise ValueError(
+                        f"snapshots={as_list(self.snapshots)} names no epoch that member {member} "
+                        f"reaches: it has stop_epoch={stop}"
+                    )
         routing = self._routing_params(pre)
         # A single member with member_params trains like a member of a larger pack.
         vectorized = self.ens_mode == "vectorized" and (
@@ -1223,8 +1231,9 @@ class BaseMasaModel(BaseEstimator):
         if self.snapshots is not None:
             raise ValueError(
                 "refit cannot repeat snapshots: their weights were chosen on validation rows, "
-                "and all rows leave none. set_params(snapshots=None) first, to train every "
-                "member to its best epoch"
+                "and all rows leave none. To train every member to its best epoch, call "
+                "model.set_params(snapshots=None) first, or set model.snapshots = None if the "
+                "class does not take the option"
             )
         best = getattr(self, "best_iterations_", None)
         if best is None:  # fitted before 0.16
@@ -1252,7 +1261,8 @@ class BaseMasaModel(BaseEstimator):
             restore_best=False,
             batch_size=getattr(self, "batch_size_", self.batch_size),
         )
-        copied.validation_fraction = None  # a subclass need not list it among its arguments
+        # A subclass need not list these among its arguments.
+        copied.validation_fraction = copied.snapshots = None
         if self.n_ens == 1 and self.member_params is None:
             copied.set_params(stop_epoch=best[0] + 1)
         else:
