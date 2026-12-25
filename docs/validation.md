@@ -119,8 +119,10 @@ Describe how you will predict:
 - Rows that no fold held out are NaN in `oof_prediction_`. A fold with few rows to learn from
   counts in `oof_score_` like the others, so look at `fold_scores_` as well.
 - Where a fold holds out few rows, such as one day of three shops, let them not choose the epoch:
-  set `n_epochs`, and leave out `restore_best`. Or set a `validation_fraction`, as here. It takes
-  its rows from the training rows at random, not from the latest ones.
+  set `n_epochs`, and leave out `restore_best`. Or set a `validation_fraction`, as here. It draws
+  its rows from all days that the fold learns from, not from the latest ones. If rows of
+  neighboring days are alike, such as those of one customer, they choose too late an epoch, and
+  a fixed `n_epochs` is better.
 - For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
   learned from the most rows. Without `restore_best` it is `clone(estimator).fit(X, y)`.
 - `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
