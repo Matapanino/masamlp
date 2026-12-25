@@ -69,6 +69,19 @@ def find_label_bins(
     return [edges.tolist(), points.tolist()]
 
 
+def _in_average_rows(weight: Tensor | None, n: int) -> Tensor:
+    """The weights in units of an average row that has one."""
+    w = torch.ones(n) if weight is None else weight
+    w = w.double()  # float32 stops counting at 16.7 million rows
+    return w * (w > 0).sum() / w.sum()
+
+
+def _log_share(rows: Tensor) -> Tensor:
+    """At least half a row for each class, also for one without weight."""
+    rows = rows.clamp(min=0.5)
+    return torch.log(rows / rows.sum())
+
+
 def _mean(score: Callable[[Tensor], Tensor], orders: Tensor) -> Tensor:
     """The mean of ``score(order)``. One or two columns have fewer orders than
     ``orders`` has rows; equal rows are scored once."""
@@ -153,7 +166,7 @@ class TabularGPT(nn.Module):
     #: are the first of its own, more are its own and then always the same others.
     n_orders: int | None = None
     # Counted from the training rows before the first step, then constant.
-    static_state_keys = ("log_prior", "has_weight")
+    static_state_keys = ("log_prior", "has_weight", "log_share")
     supports_vectorized = False
 
     def __init__(
@@ -243,6 +256,8 @@ class TabularGPT(nn.Module):
         self.register_buffer("log_prior", torch.full((self.n_classes,), -math.log(self.n_classes)))
         # A class without weight has a prior, but nothing taught its rows: none are drawn.
         self.register_buffer("has_weight", torch.ones(self.n_classes, dtype=torch.bool))
+        # The prior that labels are drawn from: without class_weight.
+        self.register_buffer("log_share", self.log_prior.clone())
         self.register_buffer("eval_orders", self._random_orders(n_orders))
 
         # What stands before the first column: the label, or one token for every row.
@@ -298,12 +313,15 @@ class TabularGPT(nn.Module):
             # In 0.16 a class without weight had no prior at all.
             prior = state_dict[f"{prefix}log_prior"]
             state_dict.setdefault(f"{prefix}has_weight", prior.isfinite())
+            state_dict.setdefault(f"{prefix}log_share", prior)
         super()._load_from_state_dict(state_dict, prefix, *args)
 
     def __setstate__(self, state: dict) -> None:
         super().__setstate__(state)
         if "has_weight" not in self._buffers:
             self.register_buffer("has_weight", self.log_prior.isfinite())
+        if "log_share" not in self._buffers:
+            self.register_buffer("log_share", self.log_prior.clone())
 
     def param_groups(self) -> list[dict]:
         """Weight decay on weight matrices only."""
@@ -316,25 +334,31 @@ class TabularGPT(nn.Module):
 
     def fit_init(self, train: TabularData, first: TabularGPT | None = None) -> None:
         """Class prior and each slot's marginal distribution, from weighted counts."""
-        w = torch.ones(len(train)) if train.weight is None else train.weight
-        w = w.double()  # float32 stops counting at 16.7 million rows
-        w = w * (w > 0).sum() / w.sum()  # an average row weighs 1
+        w = _in_average_rows(train.weight, len(train))
         with torch.no_grad():
-            index, share = self._label_target(train.y)
-            share = (share * w.unsqueeze(1)).flatten()
-            prior = w.new_zeros(self.n_classes).index_add_(0, index.flatten(), share)
+            prior = self._class_rows(train.y, w)
             self.has_weight.copy_(prior > 0)
             if self.any_order:
                 counts = prior + 0.5
                 self.label_head.bias.copy_(torch.log(counts / counts.sum()))
-            # At least half a row for each class, also for one without weight.
-            prior = prior.clamp(min=0.5)
-            self.log_prior.copy_(torch.log(prior / prior.sum()))
+            self.log_prior.copy_(_log_share(prior))
             for slot in range(len(self.head_bias)):
                 counts = w.new_zeros(self.head_bias.shape[1])
                 counts.index_add_(0, train.x_cat[:, slot], w)
                 counts = counts.masked_fill(self.invalid_code[slot], 0) + 0.5
                 self.head_bias[slot] = torch.log(counts / counts.sum())
+
+    @torch.no_grad()
+    def set_class_shares(self, y: Tensor, weight: Tensor | None) -> None:
+        """Labels are drawn as often as the training rows had them. ``weight`` is without
+        ``class_weight``, which changes what a mistake costs and not how common a class is."""
+        rows = self._class_rows(y, _in_average_rows(weight, len(y)))
+        self.log_share.copy_(_log_share(rows))
+
+    def _class_rows(self, y: Tensor, w: Tensor) -> Tensor:
+        index, share = self._label_target(y)
+        share = (share * w.unsqueeze(1)).flatten()
+        return w.new_zeros(self.n_classes).index_add_(0, index.flatten(), share)
 
     # ------------------------------------------------------------------ #
     def _slot_order(self, field_keys: Tensor) -> Tensor:
@@ -530,16 +554,16 @@ class TabularGPT(nn.Module):
     def sample_labels(
         self, given: Tensor, generator: torch.Generator, z: Tensor | None = None
     ) -> tuple[Tensor, Tensor]:
-        """One label per row, drawn from ``p(y | given columns)``, and the order of the
-        columns that gave them. :meth:`sample` draws the rest from the same distribution
-        if it gets this order."""
+        """One label per row, drawn from ``p(y | given columns)`` with the prior of
+        :meth:`set_class_shares`, and the order of the columns that gave them. :meth:`sample`
+        draws the rest from the same distribution if it gets this order."""
         # Columns that are not given come last, and count nothing as code 0.
         x, order = given.clamp(min=0), self._given_first(given, generator)
         by_class = [
             self.log_likelihood(x, x.new_full((len(x),), k), order, z)[:, : x.shape[1]].sum(1)
             for k in range(self.n_classes)
         ]
-        joint = (torch.stack(by_class, dim=1) + self.log_prior).masked_fill(
+        joint = (torch.stack(by_class, dim=1) + self.log_share).masked_fill(
             ~self.has_weight, -torch.inf
         )
         p = joint.softmax(-1).cpu()

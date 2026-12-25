@@ -58,7 +58,8 @@ With `snapshots`, this reaches the networks of the best epochs only.
 
 `log p(y)` comes from the weighted class frequencies of the training rows; a class without
 any weight counts as half an average row, but `sample` never draws it. If the classes are
-distributed differently at prediction time, adjust the probabilities.
+distributed differently at prediction time, adjust the probabilities. `class_weight` counts
+here, but not in `sample`, which draws the classes as often as the rows had them.
 
 ## The label at any position
 

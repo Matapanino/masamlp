@@ -63,7 +63,8 @@ def sample(
 ) -> pd.DataFrame | tuple[pd.DataFrame, np.ndarray]:
     """Draw ``n`` rows from the learned ``p(x | y)``.
 
-    ``label`` fixes the class; otherwise labels follow the fitted class prior.
+    ``label`` fixes the class; otherwise each class comes as often as in the training rows,
+    counted by ``sample_weight`` but without ``class_weight``.
     ``temperature`` below 1 stays closer to typical rows. An ensemble's members
     each draw an equal share. With several epochs in the mixture of ``snapshots``, chance
     picks the network of each row, by its weight. Generated rows can repeat training rows.
@@ -94,7 +95,7 @@ def sample(
             raise ValueError(f"unknown label {label!r}; the classes are {est.classes_.tolist()}")
         y = np.full(n, index[0])
     elif given is None:
-        prior = members[0].log_prior.cpu().double().exp().numpy()
+        prior = members[0].log_share.cpu().double().exp().numpy()
         prior = prior * members[0].has_weight.cpu().numpy()
         y = rng.choice(len(prior), size=n, p=prior / prior.sum())
     else:

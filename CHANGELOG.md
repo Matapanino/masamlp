@@ -81,6 +81,9 @@ Results that change without a new argument:
 - `model="gpt"` reads a row without its columns that hold an unseen category, or a missing cell
   where `fit` had none in that column. Until now they were read as empty ones, which no training
   row had. Such rows get other predictions, also from saved models. All others keep theirs.
+- `sample` without a `label` draws the classes as often as the training rows had them, also with
+  `class_weight`. With `"balanced"`, a class of 1% came in half of the rows. For a model saved by
+  an earlier version, give the `label`s or fit it again.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
   large on average. In the outer two bins the values near the end count one by one, so that a

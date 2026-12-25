@@ -781,6 +781,7 @@ class BaseMasaModel(BaseEstimator):
             self._check_generative(objective)
         if is_solved(self.model):
             self._check_solved(objective, init_model)
+        row_weight = None if weight is None else torch.from_numpy(weight)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
         n_targets = 1 if y_enc.ndim == 1 else y_enc.shape[1]
@@ -1054,6 +1055,8 @@ class BaseMasaModel(BaseEstimator):
             if hasattr(model, "fit_init"):
                 shares = "first" in inspect.signature(model.fit_init).parameters
                 model.fit_init(train, *(members[:1] if shares else ()))
+            if hasattr(model, "set_class_shares"):
+                model.set_class_shares(train.y, row_weight)
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
                 _copy_weights(start, model)
