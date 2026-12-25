@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 import warnings
 from collections.abc import Callable, Iterable
 from functools import partial
@@ -158,6 +159,7 @@ def cross_fit(
     objective.prepare_target(target)  # refuses what a later fold would
     if folds is not None:
         _keep_splits(folds, splits, len(y))
+        splits = _first_splits(folds, splits, split, len(y))  # maybe of another process
     if estimator.validation_fraction is not None:
         warnings.warn(
             "cross_fit does not use validation_fraction: every fold validates on the rows "
@@ -236,9 +238,12 @@ def _first_splits(
     them; whatever gives the same folds on every call has to give those."""
     if not path.exists():
         return splits
-    with np.load(path) as kept:
-        first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
-        fits = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
+    try:
+        with np.load(path) as kept:
+            first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
+            fits = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
+    except Exception as err:  # its type depends on what is damaged
+        raise ValueError(f"{path} is unreadable; delete it") from err
     if _same(first, splits):
         return splits
     if fits and not _same(splits, split()):
@@ -253,21 +258,31 @@ def _first_splits(
             "or continue that call with a cv that gives its folds again, such as a list or a "
             "splitter with a seed"
         )
-    path.unlink()  # nothing was trained on them
+    path.unlink(missing_ok=True)  # nothing was trained on them
     return splits
 
 
 def _keep_splits(path: Path, splits: Splits, n_rows: int) -> None:
-    """Write the folds of a run that begins. Checkpoints without a file of folds stay so: the
-    fits compare their rows, and may refuse these."""
+    """Write the folds of a run that begins, unless another process was first. Checkpoints
+    without a file of folds stay so: the fits compare their rows, and may refuse these."""
     if path.exists() or _has_checkpoints(path.parent):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = {f"a{i}": s[0] for i, s in enumerate(splits)}
     rows |= {f"b{i}": s[1] for i, s in enumerate(splits)}
-    unfinished = path.with_suffix(".tmp.npz")
-    np.savez_compressed(unfinished, n_rows=n_rows, **rows)
-    os.replace(unfinished, path)
+    own = path.with_name(f"folds-{uuid.uuid4().hex}.tmp")
+    with open(own, "wb") as file:
+        np.savez_compressed(file, n_rows=n_rows, **rows)
+        file.flush()
+        os.fsync(file.fileno())  # on disk before it gets its name
+    try:
+        os.link(own, path)  # unlike a replacement, this fails if the file is there
+    except FileExistsError:
+        pass
+    except OSError:  # a file system without links
+        if not path.exists():
+            os.replace(own, path)
+    own.unlink(missing_ok=True)
 
 
 def _has_checkpoints(folder: Path) -> bool:

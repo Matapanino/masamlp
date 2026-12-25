@@ -1,5 +1,6 @@
 """cross_fit: one fit per fold, predictions for the rows that each held out, and their mean."""
 
+import os
 import pickle
 from datetime import date
 from decimal import Decimal
@@ -561,4 +562,45 @@ def test_checkpoints_of_unknown_folds_do_not_get_those_of_a_wrong_call(table, tm
     with pytest.raises(ValueError, match="belongs to another fit"):
         cross_fit(est, X, y, cv=2, **call)
     again = cross_fit(est, X, y, cv=3, **call)
+    np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_two_processes_that_start_at_once_use_the_same_folds(table, tmp_path, monkeypatch, links):
+    X, y = table
+    save, first = np.savez_compressed, []
+
+    def call():
+        cv = KFold(3, shuffle=True)
+        return cross_fit(MasaRegressor(**KW), X, y, cv=cv, checkpoint_dir=tmp_path)
+
+    def late(*args, **kwargs):  # the other process is done before this one has written
+        monkeypatch.setattr(np, "savez_compressed", save)
+        first.append(call())
+        save(*args, **kwargs)
+
+    def no_link(*args):
+        raise OSError("links are not supported")
+
+    monkeypatch.setattr(np, "savez_compressed", late)
+    if not links:
+        monkeypatch.setattr(os, "link", no_link)
+    with pytest.warns(UserWarning, match="other folds on every call"):
+        second = call()
+    np.testing.assert_array_equal(second.oof_prediction_, first[0].oof_prediction_)
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["fold0", "fold1", "fold2", "folds.npz"]
+
+
+@pytest.mark.parametrize("size", [0, 200])
+def test_unreadable_folds_are_named(table, tmp_path, size):
+    X, y = table
+    est, call = MasaRegressor(**KW), dict(cv=3, checkpoint_dir=tmp_path)
+    whole = cross_fit(est, X, y, **call)
+    path = tmp_path / "folds.npz"
+    path.write_bytes(path.read_bytes()[:size])  # a power cut
+    with pytest.raises(ValueError, match="folds.npz is unreadable; delete it"):
+        cross_fit(est, X, y, **call)
+    path.unlink()
+    again = cross_fit(est, X, y, **call)
     np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
