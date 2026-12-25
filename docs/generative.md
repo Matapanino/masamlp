@@ -149,9 +149,11 @@ sample(model, len(given), given=given)                 # draws the other columns
 filled = sample(model, len(X_test), given=X_test)      # draws the missing cells
 ```
 
-A missing cell of `given` always gets a value, if the column had any in `fit`. A column
-that `given` does not have can come out missing, as often as the model finds likely. Without `label`, each row first gets
-one from `p(label | given)`. Rows with known labels are better filled one class at a time:
+A missing cell of `given` always gets a value, if the column had any in `fit`. A category that
+is drawn into a column of numbers, booleans or dates is one too, not text. A column
+that `given` does not have can come out missing, as often as the model finds likely. Without
+`label`, each row first gets one from `p(label | given)`. Rows with known labels are better
+filled one class at a time:
 
 ```python
 parts = [sample(model, sum(y == c), label=c, given=X[y == c]) for c in model.classes_]

@@ -304,6 +304,48 @@ def test_given_columns_in_an_ensemble_and_in_a_table_without_names():
     assert np.isfinite(rows).all()
 
 
+_STORE = pd.Series(np.arange(120) % 3 + 1.0)
+_FLAG = pd.Series(np.arange(120) % 2 == 0)
+
+
+@pytest.mark.parametrize("fitted, given", [
+    (_STORE, _STORE), (_STORE / 7, _STORE / 7), (_STORE.astype(int), _STORE),
+    ((_STORE / 10).astype("float32"),) * 2,
+    (_STORE, _STORE.astype("Int64")), (_STORE, _STORE.astype("Float32")),
+    (_STORE.astype("Int64"),) * 2, (_STORE.astype(int).astype(object),) * 2,
+    (_STORE.astype(int).astype("category"),) * 2, (_FLAG.astype(object),) * 2,
+    (pd.to_datetime(_STORE, unit="D"),) * 2, (_STORE.astype(int) + 2**60,) * 2,
+    (_STORE.map({1: "a", 2: "b", 3: "1"}),) * 2,
+])
+def test_a_drawn_category_equals_the_given_ones(fitted, given):
+    """They are drawn as text, but the store 1 of a table of numbers is not the text "1"."""
+    X = pd.DataFrame({"store": fitted, "a": np.arange(120.0)})
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}, categorical_features=["store"])
+    est.fit(X, np.arange(120) % 2)
+    gaps = given.astype("Int64") if given.dtype == int else given
+    gaps = gaps.mask(np.arange(120) % 4 == 0).set_axis(np.arange(120) // 2)
+    filled = sample(est, 120, given=gaps.to_frame("store"), random_state=0)["store"]
+    assert set(filled) == set(given) and filled.map(type).nunique() == 1
+    assert (filled.to_numpy()[gaps.notna()] == given[gaps.notna().to_numpy()].to_numpy()).all()
+    empty = pd.DataFrame({"store": gaps.mask(np.ones(120, dtype=bool))})
+    if gaps.dtype != object:
+        assert set(sample(est, 120, given=empty, random_state=0)["store"]) == set(given)
+
+
+def test_a_category_without_a_value_in_fit_stays_missing():
+    X = pd.DataFrame({"store": pd.Series([None] * 60, dtype=object), "a": np.arange(60.0)})
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}).fit(X, np.arange(60) % 2)
+    filled = sample(est, 2, given=pd.DataFrame({"store": [2.0, None]}))["store"]
+    assert filled[0] == 2.0 and pd.isna(filled[1])
+
+
+def test_categories_that_are_no_numbers_stay_text():
+    X = pd.DataFrame({"store": np.resize(["a", "2"], 120), "a": np.arange(120.0)})
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}).fit(X, np.arange(120) % 2)
+    filled = sample(est, 99, given=pd.DataFrame({"store": [2.0, None, None] * 33}))["store"]
+    assert set(filled) == {2.0, "a"}
+
+
 def test_wrong_given_columns_are_explained(xor):
     est, X = xor
     with pytest.raises(ValueError, match="4 rows.*n=5"):

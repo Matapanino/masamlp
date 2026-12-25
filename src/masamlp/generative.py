@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import torch
-from pandas.api.types import is_bool_dtype
+from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_object_dtype
 from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
@@ -48,6 +49,32 @@ def _given_codes(pre: FieldTokenizer, given: pd.DataFrame) -> tuple[np.ndarray, 
     ]
     known = np.repeat(frame.notna().to_numpy(), pre.field_slots_, axis=1)
     return np.where(known, codes, -1 - np.array(missing)), numbers
+
+
+def _number(key: Any) -> Any:
+    """The number that ``key`` is the text of, exactly (``pd.to_numeric`` rounds)."""
+    for kind in (int, float):
+        with suppress(ValueError, TypeError):
+            return kind(key)
+    return key
+
+
+def _typed_like(column: pd.Series, drawn: pd.Series) -> pd.Series:
+    """Drawn categories, which are text, as numbers, booleans or dates if ``column`` holds
+    those: else a category would have one value where it is given and another where drawn."""
+    dtype = column.dtype
+    if isinstance(dtype, pd.CategoricalDtype):
+        dtype = dtype.categories.dtype
+    if is_object_dtype(dtype):
+        dtype = column.dropna().infer_objects().dtype
+    if is_bool_dtype(dtype):
+        return drawn.map(lambda key: {"True": True, "False": False}.get(key, key))
+    if is_numeric_dtype(dtype):
+        return drawn.map(_number)
+    if dtype.kind in "mM":
+        with suppress(ValueError):  # another category, which is no date
+            return drawn.astype(dtype)
+    return drawn
 
 
 def sample(
@@ -120,11 +147,16 @@ def sample(
             codes[rows] = new.cpu().numpy()
     out = pre.decode(codes, rng)
     if given is not None:
+        kinds = {name: col["kind"] for name, col in zip(out, pre.columns_, strict=True)}
         out.index = given.index
         for name, column in given.items():
             known = column.notna().to_numpy()
             if not known.all():
-                filled = np.where(known, column.to_numpy(object), out[name].to_numpy(object))
+                drawn = out[name][~known]
+                if kinds[name] == "category":
+                    drawn = _typed_like(column, drawn)
+                filled = column.to_numpy(object, copy=True)
+                filled[~known] = drawn.to_numpy(object)
                 filled = pd.Series(filled, given.index).infer_objects()
                 if isinstance(column.dtype, pd.BooleanDtype) and is_bool_dtype(out[name]):
                     filled = filled.astype("boolean")
