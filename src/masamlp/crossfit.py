@@ -535,8 +535,8 @@ def _splits(cv: Any, X: Any, y: Any, groups: Any, stratified: bool) -> Splits:
         if groups is None:
             kind = StratifiedKFold if stratified else KFold
             cv = kind(cv, shuffle=True, random_state=0)
-        elif stratified:
-            cv = StratifiedGroupKFold(cv, shuffle=True, random_state=0)
+        elif stratified:  # shuffled, scikit-learn before 1.8 mixes up the groups' classes
+            cv = StratifiedGroupKFold(cv)
         else:
             cv = GroupKFold(cv)
     splits = []

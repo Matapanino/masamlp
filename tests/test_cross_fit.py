@@ -1054,6 +1054,15 @@ def test_few_rows_do_not_choose_an_epoch_unnoticed(table):
         cross_fit(est, X, np.arange(150) % 5 == 0, cv=folds)
 
 
+def test_folds_of_groups_share_out_a_rare_class():
+    """Four patients of forty are ill, each with another number of rows."""
+    patient = np.repeat(np.arange(40), np.arange(40) % 7 + 1)
+    ill = np.isin(patient, (3, 8, 21, 33)).astype(int)
+    X = np.random.default_rng(0).normal(size=(len(ill), 2)).astype(np.float32)
+    fitted = cross_fit(MasaClassifier(**{**KW, "n_epochs": 1}), X, ill, groups=patient, cv=4)
+    assert [len(set(patient[held][ill[held] == 1])) for _, held in fitted.splits_] == [1] * 4
+
+
 def test_a_group_with_one_target_counts_once_for_the_choice_of_the_epoch():
     """Twelve patients of a hundred rows each, and two of them are ill: one in each fold."""
     X = np.random.default_rng(0).normal(size=(1200, 2)).astype(np.float32)
