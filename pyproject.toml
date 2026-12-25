@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "masamlp"
-version = "0.16.1"
+version = "0.18.0.dev0"
 description = "Extensible tabular deep learning: RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more, with first-class sample_weight, custom objectives, and custom metrics."
 readme = "README.md"
 requires-python = ">=3.10"

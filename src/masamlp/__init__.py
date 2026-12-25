@@ -35,7 +35,7 @@ from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_sea
 from masamlp.regressor import MasaRegressor
 from masamlp.survival import MasaSurvival
 
-__version__ = "0.16.1"
+__version__ = "0.18.0.dev0"
 
 __all__ = [
     "MasaRegressor",

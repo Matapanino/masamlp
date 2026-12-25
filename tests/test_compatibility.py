@@ -4,6 +4,8 @@ registered models, metrics called by hand and hand-made embeddings."""
 from __future__ import annotations
 
 import copy
+import re
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -12,6 +14,7 @@ import torch
 from sklearn.base import clone
 from torch import nn
 
+import masamlp
 from masamlp import MasaClassifier, MasaRegressor
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 from masamlp.core.metrics import AUC, get_metric, make_metric
@@ -66,6 +69,14 @@ def test_a_subclass_that_lists_the_arguments_of_0_16_can_be_refit():
             super().__init__(**KW, restore_best=restore_best, batch_size=batch_size,
                              early_stopping_rounds=early_stopping_rounds, stop_epoch=stop_epoch)
             self.validation_fraction = 0.2  # refit trains on all rows, wherever this comes from
+
+        def fit(self, X, y, sample_weight=None, eval_set=None, *, ple_bins=None,
+                checkpoint_dir=None, checkpoint_ignore=(), callbacks=None):
+            return super().fit(X, y, sample_weight, eval_set, ple_bins=ple_bins,
+                               checkpoint_dir=checkpoint_dir, callbacks=callbacks)
+
+        def _fit(self):
+            raise AssertionError("a method of its own, which masamlp does not know")
 
     again = Listed().fit(X, Y).refit(X, Y)
     assert again.stop_epoch == 1 and not again.evals_result_
@@ -294,6 +305,17 @@ def test_an_embedding_made_by_hand():
     for place in ("input", "first_layer"):
         net = RealMLPNet(Numbers(), 1, hidden_sizes=(4,), scale_position=place)
         assert net(torch.zeros(2, 3), torch.zeros(2, 0, dtype=torch.long)).shape == (2, 1)
+
+
+def test_the_version_is_the_one_that_the_changelog_describes():
+    """A checkpoint compares versions: with that of the last release, those of a branch would
+    pass for its own."""
+    root = Path(__file__).parents[1]
+    heading = re.search(r"^## (.*)$", (root / "CHANGELOG.md").read_text(), re.M)[1]
+    version, state = heading.split(" ", 1)
+    project = re.search(r'^version = "(.*)"$', (root / "pyproject.toml").read_text(), re.M)[1]
+    unreleased = state == "(unreleased)"
+    assert masamlp.__version__ == project == (f"{version}.0.dev0" if unreleased else version)
 
 
 def test_a_checkpoint_of_another_version_names_the_version(tmp_path):

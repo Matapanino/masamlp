@@ -2,7 +2,8 @@
 
 ## 0.18 (unreleased)
 
-The files of this version cannot be read by an earlier one.
+The files of this version cannot be read by an earlier one. If you come from 0.16, the notes on
+0.17 below are for you too.
 
 New:
 
@@ -143,7 +144,8 @@ Results that change without a new argument:
   most 15.9. A row of class 0 predicted as exactly 1 used to cost 27.6, while the same
   mistake on a row of class 1 was scored by its tiny probability. Validation log losses of
   very sure models change, and with them possibly the epoch that early stopping selects.
-  Multiclass fits are as before.
+  Multiclass fits are as before. For float64 probabilities, such as out-of-fold predictions
+  that you give to `get_metric("logloss")`, the limit for one row rises from 27.6 to 36.0.
 - With `amp_predict=True`, probabilities are computed in float32 from the network's bf16
   outputs. In bf16 every probability above 0.998 was rounded to 1.0, so that one wrong row
   among them could dominate the validation log loss.
@@ -206,6 +208,11 @@ Results that change without a new argument:
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the batches
   that trained, each counted by its number of rows. Batches left out by `drop_last` or for
   having no weight counted as loss zero.
+- Of the entries below, these change results as well: the start of a `realm` with `k > 1` on
+  many rows, `mish` (by rounding), numbers outside the range of `fit` for `gpt`,
+  `categorical_features` as a mask or with negative positions, `tabm` without numeric inputs
+  or with Muon, the training table as `eval_set` of `tabr` and `modernnca`, and two options of
+  `auxiliary_ordinal`.
 
 Faster and leaner:
 
@@ -229,8 +236,9 @@ Faster and leaner:
   member had its own there, and the fit kept one more.
 - `init_mode="std+he5"` of a `realm` with `k > 1` holds at most about 256 MiB in the
   activations of its layers. It held `k` copies of up to 65,536 rows, about 10 GiB with
-  `k=32` and layers of 256 units. Above that limit (there more than 2,048 rows) the start
-  uses a random part of the rows, so such fits give other results than before.
+  `k=32` and layers of 256 units. Above that limit (there more than 2,048 rows, with `k=8`
+  more than 8,192) the start uses a random part of the rows, so such fits give other results
+  than before.
 
 Fixed:
 

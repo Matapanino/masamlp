@@ -1391,9 +1391,10 @@ class BaseMasaModel(BaseEstimator):
                     for member, epoch in zip(members, best, strict=True)
                 ],
             )
+        start = {} if init_model is None else {"init_model": init_model}
         return copied.fit(
-            X, y, sample_weight, ple_bins=ple_bins, init_model=init_model,
-            checkpoint_dir=checkpoint_dir, checkpoint_ignore=checkpoint_ignore,
+            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
+            checkpoint_ignore=checkpoint_ignore, **start,
         )
 
     def _refit_params(self) -> dict[str, Any]:
