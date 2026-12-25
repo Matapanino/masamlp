@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from masamlp.core.metrics import BaseMetric, UndefinedMetricError
+from masamlp.core.metrics import BaseMetric, UndefinedMetricError, evaluate_metric
 from masamlp.core.objectives import (
     _MAX_LOG,
     BaseObjective,
@@ -346,23 +346,48 @@ class MasaSurvival(BaseMasaModel):
 
     def _hold_out(self, *args: Any, **kwargs: Any) -> tuple[Any, ...]:
         X, y, weight, ((X_held, held),) = super()._hold_out(*args, **kwargs)
-        if held.shape[1] == 3:  # fit reads the eval_set like one from outside: start first
-            held = held[:, [2, 0, 1]]
-        time, event, *start = args[1].T
-        if start:
-            starts, count = np.unique(start[0][start[0] > 0], return_counts=True)
-            ends = np.sort(time[event == 0])
-            same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
-            share = np.minimum(same, count).sum() / max(count.sum(), 1)
-            if share >= 0.2:
-                warnings.warn(
-                    f"{share:.0%} of the rows that enter late start where another one ends "
-                    "without the event. If these are stretches of the same subjects, "
-                    "validation_fraction puts some of them on both sides, and the validation is "
-                    "too good: give an eval_set with all rows of its subjects",
-                    stacklevel=5,
-                )
-        return X, y, weight, [(X_held, held)]
+        if stretches := self._apart(args[1]):
+            warnings.warn(
+                f"{stretches}, validation_fraction puts some of them on both sides, and the "
+                "validation is too good: give an eval_set with all rows of its subjects",
+                stacklevel=5,
+            )
+        return X, y, weight, [(X_held, self._as_given(held))]
+
+    def _as_given(self, y: np.ndarray) -> np.ndarray:
+        return y[:, [2, 0, 1]] if y.shape[1] == 3 else y  # the start comes first outside
+
+    def _apart(self, y: np.ndarray) -> str | None:
+        time, event, *start = y.T
+        if not start:
+            return None
+        starts, count = np.unique(start[0][start[0] > 0], return_counts=True)
+        ends = np.sort(time[event == 0])
+        same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
+        share = np.minimum(same, count).sum() / max(count.sum(), 1)
+        if share < 0.2:
+            return None
+        return (
+            f"{share:.0%} of the rows that enter late start where another one ends without the "
+            "event. If these are stretches of the same subjects"
+        )
+
+    _one_scale = False  # each fit has its own times_, and its own curve of the training rows
+
+    def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
+        """The first metric, by the predicted curves: with ``"cox"`` they need the baseline,
+        which the metrics during the fit do without."""
+        metric = self._resolve_metrics(self.objective_)[0]
+        if type(metric) in (SurvivalNLL, ConcordanceIndex, IntegratedBrier):
+            try:
+                return self.evaluate(X, self._as_given(y), metric.name)
+            except UndefinedMetricError:
+                return float("nan")
+        if self.objective == "cox":
+            output = self._predict_members_transformed(X)[:, :, 0].mean(axis=1)
+        else:
+            output = self._cumulative_hazard(X)
+        return evaluate_metric(metric, y, output)
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
         return y[:, 1]

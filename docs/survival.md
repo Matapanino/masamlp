@@ -204,6 +204,40 @@ effects of the columns they are the Aalen-Johansen estimates, except where steps
 were joined because rows enter late. The causes may depend on each other; only the censoring
 must not.
 
+Predictions for rows that a model has not seen, of each cause until time 1:
+
+```python
+from sklearn.base import clone
+from sklearn.model_selection import StratifiedKFold
+
+chances = np.empty((len(X), 2))
+for train, held in StratifiedKFold(5, shuffle=True, random_state=0).split(X, cause):
+    fold = clone(both).fit(X[train], y[train], eval_set=[(X[held], y[held])])
+    chances[held] = fold.predict_cumulative_incidence(X[held], [1])[:, :, 0]
+```
+
+## One fit per fold
+
+`cross_fit` trains one model for each fold, with the rows that the fold holds out as its
+`eval_set`. The README says more about it:
+
+```python
+from masamlp import cross_fit
+
+fitted = cross_fit(MasaSurvival(model="realmlp", restore_best=True), X, (time, event), cv=5)
+fitted.oof_score_, fitted.fold_scores_                # the first eval_metric: "survival_nll"
+fitted.out_of_fold(lambda est, rows: est.predict_survival_function(X[rows], [0.5, 1]))
+np.mean([est.predict_survival_function(X, [0.5, 1]) for est in fitted.estimators_], axis=0)
+```
+
+- `out_of_fold` asks for every row the estimator that held it out: here for the curves at two
+  times. `oof_prediction_` is the risk that `predict` gives, by the `times_` of each estimator:
+  good enough to sort the rows, but no probability at a time that you know.
+- A score is what `evaluate` says of one estimator and the rows that it held out, `oof_score_`
+  the mean of the folds. To compare two settings, give both the same `cv`.
+- Every fold gets its share of the events. If a subject has several rows, give its number for
+  each row as `groups`.
+
 ## Metrics
 
 | `eval_metric` | |

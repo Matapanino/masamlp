@@ -26,7 +26,8 @@ New:
   the mean of all estimators. With a number for `cv` and the same `y` and `groups`, all
   classifiers get the same folds, and all regressors do; a blend of both kinds passes
   `cv=fitted.splits_`. `time_folds` makes folds for rows in time order, which learn only from
-  targets that were complete before the days that they hold out.
+  targets that were complete before the days that they hold out. `fitted.out_of_fold(predict)`
+  gives any other out-of-fold prediction, such as quantiles or survival curves.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.

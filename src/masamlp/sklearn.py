@@ -315,6 +315,16 @@ class BaseMasaModel(BaseEstimator):
         for each row of ``X``."""
         return as_target(y)
 
+    def _selects_epoch(self) -> bool:
+        return (
+            self.early_stopping_rounds is not None or self.restore_best
+            or self.snapshots is not None
+        )
+
+    def _as_given(self, y: np.ndarray) -> np.ndarray:
+        """Rows of what ``_read_target`` returned, in a form that ``fit`` takes."""
+        return y
+
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
         """Target as the metrics expect it (original scale / class indices)."""
         raise NotImplementedError
@@ -347,8 +357,24 @@ class BaseMasaModel(BaseEstimator):
         )
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
-        """Labels whose shares ``validation_fraction`` keeps where there are no classes."""
+        """Labels whose shares ``validation_fraction`` and ``cross_fit`` keep where there are no
+        classes."""
         return np.zeros(len(y))
+
+    def _apart(self, y: np.ndarray) -> str | None:
+        """What says that rows drawn one by one may put parts of one subject on both sides."""
+        return None
+
+    # Whether the predictions of several fits have one scale, so that a metric can read them all.
+    _one_scale = True
+
+    def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
+        """The first metric, given what it gets during the fit. ``pred``: what ``predict`` or
+        ``predict_proba`` says of the rows ``X``."""
+        if hasattr(self, "classes_") and self.out_dim_ == 1:
+            pred = pred[:, 1]
+        metric = self._resolve_metrics(self.objective_)[0]
+        return evaluate_metric(metric, self._encode_eval_target(y), pred)
 
     def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         """Called at the end of ``fit``, with the rows that trained the networks."""
@@ -633,10 +659,7 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         y_arr = self._read_target(y)
-        selects_epoch = (
-            self.early_stopping_rounds is not None or self.restore_best
-            or self.snapshots is not None
-        )
+        selects_epoch = self._selects_epoch()
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
                 raise ValueError(

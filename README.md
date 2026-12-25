@@ -161,7 +161,9 @@ fitted.predict_proba(X_test)    # the mean of the five estimators
 Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
 estimator chooses its epoch on other rows and every row trains four of the five.
 With `checkpoint_dir=folder`, the same call goes on where it was interrupted.
-The estimators are in `estimators_`, their rows in `splits_`.
+The estimators are in `estimators_`, their rows in `splits_`. For any other out-of-fold
+prediction ask `fitted.out_of_fold(lambda est, rows: est.predict_quantile(X.iloc[rows]))`,
+here with a `MasaSurvival` (see [docs/survival.md](docs/survival.md)).
 
 - **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
   same folds, and all regressors do. For any other blend, such as a classifier with a
