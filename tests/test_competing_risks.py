@@ -314,6 +314,7 @@ def test_a_metric_of_ones_own_without_the_events_it_needs_says_so_first():
     X, time, event = table()
     needs = make_metric(lambda y, _: float(np.mean(y[y[:, 1] == 1][:, 0].max())), name="needs")
     empty = make_metric(lambda y, _: 1.0 if y[:, 1].any() else np.nan, name="empty")
+    endless = make_metric(lambda y, _: 1.0 if y[:, 1].any() else np.inf, name="endless")
     fine = make_metric(lambda y, _: float(y[:, 1].sum()), name="fine")
     only, trained = event != 2, []
     whole, part = (X, (time, event)), (X[only], (time[only], event[only]))
@@ -328,13 +329,33 @@ def test_a_metric_of_ones_own_without_the_events_it_needs_says_so_first():
         with pytest.raises(ValueError, match=f"'needs' fails on valid_{len(sets) - 1}.*event 2"):
             fit(needs, *sets, best=best)
         assert not trained
-    with pytest.raises(ValueError, match="'empty' is undefined on valid_0 for the cause 2"):
-        fit(empty, part)
-    assert not trained
+    for metric in (empty, endless):
+        with pytest.raises(ValueError, match=f"'{metric.name}' is undefined on valid_0 for the c"):
+            fit(metric, part)
+        assert not trained
     fit(empty, whole, part)  # it chooses on the first set, and nan is an answer for the others
     with pytest.warns(UserWarning, match="valid_0 has no event 2") as given:
         fit(fine, part)
     assert "fewest" not in str(given[0].message) and trained
+
+
+def test_validation_rows_with_few_events_of_a_cause_say_so_first():
+    X, time, event = table()
+    model = CompetingRisks(MasaSurvival(**TRAINED, restore_best=True), causes=[1, 2])
+
+    def warned(n):
+        rows, before = np.r_[np.flatnonzero(event != 2), np.flatnonzero(event == 2)[:n]], []
+        with warnings.catch_warnings(record=True) as given:
+            warnings.simplefilter("always")
+            model.fit(X, (time, event), eval_set=[(X[rows], (time[rows], event[rows]))],
+                      callbacks=[lambda _: before.append(len(given))])
+        assert before[0] == len(given)  # before the first cause is trained, and once
+        return [str(w.message) for w in given]
+
+    assert warned(10) == []
+    (message,) = warned(9)
+    assert "valid_0 has only 9 rows with the event 2" in message
+    assert "fewest" in warned(0)[0]
 
 
 def test_a_metric_of_ones_own_is_tried_before_the_first_cause_is_trained():
@@ -452,7 +473,7 @@ def test_a_cause_that_a_callback_leaves_less_time_than_the_others(tmp_path):
         both.fit(X, (time, event), callbacks={3: [lambda info: info.epoch == 1 and info.stop()]})
     early = clone(both).set_params(estimator__early_stopping_rounds=1, estimator__n_epochs=60,
                                    estimator__learning_rate=1.0)
-    held = X[:50], (time[:50], event[:50])
+    held = X[:150], (time[:150], event[:150])
     with warnings.catch_warnings():  # the first stopped by itself, long before the 20
         warnings.simplefilter("error")
         early.fit(X, (time, event), eval_set=[held], callbacks={
@@ -469,6 +490,23 @@ def test_a_cause_that_a_callback_leaves_less_time_than_the_others(tmp_path):
         fit([8, 2, 8], checkpoint_dir=tmp_path)
 
 
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_the_epochs_of_all_members_count(mode):
+    X, time, event = table()
+    model = CompetingRisks(MasaSurvival(**TRAINED, n_ens=2, ens_mode=mode), causes=[1, 2])
+
+    def stops(*epochs):  # of each member; those that train together stop together
+        return [lambda info: info.epoch + 1 == epochs[info.members[0]] and info.stop()]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        if mode == "loop":  # 10 of 16 epochs each, in another order
+            model.fit(X, (time, event), callbacks={1: stops(8, 2), 2: stops(2, 8)})
+        model.fit(X, (time, event), callbacks={1: stops(5, 5), 2: stops(4, 4)})
+    with pytest.warns(UserWarning, match="cause 2 after 4 of 16 epochs.*one before it got 10"):
+        model.fit(X, (time, event), callbacks={1: stops(5, 5), 2: stops(2, 2)})
+
+
 def test_a_refit_with_other_settings():
     X, time, event = table()
     kw = {**TRAINED, "n_epochs": 6, "batch_size": "auto"}
@@ -477,6 +515,12 @@ def test_a_refit_with_other_settings():
     kept = model.estimators_[0].batch_size_, model.estimators_[0]._n_intervals
     same = model.refit(X, (time, event)).estimators_[0]
     assert (same.batch_size_, same._n_intervals) == kept
+    # Next month's refit starts from this one. More rows would choose other values.
+    many = np.repeat(np.arange(400), 5)
+    again = model.refit(X, (time, event)).refit(X[many], (time[many], event[many]))
+    est = again.estimators_[0]
+    assert (est.batch_size_, est._n_intervals) == kept
+    assert (est.batch_size, est.n_intervals) == ("auto", None)
     model.set_params(estimator__batch_size=32, estimator__n_intervals=4)
     for est in model.refit(X, (time, event)).estimators_:
         assert est.batch_size_ == 32 and est._n_intervals == 4
@@ -591,6 +635,11 @@ def test_a_saved_model_predicts_the_same(tmp_path, causes):
     estimator = MasaSurvival(**TRAINED, n_ens=2, restore_best=True, validation_fraction=0.2)
     model = CompetingRisks(estimator, causes=causes).fit(X, (time, event))
     model.save_model(tmp_path / "model")
+    folders = {path.name for path in (tmp_path / "model").iterdir() if path.is_dir()}
+    assert folders == {"cause1", "cause2"}
+    first = MasaSurvival.load_model(tmp_path / "model" / "cause1")
+    np.testing.assert_array_equal(
+        first.predict(X), model.estimators_[list(causes).index(1)].predict(X))
     other = CompetingRisks.load_model(tmp_path / "model")
     assert list(other.causes) == list(causes)
     assert other.estimator.get_params() == estimator.get_params()
@@ -603,7 +652,7 @@ def test_a_saved_model_predicts_the_same(tmp_path, causes):
     with pytest.raises(ValueError, match="CompetingRisks"):
         MasaSurvival.load_model(tmp_path / "model")
     with pytest.raises(ValueError, match="MasaSurvival"):
-        CompetingRisks.load_model(tmp_path / "model" / "cause0")
+        CompetingRisks.load_model(tmp_path / "model" / "cause2")
     with pytest.raises(NotFittedError):
         clone(model).save_model(tmp_path / "other")
 
