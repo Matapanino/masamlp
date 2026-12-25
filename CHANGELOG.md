@@ -2,6 +2,8 @@
 
 ## 0.18 (unreleased)
 
+The files of this version cannot be read by an earlier one.
+
 New:
 
 - Add `MasaSurvival` for right-censored survival times. It predicts survival curves, median
@@ -16,25 +18,20 @@ New:
   per cause and puts them together to the probability of each cause by a time (cumulative
   incidence, from cause-specific hazards). `evaluate` gives the Brier score or the AUC at a time
   for each cause.
-
-## Unreleased
-
-New:
-
-- `cross_fit(estimator, X, y, cv=5)` fits one estimator per fold, each with the rows it holds
+- `cross_fit(estimator, X, y, cv=5)` fits one estimator per fold, with the rows it holds
   out as `eval_set`, and returns their out-of-fold predictions, the scores of all folds and
-  the mean of all estimators. With a number for `cv` and the same `y` and `groups`, all
+  the mean of all estimators. With `validation_fraction` the epochs are chosen on a part of the
+  training rows instead, so that no row has a say in its own score. With a number for `cv` and
+  the same `y` and `groups`, all
   classifiers get the same folds, and all regressors do; a blend of both kinds passes
   `cv=fitted.splits_`. `time_folds` makes folds for rows in time order, which learn only from
   targets that were complete before the days that they hold out. `fitted.out_of_fold(predict)`
   gives any other out-of-fold prediction, such as quantiles or survival curves. All folds of a
   `MasaSurvival` get the same `times`.
-- `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
-  solved in closed form instead of trained, chooses its bandwidth, ridge and number of
-  rounds on held-out training rows, and turns its least squares fit of classes into
-  probabilities. `xrfm_params()` sets the preprocessing it needs.
-- A registered model may set `solved = True` and implement `solve(train, generator)`, which
-  then takes the place of gradient training.
+- Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
+  ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
+- `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
+  brought no better epoch.
 - `label_position="any"` in the `model_params` of `gpt` trains the label as one more
   column, read at any position (`p_label_last`, `p_label_first`), next to a loss on the
   columns (`gen_weight`). The model then predicts `p(y | x)` directly, with Bayes' rule,
@@ -45,21 +42,40 @@ New:
 - `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
   distribution over about 64 points of the label and returns its mean.
 - Add the `aoarm_params(n_rows)` preset: `gpt` with both options, sized for the table.
+- `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
+  solved in closed form instead of trained, chooses its bandwidth, ridge and number of
+  rounds on held-out training rows, and turns its least squares fit of classes into
+  probabilities. `xrfm_params()` sets the preprocessing it needs. A model of yours registered as
+  `"xrfm"` needs another name now.
+- A registered model may set `solved = True` and implement `solve(train, generator)`, which
+  then takes the place of gradient training.
+
+Results that change without a new argument:
+
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
-  large on average. A model saved by 0.16 has to be fitted again for this.
+  large on average. A model saved by an earlier version has to be fitted again for this.
+- With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
+  persistent buffer, all members keep the buffer that they were trained with, like the first
+  one, and not the last value of the schedule.
+
+## 0.17 (unreleased)
+
+The files of this version cannot be read by an earlier one. Methods whose name begins with an
+underscore are not for subclasses: some have new arguments, such as `_resolve_metrics` and
+`_member_predictions`.
+
+New:
+
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.
   Any model that reads one vector per row and has no loss of its own can be that network. The
   training rows decide which columns connect rows; `key_columns` names some that must or must
-  not. A model of yours registered as `"gnn"` needs another name now.
+  not. A model of yours registered as `"gnn"` needs another name now,
+  also as `"model"` in the `manifest.json` of saved estimators.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
-- Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
-  ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
-- `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
-  brought no better epoch.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
   and other augmentation).
 - Add `param_factors`, which scales the learning rate and weight decay of parameters
@@ -97,13 +113,10 @@ New:
 
 Results that change without a new argument:
 
-- A registered function that returns a built-in network predicts `eval_batch_size` rows at a
-  time on a CPU, as the documentation says, and not 1024. Predictions change only if they
-  depend on the other rows, for example by a hook, but can take longer:
-  `eval_batch_size=1024` is as before.
-- With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
-  persistent buffer, all members keep the buffer that they were trained with, like the first
-  one, and not the last value of the schedule.
+- A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
+  it found them. It used to seed them, so every `np.random` draw after a fit repeated, and
+  `KFold(shuffle=True)` without a seed made the same folds in every run. Seeds in
+  `member_params` no longer reach them either.
 - With `random_state=None`, every fit shuffles its minibatches differently, and so does
   every ensemble member of `ens_mode="loop"`. They all used the same order. A member
   whose own `random_state` is set no longer fixes the random numbers of the others.
@@ -154,7 +167,8 @@ Results that change without a new argument:
 - A custom objective gets the rows of one inner member of `tabm`, `realm` and
   `ft_transformer` (`k > 1`) per call. It used to get those of all members at once, so a
   loss that compares the rows of a batch, such as a ranking loss, compared the outputs of
-  different members. Losses that treat every row alone change only by rounding.
+  different members. Losses that treat every row alone change only by rounding, unless they
+  count their calls or draw random numbers: there are `k` calls per step now.
 - `objective="poisson"` with several targets starts each of them at the logarithm of its own
   mean, as with one target. They all started at a rate of about 1. Such fits give other results.
 - `objective="poisson"` pushes a raw output above 30, the log of the largest prediction,
@@ -228,10 +242,11 @@ Fixed:
   model saved by 0.16 has to be fitted again for both.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device. A checkpoint of another version of masamlp names the two versions in the error, not
-  the options that one of them lacks: finish an interrupted fit before you upgrade.
+  the options that one of them lacks. Finish an interrupted fit before you upgrade; one that
+  was complete is not read either, and trains again in a new folder.
 - With `ens_mode="vectorized"`, every member of a registered model keeps what the training
-  wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t` that
-  puts a new tensor there now has its effect: the training went on with the old one.
+  wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t`
+  that puts a new tensor there now has its effect: the training went on with the old one.
   If it fills or empties a buffer, or separates two names of one tensor, the fit says to use
   `ens_mode="loop"`.
 - Vectorized members with different learning rates or weight decays check their optimizer
@@ -250,11 +265,9 @@ Fixed:
   even all of their members, in the background.
 - A `fit` that fails or is interrupted leaves an estimator that was fitted before as it
   was. It used to keep the old network with the new target scale or class names.
-- A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
-  it found them. It used to seed them, so every `np.random` draw after a fit repeated.
-  Seeds in `member_params` no longer reach them either.
 - An `objective` whose number of outputs does not fit the classes is an error, such as
-  `"binary_logistic"` with three classes, which never predicted the third one. A
+  `"binary_logistic"` with three classes, which never predicted the third one. An
+  ordinal loss with one output less than classes works with `MasaRegressor`. A
   `MulticlassSoftmax` object given as `objective` is no longer changed by the fit.
 - `n_threads` holds for `predict` too, also after loading a model, and the process gets
   its former number of threads back. A fit used to change it for everything that followed.
