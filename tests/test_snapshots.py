@@ -7,6 +7,7 @@ import copy
 import itertools
 import json
 import pickle
+import weakref
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,7 @@ import pytest
 import torch
 from sklearn.base import clone
 
+import masamlp.core.ensemble as ensemble_mod
 import masamlp.sklearn as sklearn_mod
 from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, make_metric
 from masamlp.core.metrics import evaluate_metric
@@ -298,6 +300,39 @@ def test_the_last_epoch_is_the_last_that_runs(data, mode, how):
     named = MasaClassifier(**kw, snapshots=[2, 20]).fit(x, y, **fit)
     for member, weights in enumerate(named.snapshot_weights_):  # neither the last nor 20
         assert set(weights) <= {2, named.best_iterations_[member] + 1}
+
+
+def test_a_vectorized_fit_lets_go_of_the_first_stack(data, monkeypatch):
+    x, y, xv, yv = data
+    stack, stacked = ensemble_mod.stack_module_state, []
+
+    def watched(models):
+        params, buffers = stack(models)
+        stacked.extend(map(weakref.ref, [*params.values(), *buffers.values()]))
+        return params, buffers
+
+    def nothing_left(info):
+        assert stacked and not any(ref() is not None for ref in stacked)
+
+    monkeypatch.setattr(ensemble_mod, "stack_module_state", watched)
+    MasaClassifier(**{**_KW, "n_epochs": 2}, n_ens=2, ens_mode="vectorized").fit(
+        x, y, callbacks=[nothing_left])
+
+
+@pytest.mark.skipif(not (torch.backends.mps.is_available() or torch.cuda.is_available()),
+                    reason="needs a device with memory of its own")
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_kept_epochs_do_not_fill_the_device(data, mode):
+    x, y, xv, yv = data
+    device = "cuda" if torch.cuda.is_available() else "mps"
+    used = {"cuda": torch.cuda.memory_allocated, "mps": torch.mps.current_allocated_memory}[device]
+    kw = {**_KW, "device": device, "model_params": {"hidden_sizes": [512, 512]}}
+    seen = []
+    MasaClassifier(**kw, n_ens=2, ens_mode=mode, snapshots=range(1, 25)).fit(
+        x, y, eval_set=[(xv, yv)],
+        callbacks=[lambda info: seen.append(used()) if info.members[0] == 0 else None])
+    assert len(seen) == 24
+    assert max(seen[4:]) - seen[3] < 4 * 512 * 512 * 2  # less than the weights of two epochs
 
 
 def test_the_greedy_choice():

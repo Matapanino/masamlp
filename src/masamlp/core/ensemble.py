@@ -50,7 +50,7 @@ from masamlp.core.schedules import (
     resolve_schedule,
     resolve_snapshots,
 )
-from masamlp.core.snapshots import mix_epochs
+from masamlp.core.snapshots import mix_epochs, on_host
 from masamlp.core.trainer import (
     NEVER_FINITE,
     NEVER_TRAINED,
@@ -355,6 +355,7 @@ def fit_vectorized(
     trainable = {n: p.requires_grad for n, p in models[0].named_parameters()}
     params = {n: p.detach().clone().requires_grad_(trainable[n]) for n, p in stacked_params.items()}
     buffers = {n: b.detach().clone() for n, b in stacked_buffers.items()}
+    del stacked_params, stacked_buffers  # as large as all members
     base = copy.deepcopy(models[0])
     # A tensor shared between layers trains under its first name.
     first_names: dict[int, str] = {}
@@ -513,8 +514,7 @@ def fit_vectorized(
 
     def keep_epoch(members: list[int], epoch: int) -> None:
         for j in members:
-            state = {name: value.detach().clone() for name, value in member_state(j).items()}
-            kept_epochs[j][epoch + 1] = state, valid_preds[j]
+            kept_epochs[j][epoch + 1] = on_host(member_state(j)), valid_preds[j]
 
     training = list(range(k))  # members still collecting epochs of their own
     lost: set[int] = set()

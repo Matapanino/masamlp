@@ -39,6 +39,11 @@ def choose_weights(
     return {epoch: picked.count(epoch) / len(picked) for epoch in sorted(set(picked))}
 
 
+def on_host(state: dict[str, Tensor]) -> dict[str, Tensor]:
+    """A copy in the memory of the CPU: the device keeps nothing of an epoch."""
+    return {name: value.detach().to("cpu", copy=True) for name, value in state.items()}
+
+
 def with_weights(model: nn.Module, state: dict[str, Tensor]) -> nn.Module:
     """A copy of ``model`` with the weights ``state``. A network of its own, so that a
     prediction changes no other one and its eval cache fits its weights. What ``state``

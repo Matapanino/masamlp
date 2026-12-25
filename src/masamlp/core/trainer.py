@@ -52,7 +52,7 @@ from masamlp.core.schedules import (
     resolve_snapshots,
 )
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
-from masamlp.core.snapshots import mix_epochs
+from masamlp.core.snapshots import mix_epochs, on_host
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
 from masamlp.utils.random import seed_everything
@@ -903,13 +903,8 @@ class Trainer:
 
         def current_state() -> dict[str, Tensor]:
             # Static buffers (retrieval corpora, possibly hundreds of MB) never change
-            # during fit — keep them out of every snapshot. It stays on the device: a
-            # host copy would sync once per parameter.
-            return {
-                k: v.detach().clone()
-                for k, v in model.state_dict().items()
-                if k not in static_keys
-            }
+            # during fit — keep them out of every snapshot.
+            return {k: v for k, v in model.state_dict().items() if k not in static_keys}
 
         def evaluate(epoch: int) -> None:
             nonlocal best_state, best_pred, valid_pred, should_stop
@@ -933,7 +928,9 @@ class Trainer:
             if stopper is not None:
                 monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
                 if stopper.update(monitor, epoch):
-                    best_state, best_pred = current_state(), valid_pred
+                    # It stays on the device: a host copy would sync once per parameter.
+                    best_state = {k: v.detach().clone() for k, v in current_state().items()}
+                    best_pred = valid_pred
                 should_stop = stopper.should_stop
 
         ema_decay = config.ema_decay
@@ -1153,7 +1150,7 @@ class Trainer:
             if due:
                 evaluate(epoch)
                 if epoch + 1 in keep_after or (keep_last and (last or should_stop)):
-                    kept[epoch + 1] = current_state(), valid_pred
+                    kept[epoch + 1] = on_host(current_state()), valid_pred
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or last):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
@@ -1206,7 +1203,7 @@ class Trainer:
                 if not due:
                     evaluate(epoch)
                 if keep_last:
-                    kept[epoch + 1] = current_state(), valid_pred
+                    kept[epoch + 1] = on_host(current_state()), valid_pred
                 if ema_params is not None:
                     _swap_in_params(model, saved_params)
             if should_stop or halted:
