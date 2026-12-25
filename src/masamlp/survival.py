@@ -412,10 +412,21 @@ class MasaSurvival(BaseMasaModel):
         )
 
     def _too_few(self, y: np.ndarray, groups: np.ndarray | None = None) -> str | None:
-        if (events := int(y[:, 1].sum())) >= FEW_EVENTS:
+        had, once = y[:, 1] > 0, ""
+        events = int(had.sum())
+        if groups is not None and events:  # such as a failed machine with a row for each day
+            own = pd.Series(had).groupby(groups, sort=False).agg(["sum", "size"]).to_numpy()
+            counted = np.minimum(own[:, 0], 1 + own[:, 1] - own[:, 0]).sum()
+            if counted < events:
+                once = ", where those of a group count once and for each of its rows without one"
+            events = int(counted)
+        if events >= FEW_EVENTS:
             return None
         found = {0: "no event", 1: "only 1 event"}.get(events, f"only {events} events")
-        return f"{found}, too few to choose an epoch by; validate on rows with more events"
+        return (
+            f"{found}{once}: too few to choose an epoch by. Leave out restore_best and "
+            "early_stopping_rounds"
+        )
 
     def _common_times(
         self, y: np.ndarray, weight: np.ndarray | None, splits: Iterable[tuple[np.ndarray, ...]]

@@ -1101,6 +1101,19 @@ def test_an_ill_patient_with_most_of_the_rows_is_still_one():
             cross_fit(est, X, labels, groups=patient, cv=folds)
 
 
+@pytest.mark.parametrize("late, test_days", [(30, 7), (30, 1), (14, 7), (0, 3)])
+def test_the_days_that_a_late_target_needs(late, test_days):
+    enough = 2 * late + 2 * test_days
+    for days, fits in ((enough, True), (enough - 1, False)):
+        time = np.arange(days)
+        options = dict(known=time + late, as_of=days - 1, test_days=test_days, n_splits=1)
+        if fits:
+            assert len(time_folds(time, **options)) == 1
+        else:
+            with pytest.raises(ValueError, match="no fold.*a target that is complete sooner"):
+                time_folds(time, **options)
+
+
 def test_a_fold_that_diverges_is_named(table, monkeypatch):
     X, y = table
     fit = MasaRegressor.fit

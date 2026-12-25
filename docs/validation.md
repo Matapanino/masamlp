@@ -73,9 +73,9 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
 - **Rare classes.** Where fewer than ten of the rows that choose the epoch are outside the largest
   class, `cross_fit` and `fit` warn: such a choice is mostly luck. For `cross_fit` a hundred equal
   rows of one group say as much as one. Take fewer folds, or if there is one a larger
-  `validation_fraction`, or a fixed `n_epochs` without `restore_best`. The `"auc"` of three or
-  more classes is the mean over the classes, so that of a class with one or two rows counts as
-  much as any other, without a warning.
+  `validation_fraction`, or leave out `restore_best` and `early_stopping_rounds`: all `n_epochs`
+  are trained then. The `"auc"` of three or more classes is the mean over the classes, so that of
+  a class with one or two rows counts as much as any other, without a warning.
 - **Comparing settings.** The best of several `oof_score_` is too good, because it is the best one
   partly by luck: the more settings you try and the fewer rows you have, the more so. This holds
   for a fixed `n_epochs` that you chose by it, too. Score the setting that wins on rows that had
@@ -86,7 +86,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
-  [`time_folds`](#folds-in-time-order).
+  [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
+  that are not in the table.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
   `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. Give either one what `cross_fit`
@@ -123,8 +124,11 @@ Describe how you will predict:
   whole day: their `known` is missing (`NaN`, `NaT`), and `y` may be, too.
 - Give the target an end if you can: whether an invoice is paid within 30 days, with a `known` 30
   days after the row, not how long it takes. Else one that is never paid ends the folds at its
-  day, and without it the scores are too good, because the slowest are missing. Leave rows out
-  only if the reason has nothing to do with the target, as for a shop that closed.
+  day, and without it the scores are too good, because the slowest are missing. Leave out only
+  rows of a kind that you will not predict, as those of a shop that closed.
+- A target that is complete after `D` days needs a table of at least `2 * D + 2 * test_days`
+  days: the last `D` days wait for theirs, and the rows to learn from end `D` days before those
+  held out.
 - `as_of` is the day of the table, the last one that the targets have seen, also if you train
   later. Rows with a later `known` train no fold, and no fold holds out the days from the first
   of them on.
@@ -135,18 +139,29 @@ Describe how you will predict:
 - Rows that no fold held out are NaN in `oof_prediction_`. A fold with few rows to learn from
   counts in `oof_score_` like the others, so look at `fold_scores_` as well.
 - Where a fold holds out few rows, such as one day of three shops, let them not choose the epoch:
-  set `n_epochs`, and leave out `restore_best`. Or set a `validation_fraction`, as here. It draws
-  its rows from all days that the fold learns from, not from the latest ones. If rows of
-  neighboring days are alike, such as those of one customer, they choose too late an epoch. Then
-  leave `n_epochs` as it is and set `stop_epoch` to one that was good for the folds before.
+  leave out `restore_best`. Or set a `validation_fraction`, as here. It draws its rows from all
+  days that the fold learns from, not from the latest ones. If rows of neighboring days are alike,
+  such as those of one customer, they choose too late an epoch. Then leave `n_epochs` as it is and
+  set `stop_epoch` to one that was good for the folds before.
 - For new rows, prefer the last fold's model to the mean of all, because it learned from the most
   rows. Its `refit` must not learn from rows that are not complete, as the folds did not: with
   `done = known <= as_of` it is `fitted.estimators_[-1].refit(X[done], y[done])`, or without
   `restore_best` `clone(estimator).fit(X[done], y[done])`.
 - If the targets of some rows come much later than the others', such as those of one shop, they
-  end the folds of all, and a warning names the first such day.
+  end the folds of all, and a warning names the first such day. Then make the folds and the score
+  of that shop on their own: without its rows the score says nothing about it.
 - `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
   cut them off at the first day of each fold is in [survival.md](survival.md#one-fit-per-fold).
+
+These folds predict people, shops or devices that the model knows from earlier days. If you will
+predict others, hold out a part of them as well, and learn from the rest:
+
+```python
+person = np.arange(len(X)) % 25                 # made up: whose row it is
+new = np.isin(person, np.unique(person)[::5])   # better: a fifth of them drawn at random
+folds = [(train[~new[train]], held[new[held]]) for train, held in folds]
+fitted = cross_fit(estimator, X, y, cv=folds, groups=person)
+```
 
 ## Start from a fitted model
 

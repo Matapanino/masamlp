@@ -139,7 +139,7 @@ def cross_fit(
     ``validation_fraction``: every fold then sets this share of its training rows aside to choose
     on, which do not train it. These are drawn from all of its days: if rows of neighboring days
     are alike, such as those of one customer, they choose too late an epoch, and with the folds
-    of :func:`time_folds` a fixed ``n_epochs`` is better.
+    of :func:`time_folds` a fixed ``stop_epoch`` is better.
 
     Two things make the predictions far too good: rows in time order with a number for ``cv``,
     because the folds then learn from later rows (take :func:`time_folds` for these; what a
@@ -414,8 +414,8 @@ def time_folds(
             )
             advice = (
                 "If few rows are late, give the target an end, such as whether it happens within "
-                "30 days, where known is 30 days after each row. Leave rows out only if the reason "
-                "has nothing to do with the target, like the closing of a shop"
+                "30 days, where known is 30 days after each row. Leave out only rows of a kind "
+                "that you will not predict, like those of a shop that closed"
             )
             days = time[time < first]
             if len(days) == 0:
@@ -442,7 +442,8 @@ def time_folds(
             )
             if not folds:
                 raise ValueError(
-                    f"no fold: {reason}. Take smaller test_days, or a table of more days"
+                    f"no fold: {reason}. Take smaller test_days, a target that is complete "
+                    "sooner, or a table of more days"
                 )
             warn(f"{len(folds)} of {n_splits} folds: {reason}")
             break

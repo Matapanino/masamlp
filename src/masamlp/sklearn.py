@@ -384,8 +384,8 @@ class BaseMasaModel(BaseEstimator):
         if n >= 10:
             return None
         return (
-            f"only {n} {what}{once}: too few to choose an epoch by; set n_epochs and leave out "
-            "restore_best and early_stopping_rounds"
+            f"only {n} {what}{once}: too few to choose an epoch by. Leave out restore_best and "
+            "early_stopping_rounds"
         )
 
     def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
@@ -831,7 +831,7 @@ class BaseMasaModel(BaseEstimator):
             metrics, eval_sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
         )
         if selects_epoch and (few := self._too_few(eval_sets[0].y_metric)):
-            warn(f"{eval_sets[0].name} has {few}")
+            warn(f"{eval_sets[0].name} has {few}, or hold out more rows")
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")

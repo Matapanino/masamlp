@@ -271,6 +271,21 @@ def test_a_fold_without_events_is_found_before_the_first_fit(table, no_fit):
         cross_fit(MasaSurvival(**KW), X, y, cv=3)
 
 
+def test_the_events_of_one_group_count_once(table):
+    """Each of 15 machines has a row per day, and the days until it failed or was last seen."""
+    machine = np.repeat(np.arange(15), 10)
+    time = np.tile(np.arange(10.0, 0, -1), 15) + machine / 100
+    for failed, few in ((12, None), (3, "only 3 events, where those of a group count once")):
+        est = MasaSurvival(**{**KW, "restore_best": True})
+        y = np.stack([time, machine < failed], axis=1)
+        assert est._too_few(y) is None
+        said = est._too_few(y, machine)
+        assert said is None if few is None else said.startswith(few)
+    y[machine == 0, 1] = np.arange(10) % 2  # rows that differ count
+    assert est._too_few(y, machine).startswith("only 7 events")
+    assert est._too_few(np.stack([time, time * 0], axis=1), machine).startswith("no event:")
+
+
 def test_rows_of_weight_0_are_not_scored(table):
     X, y = table
     weight = np.ones(len(y))

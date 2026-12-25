@@ -2469,7 +2469,7 @@ def test_few_validation_events_choose_an_epoch_by_chance(events, found):
     rows = np.r_[np.flatnonzero(event == 0), np.flatnonzero(event)[:events]]
     held = X[rows], (time[rows], event[rows])
     kw = {**STILL, "n_epochs": 2}
-    with pytest.warns(UserWarning, match=f"valid_0 has {found}.*more events") as given:
+    with pytest.warns(UserWarning, match=f"valid_0 has {found}.*hold out more rows") as given:
         MasaSurvival(**kw, restore_best=True).fit(X, (time, event), eval_set=[held])
     assert given[0].filename == __file__ and len(given) == 1
     with warnings.catch_warnings():
