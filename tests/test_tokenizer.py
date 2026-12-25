@@ -196,6 +196,20 @@ def test_generated_integers_stay_inside_their_dtype(dtype):
     assert out.dtype == dtype and out.min() >= limits.max // 4
 
 
+@pytest.mark.parametrize("dtype,exact", [("Int64", True), ("UInt8", True), ("Int64", False)])
+def test_generated_integers_stay_whole_next_to_missing_cells(dtype, exact):
+    limits = np.iinfo(dtype.lower())
+    values = np.random.default_rng(0).integers(0, min(limits.max, 10**13), 1000, endpoint=True)
+    frame = pd.DataFrame({"a": pd.array(values, dtype=dtype)})
+    frame.loc[::10, "a"] = pd.NA
+    tokens = FieldTokenizer(exact_numbers=exact).fit(frame)
+    assert tokens.columns_[0]["kind"] == "cells"
+    out = tokens.decode(tokens.transform(frame)[1], np.random.default_rng(0))["a"]
+    assert (out.isna() == frame["a"].isna()).all() and out.dtype == float
+    drawn = out.dropna().to_numpy()
+    assert (drawn == np.rint(drawn)).all() and drawn.max() <= limits.max
+
+
 def test_generated_values_of_integer_types_numpy_does_not_know():
     values = np.random.default_rng(0).integers(0, 9, 300)
     frame = pd.DataFrame({"a": pd.arrays.SparseArray(values)})

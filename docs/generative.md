@@ -134,9 +134,9 @@ rows the second stage trains on: a model has seen its own training rows with the
 and scores them too well.
 
 Generated categories come back as text, also those of numbers. A column of integers or
-booleans keeps its dtype unless a generated cell of it is missing: then integers are floats
-and booleans text. pandas' `boolean` type can hold missing cells and stays. Generated rows are not anonymous: a model that has
-overfitted repeats its training rows.
+booleans keeps its dtype unless a generated cell of it is missing: then integers are whole
+floats, such as 412.0, and booleans text. pandas' `boolean` type can hold missing cells and
+stays. Generated rows are not anonymous: a model that has overfitted repeats its training rows.
 
 ## Filling in the rest of a row
 

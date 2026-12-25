@@ -213,10 +213,12 @@ class FieldTokenizer(TabularPreprocessor):
                 if dtype == "boolean":  # a type that can hold missing cells
                     values = pd.array(values, dtype="boolean")
                     values[missing] = pd.NA
-            elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
+            elif spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
                 # In a model of 0.16, new digits can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())
-                values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
+                values = np.clip(np.rint(values), limits.min, limits.max)
+                if not missing.any():
+                    values = values.astype(dtype.lower())
             elif (
                 self.times_in_seconds_
                 and spec["kind"] != "category"
