@@ -854,6 +854,7 @@ def test_half_precision_does_not_reach_the_solution(table):
     (MasaRegressor, {"batch_transform": lambda *a: a}, "batch_transform"),
     (MasaRegressor, {"snapshots": [1, 3], "validation_fraction": 0.2}, "snapshots"),
     (MasaRegressor, {"snapshots": "cycles", "validation_fraction": 0.2}, "do not apply"),
+    (MasaRegressor, {"restore_best": True, "validation_fraction": 0.2}, "validation_fraction"),
     (MasaRegressor, {"param_factors": {"*": {"lr_factor": 2}}}, "param_factors"),
     (MasaRegressor, {"n_ens": 2, "ens_mode": "vectorized"}, "ens_mode='loop'"),
     (MasaRegressor, {"num_embedding": "plr"}, "num_embedding"),

@@ -97,6 +97,7 @@ def save_model_dir(est: Any, path: str) -> None:
         "batch_size": getattr(est, "batch_size_", est.batch_size),
         "used_init_model": getattr(est, "used_init_model_", False),
         "used_sample_weight": getattr(est, "used_sample_weight_", False),
+        "used_ple_bins": getattr(est, "used_ple_bins_", False),
     }
     for key in ("best_iterations", "best_scores", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
@@ -263,6 +264,7 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.batch_size_ = fitted.get("batch_size", est.batch_size)
     est.used_init_model_ = fitted.get("used_init_model", False)
     est.used_sample_weight_ = fitted.get("used_sample_weight", False)
+    est.used_ple_bins_ = fitted.get("used_ple_bins", False)
     est.objective_ = None
     est.transform_name_ = fitted["transform_name"]
     est.out_dim_ = fitted["out_dim"]

@@ -411,7 +411,7 @@ class MasaSurvival(BaseMasaModel):
             "the event. If these are stretches of the same subjects"
         )
 
-    def _too_few(self, y: np.ndarray) -> str | None:
+    def _too_few(self, y: np.ndarray, groups: np.ndarray | None = None) -> str | None:
         if (events := int(y[:, 1].sum())) >= FEW_EVENTS:
             return None
         found = {0: "no event", 1: "only 1 event"}.get(events, f"only {events} events")

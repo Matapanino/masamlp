@@ -361,9 +361,32 @@ class BaseMasaModel(BaseEstimator):
         classes."""
         return np.zeros(len(y))
 
-    def _too_few(self, y: np.ndarray) -> str | None:
-        """What the validation targets ``y`` have too few of to choose an epoch by."""
-        return None
+    def _too_few(self, y: np.ndarray, groups: np.ndarray | None = None) -> str | None:
+        """What the validation targets ``y`` have too few of to choose an epoch by. A hundred equal
+        rows of one group say as much as one."""
+        n, what, once = len(y), "rows", ""
+        if is_classifier(self) and y.ndim == 1:
+            what = "rows outside its largest class"
+            _, y, sizes = np.unique(y, return_inverse=True, return_counts=True)
+            n -= sizes.max()
+            if groups is not None:
+                of, own = pd.factorize(groups)
+                table = np.bincount(of * len(sizes) + y, minlength=len(own) * len(sizes))
+                table = table.reshape(len(own), len(sizes))
+                counts = 1 + table.sum(axis=1) - table.max(axis=1)
+                largest = np.minimum(table, counts[:, None]).sum(axis=0).argmax()
+                n = np.minimum(table.sum(axis=1) - table[:, largest], counts).sum()
+                once = ", where a group counts once and for each row that differs from most of it"
+        elif groups is not None:
+            own = pd.DataFrame(y).groupby(groups, sort=False)
+            n = np.where((own.nunique(dropna=False) == 1).all(axis=1), 1, own.size()).sum()
+            once = ", where a group with one target in all of its rows counts once"
+        if n >= 10:
+            return None
+        return (
+            f"only {n} {what}{once}: too few to choose an epoch by; set n_epochs and leave out "
+            "restore_best and early_stopping_rounds"
+        )
 
     def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
         """What says that parts of one subject are on both sides, for pairs of training and
@@ -1274,6 +1297,7 @@ class BaseMasaModel(BaseEstimator):
         self.dropped_params_: list[str] = []
         self.used_init_model_ = init_model is not None
         self.used_sample_weight_ = sample_weight is not None
+        self.used_ple_bins_ = ple_bins is not None
         self.batch_size_ = self.batch_size
         if results[0].full_batch:
             self.batch_size_ = None  # refit makes one step per epoch too, on more rows
@@ -1378,6 +1402,11 @@ class BaseMasaModel(BaseEstimator):
                 "this model was fitted with a sample_weight, which refit does not repeat: pass "
                 "the weights of these rows to it too",
             )
+        if getattr(self, "used_ple_bins_", False) and ple_bins is None:
+            warn(
+                "this model was fitted with ple_bins, which refit does not repeat: without them "
+                "it takes quantiles of the new rows"
+            )
         missing = [name for name in self._missing_params() if name != "eval_metric"]
         if missing:
             raise ValueError(
@@ -1403,10 +1432,16 @@ class BaseMasaModel(BaseEstimator):
                 ],
             )
         start = {} if init_model is None else {"init_model": init_model}
-        return copied.fit(
-            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
-            checkpoint_ignore=checkpoint_ignore, **start,
-        )
+        try:
+            return copied.fit(
+                X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
+                checkpoint_ignore=checkpoint_ignore, **start,
+            )
+        except NonFiniteError as err:
+            raise NonFiniteError(
+                f"{err}. The best epochs belong to the settings of the fit: after a change, fit "
+                "again before the refit"
+            ) from err
 
     def _refit_params(self) -> dict[str, Any]:
         """What ``fit`` chose from the number of its rows and :meth:`refit` keeps."""
@@ -1516,6 +1551,7 @@ class BaseMasaModel(BaseEstimator):
             "param_factors": bool(self.param_factors),
             "ema_decay": self.ema_decay is not None,
             "snapshots": self.snapshots is not None,
+            "validation_fraction": self.validation_fraction is not None,
             "init_model": init_model is not None,
         }
         unused = [name for name, value in given.items() if value]

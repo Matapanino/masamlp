@@ -148,3 +148,17 @@ def test_a_share_that_nothing_uses_warns(table):
     est = MasaClassifier(**{**KW, "restore_best": False}, validation_fraction=0.25)
     with pytest.warns(UserWarning, match="fraction.*early_stopping_rounds, restore_best and snap"):
         est.fit(X, y)
+
+
+def test_few_rows_that_choose_the_epoch_are_named(table):
+    X, y = table
+    with pytest.warns(UserWarning, match="valid_0 has only 5 rows outside its largest class"):
+        MasaClassifier(**KW, validation_fraction=0.25, random_state=0).fit(X, y)
+    with pytest.warns(UserWarning, match="valid_0 has only 6 rows: too few") as given:
+        MasaRegressor(**KW).fit(X, X[:, 1], eval_set=[(X[:6], X[:6, 1])])
+    assert given[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaRegressor(**KW).fit(X, X[:, 1], eval_set=[(X[:10], X[:10, 1])])
+        plain = {**KW, "restore_best": False}  # it chooses no epoch
+        MasaRegressor(**plain).fit(X, X[:, 1], eval_set=[(X[:6], X[:6, 1])])
