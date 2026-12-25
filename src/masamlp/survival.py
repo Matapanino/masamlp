@@ -354,7 +354,7 @@ class MasaSurvival(BaseMasaModel):
         with torch.no_grad():
             bias.sub_(torch.from_numpy(shift).to(bias))
 
-    def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
+    def _learn_from_training_rows(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         self._log_base = None
         if self.objective == "cox":
             seen = np.ones(len(y), dtype=bool) if weight is None else weight > 0

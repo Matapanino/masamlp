@@ -385,7 +385,7 @@ class BaseMasaModel(BaseEstimator):
         metric = self._resolve_metrics(self.objective_)[0]
         return evaluate_metric(metric, self._encode_eval_target(y), pred)
 
-    def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
+    def _learn_from_training_rows(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         """Called at the end of ``fit``, with the rows that trained the networks."""
 
     def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
@@ -1284,7 +1284,7 @@ class BaseMasaModel(BaseEstimator):
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
-        self._after_fit(X, y_arr, weight)
+        self._learn_from_training_rows(X, y_arr, weight)
         return self
 
     def _mix_epochs(

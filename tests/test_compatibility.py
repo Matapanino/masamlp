@@ -78,6 +78,8 @@ def test_a_subclass_that_lists_the_arguments_of_0_16_can_be_refit():
         def _fit(self):
             raise AssertionError("a method of its own, which masamlp does not know")
 
+        _after_fit = _fit
+
     again = Listed().fit(X, Y).refit(X, Y)
     assert again.stop_epoch == 1 and not again.evals_result_
 
