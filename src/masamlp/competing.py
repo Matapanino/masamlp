@@ -334,7 +334,7 @@ class CompetingRisks(BaseEstimator):
         event is not in it: a death after a relapse does not count as a death.
 
         ``alive_at``, a number or one for each row: how long the row is known to be without any
-        event already."""
+        event already. After the longest time of the training rows the row gets NaN."""
         self._warn_of_times(X, times, alive_at)
         return self._probabilities(X, times, alive_at)[0]
 
@@ -459,6 +459,8 @@ class CompetingRisks(BaseEstimator):
             event = np.minimum(event, 1.0)  # the rounded parts of 1 can come to more
             each[part] = np.take_along_axis(event, place[part][:, None], axis=2)
             left[part] = np.take_along_axis(alive, place[part], axis=1)
+        unknown = one._unknown(alive_at)
+        each[unknown], left[unknown] = np.nan, np.nan
         return each, left
 
     def save_model(self, path: str | os.PathLike[str]) -> None:

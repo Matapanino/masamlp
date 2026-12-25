@@ -127,8 +127,8 @@ validation rows, as above, or ask for each machine a model of `cross_fit` that d
 For the oldest of them a warning says that fewer than ten training rows were watched for so
 long. After the last failure the curve is flat, so the oldest machine seems to be the
 safest; and if the very oldest one failed, the curve falls to a third there because of it alone.
-Fit again with the ages of today before you predict: an age that no training row has reached is
-an error.
+Fit again with the ages of today before you predict: a machine that is older than all training rows
+were gets NaN, and a warning counts such rows. A day after the fit, the oldest machine is one.
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone:
   `late.n_at_risk([0, 0.01, 0.1])` counts them. Where nobody was watched, or nothing happened to

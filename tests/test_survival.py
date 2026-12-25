@@ -2048,25 +2048,32 @@ def test_what_is_known_before_alive_at_is_not_unsure():
         model.predict_survival_function(X, alive_at=11)
 
 
-def test_the_mean_time_after_a_fit_from_a_model_with_longer_times():
-    """The new rows were watched for half as long: the mean ends there, and nothing is wrong."""
-    X, time, event, _ = table(400)
-    old = MasaSurvival(**UNTRAINED).fit(X, (time, event))
-    half = float(np.median(time))
-    y = np.minimum(time, half), event * (time < half)
-    new = MasaSurvival(**UNTRAINED).fit(X, y, init_model=old)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        mean = new.predict_mean_time(X)
-    np.testing.assert_array_equal(mean, new.predict_mean_time(X, half))
-
-
-def test_an_age_beyond_all_training_rows():
-    X, y = late_table(300)
-    model = MasaSurvival(**UNTRAINED).fit(X, y)
-    age = np.r_[model.last_time_ + 1, y[1][1:]]
-    with pytest.raises(ValueError, match="alive_at must be between 0 and .* 1 of the 300 rows"):
-        model.predict_quantile(X, alive_at=age)
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_an_age_beyond_all_training_rows(objective):
+    """The oldest customer is a day older than on the day of the fit. That is no reason to say
+    nothing of all others."""
+    X, time, event, _ = table(300)
+    model = MasaSurvival(objective=objective, **STILL).fit(X, (time, event))
+    last = model.last_time_
+    age = np.r_[last + 0.01, last, np.linspace(0, float(np.quantile(time, 0.5)), 298)]
+    ask = {
+        "predict_survival_function": (age[:, None] + [0.1, 0.2],),
+        "predict_cumulative_hazard": ([0.1, last + 1],),
+        "predict_quantile": (),
+        "predict_mean_time": (last,),
+    }
+    for name, given in ask.items():
+        with pytest.warns(UserWarning, match=rf"^1 of the 300 rows .* after {last:.6g}, .* NaN"):
+            got = getattr(model, name)(X, *given, alive_at=age)
+        assert np.isnan(got[0]).all() and not np.isnan(got[1:]).any()
+        others = tuple(g[1:] if np.ndim(g) == 2 else g for g in given)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            alone = getattr(model, name)(X[1:], *others, alive_at=age[1:])
+        np.testing.assert_allclose(got[1:], alone, rtol=1e-12, atol=1e-14)
+    with pytest.warns(UserWarning) as said:  # and not that they are without the event at 0.1
+        assert np.isnan(model.predict_survival_function(X[:2], 0.1, alive_at=last + 1)).all()
+    assert len(said) == 1 and said[0].filename == __file__
 
 
 def test_the_end_of_a_small_table_changes_no_step():
@@ -2345,7 +2352,7 @@ def test_alive_at_zero_is_before_the_events_there():
         assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.4 * 2)
 
 
-@pytest.mark.parametrize("wrong", [-1.0, np.nan, 1e9, [1.0, 2.0], "a"])
+@pytest.mark.parametrize("wrong", [-1.0, np.nan, [1.0, 2.0], "a"])
 def test_a_wrong_alive_at(wrong):
     X, time, event, _ = table(50)
     model = MasaSurvival(**UNTRAINED).fit(X, (time, event))

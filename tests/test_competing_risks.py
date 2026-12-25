@@ -962,6 +962,17 @@ def test_the_brier_score_of_each_cause():
 
 
 def test_auc_of_each_cause():
+def test_a_row_that_outlived_all_training_rows():
+    X, time, event = table(300)
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, event))
+    last = model.estimators_[0].last_time_
+    for predict in (model.predict_cumulative_incidence, model.predict_survival_function):
+        with pytest.warns(UserWarning, match="^1 of the 3 rows have an alive_at after") as given:
+            got = predict(X[:3], [0.5, 1.0], alive_at=[0.0, last + 1, 0.2])
+        assert np.isnan(got[1]).all() and not np.isnan(got[[0, 2]]).any()
+        assert [w.filename for w in given] == [__file__]
+
+
     """A row that ended by the other cause will never have this one."""
     X, time, event = table(300)
     model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, event))

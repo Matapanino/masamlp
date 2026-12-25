@@ -530,13 +530,14 @@ class MasaSurvival(BaseMasaModel):
         alive_at = np.asarray(alive_at, dtype=np.float64)
         if alive_at.shape not in ((), (n_rows,)):
             raise ValueError(f"alive_at must be a number or {n_rows} of them, one for each row")
-        if (wrong := ~((alive_at >= 0) & (alive_at <= self._curve.seen))).any():
-            raise ValueError(
-                f"alive_at must be between 0 and {self._curve.seen!r}, the longest time of the "
-                f"training rows. It is not for {wrong.sum()} of the {wrong.size} rows: leave these "
-                "out, or fit again with rows that were observed for longer"
-            )
-        return np.broadcast_to(alive_at, n_rows)
+        alive_at = np.broadcast_to(alive_at, n_rows)
+        if (wrong := ~(alive_at >= 0)).any():
+            raise ValueError(f"alive_at must be 0 or more. It is not for {wrong.sum()} rows")
+        return alive_at
+
+    def _unknown(self, alive_at: np.ndarray) -> np.ndarray:
+        """Which rows have outlived all training rows: nothing is known of them."""
+        return alive_at > self._curve.seen
 
     def _mean_hazard(self, output: np.ndarray, steps: np.ndarray) -> np.ndarray:
         """That of the mean of the members' survival curves, ``(n, t)``."""
@@ -574,7 +575,7 @@ class MasaSurvival(BaseMasaModel):
 
     def _warn_of_the_past(self, n_rows: int, end: Any, alive_at: Any) -> None:
         start = self._check_alive_at(alive_at, n_rows)
-        if not (over := (start > 0) & (end <= start)).any():
+        if not (over := (start > 0) & (end <= start) & ~self._unknown(start)).any():
             return
         later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
         warn(
@@ -586,7 +587,13 @@ class MasaSurvival(BaseMasaModel):
     def _warn_of_few(self, n_rows: int, end: Any, alive_at: Any) -> None:
         """``end`` is the last time that is asked about, or one for each row."""
         curve, start = self._curve, self._check_alive_at(alive_at, n_rows)
-        if not (late := end > np.maximum(start, curve.enough_until)).any():
+        if (unknown := self._unknown(start)).any():
+            warn(
+                f"{unknown.sum()} of the {n_rows} rows have an alive_at after {curve.seen:.6g}, "
+                "the longest time of the training rows. Their predictions are NaN, because "
+                "nothing is known of such times: fit again with rows that were observed for longer"
+            )
+        if not (late := ~unknown & (end > np.maximum(start, curve.enough_until))).any():
             return
         high = np.where(late, end, 0.0).max()
         warn(
@@ -604,7 +611,9 @@ class MasaSurvival(BaseMasaModel):
     def _hazard_since(self, output: np.ndarray, times: np.ndarray, alive_at: Any) -> np.ndarray:
         start, past = self._read_alive_at(alive_at, output)
         hazard = self._mean_hazard(output, self._steps(times)) - past[:, None]
-        return np.where(times <= np.where(start > 0, start, -1.0)[:, None], 0.0, hazard.clip(0.0))
+        over = times <= np.where(start > 0, start, -1.0)[:, None]
+        hazard = np.where(over, 0.0, hazard.clip(0.0))
+        return np.where(self._unknown(start)[:, None], np.nan, hazard)
 
     def predict_survival_function(
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
@@ -615,7 +624,8 @@ class MasaSurvival(BaseMasaModel):
 
         ``alive_at``, a number or one for each row: how long the row is known to be without the
         event already. The probability is 1 up to then. All times count from 0: that of 30 more
-        days is at ``times=alive_at[:, None] + 30``."""
+        days is at ``times=alive_at[:, None] + 30``. A row that has outlived all training rows,
+        with an ``alive_at`` after ``last_time_``, gets NaN and a warning."""
         self._warn_of_times(len(X), times, alive_at)
         return np.exp(-self._cumulative_hazard(X, times, alive_at))
 
@@ -641,7 +651,8 @@ class MasaSurvival(BaseMasaModel):
             past = reached(middle)
             before, by = np.where(past, before, middle), np.where(past, middle, by)
         self._warn_of_few(len(X), np.where(found, times[by - 1], 0.0), alive_at)
-        return np.where(found, times[by - 1], np.inf)
+        unknown = self._unknown(self._check_alive_at(alive_at, len(output)))
+        return np.where(unknown, np.nan, np.where(found, times[by - 1], np.inf))
 
     def predict_mean_time(
         self, X: Any, until: float | None = None, *, alive_at: Any = 0.0
@@ -686,7 +697,8 @@ class MasaSurvival(BaseMasaModel):
             width = ends[steps + 1] - np.clip(start[:, None], ends[steps], ends[steps + 1])
             area += (survival * width).sum(axis=1)
         self._warn_of_times(len(X), until, alive_at)
-        return start + area
+        unknown = self._unknown(self._check_alive_at(alive_at, len(output)))
+        return np.where(unknown, np.nan, start + area)
 
     def predict(self, X: Any) -> np.ndarray:
         """Risk, ``(n,)``: the probability that the event has happened by then, averaged over
