@@ -38,6 +38,7 @@ from masamlp.sklearn import BaseMasaModel, _stratified_draw
 from masamlp.utils.validation import as_sample_weight, check_consistent_length
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
+_NEVER = np.iinfo(np.int64).max  # the day of a target that is not complete yet
 
 
 class CrossFitted:
@@ -247,7 +248,7 @@ def cross_fit(
                 _set_aside(estimator, y, labels, weight, groups, train, seeds and seeds[i])
                 for i, (train, _) in enumerate(own)
             ]
-        _check_fits(fits, estimator, y, weight, classes, start)
+        _check_fits(fits, estimator, y, weight, classes, start, groups)
         learned = [(train, held) for (train, _), (_, held) in zip(fits, own, strict=True)]
         there = np.ones(len(y)) if weight is None else weight.copy()
         there[missing] = 0
@@ -354,7 +355,9 @@ def time_folds(
             days, the last of these. For whether something happens within 30 days, the end of
             the 30, also where it happened sooner. Missing where it is not complete yet and
             nobody knows when it will be: do not leave such rows out, or the rest of their day
-            would stand for all of it. By default the day of the row itself.
+            would stand for all of it. But one such row ends the folds at its day, so a target
+            with an end is better: whether an invoice is paid within 30 days, not when it is.
+            By default the day of the row itself.
         as_of: The day of the table: the last one that the targets have seen, also if you train
             later. Needed with ``known``. No fold holds out rows from the first day on that
             still had a row with a later ``known``: the others of such a day are not like all of
@@ -387,6 +390,7 @@ def time_folds(
             raise ValueError(f"known has {len(known)} values, but time has {len(time)}")
         if (early := known < time).any():
             raise ValueError(f"known of row {early.argmax()} is before its time")
+    gone = known == _NEVER
     days = time  # that a fold may hold out
 
     def name_of(day: int) -> str:
@@ -404,17 +408,23 @@ def time_folds(
                     f"no fold: the target of row {row}, of day {name_of(time[row])}, was not "
                     f"complete on {name_of(last)}, and no row is of a day before it"
                 )
-            took = (known - time)[~open_].max(initial=0)
-            waits = np.flatnonzero(open_ & (last - time > took))
-            without = time[open_ & (last - time <= took)].min(initial=last + 1)
-            gained = time[(time >= time[waits].min(initial=without)) & (time < without)]
-            if len(np.unique(gained)) >= test_days:
-                row = waits[time[waits].argmin()]
+            took = np.sort((known - time)[~open_])
+            usual, most = (took[-(len(took) // 20 + 1)], took[-1]) if len(took) else (0, 0)
+            # A day that is still to come is as good as known.
+            waits = np.where(gone, last, known) - time > np.where(gone, usual, most)
+            waits &= open_
+            first = time[waits].min(initial=last + 1)
+            without = time[open_ & ~waits].min(initial=last + 1)  # the end if these had one
+            if without - first >= test_days and ((time >= first) & (time < without) & ~open_).any():
+                row = np.flatnonzero(waits & (time == first))[0]
                 warnings.warn(
-                    f"row {row}, of day {name_of(time[row])}, has waited {last - time[row]} days "
-                    f"for its target, longer than any complete one took ({took}), and no fold "
-                    f"holds out the days since then. There are {len(waits)} such rows: leave out "
-                    "those whose target will never be complete",
+                    f"row {row}, of day {name_of(first)}, still has no target after "
+                    f"{last - first} days, although 95% of the others took at most {usual}, so no "
+                    f"fold holds out the days from there to day {name_of(without - 1)}. There are "
+                    f"{waits.sum()} such rows. A target with an end avoids this, such as whether "
+                    "it happens within 30 days, where known is 30 days after each row. Leave rows "
+                    "out only if the reason has nothing to do with the target, like the closing "
+                    "of a shop",
                     stacklevel=2,
                 )
 
@@ -476,12 +486,12 @@ def _as_days(
             f"{name} must hold dates or whole numbers, and no missing values. pd.to_datetime makes "
             "dates of text"
         )
-    found[0][gone] = np.iinfo(np.int64).max
+    found[0][gone] = _NEVER
     return found
 
 
 def _are_written_dates(numbers: np.ndarray) -> bool:
-    """202401 (a month or week), 2024031, 240131, 2401 or 20241 (a quarter) instead of a count of
+    """202401 or 2401 (a month or week), 2024031, 240131 or 20241 (a quarter) instead of a count of
     days, which goes wrong from one year or month to the next. Counts have numbers there that
     are none of these."""
 
@@ -496,7 +506,7 @@ def _are_written_dates(numbers: np.ndarray) -> bool:
         or (np.ptp(long) > 0 and all_in(long, 1900, 2199) and all_in(numbers % 1000, 1, 366))
         or (np.ptp(short) > 0 and all_in(numbers, 10101, 991231)
             and all_in(short % 100, 1, 12) and all_in(numbers % 100, 1, 31))
-        or (np.ptp(short) > 0 and all_in(short, 10, 99) and all_in(numbers % 100, 1, 12))
+        or (np.ptp(short) > 0 and all_in(short, 1, 99) and all_in(numbers % 100, 1, 53))
         or (all_in(numbers // 10, 1900, 2199) and all_in(quarter, 1, 4) and {1, 4} <= {*quarter})
     )
 
@@ -693,6 +703,7 @@ def _check_fits(
     weight: np.ndarray | None,
     classes: np.ndarray | None,
     start: BaseMasaModel | None,
+    groups: np.ndarray | None,
 ) -> None:
     """Find what would stop a later fold, or spoil its predictions, before the first fit. Each
     has the rows to train on and those to choose the epoch on."""
@@ -732,13 +743,19 @@ def _check_fits(
                     "folds"
                 )
             less = est._too_few(seen)
-            rows, what = len(seen), "rows"
+            counts, what = np.ones(len(seen), dtype=bool), "rows"
             if classes is not None:
-                rows -= np.unique(seen, return_counts=True)[1].max()
-                what = "rows outside its largest class"
+                kinds, sizes = np.unique(seen, return_counts=True)
+                counts, what = seen != kinds[sizes.argmax()], "rows outside its largest class"
+            rows = counts.sum()
+            if groups is not None:  # a hundred equal rows of one patient say as much as one
+                own = pd.DataFrame(np.asarray(seen)).groupby(groups[valid], sort=False)
+                alike = (own.transform("nunique", dropna=False) == 1).all(axis=1).to_numpy()
+                rows = (counts & ~alike).sum() + len(np.unique(groups[valid][counts & alike]))
+                what += ", where a group with one target in all of its rows counts once"
             if less is None and rows < 10:
                 less = (
-                    f"only {rows} {what}, too few to choose an epoch by; set n_epochs and leave "
+                    f"only {rows} {what}: too few to choose an epoch by; set n_epochs and leave "
                     "out restore_best and early_stopping_rounds"
                 )
             if less:
@@ -746,7 +763,10 @@ def _check_fits(
     if few:
         fold, less = next(iter(few.items()))
         others = f" ({len(few)} of {len(fits)} folds have too few)" if len(few) > 1 else ""
-        warnings.warn(f"fold {fold} validates on {less}, or use fewer folds{others}", stacklevel=3)
+        more = "raise validation_fraction"
+        if estimator.validation_fraction is None:
+            more = "hold out more rows in each fold"
+        warnings.warn(f"fold {fold} validates on {less}, or {more}{others}", stacklevel=3)
 
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:

@@ -71,8 +71,17 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   targets of all rows, such as a mean per category. Make such a column for each fold, from its
   training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.
 - **Rare classes.** Where fewer than ten of the rows that choose the epoch are outside the largest
-  class, `cross_fit` warns: such a choice is mostly luck. Take fewer folds, a larger
-  `validation_fraction`, or a fixed `n_epochs` without `restore_best`.
+  class, `cross_fit` warns: such a choice is mostly luck. A group whose rows all have the same
+  target counts as one row there. Take fewer folds, a larger `validation_fraction`, or a fixed
+  `n_epochs` without `restore_best`. The `"auc"` of three or more classes is the mean over the
+  classes, so that of a class with one or two rows counts as much as any other, without a warning.
+- **Comparing settings.** The best of several `oof_score_` is too good, because it is the best one
+  partly by luck: the more settings you try and the fewer rows you have, the more so. This holds
+  for a fixed `n_epochs` that you chose by it, too. Score the setting that wins on rows that had
+  no part in the choice, or in time order choose by the earlier `fold_scores_` and score by the
+  last one.
+- **Starting from a fitted model.** The folds are clean only if the `init_model` has not seen the
+  rows that they hold out. Fit it on other rows, not on a part of `X`.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
@@ -110,8 +119,11 @@ Describe how you will predict:
 
 - `known` is the day on which the target of a row is complete, also where the event happened
   sooner. Keep the rows that are not complete yet, or the quick ones would stand for their
-  whole day: their `known` is missing (`NaN`, `NaT`), and `y` may be, too. Only leave out rows
-  whose target will never be complete, such as that of a closed shop.
+  whole day: their `known` is missing (`NaN`, `NaT`), and `y` may be, too.
+- Give the target an end if you can: whether an invoice is paid within 30 days, with a `known` 30
+  days after the row, not how long it takes. Else one that is never paid ends the folds at its
+  day, and without it the scores are too good, because the slowest are missing. Leave rows out
+  only if the reason has nothing to do with the target, as for a shop that closed.
 - `as_of` is the day of the table, the last one that the targets have seen, also if you train
   later. Rows with a later `known` train no fold, and no fold holds out the days from the first
   of them on. Leave them out of a later `refit` too.
@@ -125,7 +137,7 @@ Describe how you will predict:
   set `n_epochs`, and leave out `restore_best`. Or set a `validation_fraction`, as here. It draws
   its rows from all days that the fold learns from, not from the latest ones. If rows of
   neighboring days are alike, such as those of one customer, they choose too late an epoch, and
-  a fixed `n_epochs` is better.
+  a fixed `n_epochs` is better: the one that was best in the folds before.
 - For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
   learned from the most rows. Without `restore_best` it is `clone(estimator).fit(X, y)`.
 - `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
@@ -150,7 +162,9 @@ categories, bins, class order and target scale, because the weights depend on th
 see [survival.md](survival.md#starting-from-a-fitted-model).)
 A category that only the second table has is treated as unknown. Training settings
 such as the learning rate, dropout or number of epochs may differ. Compare the result
-with a model trained on your own rows alone, and with one trained on both tables at once.
+with a model trained on your own rows alone, and with one trained on both tables at once. Do so on
+rows that no part of the first fit has seen: `cross_fit(..., init_model=first)` on a table with rows
+that `first` was trained on gives scores that are too good.
 
 ## Continue an interrupted fit
 

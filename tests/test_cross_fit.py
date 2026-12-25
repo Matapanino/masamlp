@@ -899,6 +899,8 @@ def test_what_folds_by_time_refuse():
                   (dates + 20 * (dates - dates[0])).dt.strftime("%Y%j").astype(int),
                   np.repeat([202450, 202451, 202452, 202501, 202502, 202503], 10),
                   np.repeat([2411, 2412, 2501, 2502, 2503, 2504], 10),
+                  np.repeat([2450, 2451, 2452, 2501, 2502, 2503], 10),  # weeks
+                  np.repeat([911, 912, 1001, 1002, 1003, 1004], 10),
                   np.repeat([20233, 20234, 20241, 20242, 20243, 20244], 10),
                   dates.dt.strftime("%y%m%d").astype(int)):
         with pytest.raises(ValueError, match="time does not count days"):
@@ -941,7 +943,8 @@ def test_a_row_that_never_gets_its_target_is_named():
     known = np.where((shop == 2) & (day > 93), np.nan, day + 7.0)
     known[known > 399] = np.nan
     call = dict(known=known, as_of=399, test_days=7)
-    with pytest.warns(UserWarning, match="row 284, of day 94, has waited 305 days .* 7") as given:
+    said = "row 284, of day 94, still has no target after 305 days, .* at most 7, .* day 392. "
+    with pytest.warns(UserWarning, match=said) as given:
         time_folds(day, **call)
     assert len(given) == 1 and given[0].filename == __file__
     stays = ~((shop == 2) & (day > 93))
@@ -953,11 +956,40 @@ def test_a_row_that_never_gets_its_target_is_named():
         time_folds(np.arange(400), known=np.arange(400) + slow, as_of=399, test_days=7)
 
 
+def test_one_late_target_does_not_hide_another_that_never_comes():
+    """The target of day 10 took 200 days, all others one, and that of day 250 is missing."""
+    time = np.arange(400)
+    known = time + np.where(time == 10, 200.0, 1.0)
+    known[250], known[399] = np.nan, np.nan
+    with pytest.warns(UserWarning, match="row 250, .* after 149 days, .* at most 1, .* day 398"):
+        folds = time_folds(time, known=known, as_of=399, test_days=7)
+    assert time[folds[-1][1]].max() == 249
+
+
+def test_days_without_rows_are_lost_as_well():
+    """One row a week, and that of day 98 waits. Six weeks are not held out, not six days."""
+    time = 7 * np.arange(20)
+    known = time + 6.0
+    known[14] = np.nan
+    call = dict(as_of=139, test_days=7)
+    with pytest.warns(UserWarning, match="row 14, of day 98, still has no target after 41 days"):
+        folds = time_folds(time, known=known, **call)
+    assert time[folds[-1][1]].max() == 91
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        known[14], known[19] = 104, np.nan  # the last day alone: nothing is lost behind it
+        assert time[time_folds(time, known=known, **call)[-1][1]].max() == 126
+        month = np.arange(400) // 30 * 30 + 29.0  # known, and up to 29 days ahead
+        assert np.arange(400)[time_folds(
+            np.arange(400), known=month, as_of=388, test_days=1)[-1][1]].max() == 359
+
+
 def test_rows_that_wait_every_day_are_named():
     """An invoice of every day is never paid: no day is complete, but the others were."""
     time = np.repeat(np.arange(10), 3)
     known = np.where((np.arange(30) % 3 == 2) & (time >= 4), np.nan, time)
-    with pytest.warns(UserWarning, match="row 14, of day 4, has waited 5 days .* 5 such rows"):
+    said = "row 14, of day 4, still has no target after 5 days, .* There are 5 such rows"
+    with pytest.warns(UserWarning, match=said):
         [(train, held)] = time_folds(time, known=known, as_of=9, test_days=2, n_splits=1)
     assert np.unique(time[held]).tolist() == [2, 3]
 
@@ -1020,6 +1052,25 @@ def test_few_rows_do_not_choose_an_epoch_unnoticed(table):
         assert len(given) == warns
     with pytest.warns(UserWarning, match=few):
         cross_fit(est, X, np.arange(150) % 5 == 0, cv=folds)
+
+
+def test_a_group_with_one_target_counts_once_for_the_choice_of_the_epoch():
+    """Twelve patients of a hundred rows each, and two of them are ill: one in each fold."""
+    X = np.random.default_rng(0).normal(size=(1200, 2)).astype(np.float32)
+    patient = np.repeat(np.arange(12), 100)
+    ill = np.isin(patient, (3, 8)).astype(int)
+    est = MasaClassifier(**{**KW, "n_epochs": 1}, restore_best=True, eval_metric="auc")
+    said = "only 1 rows outside its largest class, .* one target .* once: .* in each fold"
+    with pytest.warns(UserWarning, match=said):
+        cross_fit(est, X, ill, groups=patient, cv=2)
+    with pytest.warns(UserWarning, match="only 6 rows, .* once: .* in each fold"):
+        cross_fit(MasaRegressor(**{**KW, "n_epochs": 1}, restore_best=True), X, patient / 12,
+                  groups=patient, cv=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        varies = np.where(patient < 6, X[:, 0] > 0, 0)  # within the patients, too
+        cross_fit(est, X, varies, groups=patient, cv=2)
+        cross_fit(est.set_params(restore_best=False), X, ill, groups=patient, cv=2)
 
 
 def test_the_folds_by_time_of_the_readme(table):
