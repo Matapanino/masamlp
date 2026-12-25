@@ -163,19 +163,28 @@ class PopulationCurve:
         turns = np.flatnonzero(np.diff(np.r_[False, n_rows < self.few, False]))
         return np.r_[np.maximum(at, 0.0), np.inf][turns].reshape(-1, 2)
 
-    def rests_on_few(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-        """Whether less than ``few`` rows were under observation in a part of the time after
-        ``start`` and until ``end`` in which something happened to them, or that takes more
-        than 1% of this time, or from ``start`` on for ever."""
-        at, end = np.maximum(self.watched[0], 0.0), np.maximum(start, end)
+    @property
+    def enough_until(self) -> float:
+        """The last time that ``few`` rows reached."""
+        return float(self.stretches[-1, 0])
+
+    def rests_on_few(self, start: np.ndarray, times: np.ndarray) -> np.ndarray:
+        """Whether less than ``few`` rows were under observation, for each row with a ``start``
+        ``(n,)`` and ``times`` ``(t,)`` or ``(n, t)``: at one of its times after the start, or
+        in a part of the time from the start to the last of them in which something happened
+        or that takes more than 1% of it, or from the start on for ever."""
+        itself = np.where(self.n_at_risk(times) < self.few, times, -np.inf)
+        itself = itself.max(axis=-1, initial=-np.inf) > start
+        at, end = np.maximum(self.watched[0], 0.0), times.max(axis=-1, initial=0.0)
+        end = np.maximum(start, end)
         few = np.diff(at, prepend=0.0) * (self.n_at_risk(at) < self.few)
         length = np.interp([start, end], at, np.cumsum(few))
         steps = self.times, np.cumsum(self.n_at_risk(self.times) < self.few)
         # Of all that counts from 0 on the events at 0 are a part.
         had = [read_steps(steps, t, 0) for t in (np.where(start > 0, start, -np.inf), end)]
         return (
-            (had[1] > had[0]) | (length[1] - length[0] > 0.01 * (end - start))
-            | (start >= self.stretches[-1, 0]) | (end > self.seen)
+            itself | (had[1] > had[0]) | (length[1] - length[0] > 0.01 * (end - start))
+            | (start >= self.enough_until)
         )  # fmt: skip
 
     @property
