@@ -256,6 +256,23 @@ def _clip_member_grads(params: list[Tensor], max_norm: float) -> None:
         g.mul_(scale.view(-1, *[1] * (g.ndim - 1)))
 
 
+def _buffer_names(model: nn.Module) -> dict[str, str]:
+    """Every name of a buffer, with the first name of the same tensor."""
+    first: dict[int, str] = {}
+    named = model.named_buffers(remove_duplicate=False)
+    return {name: first.setdefault(id(buffer), name) for name, buffer in named}
+
+
+def _check_same_buffers(before: dict[str, str], after: dict[str, str]) -> None:
+    changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+    if changed:
+        raise ValueError(
+            f"set_schedule_t of this model filled an empty buffer or separated a shared one: "
+            f"{changed}. Members that train together would not see the new value; register each "
+            'buffer with a tensor of its own, or use ens_mode="loop"'
+        )
+
+
 def fit_vectorized(
     models: list[nn.Module],
     objective: BaseObjective | list[BaseObjective],
@@ -388,6 +405,7 @@ def fit_vectorized(
         drop_ratios[name] = rates / rates[0]
     shared = {name for name in live_buffers if name not in drop_ratios}
     # Where member 0 holds them: a schedule may also put a new tensor there.
+    held_at_first = _buffer_names(models[0])
     places = {}
     for name in live_buffers:
         path, _, last = name.rpartition(".")
@@ -606,6 +624,9 @@ def fit_vectorized(
                     )
             if model_has_schedule:
                 models[0].set_schedule_t(t)
+                if held_at_first is not None:
+                    _check_same_buffers(held_at_first, _buffer_names(models[0]))
+                    held_at_first = None
                 for name, (held, last) in places.items():
                     live_buffers[name] = held[last]
                     if name in shared:
