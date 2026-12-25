@@ -11,6 +11,7 @@ import pytest
 from sklearn.base import clone
 from sklearn.model_selection import (
     GroupKFold,
+    GroupShuffleSplit,
     KFold,
     RepeatedKFold,
     StratifiedKFold,
@@ -450,16 +451,33 @@ def test_a_classifier_and_a_regressor_share_folds_only_through_splits(table):
         [Decimal(0), Decimal(1)],
         [date(2024, 1, 1), date(2024, 1, 2)],
         [pd.Interval(0, 1), pd.Interval(1, 2)],
+        [0.5, 1.0],
+        [("a",), ("a", "b")],
     ],
 )
 def test_labels_of_a_type_that_scikit_learn_does_not_know(table, names, cv):
     X, y = table
     codes = (y > 0.5).astype(int)
-    labels = np.array([names[code] for code in codes], dtype=object)
+    labels = pd.Series([names[code] for code in codes], dtype=object)
     fitted = cross_fit(MasaClassifier(**KW), X, labels, cv=cv)
     plain = cross_fit(MasaClassifier(**KW), X, codes, cv=cv)
     assert fitted.classes_.tolist() == names
     np.testing.assert_array_equal(fitted.oof_prediction_, plain.oof_prediction_)
+
+
+def test_a_splitter_of_ones_own_sees_the_labels(table):
+    X, y = table
+    codes, seen = (y > 0.5).astype(int), []
+
+    class Own:
+        def split(self, X, y=None, groups=None):
+            seen.append(y)
+            return StratifiedKFold(3).split(X, np.asarray([str(label) for label in y]))
+
+    for labels in (codes, codes.astype(object), np.array([Decimal(1), Decimal(2)])[codes]):
+        cross_fit(MasaClassifier(**KW), X, labels, cv=Own())
+        assert seen[-1].tolist() == labels.tolist()
+    assert [labels.dtype.kind for labels in seen] == ["i", "i", "O"]
 
 
 def test_fractions_as_names_of_classes(table):
@@ -544,14 +562,50 @@ def test_a_refused_call_leaves_no_folds_behind(table, tmp_path):
     cross_fit(MasaRegressor(**KW), X, y, cv=[half], **call)
 
 
-def test_folds_that_nothing_was_trained_on_are_replaced(table, tmp_path):
+def test_folds_that_nothing_was_trained_on_may_be_those_of_a_run_in_its_first_epoch(
+    table, tmp_path
+):
     X, y = table
-    call = dict(checkpoint_dir=tmp_path)
+    call, path = dict(checkpoint_dir=tmp_path), tmp_path / "folds.npz"
     with pytest.raises(ValueError, match="nothing"):
         cross_fit(MasaRegressor(**{**KW, "model": "nothing"}), X, y, cv=3, **call)
-    fitted = cross_fit(MasaRegressor(**KW), X, y, cv=2, **call)
-    with np.load(tmp_path / "folds.npz") as kept:
-        np.testing.assert_array_equal(kept["b1"], fitted.splits_[1][1])
+    held = path.read_bytes()
+    with pytest.raises(ValueError, match="other folds.*folds.npz.*delete it if no run uses it"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=2, **call)
+    assert path.read_bytes() == held
+    path.unlink()
+    cross_fit(MasaRegressor(**KW), X, y, cv=2, **call)
+
+
+def test_random_folds_that_are_alike_by_chance(table, tmp_path):
+    """Of three ways to hold out one of three groups, two draws are often the same one."""
+    X, y = table
+    groups, est = np.arange(150) % 3, MasaRegressor(**KW)
+
+    class Draws(GroupShuffleSplit):
+        held = iter([0, 1, 1, 1, 2, 0, 1])
+
+        def split(self, X, y=None, groups=None):
+            held = next(self.held)
+            yield np.flatnonzero(groups != held), np.flatnonzero(groups == held)
+
+    call = dict(cv=Draws(1), groups=groups, checkpoint_dir=tmp_path)
+    first = cross_fit(est, X, y, **call)
+    with pytest.warns(UserWarning, match="other folds on every call"):
+        again = cross_fit(est, X, y, **call)
+    np.testing.assert_array_equal(first.oof_prediction_, again.oof_prediction_)
+
+
+def test_the_error_says_how_to_go_on_with_the_folds_of_a_generator(table, tmp_path):
+    X, y = table
+    est, call = MasaRegressor(**KW), dict(checkpoint_dir=tmp_path)
+    first = cross_fit(est, X, y, cv=KFold(3, shuffle=True).split(X), **call)
+    with pytest.raises(ValueError, match="other folds") as err:
+        cross_fit(est, X, y, cv=KFold(3, shuffle=True).split(X), **call)
+    names = {"np": np}
+    exec(str(err.value).split("`")[1], names)
+    again = cross_fit(est, X, y, cv=names["cv"], **call)
+    np.testing.assert_array_equal(first.oof_prediction_, again.oof_prediction_)
 
 
 def test_checkpoints_of_unknown_folds_do_not_get_those_of_a_wrong_call(table, tmp_path):
@@ -599,8 +653,12 @@ def test_unreadable_folds_are_named(table, tmp_path, size):
     whole = cross_fit(est, X, y, **call)
     path = tmp_path / "folds.npz"
     path.write_bytes(path.read_bytes()[:size])  # a power cut
-    with pytest.raises(ValueError, match="folds.npz is unreadable; delete it"):
+    with pytest.raises(ValueError, match="folds.npz is damaged. Delete it"):
         cross_fit(est, X, y, **call)
     path.unlink()
+    path.mkdir()  # not damaged: the error of the system says what it is
+    with pytest.raises(OSError, match="folds.npz"):
+        cross_fit(est, X, y, **call)
+    path.rmdir()
     again = cross_fit(est, X, y, **call)
     np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)

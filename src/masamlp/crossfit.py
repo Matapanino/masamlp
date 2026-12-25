@@ -106,7 +106,8 @@ def cross_fit(
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
             call continues where it was interrupted. A splitter without a seed then goes on
             with the folds of the first call, and a warning says so; an iterable has to give
-            the same folds again.
+            the same folds again. For one run at a time: two in one folder overwrite each
+            other's checkpoints.
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
             that has seen the rows makes the out-of-fold predictions too good, and a callback
             that remembers something has to start afresh at epoch 0.
@@ -214,10 +215,10 @@ def cross_fit(
 
 def _splits(cv: Any, X: Any, y: np.ndarray, groups: Any, classes: np.ndarray | None) -> Splits:
     number = isinstance(cv, int | np.integer)
-    if classes is not None and (number or y.dtype == object):
-        # scikit-learn does not take labels of type object, and fit does.
-        named = np.asarray(y.tolist())
-        y = np.searchsorted(classes, y) if number or named.dtype == object else named
+    if classes is not None and (number or type(cv).__module__.startswith("sklearn.")):
+        y = np.searchsorted(classes, y)  # it does not take labels of every type, and fit does
+    elif classes is not None and y.dtype == object:
+        y = pd.Series(y).infer_objects().to_numpy()
     if number:
         # One seed for all, so that the predictions of several estimators can be blended and
         # their scores compared fold by fold.
@@ -243,10 +244,16 @@ def _first_splits(
             first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
             fits = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
     except Exception as err:  # its type depends on what is damaged
-        raise ValueError(f"{path} is unreadable; delete it") from err
+        if isinstance(err, OSError) and err.errno is not None:
+            raise  # such as a missing permission
+        raise ValueError(
+            f"{path} is damaged. Delete it; the same call then goes on, unless its cv gives "
+            "other folds every time"
+        ) from err
     if _same(first, splits):
         return splits
-    if fits and not _same(splits, split()):
+    # Random folds can be alike by chance, if there are few ways to draw them.
+    if fits and any(not _same(splits, split()) for _ in range(5)):
         warnings.warn(
             f"cv gives other folds on every call; cross_fit goes on with those in {path}",
             stacklevel=3,
@@ -256,10 +263,14 @@ def _first_splits(
         raise ValueError(
             f"{path.parent} holds the checkpoints of a call with other folds. Use another folder; "
             "or continue that call with a cv that gives its folds again, such as a list or a "
-            "splitter with a seed"
+            f"splitter with a seed. This reads its folds: `f = np.load({str(path)!r}); "
+            "cv = [(f[f'a{i}'], f[f'b{i}']) for i in range(len(f.files) // 2)]`"
         )
-    path.unlink(missing_ok=True)  # nothing was trained on them
-    return splits
+    # Its run may be in the first epoch, before the first checkpoint.
+    raise ValueError(
+        f"another call has begun with other folds in this folder. Use another one; or, as nothing "
+        f"was finished on the folds in {path}, delete it if no run uses it"
+    )
 
 
 def _keep_splits(path: Path, splits: Splits, n_rows: int) -> None:
