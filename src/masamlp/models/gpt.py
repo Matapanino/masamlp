@@ -139,8 +139,8 @@ class TabularGPT(nn.Module):
         n_fit_orders: Orders used for ``eval_set`` scores during ``fit``.
         label_position: ``"first"``: the label is given before the columns and never
             predicted. ``"any"``: it is a column of its own, which a training row reads
-            last with probability ``p_label_last``, first with ``p_label_first`` and
-            else at a random position, both ends included.
+            last with probability ``p_label_last``. Half of the other rows read it first,
+            half at a random position, both ends included.
         gen_weight: Weight of the mean negative log-likelihood of the columns, next to
             that of the label (``"any"`` only).
         read: The prediction with ``"any"``: ``"last"`` (default) is ``p(y | x)`` where
@@ -183,7 +183,6 @@ class TabularGPT(nn.Module):
         n_fit_orders: int = 2,
         label_position: str = "first",
         p_label_last: float = 0.5,
-        p_label_first: float = 0.25,
         gen_weight: float = 1.0,
         read: str | None = None,
         exact_numbers: bool = False,
@@ -207,8 +206,8 @@ class TabularGPT(nn.Module):
                 "read must be 'last', 'first' or 'both', and 'last' and 'both' need "
                 f"label_position='any'; got read={read!r}"
             )
-        if min(p_label_last, p_label_first) < 0 or p_label_last + p_label_first > 1:
-            raise ValueError("p_label_last and p_label_first must be shares of the rows")
+        if not 0 <= p_label_last <= 1:
+            raise ValueError(f"p_label_last must be a share of the rows, got {p_label_last}")
         if gen_weight < 0:
             raise ValueError(f"gen_weight must be >= 0, got {gen_weight}")
         if self.any_order:
@@ -218,13 +217,7 @@ class TabularGPT(nn.Module):
                     f"read={self.read!r} needs p_label_last < 1 and gen_weight > 0: otherwise no "
                     "column is trained to follow the label"
                 )
-            if self.read != "first" and p_label_first == 1:
-                raise ValueError(
-                    f"read={self.read!r} needs p_label_first < 1: otherwise the label is never "
-                    "trained to follow the columns"
-                )
-        self.p_label_last, self.p_label_first = p_label_last, p_label_first
-        self.gen_weight = gen_weight
+        self.p_label_last, self.gen_weight = p_label_last, gen_weight
         self.out_dim = out_dim
         self.n_classes = 2 if out_dim == 1 else out_dim
         self.numeric_label = label_bins is not None
@@ -522,7 +515,7 @@ class TabularGPT(nn.Module):
             keys = torch.rand(len(x_cat), self.n_fields, device=x_cat.device)
             if self.any_order:
                 u, last = torch.rand_like(keys[:, 0]), self.p_label_last
-                keys[:, -1].masked_fill_(u < last + self.p_label_first, -1.0)
+                keys[:, -1].masked_fill_(u < (1 + last) / 2, -1.0)
                 keys[:, -1].masked_fill_(u < last, 2.0)
             terms = -self.log_likelihood(x_cat, y, self._slot_order(keys), x_num)
             if self.any_order:

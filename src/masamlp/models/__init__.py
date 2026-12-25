@@ -126,7 +126,6 @@ _FREE_PARAMS = frozenset(
         "official_weight_decay",
         "auxiliary_weight",
         "p_label_last",
-        "p_label_first",
         "gen_weight",
         "read",
         "label_bins",

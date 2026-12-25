@@ -128,7 +128,7 @@ def test_a_column_with_an_unseen_value_is_left_out(kwargs):
 
 def test_a_label_that_was_always_last_stays_there():
     """Such a network never saw a label after some of the columns only."""
-    net = _net(out_dim=3, p_label_last=1.0, p_label_first=0.0)
+    net = _net(out_dim=3, p_label_last=1.0)
     x = _every_row()[::7].clone()
     x[::2, 0] = 0
     rows, start = torch.cat([x, torch.zeros_like(x[:, :1])], 1), torch.zeros_like(x[:, 0])
@@ -157,7 +157,7 @@ def test_the_last_block_computes_the_label_only():
 
 
 def test_where_the_label_stands_in_training_and_the_loss(monkeypatch):
-    net = _net(p_label_last=0.6, p_label_first=0.1, gen_weight=0.3)
+    net = _net(p_label_last=0.6, gen_weight=0.3)
     x = _every_row().repeat(60, 1)
     y = torch.arange(len(x)) % 2
     seen, original = [], TabularGPT.log_likelihood
@@ -173,9 +173,10 @@ def test_where_the_label_stands_in_training_and_the_loss(monkeypatch):
         loss = net(torch.empty(len(x), 0), x, y)
     (order, terms), = seen
     place = (order == 4).nonzero()[:, 1]
-    # Anywhere: three columns leave four places, two of them at the ends.
-    assert (place == 4).float().mean().item() == pytest.approx(0.6 + 0.3 / 4, abs=0.02)
-    assert (place == 0).float().mean().item() == pytest.approx(0.1 + 0.3 / 4, abs=0.02)
+    # Of the other rows, half read it first and half anywhere: three columns leave four places,
+    # two of them at the ends.
+    assert (place == 4).float().mean().item() == pytest.approx(0.6 + 0.2 / 4, abs=0.02)
+    assert (place == 0).float().mean().item() == pytest.approx(0.2 + 0.2 / 4, abs=0.02)
     # The second column has two slots; the loss counts columns.
     torch.testing.assert_close(loss, -(terms[:, 4] + 0.3 * terms[:, :4].sum(1) / 3))
 
@@ -283,7 +284,7 @@ def test_sampling_and_evidence_still_work(known, monkeypatch):
 def test_the_label_alone():
     """gen_weight=0 with the label last is a plain classifier: the columns' heads stay put."""
     X, y, truth = _known(1500)
-    params = {**_ANY, "gen_weight": 0.0, "p_label_last": 1.0, "p_label_first": 0.0}
+    params = {**_ANY, "gen_weight": 0.0, "p_label_last": 1.0}
     start = MasaClassifier(**{**_KW, "model_params": params, "n_epochs": 0}).fit(X, y).model_
     # From some starts, the loss of the label alone stays at the prior for many updates.
     kw = {**_KW, "model_params": params, "n_epochs": 50, "random_state": 0}
@@ -296,15 +297,14 @@ def test_the_label_alone():
 @pytest.mark.parametrize("wrong,match", [
     ({"label_position": "last"}, "label_position"),
     ({"read": "middle"}, "read"),
-    ({"p_label_last": 0.9, "p_label_first": 0.2}, "p_label_last"),
+    ({"p_label_last": 1.1}, "p_label_last"),
+    ({"p_label_last": -0.1}, "p_label_last"),
     ({"gen_weight": -1.0}, "gen_weight"),
     ({"label_position": "first", "read": "both"}, "'last' and 'both' need label_position='any'"),
     # What was never trained cannot be read.
-    ({"read": "first", "p_label_last": 1.0, "p_label_first": 0.0}, "read='first'.*p_label_last"),
-    ({"read": "both", "p_label_last": 1.0, "p_label_first": 0.0}, "read='both'.*p_label_last"),
+    ({"read": "first", "p_label_last": 1.0}, "read='first'.*p_label_last"),
+    ({"read": "both", "p_label_last": 1.0}, "read='both'.*p_label_last"),
     ({"read": "first", "gen_weight": 0.0}, "read='first'.*gen_weight"),
-    ({"p_label_last": 0.0, "p_label_first": 1.0}, "read='last'.*p_label_first"),
-    ({"read": "both", "p_label_last": 0.0, "p_label_first": 1.0}, "read='both'.*p_label_first"),
 ])
 def test_wrong_settings(wrong, match):
     X, y, _ = _known(50)
@@ -313,7 +313,7 @@ def test_wrong_settings(wrong, match):
 
 
 @pytest.mark.parametrize("change", [
-    {"gen_weight": 0.0}, {"p_label_last": 1.0, "p_label_first": 0.0},
+    {"gen_weight": 0.0}, {"p_label_last": 1.0},
 ])
 def test_columns_that_never_followed_the_label(change):
     X, y, _ = _known(100)
@@ -328,8 +328,8 @@ def test_columns_that_never_followed_the_label(change):
 
 @pytest.mark.parametrize("change", [
     {"read": "last", "gen_weight": 0.0},
-    {"read": "first", "p_label_last": 0.0, "p_label_first": 1.0},
-    {"read": "both", "p_label_last": 0.0, "p_label_first": 0.99},
+    {"read": "last", "p_label_last": 0.0},
+    {"read": "both", "p_label_last": 0.0},
 ])
 def test_a_reading_needs_only_its_own_training(change):
     X, y, _ = _known(50)
@@ -342,7 +342,7 @@ def test_init_model():
     X, y, _ = _known(300)
     kw = {**_KW, "n_epochs": 1}
     first = MasaClassifier(**kw).fit(X, y)
-    other = {**_ANY, "gen_weight": 0.2, "p_label_last": 0.9, "p_label_first": 0.0, "read": "both"}
+    other = {**_ANY, "gen_weight": 0.2, "p_label_last": 0.9, "read": "both"}
     still = MasaClassifier(**{**kw, "n_epochs": 0, "model_params": other})
     still.fit(X, y, init_model=first)
     torch.testing.assert_close(still.model_.state_dict(), first.model_.state_dict())
