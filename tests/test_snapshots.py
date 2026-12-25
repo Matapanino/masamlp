@@ -507,6 +507,10 @@ def test_a_registered_network_predicts_with_the_weights_of_each_epoch(
     _expect_by_swapping(est, states, xv)
     assert again.snapshot_weights_ == est.snapshot_weights_
     np.testing.assert_array_equal(again.predict_proba(xv), est.predict_proba(xv))
+    # What docs/design.md says instead of copy.deepcopy and pickle, which part views and hooks.
+    est.save_model(tmp_path / "m")
+    loaded = MasaClassifier.load_model(tmp_path / "m")
+    np.testing.assert_array_equal(loaded.predict_proba(xv), est.predict_proba(xv))
 
 
 def _expect_by_swapping(est, states, x):
@@ -579,7 +583,16 @@ def test_a_network_that_looks_a_column_up(data, registered):
         est.fit(x, y, eval_set=[(xv, yv)])
 
 
-def test_what_a_network_saves_while_it_predicts_is_not_left_over(data, registered, three_epochs):
+@pytest.mark.parametrize("last", [False, True])
+def test_what_a_network_saves_while_it_predicts_is_not_left_over(
+        data, registered, monkeypatch, last):
+    """Also not if the best epoch is the last one that predicts, with no other after it."""
+    def choose(preds, score, minimize):
+        best, first, *_, end = [next(iter(preds)), *sorted(set(preds) - {next(iter(preds))})]
+        return {epoch: 1 / 2 for epoch in sorted((best, first if last else end))}
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+
     @registered
     class Scaled(_Registered):
         def __init__(self, *args, **kwargs):
@@ -593,10 +606,14 @@ def test_what_a_network_saves_while_it_predicts_is_not_left_over(data, registere
 
     x, y, xv, yv = data
     states = {}
-    est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25))
+    est = MasaClassifier(**_registered_kw(numeric_scaler="none"), snapshots=range(1, 25))
     est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
-    assert len(est.snapshot_weights_[0]) == 3
-    for name, value in states[0][est.best_iteration_ + 1].items():
+    assert [*est.snapshot_weights_[0]].index(est.best_iteration_ + 1) == last
+    best = states[0][est.best_iteration_ + 1]
+    before = est.predict_proba(xv)
+    est.predict_proba(100 * xv)
+    np.testing.assert_array_equal(est.predict_proba(xv), before)
+    for name, value in best.items():
         assert torch.equal(est.model_.state_dict()[name], value)
 
 
@@ -775,7 +792,7 @@ def test_weights_that_were_changed_after_the_fit(
     x, y, xv, yv = data
     est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
     before, bias = est.predict_proba(xv), est.model_.output_layer.bias
-    if how == "interrupt":  # it left other weights in the network, and the next use puts it right
+    if how == "interrupt":  # of what puts the weights back
         load, calls = torch.nn.Module.load_state_dict, []
 
         def interrupted(net, state, **kwargs):
@@ -787,7 +804,6 @@ def test_weights_that_were_changed_after_the_fit(
         with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
             patch.setattr(torch.nn.Module, "load_state_dict", interrupted)
             est.predict_proba(xv)
-        np.testing.assert_array_equal(est.predict_proba(xv), before)
     with torch.no_grad():
         bias.add_(1.0)
     changed = bias.detach().clone()

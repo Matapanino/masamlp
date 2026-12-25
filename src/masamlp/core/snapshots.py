@@ -80,11 +80,15 @@ class Home:
 
     def settle(self) -> None:
         """The model has its own weights, and ``own`` is what they are now."""
-        if self.away:  # an interrupt kept ``loaded`` from doing it
-            _load(self.model, self.own)
-            self.away = False
+        if self.away:  # two interrupts, or an error, kept the prediction from doing it
+            self.go_back()
         else:
             self.own = _learned(self.model)
+
+    def go_back(self) -> None:
+        self.away = True
+        _load(self.model, self.own)
+        self.away = False
 
     def __setstate__(self, state: dict) -> None:  # of a copy, maybe made during a prediction
         self.__dict__.update(state)
@@ -125,7 +129,11 @@ def exclusive(networks: Iterable[nn.Module | EpochWeights]) -> Iterator[None]:
     with _SWAPS if homes else contextlib.nullcontext():
         for home in homes.values():
             home.settle()
-        yield
+        try:
+            yield
+        finally:  # an interrupt kept ``loaded`` from it, or the network saved what it predicted
+            for home in homes.values():
+                home.go_back()
 
 
 def network_of(network: nn.Module | EpochWeights) -> nn.Module:
@@ -144,8 +152,7 @@ def loaded(network: nn.Module | EpochWeights) -> Iterator[nn.Module]:
         _load(home.model, network.state)
         yield home.model
     finally:
-        _load(home.model, home.own)
-        home.away = False
+        home.go_back()
 
 
 def _load(model: nn.Module, state: dict[str, Tensor]) -> None:
