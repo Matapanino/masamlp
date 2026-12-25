@@ -43,7 +43,7 @@ OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
-_ROWS_OF_A_LEVEL = 5_000
+_ROWS_OF_A_LEVEL = 30_000
 
 
 class MasaSurvival(BaseMasaModel):
@@ -209,10 +209,11 @@ class MasaSurvival(BaseMasaModel):
     @property
     def unwatched_(self) -> np.ndarray:
         """The stretches of time ``(k, 2)``, from and to, in which fewer than ten training rows
-        (a tenth, if they are less than 100) were under observation although later ten were.
-        None if all were watched from time 0. Most of what happened then is not in the curves,
-        so a prediction across such a time warns, if by the events per time in all other rows
-        more than 1% would have had theirs in it."""
+        were under observation although later more were (fewer than half of the most that there
+        ever were, if that is less than ten). None if all were watched from time 0. Most of what
+        happened then is not in the curves. So a prediction for given times across such a time
+        warns, if by the events per time in it, next to it or in the whole table more than 1% of
+        the rows would have had theirs in it."""
         return self._curve.unwatched
 
     # ------------------------------------------------------------------ #
@@ -271,18 +272,18 @@ class MasaSurvival(BaseMasaModel):
         else:  # its outputs are factors in these intervals
             self._n_intervals = init_model._n_intervals
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_, late)
+        if init_model is not None:
+            self._warn_of_later_times(rows[0], init_model)
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
         located = self._curve.locate(time, event, entry)
         if init_model is not None:
-            self._warn_of_other_times(rows[0], located[seen], init_model)
+            self._warn_of_other_times(located[seen])
         return GroupedHazard(self._curve.hazard), located
 
-    def _warn_of_other_times(
-        self, time: np.ndarray, located: np.ndarray, init_model: MasaSurvival
-    ) -> None:
+    def _warn_of_other_times(self, located: np.ndarray) -> None:
         """Where the intervals of ``init_model`` do not suit the times of these rows."""
         n_intervals = len(self.times_)
         events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64), minlength=n_intervals)
@@ -294,16 +295,21 @@ class MasaSurvival(BaseMasaModel):
                 "init_model, where one factor stands for all times; the times need the same unit",
                 stacklevel=5,
             )
-        last = float(self._curve.times[-1])
+
+    def _warn_of_later_times(self, time: np.ndarray, init_model: MasaSurvival) -> None:
+        """Where many events come after the curve of these rows ends, by that of ``init_model``."""
+        last, enough = float(self._curve.times[-1]), max(10, len(time) // 50)
         # Until then enough of these rows were watched to say that nothing happens.
-        watched = max(last, np.sort(time)[-min(10, len(time))])
+        watched = max(last, np.sort(time)[-min(enough, len(time))])
         known, total = init_model._curve.times, np.r_[0.0, init_model._curve.total]
-        later = np.exp(-total[np.searchsorted(known, watched, side="right")]) - np.exp(-total[-1])
-        if later > 0.05:  # the last few do not matter
+        rest = total[-1] - total[np.searchsorted(known, watched, side="right")]
+        left = np.exp(-self._curve.total[-1])
+        later = left * -np.expm1(-rest) / (1 - left * np.exp(-rest))
+        if later > 0.15:  # by chance it is often a tenth where few rows are watched to the end
             warnings.warn(
                 f"the curves are flat after {last!r}, the last event of the training rows. "
-                f"init_model knew the hazard until {float(known[-1])!r}, and by then another "
-                f"{later:.0%} of all its rows had their event",
+                f"init_model knew the hazard until {float(known[-1])!r}, and by it {later:.0%} of "
+                "all events until then come later",
                 stacklevel=5,
             )
 
@@ -481,19 +487,27 @@ class MasaSurvival(BaseMasaModel):
     def _warn_of_times(
         self, X: Any, alive_at: Any, times: Any = None, others: Sequence[MasaSurvival] = ()
     ) -> None:
-        """Where all of ``times`` are over at ``alive_at``, or a curve has to pass a stretch of
-        time that says too little, for the events of the model and ``others`` together, which
-        are of the same rows."""
+        """Where all of ``times`` are over at ``alive_at`` or some come after all training rows,
+        or a curve has to pass a stretch of time that says too little, for the events of the
+        model and ``others`` together, which are of the same rows."""
         self._check_fitted()
         start, end = self._check_alive_at(alive_at, len(X)), np.full(len(X), np.inf)
         if times is not None:
             end = np.broadcast_to(self._read_times(times, len(X)).max(axis=-1, initial=0), len(X))
         if (over := (start > 0) & (end <= start)).any():
+            later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
             warnings.warn(
                 f"{over.sum()} of the {len(over)} rows are known to be without the event at all "
                 "the times that you ask about, because times count from 0, not from alive_at. "
-                "For the next 30 days of each row, predict_survival_function takes "
-                "alive_at[:, None] + 30 as the times",
+                f"For the next 30 days of each row, predict_survival_function takes {later} as "
+                "the times",
+                stacklevel=4 if others else 3,
+            )
+        if times is not None and (over := end > self.last_time_).any():
+            warnings.warn(
+                f"the training rows say nothing about times after {self.last_time_!r}, the longest "
+                "of theirs: the curves are flat there, as if nothing happened any more. You ask "
+                f"about such a time for {over.sum()} of the {len(over)} rows",
                 stacklevel=4 if others else 3,
             )
         missed = sum(model._curve.missed(start, end) for model in (self, *others))
@@ -503,9 +517,9 @@ class MasaSurvival(BaseMasaModel):
             warnings.warn(
                 f"fewer than ten training rows were under observation {stretches}: the curves "
                 "know of that time only what happened to these, and nothing if there was nobody, "
-                "so all their later values, not only those of that time, may be far off, mostly "
-                f"too high, for {some.sum()} of the {len(some)} rows. For rows known to be "
-                "without the event at a later time, give it as alive_at",
+                "so all their later values, not only those of that time, may be far off (too high "
+                f"if there was nobody), for {some.sum()} of the {len(some)} rows. For rows known "
+                "to be without the event at a later time, give it as alive_at",
                 stacklevel=4 if others else 3,
             )
 
@@ -562,7 +576,7 @@ class MasaSurvival(BaseMasaModel):
         censored. ``alive_at`` as in :meth:`predict_survival_function`; the time counts from 0
         all the same."""
         self._check_fitted()
-        known = self._curve.seen
+        asked, known = until, self._curve.seen
         if until is None:
             until = known
         elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= known:
@@ -570,7 +584,7 @@ class MasaSurvival(BaseMasaModel):
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
             )
-        self._warn_of_times(X, alive_at, until)
+        self._warn_of_times(X, alive_at, asked)
         output = self._predict_members_transformed(X).astype(np.float64)
         start, past = self._read_alive_at(alive_at, output)
         start = np.minimum(start, until)

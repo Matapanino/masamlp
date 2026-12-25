@@ -41,9 +41,11 @@ how rows differ from each other. What the new rows have in common, such as a hig
 the old ones, is in their curve already, so it is taken out of the factors: in each interval,
 one number for all rows is moved to where the new rows are most likely (a registered model
 needs an `output_layer` for this). Leave `n_intervals` at `None` and give the times in the same
-unit. The last interval gets all later events. If the new rows were observed for a shorter
-time, the curves are flat after it, whatever the old model knew. A curve of few events is
-coarse. If both tables describe the same kind of rows, train on both together.
+unit: only a large mistake is noticed, not weeks instead of months. The last interval gets all
+later events. With `"cox"` the new model gets the network, and the curve that all rows share comes
+from the new rows as well. If these were observed for a shorter time, the curves of both are flat
+after it, whatever the old model knew. A curve of few events is coarse. If both tables describe
+the same kind of rows, train on both together.
 
 Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
 
@@ -134,25 +136,34 @@ with events after it.
 
 `alive_at`, a number or one for each row, is for a row that is known to have had no event until
 then: its curve is 1 up to that time and `S(t) / S(alive_at)` after it. It works for every model
-and in `predict_quantile` and `predict_mean_time` too. All times still count from 0. For a machine
-that has run for 400 days, the next 30 days end at 430:
+and in `predict_quantile` and `predict_mean_time` too. All times still count from 0.
+
+Take machines, some of which had been running for a while when the study began. Of each, the
+start is its age on that day, the time is its age when it failed or today, and 0 is the day it was
+switched on. To see ahead, take those that still run, at their age of today, not at their start.
+For a machine that has run for 400 days, the next 30 days end at 430:
 
 ```python
-age = start[in_table]                                         # one for each row
-late.predict_survival_function(X_late, age[:, None] + 0.1, alive_at=age)   # 0.1 more, (n, 1)
-late.predict_quantile(X_late, alive_at=age) - age                          # median time left
+running = y_late[:, 2] == 0
+X_now, age = X_late[running], y_late[running, 1]              # one age for each row
+late.predict_survival_function(X_now, age[:, None] + 0.1, alive_at=age)    # 0.1 more, (n, 1)
+late.predict_quantile(X_now, alive_at=age) - age                           # median time left
 ```
+
+For the oldest of them a warning says that no training row was ever watched so long: the curve
+is flat there, and the oldest machine seems to be the safest.
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone. An
   error there moves the whole curve after it, but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
   too high from there on, at all later times. `unwatched_` lists the stretches of time in which
-  fewer than ten rows were watched, and a prediction across one of them warns, unless hardly any
-  event is missing: less than 0.01 per row at the mean rate of the whole table, or at that just
-  before or after the stretch if it is higher. Only you can know whether that holds there: if one
-  in ten patients dies in the first week and all of yours joined after it, the curves from 0 on
-  leave that out and may not say so.
-- Early event times at which fewer than ten rows were watched share one size of step with their
+  fewer than ten rows were watched, or in a small table fewer than half of the most that ever
+  were. The predictions that take `alive_at` warn if they go across one of them, unless hardly any
+  event is at stake: less than 0.01 per row at the rate in it, just before or after it, or in the
+  whole table, whichever is highest. `predict` and `score` never warn. Only you can know whether
+  the rate was higher there: if one in ten patients dies in the first week and all of yours
+  joined after it, the curves from 0 on leave that out and may not say so.
+- Early event times at which so few rows were watched share one size of step with their
   neighbors, so that a single event seldom takes much of the curve away. In the same way, the
   end of a curve from a late `alive_at` rests on the few rows that were watched that long.
 - Choose epochs by `"survival_nll"`, the default. `"c_index"` compares rows by their whole
