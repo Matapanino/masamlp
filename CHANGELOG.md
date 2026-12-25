@@ -5,8 +5,9 @@
 New:
 
 - Add `MasaSurvival` for right-censored survival times. It predicts survival curves, times
-  and a risk score, with a hazard that is free in each time interval, proportional hazards or
-  the Cox partial likelihood. New metrics for it: `"survival_nll"`, `"c_index"` and `"ibs"`.
+  and a risk score, with a hazard that is free in each time interval or the Cox partial
+  likelihood. New metrics for it: `"survival_nll"`, `"c_index"` and `"ibs"`. The RealMLP
+  presets take `"survival"`.
   See [docs/survival.md](docs/survival.md).
 
 ## Unreleased

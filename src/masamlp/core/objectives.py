@@ -262,34 +262,42 @@ class MulticlassSoftmax(BaseObjective):
         return np.log(priors).astype(np.float32)
 
 
-class ExpectedEvents(BaseObjective):
-    """Right-censored times, as counts: ``e_ik`` events are expected of row ``i`` in the time
-    interval ``k``, and ``d_ik`` (0 or 1) happen. The raw output ``r_ik`` is the log of the
-    factor on that expectation, one per interval, or one for all if ``proportional``:
+def _log_share(x: Tensor) -> Tensor:
+    """``log((1 - exp(-x)) / x)`` for ``x >= 0``, with exact gradients near 0."""
+    small = x < 0.1
+    large = torch.where(small, 1.0, x)
+    return torch.where(small, x * (x / 24 - 0.5), torch.log(-torch.expm1(-large) / large))
 
-        ``loss_i = sum_k (e_ik * exp(r_ik) - d_ik * r_ik)``
 
-    Up to a constant, that is the negative log-likelihood of a hazard which is ``exp(r_ik)``
-    times the expected one throughout each interval. ``y`` holds the columns of ``e``, then
-    those of ``d``. ``base_hazard`` is the ``e`` of a row that lives through the interval.
-    """
+class GroupedHazard(BaseObjective):
+    """Right-censored times, whose cumulative hazard rises in steps at the event times of the
+    training rows. The raw output ``r_ik`` is the log of the factor on the steps in the time
+    interval ``k``. A row that outlives steps of the common size ``e_ik`` in interval ``k``,
+    and has its event at one of size ``h_i`` in interval ``j``, adds
 
+        ``loss_i = sum_k e_ik * exp(r_ik) - log((1 - exp(-h_i * exp(r_ij))) / h_i)``
+
+    and a censored row only the sum. That is the negative log-likelihood, up to a constant.
+    ``y`` holds the columns of ``e``, then as many with ``h_i`` at ``j`` and 0 elsewhere.
+    ``base_hazard`` is the ``e`` of a row that lives through the interval."""
+
+    name = "hazard"
     transform_name = "exp"
 
-    def __init__(self, base_hazard: np.ndarray, proportional: bool = False) -> None:
+    def __init__(self, base_hazard: np.ndarray) -> None:
         self.base_hazard = np.asarray(base_hazard, dtype=np.float32)
-        self.proportional = proportional
-        self.name = "proportional_hazards" if proportional else "hazard"
 
     def out_dim(self, y: np.ndarray) -> int:
-        return 1 if self.proportional else len(self.base_hazard)
+        return len(self.base_hazard)
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
-        expected, observed = y_true.chunk(2, dim=1)
+        exposure, step = y_true.chunk(2, dim=1)
         # In a straight line above the limit, as in PoissonRegression.
         above = F.relu(raw_pred - _MAX_LOG)
         raw = torch.where(above > 0, _MAX_LOG, raw_pred)
-        return (expected * torch.exp(raw) * (1.0 + above) - observed * raw).sum(dim=1)
+        factor = torch.exp(raw)
+        died = (step > 0) * (raw + _log_share(step * factor))
+        return (exposure * factor * (1.0 + above) - died).sum(dim=1)
 
     def transform(self, raw_pred: Tensor) -> Tensor:
         """For the metrics: the probability of the event in each interval and, in a last
@@ -427,7 +435,7 @@ _OBJECTIVE_REGISTRY: dict[str, type[BaseObjective]] = {
 
 # These score every row on its own, so the rows of several ensemble members can share
 # a call. A custom objective, or a subclass of these, may compare the rows of a batch.
-ROWWISE_OBJECTIVES = frozenset([*_OBJECTIVE_REGISTRY.values(), ExpectedEvents])
+ROWWISE_OBJECTIVES = frozenset([*_OBJECTIVE_REGISTRY.values(), GroupedHazard])
 
 
 def get_objective(name: str, **kwargs: object) -> BaseObjective:

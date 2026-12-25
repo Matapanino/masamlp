@@ -56,6 +56,7 @@ import os
 import re
 import warnings
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from numbers import Real
 from pathlib import Path
 from typing import Any
@@ -320,6 +321,18 @@ class BaseMasaModel(BaseEstimator):
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None
+
+    def _why_undefined(
+        self, metric: BaseMetric, y: np.ndarray, out_dim: int
+    ) -> tuple[str, str] | None:
+        """Why ``metric`` has no value on the targets ``y``, whatever is predicted, and what
+        to do about it. ``None`` if it has one."""
+        if not isinstance(metric, AUC) or _defines_auc(metric, y, out_dim):
+            return None
+        return (
+            "whose labels hold a single class",
+            "put another metric such as 'logloss' first, or validate on rows of every class",
+        )
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
         """Labels whose shares ``validation_fraction`` keeps where there are no classes."""
@@ -715,7 +728,9 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
-        _check_auc_is_defined(metrics, eval_sets, out_dim, selects_epoch)
+        _check_metrics_are_defined(
+            metrics, eval_sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
+        )
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
@@ -1577,27 +1592,22 @@ class BaseMasaModel(BaseEstimator):
         return serialization.load_model_dir(path, cls)
 
 
-def _check_auc_is_defined(
-    metrics: list[BaseMetric], eval_sets: list[EvalSet], out_dim: int, selects_epoch: bool
+def _check_metrics_are_defined(
+    metrics: list[BaseMetric],
+    eval_sets: list[EvalSet],
+    selects_epoch: bool,
+    why_undefined: Callable[[BaseMetric, np.ndarray], tuple[str, str] | None],
 ) -> None:
-    """Warn about every eval set on which an AUC is undefined, and raise if it is needed
+    """Warn about every eval set on which a metric is undefined, and raise if it is needed
     there to select the epoch."""
-    aucs = [metric for metric in metrics if isinstance(metric, AUC)]
-    if not aucs:
-        return
     for es in eval_sets:
-        undefined = [metric for metric in aucs if not _defines_auc(metric, es.y_metric, out_dim)]
-        if not undefined:
+        reasons = ((metric, why_undefined(metric, es.y_metric)) for metric in metrics)
+        metric, why = next((found for found in reasons if found[1] is not None), (None, None))
+        if why is None:
             continue
-        problem = (
-            f"eval_metric {undefined[0].name!r} is undefined on {es.name}, whose labels hold "
-            "a single class"
-        )
-        if selects_epoch and es is eval_sets[0] and undefined[0] is metrics[0]:
-            raise ValueError(
-                f"{problem}, so it cannot select the best epoch; put another metric such as "
-                "'logloss' first, or validate on rows of every class"
-            )
+        problem = f"eval_metric {metric.name!r} is undefined on {es.name}, {why[0]}"
+        if selects_epoch and es is eval_sets[0] and metric is metrics[0]:
+            raise ValueError(f"{problem}, so it cannot select the best epoch; {why[1]}")
         warnings.warn(f"{problem}; its score there is nan", stacklevel=4)
 
 

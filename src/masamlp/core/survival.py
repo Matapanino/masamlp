@@ -51,44 +51,61 @@ def censoring_curve(
 
 @dataclass(frozen=True)
 class PopulationCurve:
-    """The cumulative hazard H0 of all training rows together (Nelson-Aalen), and the cuts
-    of the time axis into the intervals ``(times[k-1], times[k]]``, the first one from 0."""
+    """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
+    steps up to ``total`` at ``times``, the times of their events. ``ends`` are the places
+    among these of the last step of each time interval."""
 
     times: np.ndarray
-    steps: Steps
+    total: np.ndarray
+    ends: np.ndarray
 
     @classmethod
     def fit(
         cls, time: np.ndarray, event: np.ndarray, weight: np.ndarray | None, n_intervals: int
     ) -> PopulationCurve:
-        """Cuts at equal steps of the Kaplan-Meier curve. Each is the time of an event, so
-        every interval has one; cuts that fall on the same time are one cut."""
+        """Every interval gets the same share of the events, as far as equal times allow,
+        because an interval says as much about the hazard as it has events."""
         times, events, censored, later = _counts(time, event, weight)
         at = events > 0
-        times, events = times[at], events[at]
-        at_risk = events + (censored + later)[at]
-        died = 1.0 - np.cumprod(1.0 - events / at_risk)
-        shares = died[-1] * np.arange(1, n_intervals) / n_intervals
-        cuts = np.searchsorted(died, shares * (1.0 - 1e-12))  # rounding must not skip a time
-        cuts = np.unique(np.r_[cuts, len(times) - 1])
-        return cls(times[cuts], (times, np.cumsum(events / at_risk)))
+        times, events, outlived = times[at], events[at], (censored + later)[at]
+        if outlived[-1] == 0:  # the curve would end at 0 and H0 at infinity
+            outlived[-1] = 0.5 if weight is None else 0.5 * np.mean(weight, dtype=np.float64)
+        share = np.cumsum(events)
+        wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
+        ends = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
+        ends = np.unique(np.r_[ends, len(times) - 1])
+        return cls(times, np.cumsum(np.log1p(events / outlived)), ends)
+
+    @property
+    def cuts(self) -> np.ndarray:
+        """The times at which the intervals end."""
+        return self.times[self.ends]
 
     @property
     def hazard(self) -> np.ndarray:
         """The increase of H0 in each interval."""
-        return np.diff(read_steps(self.steps, self.times, 0.0), prepend=0.0)
+        return np.diff(self.total[self.ends], prepend=0.0)
 
-    def expected(self, time: np.ndarray, event: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """For each row and interval, the events that H0 expects while the row was observed,
-        and those that happened (0 or 1). After the last cut the training rows know no event:
-        a row that goes on counts as censored there."""
-        ends = np.r_[0.0, read_steps(self.steps, self.times, 0.0)]
-        lived = np.minimum(read_steps(self.steps, time, 0.0)[:, None], ends)
-        observed = np.zeros((len(time), len(self.times)))
-        interval = np.searchsorted(self.times, time)
-        rows = np.flatnonzero((event > 0) & (interval < len(self.times)))
-        observed[rows, interval[rows]] = 1.0
-        return np.diff(lived, axis=1), observed
+    def within(self, total: np.ndarray) -> np.ndarray:
+        """The parts of the values ``total`` of H0 that it gained in each interval, which
+        become a new last axis."""
+        start = np.r_[0.0, self.total[self.ends[:-1]]]
+        return np.clip(total[..., None] - start, 0.0, self.hazard)
+
+    def observe(self, time: np.ndarray, event: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """For each row and interval, the size of the steps that the row outlived, and of the
+        step at which it had its event. An event between two steps counts at the later one:
+        the curve cannot tell when in between it was. After the last step nothing is known,
+        and a row that goes on counts as censored there."""
+        step = np.searchsorted(self.times, time)
+        died = (event > 0) & (step < len(self.times))
+        outlived = np.where(died, step, np.searchsorted(self.times, time, side="right"))
+        exposure = self.within(np.r_[0.0, self.total][outlived])
+        size = np.zeros_like(exposure)
+        rows = np.flatnonzero(died)
+        step = step[rows]
+        size[rows, np.searchsorted(self.ends, step)] = np.diff(self.total, prepend=0.0)[step]
+        return exposure, size
 
 
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:
@@ -118,8 +135,8 @@ def breslow(
     weight: np.ndarray | None,
     cuts: np.ndarray,
 ) -> np.ndarray:
-    """Breslow's baseline for the log hazard ratios ``score``: the log of its increase in
-    each interval. ``weight`` must be positive."""
+    """Breslow's baseline for the log hazard ratios ``score``: the log of its cumulative
+    hazard at ``cuts``. ``weight`` must be positive."""
     log_jump = -_log_at_risk(time, score, weight)
     if weight is not None:
         log_jump += np.log(weight.astype(np.float64))
@@ -127,13 +144,12 @@ def breslow(
     rows = np.flatnonzero((event > 0) & (interval < len(cuts)))
     increase = np.full(len(cuts), -np.inf)
     np.logaddexp.at(increase, interval[rows], log_jump[rows])
-    return increase
+    return np.logaddexp.accumulate(increase)
 
 
 def cox_hazard(score: np.ndarray, log_base: np.ndarray) -> np.ndarray:
-    """The cumulative hazard at the end of each interval (last axis), from log hazard ratios
-    and the output of :func:`breslow`."""
-    return np.cumsum(np.exp(np.minimum(score + log_base, _MAX_LOG)), axis=-1)
+    """The cumulative hazard, from log hazard ratios and the output of :func:`breslow`."""
+    return np.exp(np.minimum(score + log_base, _MAX_LOG))
 
 
 def _lower_after(rank: np.ndarray) -> np.ndarray:
@@ -174,7 +190,7 @@ def concordance_index(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> 
 
 
 class SurvivalNLL(BaseMetric):
-    """Mean negative log-likelihood, the loss of ``"hazard"`` and ``"proportional_hazards"``.
+    """Mean negative log-likelihood, the loss of ``"hazard"``.
 
     With ``objective="cox"`` it is the Cox partial likelihood of the scored rows. That is
     their full likelihood, up to a constant, with the baseline that suits them best, so it
@@ -192,9 +208,11 @@ class SurvivalNLL(BaseMetric):
             if not event.any():
                 raise UndefinedMetricError("the partial likelihood needs an event")
             return float(np.mean(event * (_log_at_risk(time, y_pred, None) - y_pred)))
-        expected, observed = self.curve.expected(time, event)
+        exposure, step = self.curve.observe(time, event)
         factor = np.diff(y_pred, axis=1, prepend=0.0) / self.curve.hazard
-        loss = expected * factor - observed * np.log(np.maximum(factor, _TINY))
+        died = step > 0
+        share = -np.expm1(-step * factor) / np.where(died, step, 1.0)
+        loss = exposure * factor - died * np.log(np.maximum(share, _TINY))
         return float(loss.sum(axis=1).mean())
 
 
@@ -213,8 +231,9 @@ class IntegratedBrier(BaseMetric):
     """Integrated Brier score: the squared error of the survival curve against 1 (still
     without the event) or 0, averaged over the time from 0 to the last cut by the trapezoidal
     rule on the cuts. A row censored before a time does not count there; ``censoring``, the
-    curve of the training rows, gives its weight to the others (Graf et al. 1999). Cuts that
-    no training row was observed beyond are left out.
+    curve of the training rows, gives its weight to the others (Graf et al. 1999). Only cuts
+    before the last time of the scored rows count: after it, no row could show that a curve
+    fell too low.
 
     With ``objective="cox"``, the baseline is that of the scored rows."""
 
@@ -226,18 +245,21 @@ class IntegratedBrier(BaseMetric):
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         time, event = y_true.T
+        # At a common time events come first: a row censored there has lived until then.
+        observed = read_steps(self.censoring, self.times, 1.0, before=True)
+        kept = (observed > 0) & (self.times < time.max())
+        if not kept.any():
+            raise UndefinedMetricError("the Brier score needs a row beyond the first interval")
         if y_pred.ndim == 1:
+            if not event.any():
+                raise UndefinedMetricError("Breslow's baseline of the scored rows needs an event")
             base = breslow(time, event, y_pred, None, self.times)
             y_pred = cox_hazard(y_pred[:, None], base)
-        observed = read_steps(self.censoring, self.times, 1.0)
-        kept = observed > 0
-        if not kept.any():
-            raise UndefinedMetricError("no training row was observed beyond the first event")
         times = self.times[kept]
         survival = np.exp(-y_pred[:, kept])
         own = np.maximum(read_steps(self.censoring, time, 1.0, before=True), _TINY)
         gone = (time[:, None] <= times) & (event[:, None] > 0)
-        alive = time[:, None] > times
+        alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > times
         error = gone * survival**2 / own[:, None] + alive * (1.0 - survival) ** 2 / observed[kept]
         brier = np.r_[0.0, error.mean(axis=0)]
         width = np.diff(times, prepend=0.0)

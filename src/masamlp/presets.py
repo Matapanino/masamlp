@@ -38,14 +38,15 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
     Robust-scale-smooth-clip preprocessing over one-hot categories, the
     coslog4 per-step schedule, Adam with ``betas=(0.9, 0.95)``, base lr 0.04
     (classification, with label smoothing 0.1) / 0.07 (regression), batch
-    size 256 for 256 epochs. Architecture defaults (scaling layer, SELU/Mish,
+    size 256 for 256 epochs. For ``"survival"``, which the paper does not cover, those of
+    classification without the smoothing. Architecture defaults (scaling layer, SELU/Mish,
     zero-init output) come with ``model="realmlp"``. Add
     ``model_params={"num_embedding": "pbld"}`` — via ``num_embedding="pbld"``
     on the estimator — to move toward RealMLP-TD.
     """
-    if task not in ("regression", "classification"):
-        raise ValueError("task must be 'regression' or 'classification'")
-    classification = task == "classification"
+    if task not in ("regression", "classification", "survival"):
+        raise ValueError("task must be 'regression', 'classification' or 'survival'")
+    regression = task == "regression"
     params: dict[str, Any] = {
         "model": "realmlp",
         "numeric_scaler": "rssc",
@@ -55,9 +56,9 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
         "optimizer": "adam",
         "optimizer_betas": (0.9, 0.95),
         "lr_scheduler": "coslog4",
-        "learning_rate": 0.04 if classification else 0.07,
+        "learning_rate": 0.07 if regression else 0.04,
     }
-    if classification:
+    if task == "classification":
         params["label_smoothing"] = 0.1
     return params
 
@@ -69,7 +70,8 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     PBLD numeric embeddings (sigma 0.1, 16 frequencies, 4 dims, lr x0.1),
     hybrid categorical encoding (one-hot up to 9 categories, embeddings of
     size 8 above), lr 0.04 (classification) / 0.2 (regression), and output
-    clipping for regression.
+    clipping for regression. ``"survival"``, which the paper does not cover, takes the
+    settings of classification without label smoothing.
 
     Every value above matches pytabkit's ``DefaultParams.RealMLP_TD_CLASS``
     /``_REG``. Three *structural* choices did not, up to 0.8.0, and are what
@@ -94,14 +96,14 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     The default (``pytabkit_fidelity=False``) is unchanged from 0.8.0, so
     existing results reproduce.
     """
-    if task not in ("regression", "classification"):
-        raise ValueError("task must be 'regression' or 'classification'")
-    classification = task == "classification"
+    if task not in ("regression", "classification", "survival"):
+        raise ValueError("task must be 'regression', 'classification' or 'survival'")
+    regression = task == "regression"
     params: dict[str, Any] = {
         "model": "realmlp",
         "model_params": {
             "num_scaling": True,
-            "activation": "selu" if classification else "mish",
+            "activation": "mish" if regression else "selu",
             "use_parametric_act": True,
             "act_lr_factor": 0.1,
             "dropout": 0.15,
@@ -120,13 +122,13 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
         "optimizer": "adamw",
         "optimizer_betas": (0.9, 0.95),
         "lr_scheduler": "coslog4",
-        "learning_rate": 0.04 if classification else 0.2,
+        "learning_rate": 0.2 if regression else 0.04,
         "weight_decay": 2e-2,
         "weight_decay_schedule": "flat_cos",
     }
-    if classification:
+    if task == "classification":
         params["label_smoothing"] = 0.1
-    else:
+    elif regression:
         params["clip_predictions"] = True
     if pytabkit_fidelity:
         params["model_params"] = {

@@ -391,9 +391,9 @@ The mean of several members (`n_ens`) needs it less.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `n_intervals` | `None` | Number of intervals into which event times cut the time axis; the hazard of a row is a constant multiple of the common one inside each. `None` = a tenth of the number of events, at least 5 and at most 30. Ends that fall on the same time are merged, so there can be fewer. |
+| `n_intervals` | `None` | Number of intervals into which event times cut the time axis; the hazard of a row is a constant multiple of the common one inside each. `None` = a tenth of the number of events, at least 1 and at most 30. Each holds the same share of the events; ends that fall on the same time are merged, so there can be fewer. |
 
-Its `objective` is `"hazard"` (default), `"proportional_hazards"` or `"cox"`, and its
+Its `objective` is `"hazard"` (default) or `"cox"`, and its
 `eval_metric` is `"survival_nll"` (default), `"c_index"`, `"ibs"` or a metric of your own. See
 [survival.md](survival.md).
 
