@@ -164,13 +164,13 @@ cumulative incidence function (CIF) or the absolute risk:
 ```python
 from masamlp import CompetingRisks
 
-cause = np.where(event, rng.integers(1, 3, 1000), 0)  # 0: censored, 1: relapse, 2: death
+cause = np.where(event, rng.integers(1, 3, 1000), 0)  # 0: censored, 1: relapse, 2: death before one
 y = np.column_stack([time, cause])
 one = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
 both = CompetingRisks(one, causes=[1, 2]).fit(X[:800], y[:800])
 both.score(X[800:], y[800:])                          # to compare settings: larger is better
-both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # Brier score of each cause
-both.evaluate(X[800:], y[800:], "auc", times=1)       # who will have it until 1, by cause
+both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # Brier scores by cause: smaller is better
+both.evaluate(X[800:], y[800:], "auc", times=1)       # who has it until 1: larger is better
 final = both.refit(X, y)                              # all rows, each cause to its best epoch
 risk = final.predict_cumulative_incidence(X, [0.5, 1])  # (rows, causes, times)
 risk[:, 0, 1]                                         # a relapse until 1: the first cause
@@ -182,9 +182,11 @@ Censored, 0, is only a row that you stopped watching while all of them could sti
 another end a 0, and the others come out too high.
 
 **First event only.** "Death" is a death without a relapse before it, and
-`predict_survival_function` the probability of neither. Death as such is another table: a plain
-`MasaSurvival` on `(time of death or last seen, died)`, followed past the relapse, not
-`(time, cause == 2)`. `alive_at` means without any of the events until then: for a patient alive
+`predict_survival_function` the probability of neither. If that is all you need, such as the
+relapse-free survival, a plain `MasaSurvival` on `(time, cause > 0)` has it. Death as such is
+another table: a plain `MasaSurvival` on `(time of death or last seen, died)`, followed past the
+relapse, not `(time, cause == 2)`. Most deaths may come after a relapse, and the second cause
+leaves all of these out. `alive_at` means without any of the events until then: for a patient alive
 after a relapse, or a customer who has changed the plan, this model has no answer.
 
 **One curve alone is not a forecast.** `1 - S` of one of the `estimators_`, which take rows that
@@ -202,16 +204,12 @@ guess, or `nan` for a cause that no row has by then. It does not take rows that 
 the columns add shows a fit on one constant
 column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its own.
 
-**Settings.** With `restore_best` or `early_stopping_rounds` every cause gets its own best epoch,
-on the same validation rows: an `eval_set`, or what `validation_fraction` holds out. Without one
-of these two every cause keeps its last epoch. `refit` keeps the epochs, which need the same
-`n_epochs`, `stop_epoch`, `lr_scheduler` and `n_ens` again, and takes the other settings from
-`estimator` as they are then; with another `batch_size` the epochs have another number of steps.
-The causes are trained one after the other: a callback
-that stops at a fixed time leaves less to the later ones, so give each its own list,
-`callbacks={1: [...], 2: [...]}`. `init_model` is another `CompetingRisks` with the same causes.
-`alive_at`, times for each row, `n_at_risk`, `save_model` and `load_model` work as above; there
-is no `predict`, quantile or mean time.
+**Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
+these epochs and takes all other settings from `estimator` as they are then; with another
+`batch_size` the epochs have another number of steps. The causes are trained one after the other:
+a callback that stops at a fixed time leaves less to the later ones, so give each its own list,
+`callbacks={1: [...], 2: [...]}`. `alive_at`, times for each row, `n_at_risk`, `save_model` and
+`load_model` work as above; there is no `predict`, quantile or mean time.
 
 The cumulative incidences and the probability of no event add up to 1 at every time. Without
 effects of the columns they are the Aalen-Johansen estimates, with two exceptions: half a row is
@@ -261,7 +259,7 @@ np.mean([est.predict_survival_function(X_new, [0.5, 1]) for est in fitted.estima
 
 **Folds in the order of time.** With `cv=time_folds(...)` a fold would still learn what happened to
 its training rows after the day on which it begins to predict. So fit such folds one by one, with
-every training row as it was known on that day:
+every training row as it was known at the beginning of that day:
 
 ```python
 from masamlp import time_folds
@@ -270,11 +268,17 @@ began = rng.integers(0, 700, 1000)                    # the day of the time 0 of
 days = np.ceil(365 * time)                            # how many days it was watched
 for train, held in time_folds(began, test_days=90, n_splits=3):
     known = began[held].min() - began[train]          # so many of them until that day
-    y_then = np.minimum(days[train], known), event[train] & (days[train] <= known)
-    fold = MasaSurvival(model="realmlp", restore_best=True)
-    fold.fit(X[train], y_then, eval_set=[(X[held], (days[held], event[held]))])
+    y_then = np.minimum(days[train], known), event[train] & (days[train] < known)
+    fold = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
+    fold.fit(X[train], y_then)                        # the held rows do not choose the epoch
     fold.evaluate(X[held], (days[held], event[held]), "auc", times=30)
 ```
+
+This judges predictions for rows that begin in the 90 days, from their time 0 on. If you predict
+for rows that are under way, judge those: keep some of the rows with `days > known` out of
+`train`, and give them to `evaluate` as `(known, days, event)`, for `"survival_nll"`. Of
+[rows that enter late](#rows-that-enter-late), only those with `start < known` were in the table
+on that day.
 
 ## Metrics
 
@@ -324,8 +328,8 @@ search.fit(X, np.column_stack([time, event])).best_params_
 
 A metric of your own gets the two columns time and event as `y_true`, and the start as a third
 one if any row has one after 0. `y_pred` is the cumulative hazard at the end of each interval, one
-column for each; with `"cox"` it is the log hazard ratio, and that of members that share an epoch (`tabm`, or
-`epoch_selection="ensemble"`) the mean of theirs.
+column for each; with `"cox"` it is the log hazard ratio, and that of members that share an epoch
+(`tabm`, or `epoch_selection="ensemble"`) the mean of theirs.
 
 Without an event in the `eval_set`, `"c_index"` is undefined and becomes `nan`, and so do the
 other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises before it trains.
@@ -341,8 +345,10 @@ steps of interval `k` for row `i`:
 
 The loss is the negative log-likelihood of what was seen of the row. A row censored at `t`
 adds `H(t | x_i)`. One with its event at step `j` adds the `H` before that step, less the log
-of the probability `1 - exp(-h_j * exp(r_ik))` of the event there. Many rows may have their
-event at the same time, so times in whole days, months or years need no other treatment.
+of `(1 - exp(-h_j * exp(r_ik))) / h_j`, the probability of the event there in units of the step.
+So a model that says the same as `S0` has a loss of about the share of rows with an event. Many
+rows may have their event at the same time, so times in whole days, months or years need no other
+treatment.
 
 An output of 0 is the curve of all training rows. If no row outlives the last event, that curve
 would end at 0; half a row is then taken to outlive it. The factors may differ between
