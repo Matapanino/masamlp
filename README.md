@@ -172,8 +172,12 @@ The estimators are in `estimators_`, their rows in `splits_`.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows.
   Split the times instead, as below. If the target tells what happens later, such as the sales
   of the next 7 days, the last training rows would know a part of the first held-out targets. So
-  each fold learns only from rows whose target was `known` before its first held-out time. No
-  split helps against a feature made of past targets: all of it must be known when you make the
+  each fold learns only from rows whose target was `known` before its first held-out time. For
+  whether something happens within 30 days, that is the end of the 30 days for every row, also
+  where it happened sooner: otherwise the last weeks hold only rows where it did. This is for a
+  prediction of the times that come next. If the first one you predict lies 16 days ahead, add
+  15 days to `known`. If a fold is left without training rows, use fewer folds. No split
+  helps against a feature made of past targets: all of it must be known when you make the
   prediction. For a forecast 16 days ahead, the sales of the last 7 days have to end 16 days
   before the row. The last fold learns from the most rows: for new ones, prefer
   `fitted.estimators_[-1].refit(X, y)` to the mean of all.
@@ -186,7 +190,8 @@ The estimators are in `estimators_`, their rows in `splits_`.
 from sklearn.model_selection import TimeSeriesSplit
 
 # time: of each row, in any order and of any number of series. known: when its target was
-# complete; for the sales of the next 7 days, the last of these. The same as time if at once.
+# complete; for the sales of the next 7 days, the last of these, or if time has hours, the
+# midnight after it. The same as time if at once.
 time, known = np.asarray(time), np.asarray(known)
 times = np.unique(time)
 folds = TimeSeriesSplit(5).split(times)

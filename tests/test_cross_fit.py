@@ -627,6 +627,25 @@ def test_lost_random_folds_are_missed_before_the_first_one_is_trained_again(
                   callbacks=[lambda _: pytest.fail("trained")])
 
 
+def test_the_folds_that_still_fit_can_stay(table, tmp_path):
+    """The target of the last row is corrected, which only the last fold gets to see."""
+    X, y = table
+    est, call = MasaRegressor(**KW), dict(cv=TimeSeriesSplit(3), checkpoint_dir=tmp_path)
+    first = cross_fit(est, X, y, **call)
+    new = y.copy()
+    new[-1] += 1.0
+    with pytest.raises(ValueError, match=r"fold 2: .* only .*fold2: fold 1 still fits"):
+        cross_fit(est, X, new, **call)
+    for path in (tmp_path / "fold2").glob("member*.pt"):
+        path.unlink()
+    again = cross_fit(est, X, new, **call)
+    np.testing.assert_array_equal(first.estimators_[1].predict(X), again.estimators_[1].predict(X))
+    y[0] += 1.0
+    with pytest.raises(ValueError, match="fold 0: ") as given:
+        cross_fit(est, X, y, **call)
+    assert "still fits" not in str(given.value)
+
+
 @pytest.mark.parametrize("gone", [[], [0], [1], [0, 2]])
 def test_folds_that_a_new_process_draws_again_go_on_without_their_file(table, tmp_path, gone):
     X, y = table

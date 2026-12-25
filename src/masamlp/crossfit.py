@@ -117,8 +117,9 @@ def cross_fit(
             training of one network, or of those that train together, not of the folds after
             it: past a deadline, each of these would stop after its first epoch. To interrupt
             the whole call, raise an exception in the callback, and continue from the
-            ``checkpoint_dir`` with the same call. Such a call also trains networks further
-            that ``info.stop()`` had ended, but not those of ``early_stopping_rounds``.
+            ``checkpoint_dir`` with the same call, which trains the epochs since the last
+            checkpoint again. Such a call also trains networks further that ``info.stop()``
+            had ended, but not those of ``early_stopping_rounds``.
 
     The members of fold ``i`` get the seeds that follow those of fold ``i - 1``, without those
     that ``member_params`` gives to members of its own.
@@ -186,6 +187,7 @@ def cross_fit(
     estimators, scores = [None] * len(splits), np.empty(len(splits))
     total, count = None, np.zeros(len(y))
     seeds, folders, order = _seeds(estimator, len(splits)), None, range(len(splits))
+    done = []
     if checkpoint_dir is not None:
         folders = [Path(checkpoint_dir) / f"fold{i}" for i in order]
         # Without the file of folds, a fold that has a checkpoint finds out before anything is
@@ -207,10 +209,13 @@ def cross_fit(
                 eval_set=[(take[chosen], y[chosen])], **extra,
             )
         except AnotherFit as err:
+            # What was given to the folds before it, their rows among them, is what they had.
+            only = f". Or delete only {folders[i]}: fold {done[-1]} still fits" if done else ""
             raise ValueError(
                 f"fold {i}: {err}. All folds have to be of one call: to begin anew, delete "
-                f"folds.npz and fold0, fold1 and so on in {checkpoint_dir}"
+                f"folds.npz and fold0, fold1 and so on in {checkpoint_dir}{only}"
             ) from err
+        done.append(i)
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         if total is None:
             total = np.zeros((len(y), *pred.shape[1:]))
