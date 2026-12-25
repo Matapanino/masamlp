@@ -747,7 +747,10 @@ class MasaSurvival(BaseMasaModel):
             return self._c_index(X, y)
         if metric == "auc":
             times = time_of_auc(times, y, self._curve.seen)
-            return event_auc(y, self._cumulative_hazard(X, times)[:, 0], float(times[0]))
+            auc = event_auc(y, self._cumulative_hazard(X, times)[:, 0], float(times[0]))
+            if few := few_cases(y, times[0]):
+                warnings.warn(few, stacklevel=2)
+            return auc
         if metric in ("ibs", "ipa"):
             seen, grid = self._curve.seen, self.times_ if times is None else times
             if metric == "ipa" and grid[-1] > seen:
@@ -827,6 +830,14 @@ def check_rising(times: Any) -> np.ndarray:
     ):  # fmt: skip
         raise ValueError("times must rise, be finite and not negative")
     return times
+
+
+def few_cases(y: np.ndarray, at: float, event_name: str = "event") -> str | None:
+    """Of an AUC at ``at``."""
+    if (count := int(((y[:, 1] == 1) & (y[:, 0] <= at)).sum())) >= FEW_EVENTS:
+        return None
+    rows = "1 row that has" if count == 1 else f"{count} rows that have"
+    return f"'auc' rests on only {rows} the {event_name} until {at}: a guess can come near 0 or 1"
 
 
 def time_of_auc(times: Any, y: np.ndarray, seen: float) -> np.ndarray:

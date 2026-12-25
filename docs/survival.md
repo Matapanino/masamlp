@@ -194,7 +194,8 @@ never by a prediction or `score` of one of them: a customer who may cancel soon 
 another product even sooner has a high risk to cancel at any moment, and yet seldom does.
 
 **Is it good?** `score` is the log-likelihood of when and by which cause; `GridSearchCV` uses it,
-with `y` as an array. `evaluate` gives a number for each cause: by default the Brier score, which
+with `y` as an array. An event after the last training event of its cause counts as censored
+there, with a warning. `evaluate` gives a number for each cause: by default the Brier score, which
 hardly moves for a rare one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a
 guess, or `nan` for a cause that no row has by then. It does not take rows that enter late. What
 the columns add shows a fit on one constant
@@ -203,8 +204,9 @@ column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its ow
 **Settings.** With `restore_best` or `early_stopping_rounds` every cause gets its own best epoch,
 on the same validation rows: an `eval_set`, or what `validation_fraction` holds out. Without one
 of these two every cause keeps its last epoch. `refit` keeps the epochs, which need the same
-`n_epochs`, `lr_scheduler` and `n_ens` again, and takes the other settings from `estimator` as
-they are then. The causes are trained one after the other: a callback
+`n_epochs`, `stop_epoch`, `lr_scheduler` and `n_ens` again, and takes the other settings from
+`estimator` as they are then; with another `batch_size` the epochs have another number of steps.
+The causes are trained one after the other: a callback
 that stops at a fixed time leaves less to the later ones, so give each its own list,
 `callbacks={1: [...], 2: [...]}`. `init_model` is another `CompetingRisks` with the same causes.
 `alive_at`, times for each row, `n_at_risk`, `save_model` and `load_model` work as above; there

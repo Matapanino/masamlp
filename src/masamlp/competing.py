@@ -17,7 +17,12 @@ from sklearn.base import BaseEstimator, clone
 from sklearn.utils.validation import check_is_fitted
 
 from masamlp.core.callbacks import EpochInfo
-from masamlp.core.metrics import BaseMetric, UndefinedMetricError, evaluate_metric
+from masamlp.core.metrics import (
+    BaseMetric,
+    NonFiniteError,
+    UndefinedMetricError,
+    evaluate_metric,
+)
 from masamlp.core.serialization import _MANIFEST, _json_default, _json_safe_params
 from masamlp.core.survival import ConcordanceIndex, IntegratedBrier, SurvivalNLL, event_auc
 from masamlp.survival import (
@@ -26,6 +31,7 @@ from masamlp.survival import (
     as_survival_target,
     brier_score,
     check_rising,
+    few_cases,
     time_of_auc,
 )
 from masamlp.utils.validation import as_sample_weight
@@ -109,7 +115,6 @@ class CompetingRisks(BaseEstimator):
         sets = [(X_other, as_survival_target(other, causes)) for X_other, other in eval_set or []]
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
-        planned = estimator.n_epochs if estimator.stop_epoch is None else estimator.stop_epoch
         shared, estimators = not isinstance(callbacks, dict), []
         # The epochs of all members, the most of the causes before: of all of these causes, and
         # of those that no callback stopped.
@@ -125,22 +130,25 @@ class CompetingRisks(BaseEstimator):
                 own = [note, *(_noting_stops(callback, stopped) for callback in own)]
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", "valid_0 has (no|only) ")  # said above
-                estimators.append(clone(estimator).fit(
-                    X, _only(y, cause), weight,
-                    eval_set=[(X_other, _only(other, cause)) for X_other, other in sets] or None,
-                    callbacks=own, **_of_cause(k, cause, init_model, checkpoint_dir), **fit_params,
-                ))  # fmt: skip
-            # A member that was all in a checkpoint called nothing. It got its best epoch at least.
-            epochs = sum(
-                ran.get(member, planned if best is None else best + 1)
-                for member, best in enumerate(estimators[-1].best_iterations_)
-            )
+                eval_set = [(X_other, _only(other, cause)) for X_other, other in sets] or None
+                folders = _of_cause(k, cause, init_model, checkpoint_dir)
+                try:
+                    estimators.append(clone(estimator).fit(
+                        X, _only(y, cause), weight, eval_set=eval_set, callbacks=own,
+                        **folders, **fit_params,
+                    ))  # fmt: skip
+                except NonFiniteError as err:
+                    kept = "" if checkpoint_dir is not None or k == 0 else (
+                        ". With a checkpoint_dir the next call would keep the causes before it"
+                    )  # fmt: skip
+                    raise NonFiniteError(f"for the cause {cause}: {err}{kept}") from err
+            epochs, planned = _epochs(estimators[-1], ran)
             # Callbacks that all share may count the time from the first cause on.
             if stopped and (2 * epochs < most or shared and epochs < freely):
                 each = ", ".join(f"{c}: [...]" for c in causes)
                 warnings.warn(
                     f"a callback stopped the training for the cause {cause} after {epochs} of "
-                    f"{planned * estimator.n_ens} epochs. The causes are trained one after the "
+                    f"{planned} epochs. The causes are trained one after the "
                     f"other, and one before it got {most}. If time is up, give each cause a "
                     f"callback that starts its clock when it is first called: callbacks={{{each}}}",
                     stacklevel=2,
@@ -162,7 +170,8 @@ class CompetingRisks(BaseEstimator):
         """Train a copy on ``X``, stopping every cause at its best epoch: the usual last step,
         on all rows, after the epochs were chosen on validation rows. Settings of ``estimator``
         that were changed since then count, such as another ``random_state``, but the epochs
-        need the ``n_epochs``, ``lr_scheduler`` and members with which they were chosen, and
+        need the ``n_epochs``, ``stop_epoch``, ``lr_scheduler`` and members with which they were
+        chosen, and
         with another ``batch_size`` they have another number of steps. The other arguments go to
         every ``refit``."""
         check_is_fitted(self, "estimators_")
@@ -170,7 +179,7 @@ class CompetingRisks(BaseEstimator):
         self._check_init_model(init_model, causes)
         y, weight = _read(y, sample_weight, causes)
         settings, estimators = self.estimator.get_params(deep=False), []
-        for name in ("n_epochs", "lr_scheduler", "n_ens"):
+        for name in ("n_epochs", "stop_epoch", "lr_scheduler", "n_ens"):
             if settings[name] != (was := getattr(self.estimators_[0], name)):
                 raise ValueError(
                     f"the best epochs were chosen with {name}={was!r}, not {settings[name]!r}: "
@@ -189,9 +198,8 @@ class CompetingRisks(BaseEstimator):
                 **_of_cause(k, cause, init_model, checkpoint_dir), **refit_params,
             )  # fmt: skip
             # So that the next refit can tell what was changed. The fit has noted what it used.
-            estimators.append(est.set_params(
-                batch_size=settings["batch_size"], n_intervals=settings["n_intervals"]
-            ))
+            noted = "batch_size", "n_intervals", "stop_epoch"
+            estimators.append(est.set_params(**{name: settings[name] for name in noted}))
         return CompetingRisks(clone(self.estimator), causes)._keep(causes, estimators, y, weight)
 
     def _keep(
@@ -274,11 +282,17 @@ class CompetingRisks(BaseEstimator):
                 f"eval_metric {metric.name!r} is undefined on {name} for the cause {cause}, "
                 f"{why[0]}, so it cannot select the best epoch; {why[1]}"
             )
-        if (count := int(y[:, 1].sum())) >= FEW_EVENTS:
+        had, until = y[:, 1] > 0, ""
+        if isinstance(metric, SurvivalNLL):  # later ones count as censored
+            had, last = had & (y[:, 0] <= probe._curve.times[-1]), had.sum()
+            if had.sum() < last:
+                until = f" until {probe._curve.times[-1]}, the last one of the training rows"
+        if (count := int(had.sum())) >= FEW_EVENTS:
             return
-        found, effect = f"only {count} rows with the event {cause}", ", too few to choose an epoch"
+        found = f"only {count} rows with the event {cause}{until}"
+        effect = ", too few to choose an epoch"
         if not count:
-            found = f"no event {cause}"
+            found = f"no event {cause}{until}"
             effect = ", so it favors the epoch that expects the fewest of them" if built_in else ""
         warnings.warn(f"{name} has {found}{effect}; {advice}", stacklevel=4)
 
@@ -341,6 +355,14 @@ class CompetingRisks(BaseEstimator):
         check_is_fitted(self, "estimators_")
         causes = self.causes_
         y = as_survival_target(y, causes)
+        for cause, est in zip(causes, self.estimators_, strict=True):
+            own, last = y[y[:, 1] == cause, 0], est._curve.times[-1]
+            if late := int((own > last).sum()):
+                warnings.warn(
+                    f"{late} of the {len(own)} rows with the event {cause} had it after {last}, "
+                    "the last one of the training rows, and count as censored for it",
+                    stacklevel=2,
+                )
         return -sum(
             est.evaluate(X, _only(y, cause))
             for cause, est in zip(causes, self.estimators_, strict=True)
@@ -381,6 +403,8 @@ class CompetingRisks(BaseEstimator):
                 continue
             try:
                 out.append(event_auc(own, each[:, k, 0], float(grid[0]), f"event {cause}"))
+                if few := few_cases(own, grid[0], f"event {cause}"):
+                    warnings.warn(few, stacklevel=2)
             except UndefinedMetricError as err:
                 out.append(np.nan)
                 missing.append(str(err))
@@ -495,6 +519,21 @@ def _of_cause(
     folder = None if checkpoint_dir is None else Path(checkpoint_dir) / _folder(cause)
     start = None if init_model is None else init_model.estimators_[k]
     return {"init_model": start, "checkpoint_dir": folder}
+
+
+def _epochs(est: MasaSurvival, ran: dict[int, int]) -> tuple[int, int]:
+    """How many epochs all members got, and how many they were to get. ``ran`` has those of
+    which a callback knows, which goes on for a member as long as the others do."""
+    got = planned = 0
+    for member, own in enumerate(est.member_params or [{}] * est.n_ens):
+        stop = own.get("stop_epoch", est.stop_epoch)
+        plan = est.n_epochs if stop is None else stop
+        if (done := ran.get(member)) is None:  # it was all in a checkpoint, with its scores
+            for scores in est.member_evals_results_[member].get("valid_0", {}).values():
+                done = (len(scores) - 1) * est.eval_every + 1
+            done = plan if done is None else done
+        got, planned = got + min(done, plan), planned + plan
+    return got, planned
 
 
 def _noting_stops(callback: Callable, stopped: list[int]) -> Callable:

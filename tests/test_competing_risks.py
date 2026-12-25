@@ -11,7 +11,7 @@ from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV
 
 from masamlp import CompetingRisks, MasaRegressor, MasaSurvival, make_metric
-from masamlp.core.metrics import UndefinedMetricError
+from masamlp.core.metrics import NonFiniteError, UndefinedMetricError
 from masamlp.survival import as_survival_target
 from test_survival import auc_by_pairs
 
@@ -507,6 +507,90 @@ def test_the_epochs_of_all_members_count(mode):
         model.fit(X, (time, event), callbacks={1: stops(5, 5), 2: stops(2, 2)})
 
 
+def test_epochs_that_the_members_were_not_to_get_do_not_count(tmp_path):
+    X, time, event = table()
+    for mode in ("loop", "vectorized"):
+        est = MasaSurvival(**{**TRAINED, "n_epochs": 48}, n_ens=3, ens_mode=mode,
+                           member_params=[{"stop_epoch": 2}, {"stop_epoch": 2}, {}])
+        calls = {1: [], 2: [lambda info: info.epoch == 19 and info.stop()]}
+        with pytest.warns(UserWarning, match="cause 2 after 24 of 52 epochs.*before it got 52"):
+            CompetingRisks(est, causes=[1, 2]).fit(X, (time, event), callbacks=calls)
+        calls[2] = [lambda info: info.epoch == 22 and info.stop()]  # 27, more than half
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            est.set_params(member_params=[{"stop_epoch": 2}, {"stop_epoch": 2}, {}])
+            CompetingRisks(est, causes=[1, 2]).fit(X, (time, event), callbacks=calls)
+    # A cause that was done before the interrupt had all 24 epochs, and its best one early.
+    est = MasaSurvival(**{**TRAINED, "n_epochs": 24, "learning_rate": 1.0}, restore_best=True)
+    model = CompetingRisks(est, causes=[1, 2])
+    call = dict(eval_set=[(X[:200], (time[:200], event[:200]))], checkpoint_dir=tmp_path)
+    late = {2: [lambda info: info.epoch == 9 and info.stop()]}
+    with pytest.warns(UserWarning, match="cause 2 after 10 of 24 epochs.*before it got 24"):
+        model.fit(X, (time, event), callbacks=late, **call)
+    assert model.estimators_[0].best_iteration_ < 12
+    for path in (tmp_path / "cause2").rglob("*.pt"):
+        path.unlink()
+    with pytest.warns(UserWarning, match="cause 2 after 10 of 24 epochs.*before it got 24"):
+        model.fit(X, (time, event), callbacks=late, **call)
+
+
+def test_a_cause_whose_training_diverges_is_named(tmp_path, monkeypatch):
+    X, time, event = table()
+    fit = MasaSurvival.fit
+
+    def diverges(self, X, y, *args, **kwargs):
+        if y[:, 1].sum() == (event == 2).sum():
+            raise NonFiniteError("Training loss became non-finite at epoch 12")
+        return fit(self, X, y, *args, **kwargs)
+
+    monkeypatch.setattr(MasaSurvival, "fit", diverges)
+    model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2])
+    with pytest.raises(NonFiniteError, match="for the cause 2: .*epoch 12.*checkpoint_dir"):
+        model.fit(X, (time, event))
+    with pytest.raises(NonFiniteError, match="for the cause 2: .*epoch 12$"):
+        model.fit(X, (time, event), checkpoint_dir=tmp_path)
+
+
+def test_events_after_the_last_one_of_the_training_rows():
+    """The likelihood knows nothing of these, so a model that expects none is not worse."""
+    X, time, event = table(600)
+    known = np.where((event == 2) & (time > 1), 0, event)
+    model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, known))
+    late = ((event == 2) & (time > 1)).sum()
+    text = f"{late} of the {(event == 2).sum()} rows with the event 2 .* after 1.0, .* censored"
+    with pytest.warns(UserWarning, match=text) as given:
+        model.score(X, (time, event))
+    assert len(given) == 1 and given[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.score(X, (time, known))
+        twelve = np.flatnonzero((event == 2) & (time > 1))[:12]
+        rows = np.r_[np.flatnonzero(event != 2), twelve]
+        held = [(X[rows], (time[rows], event[rows]))]
+        by_order = clone(model).set_params(estimator__restore_best=True,
+                                           estimator__eval_metric="c_index")
+        by_order.fit(X, (time, known), eval_set=held)
+    with pytest.warns(UserWarning, match="valid_0 has no event 2 until 1.0"):
+        clone(model).set_params(estimator__restore_best=True).fit(X, (time, known), eval_set=held)
+
+
+def test_an_auc_of_few_events_warns():
+    X, time, event = table(400)
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, event))
+    by_then = np.flatnonzero((event == 2) & (time <= 1.0))
+    for n, few in ((10, False), (9, True), (1, True)):
+        some = event.copy()
+        some[by_then[n:]] = 0
+        with warnings.catch_warnings(record=True) as given:
+            warnings.simplefilter("always")
+            assert np.isfinite(model.evaluate(X, (time, some), "auc", times=1.0)).all()
+        assert len(given) == few
+        if few:
+            assert f"rests on only {n} row" in str(given[0].message)
+            assert "event 2 until 1.0" in str(given[0].message)
+            assert given[0].filename == __file__
+
+
 def test_a_refit_with_other_settings():
     X, time, event = table()
     kw = {**TRAINED, "n_epochs": 6, "batch_size": "auto"}
@@ -525,7 +609,9 @@ def test_a_refit_with_other_settings():
     for est in model.refit(X, (time, event)).estimators_:
         assert est.batch_size_ == 32 and est._n_intervals == 4
     model.set_params(estimator__batch_size="auto", estimator__n_intervals=None)
-    for name, value in (("n_epochs", 9), ("n_ens", 3), ("lr_scheduler", "cosine")):
+    model.refit(X, (time, event)).refit(X, (time, event))
+    for name, value in (("n_epochs", 9), ("n_ens", 3), ("lr_scheduler", "cosine"),
+                        ("stop_epoch", 2)):
         other = clone(model.estimator)
         model.estimator.set_params(**{name: value})
         with pytest.raises(ValueError, match=f"chosen with {name}=.*, not {value!r}: fit again"):
