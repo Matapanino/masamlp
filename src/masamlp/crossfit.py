@@ -118,6 +118,9 @@ def cross_fit(
         raise TypeError(f"cross_fit needs a masamlp estimator, got {type(estimator).__name__}")
     if "eval_set" in fit_params:
         raise TypeError("cross_fit makes the eval_set of every fold itself")
+    start = fit_params.get("init_model")
+    if start is not None:
+        estimator._check_init_model(start)
     y = as_target(y)
     X = X if isinstance(X, pd.DataFrame) else as_matrix(X)
     check_consistent_length(len(X), y)
@@ -137,12 +140,12 @@ def cross_fit(
     splits = _splits(cv, X, y, groups, classes)
     if checkpoint_dir is not None:
         splits = _first_splits(Path(checkpoint_dir) / "folds.npz", splits, cv, len(y))
-    known = np.asarray(getattr(fit_params.get("init_model"), "classes_", ())).tolist()
+    known = np.asarray(getattr(start, "classes_", ())).tolist()
     _check_splits(splits, estimator, y, weight, groups, classes, known)
     rows = np.unique(np.concatenate([train for train, _ in splits]))
     objective, target = clone(estimator)._setup_target(
         y[rows], None if weight is None else weight[rows],
-        **({"init_model": start} if (start := fit_params.get("init_model")) else {}),
+        **({} if start is None else {"init_model": start}),
     )  # fmt: skip
     objective.prepare_target(target)  # refuses what a later fold would
     if estimator.validation_fraction is not None:

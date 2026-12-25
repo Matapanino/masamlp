@@ -473,3 +473,16 @@ def test_the_target_of_a_row_that_trains_in_no_fold_is_not_checked(table):
     y[-1] = -1.0
     est = MasaRegressor(**KW, objective="poisson")
     assert np.isfinite(cross_fit(est, X, y, cv=TimeSeriesSplit(2)).oof_prediction_[-1])
+
+
+@pytest.mark.parametrize(
+    ("start", "error", "match"),
+    [
+        (MasaClassifier(**KW), ValueError, "init_model must be fitted"),
+        (MasaRegressor(**KW), TypeError, "init_model must be a fitted MasaClassifier"),
+    ],
+)
+def test_an_init_model_is_checked_before_the_target(table, no_fit, start, error, match):
+    X, y = table
+    with pytest.raises(error, match=match):
+        cross_fit(MasaClassifier(**KW), X, y > 0.5, init_model=start)
