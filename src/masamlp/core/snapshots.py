@@ -73,28 +73,42 @@ def copy_network(model: nn.Module) -> nn.Module:
 
 class Home:
     """A registered ``model`` and its ``own`` weights, those of the best epoch or what somebody
-    made of them after the fit, for the time that others are in it."""
+    made of them after the fit, for the time that others are in it: those of the ``guest``."""
 
     def __init__(self, model: nn.Module) -> None:
-        self.model, self.own, self.away = model, _learned(model), False
+        self.model, self.own, self.guest = model, _learned(model), None
 
-    def settle(self) -> None:
-        """The model has its own weights, and ``own`` is what they are now."""
-        if self.away:  # two interrupts, or an error, kept the prediction from doing it
-            self.go_back()
-        else:
+    def settle(self) -> dict[str, Tensor] | None:
+        """The model has its own weights, and ``own`` is what they are now. Returns the guest
+        that had to leave: this thread is in the middle of a prediction with it."""
+        guest = self.guest
+        if guest is None:
             self.own = _learned(self.model)
+        else:
+            self.put(None)
+        return None if guest is self.own else guest
 
-    def go_back(self) -> None:
-        self.away = True
-        _load(self.model, self.own)
-        self.away = False
+    def put(self, guest: dict[str, Tensor] | None) -> None:
+        """Another epoch into the model, or its own weights. An interrupt may stop the copying
+        half way; so the weights that should be there are put in before it goes on."""
+        self.guest, stopped = guest or self.own, None
+        for _ in range(3):
+            try:
+                _load(self.model, self.guest)
+                break
+            except BaseException as err:
+                stopped = stopped or err
+        else:
+            raise stopped
+        self.guest = guest
+        if stopped is not None:
+            raise stopped
 
     def __setstate__(self, state: dict) -> None:  # of a copy, maybe made during a prediction
         self.__dict__.update(state)
         with _SWAPS:
             _load(self.model, self.own)
-        self.away = False
+        self.guest = None
 
 
 class EpochWeights:
@@ -126,14 +140,11 @@ def exclusive(networks: Iterable[nn.Module | EpochWeights]) -> Iterator[None]:
     """The networks have their own weights, until ``loaded`` gives them others, and no other
     thread can do that."""
     homes = {id(net.home): net.home for net in networks if isinstance(net, EpochWeights)}
-    with _SWAPS if homes else contextlib.nullcontext():
+    with _SWAPS if homes else contextlib.nullcontext(), contextlib.ExitStack() as after:
         for home in homes.values():
-            home.settle()
-        try:
-            yield
-        finally:  # an interrupt kept ``loaded`` from it, or the network saved what it predicted
-            for home in homes.values():
-                home.go_back()
+            # Also without a guest: the network may have saved what it predicted.
+            after.callback(home.put, home.settle())
+        yield
 
 
 def network_of(network: nn.Module | EpochWeights) -> nn.Module:
@@ -146,13 +157,11 @@ def loaded(network: nn.Module | EpochWeights) -> Iterator[nn.Module]:
     if not isinstance(network, EpochWeights):
         yield network
         return
-    home = network.home
-    home.away = True
     try:
-        _load(home.model, network.state)
-        yield home.model
+        network.home.put(network.state)
+        yield network.model
     finally:
-        home.go_back()
+        network.home.put(None)
 
 
 def _load(model: nn.Module, state: dict[str, Tensor]) -> None:

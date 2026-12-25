@@ -3,6 +3,7 @@ valid_0; early_stopping_rounds="cycle" stops after a cycle without a better epoc
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import itertools
@@ -783,7 +784,37 @@ def test_an_interrupt_while_the_weights_go_back(
         np.testing.assert_array_equal(est.predict_proba(xv), want)
 
 
-@pytest.mark.parametrize("how", ["predict", "save_model", "pickle", "deepcopy", "interrupt"])
+@pytest.mark.parametrize("how", ["save_model", "pickle", "predict_proba"])
+def test_a_network_that_uses_its_estimator_while_it_predicts(
+        tmp_path, data, registered, three_epochs, how):
+    """A hook or a signal handler can. Its thread does not wait for itself, and goes on with the
+    weights that it had."""
+    registered(_Waiting)
+    x, y, xv, yv = data
+    kw = {**_registered_kw(), "eval_batch_size": 16}
+    est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    want, net, inner = est.predict_proba(xv), est.model_, []
+
+    def gate(_):
+        net.gate = None
+        if how == "save_model":
+            est.save_model(tmp_path / "m")
+            inner.append(MasaClassifier.load_model(tmp_path / "m").predict_proba(xv))
+        else:
+            twin = pickle.loads(pickle.dumps(est)) if how == "pickle" else est
+            inner.append(twin.predict_proba(xv))
+        net.gate = gate
+
+    net.gate = gate
+    np.testing.assert_array_equal(est.predict_proba(xv), want)
+    assert len(inner) >= 3 * (len(xv) // 16)
+    for got in inner:
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize(
+    "how", ["predict", "save_model", "pickle", "deepcopy", *(f"interrupt {i}" for i in range(1, 6))]
+)
 def test_weights_that_were_changed_after_the_fit(
         tmp_path, data, registered, three_epochs, monkeypatch, how):
     """By more training or an average. They replace those of the best epoch, as they do in a
@@ -792,18 +823,20 @@ def test_weights_that_were_changed_after_the_fit(
     x, y, xv, yv = data
     est = MasaClassifier(**_registered_kw(), snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
     before, bias = est.predict_proba(xv), est.model_.output_layer.bias
-    if how == "interrupt":  # of what puts the weights back
+    if how.startswith("interrupt"):  # wherever weights are put in or taken out
         load, calls = torch.nn.Module.load_state_dict, []
 
         def interrupted(net, state, **kwargs):
             calls.append(1)
-            if len(calls) == 2:
+            if len(calls) in (int(how[-1]), int(how[-1]) + 1):  # an impatient user
                 raise KeyboardInterrupt
             return load(net, state, **kwargs)
 
-        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        with monkeypatch.context() as patch:
             patch.setattr(torch.nn.Module, "load_state_dict", interrupted)
-            est.predict_proba(xv)
+            with contextlib.suppress(KeyboardInterrupt):
+                est.predict_proba(xv)
+            assert len(calls) >= int(how[-1])
     with torch.no_grad():
         bias.add_(1.0)
     changed = bias.detach().clone()
