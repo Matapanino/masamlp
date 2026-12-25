@@ -14,6 +14,7 @@ from sklearn.model_selection import (
     GroupShuffleSplit,
     KFold,
     RepeatedKFold,
+    StratifiedGroupKFold,
     StratifiedKFold,
     TimeSeriesSplit,
 )
@@ -471,13 +472,13 @@ def test_a_splitter_of_ones_own_sees_the_labels(table):
 
     class Own:
         def split(self, X, y=None, groups=None):
-            seen.append(y)
-            return StratifiedKFold(3).split(X, np.asarray([str(label) for label in y]))
+            seen.append((y, groups))
+            return StratifiedGroupKFold(3).split(X, [str(label) for label in y], groups)
 
-    for labels in (codes, codes.astype(object), np.array([Decimal(1), Decimal(2)])[codes]):
-        cross_fit(MasaClassifier(**KW), X, labels, cv=Own())
-        assert seen[-1].tolist() == labels.tolist()
-    assert [labels.dtype.kind for labels in seen] == ["i", "i", "O"]
+    names, groups = np.array([Decimal(1), Decimal(2)])[codes], pd.Series(np.arange(150) // 2)
+    for labels in (codes, codes.tolist(), names, pd.Series(names, index=X.index)):
+        cross_fit(MasaClassifier(**KW), X, labels, cv=Own(), groups=groups)
+        assert seen[-1][0] is labels and seen[-1][1] is groups
 
 
 def test_fractions_as_names_of_classes(table):
@@ -596,6 +597,16 @@ def test_random_folds_that_are_alike_by_chance(table, tmp_path):
     np.testing.assert_array_equal(first.oof_prediction_, again.oof_prediction_)
 
 
+def test_checkpoints_whose_random_folds_are_lost(table, tmp_path, monkeypatch):
+    X, y = table
+    call = dict(cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path)
+    cross_fit(MasaRegressor(**KW), X, y, **call)
+    (tmp_path / "folds.npz").unlink()
+    monkeypatch.setattr(MasaRegressor, "fit", None)
+    with pytest.raises(ValueError, match="folds.npz is missing.*Delete the folder"):
+        cross_fit(MasaRegressor(**KW), X, y, **call)
+
+
 def test_the_error_says_how_to_go_on_with_the_folds_of_a_generator(table, tmp_path):
     X, y = table
     est, call = MasaRegressor(**KW), dict(checkpoint_dir=tmp_path)
@@ -647,7 +658,7 @@ def test_two_processes_that_start_at_once_use_the_same_folds(table, tmp_path, mo
 
 
 @pytest.mark.parametrize("size", [0, 200])
-def test_unreadable_folds_are_named(table, tmp_path, size):
+def test_unreadable_folds_are_named(table, tmp_path, monkeypatch, size):
     X, y = table
     est, call = MasaRegressor(**KW), dict(cv=3, checkpoint_dir=tmp_path)
     whole = cross_fit(est, X, y, **call)
@@ -660,5 +671,14 @@ def test_unreadable_folds_are_named(table, tmp_path, size):
     with pytest.raises(OSError, match="folds.npz"):
         cross_fit(est, X, y, **call)
     path.rmdir()
+
+    def full(*args, **kwargs):
+        raise MemoryError
+
+    path.touch()
+    with monkeypatch.context() as patch, pytest.raises(MemoryError):
+        patch.setattr(np, "load", full)
+        cross_fit(est, X, y, **call)
+    path.unlink()
     again = cross_fit(est, X, y, **call)
     np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)

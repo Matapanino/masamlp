@@ -98,7 +98,8 @@ def cross_fit(
             the choice of the epoch or the scores.
         cv: The number of folds: shuffled, and stratified by class for a classifier. For equal
             ``y`` and ``groups`` all classifiers get the same folds, and all regressors do,
-            whatever their settings. Or a splitter of scikit-learn, or an iterable of
+            whatever their settings. Or a splitter of scikit-learn or of your own, whose
+            ``split`` gets ``y`` and ``groups`` as you gave them. Or an iterable of
             ``(train, held_out)`` row numbers, such as the ``splits_`` of an earlier call: a
             blend of a classifier with a regressor, or of other targets, needs those.
         groups: Optional group of every row. No group may be on both sides of a fold. A number
@@ -127,7 +128,7 @@ def cross_fit(
     start = fit_params.get("init_model")
     if start is not None:
         estimator._check_init_model(start)
-    y = as_target(y)
+    given, y = (y, groups), as_target(y)
     X = X if isinstance(X, pd.DataFrame) else as_matrix(X)
     check_consistent_length(len(X), y)
     weight = as_sample_weight(sample_weight, len(y))
@@ -145,7 +146,10 @@ def cross_fit(
         groups = np.asarray(groups)
     if isinstance(cv, Iterable):
         cv = check_cv(list(cv))  # a generator gives its folds only once
-    split = partial(_splits, cv, X, y, groups, classes)
+    if isinstance(cv, int | np.integer) or type(cv).__module__.startswith("sklearn."):
+        # It does not take labels of every type, and fit does.
+        given = y if classes is None else np.searchsorted(classes, y), groups
+    split = partial(_splits, cv, X, *given, classes)
     splits = split()
     folds = None if checkpoint_dir is None else Path(checkpoint_dir) / "folds.npz"
     if folds is not None:
@@ -213,13 +217,8 @@ def cross_fit(
     return fitted
 
 
-def _splits(cv: Any, X: Any, y: np.ndarray, groups: Any, classes: np.ndarray | None) -> Splits:
-    number = isinstance(cv, int | np.integer)
-    if classes is not None and (number or type(cv).__module__.startswith("sklearn.")):
-        y = np.searchsorted(classes, y)  # it does not take labels of every type, and fit does
-    elif classes is not None and y.dtype == object:
-        y = pd.Series(y).infer_objects().to_numpy()
-    if number:
+def _splits(cv: Any, X: Any, y: Any, groups: Any, classes: np.ndarray | None) -> Splits:
+    if isinstance(cv, int | np.integer):
         # One seed for all, so that the predictions of several estimators can be blended and
         # their scores compared fold by fold.
         if groups is None:
@@ -238,13 +237,18 @@ def _first_splits(
     """The folds that the run in this folder began with. A splitter without a seed goes on with
     them; whatever gives the same folds on every call has to give those."""
     if not path.exists():
+        if _has_checkpoints(path.parent) and _random(splits, split):
+            raise ValueError(
+                f"{path} is missing, and cv gives other folds on every call: the checkpoints "
+                "next to it cannot be used. Delete the folder or use another one"
+            )
         return splits
     try:
         with np.load(path) as kept:
             first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
             fits = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
     except Exception as err:  # its type depends on what is damaged
-        if isinstance(err, OSError) and err.errno is not None:
+        if isinstance(err, MemoryError) or (isinstance(err, OSError) and err.errno is not None):
             raise  # such as a missing permission
         raise ValueError(
             f"{path} is damaged. Delete it; the same call then goes on, unless its cv gives "
@@ -252,8 +256,7 @@ def _first_splits(
         ) from err
     if _same(first, splits):
         return splits
-    # Random folds can be alike by chance, if there are few ways to draw them.
-    if fits and any(not _same(splits, split()) for _ in range(5)):
+    if fits and _random(splits, split):
         warnings.warn(
             f"cv gives other folds on every call; cross_fit goes on with those in {path}",
             stacklevel=3,
@@ -294,6 +297,12 @@ def _keep_splits(path: Path, splits: Splits, n_rows: int) -> None:
         if not path.exists():
             os.replace(own, path)
     own.unlink(missing_ok=True)
+
+
+def _random(splits: Splits, split: Callable[[], Splits]) -> bool:
+    """Whether another call gives other folds. If there are few ways to draw them, some calls
+    give the same by chance."""
+    return any(not _same(splits, split()) for _ in range(20))
 
 
 def _has_checkpoints(folder: Path) -> bool:
