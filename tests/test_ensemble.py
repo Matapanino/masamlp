@@ -286,6 +286,31 @@ def test_vectorized_drop_last_drops_the_short_batch(clf_data):
     assert steps(True) == 2 * 2 * 2
 
 
+def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
+    """Of a buffer outside the state, members that train together have one for all."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Counting(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("steps", torch.zeros(()), persistent=False)
+
+        def forward(self, x_num, x_cat):
+            if self.training:
+                self.steps.add_(1)
+            return self.out(self.embedding(x_num, x_cat)) * (1 + self.steps)
+
+    X, y, _, _ = clf_data
+    register_model("counting")(Counting)
+    try:
+        est = MasaClassifier(model="counting", n_ens=2, ens_mode="vectorized", n_epochs=3,
+                             batch_size=None, device="cpu", random_state=0)
+        assert [int(net.steps) for net in est.fit(X, y).models_] == [3, 3]
+    finally:
+        del _MODEL_REGISTRY["counting"]
+
+
 def test_a_model_with_shared_weights_trains_the_same_in_both_modes(clf_data):
     from masamlp.models import _MODEL_REGISTRY, register_model
 

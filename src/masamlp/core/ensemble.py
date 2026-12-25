@@ -771,10 +771,15 @@ def fit_vectorized(
     # Unstack back into the individual member modules. Non-persistent buffers
     # are shared rather than stacked and absent from ``state_dict``: a member that
     # was not told the last schedule value computes them anew. That is all but
-    # member 0, and all of a finished fit that a checkpoint brought back.
+    # member 0, and all of a finished fit that a checkpoint brought back. The others
+    # get what the training wrote into member 0's.
     with torch.no_grad():
         for j, model in enumerate(models):
             state = member_state(j)
+            if j:
+                for name, buffer in model.named_buffers():
+                    if name in shared:
+                        buffer.copy_(live_buffers[name])
             if model_has_schedule and global_step:
                 last_t = (global_step - 1) / total_steps
                 if j or told_t != last_t:
