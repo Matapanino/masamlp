@@ -696,7 +696,7 @@ Classification needs `"softmax"` outputs, or one `"sigmoid"` output for two clas
 | `pair_keys` | `True` | Whether pairs may connect rows. |
 | `key_columns` | `None` | Columns that must or must not connect rows, by name: `{"force": ["store", ["store", "item"]], "forbid": ["week"]}`. A forced key (a column or a pair) needs no evidence and is never cut by `n_keys`, but counts towards it: with `n_keys=0` only the forced ones connect rows. A forbidden column joins no pair either. `None`: the training rows decide. |
 | `id_min_count` | `20` | In a column that connects rows, a category with at most this many rows reads as unknown in the trunk, and its level comes from the messages. A later fit from this one (`init_model`) with more rows of it starts from the embedding of the unknown category. `0`: never. |
-| `neighbor_heads` | `4` | Learned neighborhoods. `0`: none. |
+| `neighbor_heads` | `0` | Learned neighborhoods; `4` is a good number to try. `0`: none, only shared values connect rows. |
 | `neighbor_dim` | `4` | Dimensions of each neighborhood. |
 | `neighbor_rows` | `1024` | Training rows drawn per step for the neighborhoods. Prediction reads four times as many. |
 | `candidate_chunk_size` | `8192` | Training rows per forward pass when what they pass on is computed (memory knob, as in `tabr`). |
@@ -719,9 +719,9 @@ the number of columns, and it is higher for pairs. One-hot columns have two valu
 connect nothing alone, only in a pair with another column: use `cat_encoding="embedding"`
 or `"hybrid"`. That includes `realmlp_params()`, which sets `"onehot"`. In a pair, a number with many values is first cut
 into 16 quantile bins, so a pair can also be an interaction of two continuous columns. If
-nothing passes, only the neighborhoods are left. `key_columns` overrules the choice, for an
-id whose effect is too weak to be found, or a column whose groups will not come back, such
-as a date; the inner network and the neighborhoods still read a forbidden column.
+nothing passes, the trunk trains alone, with a warning. `key_columns` overrules the choice,
+for an id whose effect is too weak to be found, or a column whose groups will not come back,
+such as a date; the inner network and the neighborhoods still read a forbidden column.
 Values are compared after preprocessing: a missing number counts as the value it was
 imputed with, and the default scaler moves numbers beyond the training range onto its ends.
 
@@ -745,16 +745,23 @@ for scores.
 weight of a key starts at 0.5, so read it only after a fit that has converged.
 
 **Cost.** Shared values cost about as much as a forward pass over the training rows per
-epoch. The neighborhoods cost `batch × neighbor_rows × neighbor_heads` kernel values per
-step and four times that in prediction, which also runs after every epoch if there is an
-`eval_set`: several times the trunk on a CPU. Set `neighbor_heads=0` there for large tables,
-or score less often with `eval_every`. New rows that bring new ids gain nothing from the old
-ones; validate with grouped folds in that case.
+epoch. New rows that bring new ids gain nothing from the old ones; validate with grouped
+folds in that case.
 
-**Small tables.** With a few hundred rows the messages can fit the noise of the labels,
-those of shared values as well as the neighborhoods, and the model can be worse than its
-trunk. Pass an `eval_set` and stop early, and compare it with the trunk alone on validation
-rows.
+**Neighborhoods.** `neighbor_heads=4` also connects rows that are near each other in a few
+learned dimensions. On 33 public tables with up to 10,000 training rows they were worse than
+shared values alone on 18 and better on 15, at about four times the training time on a CPU.
+Try them on a table with few columns (up to about ten) and some thousands of rows, where many
+of these columns act together: the loss halved for positions on a chess board and fell by 2
+to 4% on three other such tables. With fewer than about 1,200 rows they mostly did harm (up to 8%).
+They cost `batch × neighbor_rows × neighbor_heads` kernel values per step and four times that in
+prediction, which also runs after every epoch if there is an `eval_set`; `eval_every` scores
+less often.
+
+**Small tables.** With a few hundred rows the messages can fit the noise of the labels, and
+the model can be worse than its trunk (by 10 to 19% on three of four public tables with fewer
+than 1,200 training rows). Pass an `eval_set`, stop early, and compare it with the trunk
+alone on validation rows.
 
 ### `gandalf` — GANDALF
 

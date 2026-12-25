@@ -6,9 +6,9 @@ what the other training rows say about a row, over two kinds of edges:
 * **Shared values.** Rows that hold the same value of a column, or of a pair
   of columns, are connected through that value: a category, a number that
   repeats exactly, or an entity that only a pair of columns identifies.
-* **Near rows.** Each of ``neighbor_heads`` heads learns its own projection to
-  a few dimensions, starting from a random subset of the columns, and weighs
-  the training rows by a Gaussian kernel of the distance there.
+* **Near rows** (an option, ``neighbor_heads``). Each head learns its own
+  projection to a few dimensions, starting from a random subset of the columns,
+  and weighs the training rows by a Gaussian kernel of the distance there.
 
 What travels over an edge is halfway between the neighbor's target (less the
 mean) and its *residual*, the target minus the trunk's prediction for it: the
@@ -652,8 +652,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
     ``id_min_count`` rows reads as unknown in the trunk when its column
     is an edge: an embedding fitted on a handful of rows absorbs their
     level, and then no residual is left to pass on. ``neighbor_heads`` (0:
-    none) and ``neighbor_dim`` shape the learned neighborhoods;
-    ``neighbor_rows`` training rows are drawn for them at each step.
+    none; 4 is a good number) and ``neighbor_dim`` shape the learned
+    neighborhoods; ``neighbor_rows`` training rows are drawn for them at each
+    step.
     """
 
     def __init__(
@@ -670,7 +671,7 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         pair_keys: bool = True,
         key_columns: dict | None = None,  # find_keys has read it: found_keys is the answer
         id_min_count: int = 20,
-        neighbor_heads: int = 4,
+        neighbor_heads: int = 0,
         neighbor_dim: int = 4,
         neighbor_rows: int = 1024,
         candidate_chunk_size: int = 8192,
@@ -847,8 +848,8 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
             )
         if self.training and self.n_keys and not self.keys and self.near is None:
             warnings.warn(
-                "model='gnn' found no column whose values repeat and has no neighbor_heads: "
-                "it trains its trunk alone", stacklevel=2,
+                "model='gnn' found no column whose values repeat: it trains its trunk alone "
+                "(neighbor_heads=4 in model_params connects rows that are near)", stacklevel=2,
             )
 
     def _nodes(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
