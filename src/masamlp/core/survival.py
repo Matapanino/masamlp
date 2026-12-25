@@ -15,6 +15,7 @@ from masamlp.core.metrics import BaseMetric, UndefinedMetricError
 from masamlp.core.objectives import _MAX_LOG
 
 _TINY = float(np.finfo(np.float32).tiny)
+_MOST_OUTLIVED = 3.0  # as a cumulative hazard: 5% of the rows do
 
 #: A curve that jumps at some times and is constant in between: ``(times, values from there)``.
 Steps = tuple[np.ndarray, np.ndarray]
@@ -133,24 +134,35 @@ class PopulationCurve:
 
 
 def common_level(
-    log_factor: np.ndarray, at_risk: np.ndarray, weight: np.ndarray | None = None
+    log_factor: np.ndarray,
+    lived: np.ndarray,
+    step: np.ndarray,
+    weight: np.ndarray | None = None,
 ) -> np.ndarray:
-    """What to subtract from ``log_factor`` ``(n, members, intervals)`` so that the hazards
-    ``at_risk * exp(log_factor)`` lead to as many events in each interval as the hazards
-    ``at_risk`` ``(n, intervals)`` themselves: ``(members, intervals)``.
+    """What to subtract from ``log_factor`` ``(n, members, intervals)``: the number per member
+    and interval that leaves the smallest training loss, ``(members, intervals)``. Of each row
+    and interval ``lived`` ``(n, intervals)`` is the hazard that it outlived there, by the curve
+    of all rows, and ``step`` that of the step of its event, or 0.
 
-    A row has at most one event. With the mean factor, one row with an absurd factor would
-    make the others immortal, and where a step takes most rows the curves would be too high."""
-    at_risk, share = at_risk[:, None], np.ones((len(at_risk), 1, 1))
-    if weight is not None:
-        share = share * weight[:, None, None]
-    share = np.where(at_risk > 0, share, 0.0)
-    wanted = (share * np.exp(-at_risk)).sum(axis=0)
+    Each row counts until its hazard in the interval comes to ``_MOST_OUTLIVED``, as if it was
+    censored then. By its own factor a row hardly gets that far. So one without an event and
+    with an absurd factor does not make all others immortal."""
+    lived, step = lived[:, None], step[:, None]
+    size = 1.0 if weight is None else weight[:, None, None]
+
+    def slope(factor: np.ndarray) -> np.ndarray:  # of the loss by the log factor
+        outlived, own = lived * factor, step * factor
+        event = np.where(step > 0, own / np.expm1(np.clip(own, _TINY, 100.0)), 0.0)
+        return (size * np.where(outlived < _MOST_OUTLIVED, outlived - event, _MOST_OUTLIVED)).sum(0)
+
+    # The curve suits all rows, so this is 0 for them. For a part of them it is not, by chance,
+    # and most of the same chance is in the slopes at the other factors.
+    wanted = slope(np.ones(()))
     low, high = log_factor.min(axis=0), log_factor.max(axis=0)
     while (high - low).max() > 1e-6:
         middle = (low + high) / 2
-        left = (share * np.exp(-at_risk * np.exp(log_factor - middle))).sum(axis=0)
-        low, high = np.where(left < wanted, middle, low), np.where(left < wanted, high, middle)
+        more = slope(np.exp(log_factor - middle)) > wanted
+        low, high = np.where(more, middle, low), np.where(more, high, middle)
     return (low + high) / 2
 
 
