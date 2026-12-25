@@ -43,7 +43,12 @@ from masamlp.core.device import (
     xla_sync_fn,
 )
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
-from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, BinaryLogistic
+from masamlp.core.objectives import (
+    ROWWISE_OBJECTIVES,
+    BaseObjective,
+    BinaryLogistic,
+    prediction_dtype,
+)
 from masamlp.core.schedules import (
     coslog4,
     cycle_ends,
@@ -433,7 +438,8 @@ def predict_transformed(
     at 1 — while models whose eval graphs are HBM-light (TabR) fuse several
     chunks to win back cross-chunk optimization. The transfer stays batched
     either way. ``autocast_dtype`` wraps the forward in autocast (bf16
-    prediction, opt-in via ``amp_predict``); outputs are always fp32.
+    prediction, opt-in via ``amp_predict``); outputs are fp32, unless ``transform`` makes
+    fp64 of others.
     ``rows``: see :class:`EvalSet`."""
     model.eval()
     outs: list[Tensor] = []
@@ -456,7 +462,8 @@ def predict_transformed(
             with torch.autocast(
                 device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
             ):
-                return transform(model(x_num, x_cat)).float()
+                raw = model(x_num, x_cat)
+                return prediction_dtype(transform(raw), raw)
         finally:
             if rows is not None:
                 network.query_rows = None

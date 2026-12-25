@@ -219,7 +219,8 @@ model = MasaClassifier(**params).fit(X, y, eval_set=[(X_valid, y_valid)], init_m
 
 The second fit starts from the weights of the first one. It also keeps its scales,
 categories, bins, class order and target scale, because the weights depend on them, and with
-`gnn` the columns that connect rows.
+`gnn` the columns that connect rows. (`MasaSurvival` takes the curve of the new rows instead:
+see [docs/survival.md](docs/survival.md).)
 A category that only the second table has is treated as unknown. Training settings
 such as the learning rate, dropout or number of epochs may differ. Compare the result
 with a model trained on `X` alone, and with one trained on both tables at once.
@@ -382,6 +383,18 @@ def asymmetric_mse(y_true, raw_pred):          # -> per-sample (n,) tensor
 reg = MasaRegressor(model="danet", objective=asymmetric_mse)
 reg.fit(X, y, sample_weight=w)                 # weights just work
 ```
+
+Survival times with right-censoring ([docs/survival.md](docs/survival.md)):
+
+```python
+from masamlp import MasaSurvival
+
+surv = MasaSurvival(model="realmlp").fit(X, (time, event))  # event: 1, or 0 if censored
+surv.predict_survival_function(X_test, times=[30, 90])      # (n, 2) probabilities
+```
+
+If rows can end in one of several ways, such as a relapse or a death without one,
+`CompetingRisks` gives the probability of each by a time, the cumulative incidence.
 
 Save/load is a plain directory (`manifest.json` + tensors, loaded with
 `weights_only=True` — no pickle execution):
