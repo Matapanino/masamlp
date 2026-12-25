@@ -1083,7 +1083,7 @@ def test_the_mean_time_is_the_area_under_the_curve(objective, monkeypatch):
     model = MasaSurvival(objective=objective, n_ens=2, **STILL).fit(X, (time, event))
     steps = np.unique(time[event == 1])
     for until in (None, steps[-1], steps[7], (steps[7] + steps[8]) / 2, steps[0] / 2):
-        end = steps[-1] if until is None else until
+        end = time.max() if until is None else until
         edges = np.r_[0.0, steps[steps < end], end]
         area = model.predict_survival_function(X, edges[:-1]) @ np.diff(edges)
         mean = model.predict_mean_time(X, until)
@@ -1100,7 +1100,22 @@ def test_the_mean_time_of_a_curve_like_that_of_all_rows():
     steps = np.unique(time[event == 1])
     height = [1.0] + [math.exp(-kaplan_meier(time, event, s)) for s in steps[:-1]]
     area = float(np.sum(np.diff(steps, prepend=0.0) * height))
-    np.testing.assert_allclose(model.predict_mean_time(X), area, rtol=1e-6)
+    np.testing.assert_allclose(model.predict_mean_time(X, steps[-1]), area, rtol=1e-6)
+
+
+def test_the_mean_time_goes_on_while_rows_are_observed(tmp_path):
+    """One event at 1 and 99 rows that are known to have none up to 10: not 1 for everybody."""
+    X, *_ = table(100)
+    time, event = np.r_[1.0, np.full(98, 10.0), 1e6], np.r_[1, np.zeros(99, dtype=int)]
+    weight = np.r_[np.ones(99), 0.0]
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event), weight)
+    np.testing.assert_allclose(model.predict_mean_time(X), 1 + 9 * 97.5 / 98.5, rtol=2e-2)
+    np.testing.assert_array_equal(model.predict_mean_time(X, 10), model.predict_mean_time(X))
+    model.save_model(str(tmp_path / "m"))
+    again = MasaSurvival.load_model(str(tmp_path / "m"))
+    np.testing.assert_array_equal(again.predict_mean_time(X), model.predict_mean_time(X))
+    with pytest.raises(ValueError, match="at most 10.0, the longest time"):
+        model.predict_mean_time(X, 10.1)
 
 
 @pytest.mark.parametrize("until", [0, -1.0, "end", float("nan"), float("inf"), 1e9, True])
@@ -1159,15 +1174,43 @@ def test_evaluate_compares_fits_on_one_grid_in_a_search():
     assert np.isfinite(scores).all() and (scores < 0).all() and len(set(scores)) > 2
 
 
+def test_evaluate_names_the_times_that_too_few_rows_could_reach():
+    X, *_ = table(100)
+    time, event = np.r_[np.ones(50), np.full(46, 4.0), np.full(4, 11.0)], np.repeat([1, 0], 50)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    with pytest.warns(UserWarning, match=r"without the times \[10\.0\]"):
+        ended = model.evaluate(X, (time, event), "ibs", times=[1.0, 10.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert model.evaluate(X, (time, event), "ibs", times=[1.0]) == ended
+
+
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_ipa_is_the_share_of_the_error_of_the_population_curve_that_is_gone(objective):
+    X, time, event, _ = table(400)
+    grid = np.quantile(time[event == 1], [0.2, 0.4, 0.6])
+    model = MasaSurvival(objective=objective, **STILL).fit(X[:300], (time[:300], event[:300]))
+    new = X[300:], (time[300:], event[300:])
+    everybody = np.array([kaplan_meier(time[:300], event[:300], at) for at in grid])
+    error = IntegratedBrier(grid)(pair(*new[1]), np.tile(everybody, (100, 1)))
+    want = 1 - model.evaluate(*new, "ibs", times=grid) / error
+    assert model.evaluate(*new, "ipa", times=grid) == pytest.approx(want, rel=1e-9) and want > 0
+    with pytest.raises(ValueError, match="Unknown survival metric 'ipa'"):
+        MasaSurvival(**{**UNTRAINED, "eval_metric": "ipa"}).fit(*new, eval_set=[new])
+
+
 def test_evaluate_says_what_it_cannot_do():
     X, time, event, _ = table(80)
     model = MasaSurvival(**UNTRAINED)
+    for metric in ("survival_nll", "c_index", "ibs"):
+        with pytest.raises(NotFittedError):
+            model.evaluate(X, (time, event), metric)
     with pytest.raises(NotFittedError):
-        model.evaluate(X, (time, event))
+        model.predict_mean_time(X)
     model.fit(X, (time, event))
     with pytest.raises(ValueError, match="Unknown survival metric 'auc'"):
         model.evaluate(X, (time, event), "auc")
-    with pytest.raises(ValueError, match='times is for "ibs"'):
+    with pytest.raises(ValueError, match='times is for "ibs" and "ipa"'):
         model.evaluate(X, (time, event), "c_index", times=[1.0])
     for times in ([], [1.0, 1.0], [2.0, 1.0], [-1.0, 1.0], [np.nan], [np.inf], [[1.0, 2.0]]):
         with pytest.raises(ValueError, match="times must rise"):

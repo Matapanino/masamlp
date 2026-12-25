@@ -88,7 +88,8 @@ common steps are small, so the factors make the rows look more alike than they a
 
 Curves rise only at the event times of the training rows, and `predict_quantile` returns one
 of these. `predict_mean_time` is the area under the survival curve up to `until`, by default
-the last event time. A mean without such an end would need the times that censoring hides.
+the longest time of the training rows (the restricted mean survival time). A mean without such
+an end would need the times that censoring hides.
 
 Only the order of the times counts in the training. Another unit, or any increasing
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects
@@ -109,9 +110,19 @@ its own time: one censored at `t` is known to be alive there.
 
 After the training, `evaluate(X, y, metric)` returns these metrics by the curves that the model
 predicts. A `"cox"` model then has its own baseline, from the training rows, so its
-`"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model. Give `"ibs"` the
-same `times` for all models: `times_` depends on the training rows and on `n_intervals`. In a
-search, larger must be better:
+`"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"` model.
+
+- `"survival_nll"` compares models with the same training rows and weights only. It counts in
+  steps of their common curve, so of two models with other rows the one whose curve is too
+  low can look better.
+- Give `"ibs"` the same `times` for all models: `times_` depends on the training rows and on
+  `n_intervals`. It averages from time 0, where the error is 0. A warning names the times that
+  too few of the scored rows could reach, which do not count.
+- `"ipa"` says how good a model is by itself: the share of the `"ibs"` of the Kaplan-Meier
+  curve of the training rows, the same for every row, that the model takes away. 0 is no
+  better than that curve, 1 is perfect.
+
+In a search, larger must be better:
 
 ```python
 GridSearchCV(model, grid, scoring=lambda m, X, y: -m.evaluate(X, y, "ibs", times=[0.5, 1, 2]))
@@ -129,8 +140,9 @@ other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises befo
 
 ## Limits
 
-- After the last event of the training rows nothing is known. The curves stay flat from
-  there: read them as "not known", not as "no more events".
+- After the last event of the training rows the curves stay flat. Up to the longest time of
+  a training row that says that no event was seen. Beyond it read them as "not known", not as
+  "no more events".
 - Censoring must not tell anything about the event beyond what the columns do.
 - Weights of `"ibs"` assume that censoring does not depend on the columns.
 - One kind of event, right-censored. No rows that enter late, no competing events, no

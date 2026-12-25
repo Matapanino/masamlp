@@ -53,11 +53,12 @@ def censoring_curve(
 class PopulationCurve:
     """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
     steps up to ``total`` at ``times``, the times of their events. ``ends`` are the places
-    among these of the last step of each time interval."""
+    among these of the last step of each time interval, ``seen`` is the longest time of all."""
 
     times: np.ndarray
     total: np.ndarray
     ends: np.ndarray
+    seen: float
 
     @classmethod
     def fit(
@@ -66,6 +67,7 @@ class PopulationCurve:
         """Every interval gets the same share of the events, as far as equal times allow,
         because an interval says as much about the hazard as it has events."""
         times, events, censored, later = _counts(time, event, weight)
+        seen = float(times[-1])
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         if outlived[-1] == 0:  # the curve would end at 0 and H0 at infinity
@@ -74,7 +76,7 @@ class PopulationCurve:
         wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
         ends = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
         ends = np.unique(np.r_[ends, len(times) - 1])
-        return cls(times, np.cumsum(np.log1p(events / outlived)), ends)
+        return cls(times, np.cumsum(np.log1p(events / outlived)), ends, seen)
 
     @property
     def cuts(self) -> np.ndarray:
@@ -294,16 +296,19 @@ class IntegratedBrier(BaseMetric):
     def __init__(self, times: np.ndarray) -> None:
         self.times = times
 
+    def reached(self, y_true: np.ndarray) -> np.ndarray:
+        """Which cuts count. It must not depend on who has the event. A cut that counts only
+        if a row is seen alive there rewards curves that are too high, and where few rows are
+        left, all of which may have their event, one that nobody could reach counts too."""
+        reach = len(y_true) * read_steps(censoring_curve(*y_true.T), self.times, 1.0, before=True)
+        return reach >= min(10.0, 0.1 * len(y_true))
+
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         time, event = y_true.T
         # At a common time events come first: a row censored there has lived until then.
         alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > self.times
         censoring = censoring_curve(time, event)
-        # Which cuts count must not depend on who has the event. A cut that counts only if a
-        # row is seen alive there rewards curves that are too high, and where few rows are
-        # left, all of which may have their event, one that nobody could reach counts too.
-        reach = len(time) * read_steps(censoring, self.times, 1.0, before=True)
-        kept = reach >= min(10.0, 0.1 * len(time))
+        kept = self.reached(y_true)
         if not kept.any():
             raise UndefinedMetricError(
                 "too few of the scored rows could be seen at the first of times_"

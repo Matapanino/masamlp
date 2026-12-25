@@ -24,6 +24,7 @@ from masamlp.core.survival import (
     cox_hazard,
     hazard_from_probabilities,
     mean_log_odds,
+    read_steps,
 )
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
@@ -361,17 +362,18 @@ class MasaSurvival(BaseMasaModel):
         return np.where(found, times[by - 1], np.inf)
 
     def predict_mean_time(self, X: Any, until: float | None = None) -> np.ndarray:
-        """The mean time without the event up to ``until``, ``(n,)``, by default up to the last
-        of ``times_``: a row whose event comes later counts as ``until`` (the restricted mean
-        survival time). It is the area under the survival curve. The mean without such an end
-        is not known where rows are censored."""
-        last = float(self.times_[-1])
+        """The mean time without the event up to ``until``, ``(n,)``, by default up to the
+        longest time of the training rows: a row whose event comes later counts as ``until``
+        (the restricted mean survival time). It is the area under the survival curve. The mean
+        without such an end is not known where rows are censored."""
+        self._check_fitted()
+        seen = float(self._curve.seen)
         if until is None:
-            until = last
-        elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= last:
+            until = seen
+        elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= seen:
             raise ValueError(
-                f"until must be a number above 0 and at most {last:g}, the last event time of "
-                f"the training rows, got {until!r}"
+                f"until must be a number above 0 and at most {seen!r}, the longest time of the "
+                f"training rows, got {until!r}"
             )
         output = self._predict_members_transformed(X).astype(np.float64)
         times = self._curve.times
@@ -400,14 +402,22 @@ class MasaSurvival(BaseMasaModel):
         self, X: Any, y: Any, metric: str = "survival_nll", times: Any = None
     ) -> float:
         """One of the metrics of ``eval_metric`` by the curves that the model predicts, also
-        with ``"cox"``, so that it compares any two models: smaller is better, but for
-        ``"c_index"``, which is :meth:`score`. ``times``: where ``"ibs"`` compares the curves,
-        by default at ``times_``, which differ between models."""
-        if metric not in METRICS:
-            raise ValueError(f"Unknown survival metric {metric!r}. Available: {METRICS}")
+        with ``"cox"``. ``"survival_nll"`` and ``"ibs"``: smaller is better. ``"c_index"`` is
+        :meth:`score`. ``"ipa"``: the share of the ``"ibs"`` of the Kaplan-Meier curve of all
+        training rows that is gone, 1 for a perfect prediction and below 0 for one that is
+        worse than this curve.
+
+        ``times``: where ``"ibs"`` and ``"ipa"`` compare the curves, by default at ``times_``,
+        which differ between models. ``"survival_nll"`` compares models with the same training
+        rows only: it counts in steps of their curve."""
+        self._check_fitted()
+        if metric not in (*METRICS, "ipa"):
+            raise ValueError(
+                f"Unknown survival metric {metric!r}. Available: {(*METRICS, 'ipa')}"
+            )
         if times is not None:
-            if metric != "ibs":
-                raise ValueError('times is for "ibs" only')
+            if metric not in ("ibs", "ipa"):
+                raise ValueError('times is for "ibs" and "ipa" only')
             times = np.asarray(times, dtype=np.float64)
             if (
                 times.ndim != 1 or not len(times) or not np.isfinite(times).all()
@@ -419,9 +429,19 @@ class MasaSurvival(BaseMasaModel):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
         if metric == "c_index":
             return self.score(X, y)
-        if metric == "ibs":
-            times = self.times_ if times is None else times
-            return IntegratedBrier(times)(y, self.predict_cumulative_hazard(X, times))
+        if metric in ("ibs", "ipa"):
+            brier = IntegratedBrier(self.times_ if times is None else times)
+            if times is not None and not (reached := brier.reached(y)).all():
+                warnings.warn(
+                    f"{metric} goes without the times {times[~reached].tolist()}, because too few "
+                    "of the rows could have been observed that long",
+                    stacklevel=2,
+                )
+            error = brier(y, self.predict_cumulative_hazard(X, brier.times))
+            if metric == "ibs":
+                return error
+            everybody = read_steps((self._curve.times, self._curve.total), brier.times, 0.0)
+            return 1.0 - error / brier(y, np.tile(everybody, (len(y), 1)))
         time, event = y.T
         output = self._predict_members_transformed(X).astype(np.float64)
         first = np.searchsorted(self._curve.times, time)
@@ -450,7 +470,9 @@ class MasaSurvival(BaseMasaModel):
     def load_model(cls, path: str) -> MasaSurvival:
         model = super().load_model(path)
         with np.load(Path(path) / _CURVES) as stored:
-            model._curve = PopulationCurve(stored["times"], stored["total"], stored["ends"])
+            model._curve = PopulationCurve(
+                stored["times"], stored["total"], stored["ends"], float(stored["seen"])
+            )
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
