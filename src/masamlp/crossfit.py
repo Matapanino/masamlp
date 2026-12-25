@@ -139,7 +139,7 @@ def cross_fit(
         splits = _first_splits(Path(checkpoint_dir) / "folds.npz", splits, cv, len(y))
     known = np.asarray(getattr(fit_params.get("init_model"), "classes_", ())).tolist()
     _check_splits(splits, estimator, y, weight, groups, classes, known)
-    rows = np.unique(np.concatenate([rows for split in splits for rows in split]))
+    rows = np.unique(np.concatenate([train for train, _ in splits]))
     objective, target = clone(estimator)._setup_target(
         y[rows], None if weight is None else weight[rows],
         **({"init_model": start} if (start := fit_params.get("init_model")) else {}),

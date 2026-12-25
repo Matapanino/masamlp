@@ -465,3 +465,11 @@ def test_fractions_as_names_of_classes(table):
     X, y = table
     labels = np.where(y > 0.5, 0.5, 1.0).astype(object)
     assert cross_fit(MasaClassifier(**KW), X, labels, cv=3).classes_.tolist() == [0.5, 1.0]
+
+
+def test_the_target_of_a_row_that_trains_in_no_fold_is_not_checked(table):
+    X, y = table
+    y = np.abs(y)
+    y[-1] = -1.0
+    est = MasaRegressor(**KW, objective="poisson")
+    assert np.isfinite(cross_fit(est, X, y, cv=TimeSeriesSplit(2)).oof_prediction_[-1])
