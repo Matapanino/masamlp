@@ -90,7 +90,7 @@ there is none. The options of each model are in
 | **Uses the training rows** | `tabr` | Looks up the nearest training rows | The cost grows faster than the number of rows: `candidate_budget` limits them on a large table |
 | | `modernnca` | Weighted mean of the targets of near rows. `modernnca_params()` | As `tabr` |
 | | `gnn` | Rows that share a value pass on their targets, [around another network](docs/parameters.md#gnn--graph-network-over-the-rows) | Ids and categories with few rows each. With a few hundred rows it can be worse than the other network alone |
-| | `xrfm` | Kernel regression that [learns which directions matter](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric), without epochs. `xrfm_params()` | Up to some 10,000 rows, mostly numbers, some of which matter more than others, and a target that is not mostly noise. The time grows with the cube of the rows |
+| | `xrfm` | Kernel regression that [learns which directions matter](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric), without epochs. `xrfm_params()` | Up to some 10,000 rows, mostly numbers, some of which matter more than others, and a target that is not mostly noise. Up to 10,000 rows, the time grows with their cube |
 | **Generative** | `gpt` | Learns how the rows of each class look, and applies Bayes' rule. `gpt_params()` for large tables on a GPU. `aoarm_params(n_rows)` learns the label too, for tables of any size and for regression | As a member of a blend, because it makes other mistakes, and to [draw or complete rows](docs/generative.md) |
 
 `tabr`, `modernnca` and `gnn` keep the training rows with their labels. Asked about such a row, they

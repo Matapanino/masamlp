@@ -65,11 +65,14 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
 - **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
   choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. It is
   clean without these, or if the estimator has a `validation_fraction`: every fold then chooses
-  on this share of its own training rows, which costs it these rows. In both cases a column of
-  `X` must not be made from the targets of all rows, such as a mean per category. Make such a
-  column for each fold, from its training rows alone, and fit the folds one by one with
-  `cv=[(train, held_out)]`.
+  on this share of its own training rows, which costs it these rows.
   `sample_weight` counts in the training only, but rows of weight 0 are not scored.
+- **Columns made from targets.** In all these cases a column of `X` must not be made from the
+  targets of all rows, such as a mean per category. Make such a column for each fold, from its
+  training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.
+- **Rare classes.** Where fewer than ten of the rows that choose the epoch are outside the largest
+  class, `cross_fit` warns: such a choice is mostly luck. Take fewer folds, a larger
+  `validation_fraction`, or a fixed `n_epochs` without `restore_best`.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take

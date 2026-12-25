@@ -52,7 +52,7 @@ class FitCheckpoint:
             if name.split(".")[0] not in CUSTOM_SETTINGS:
                 raise ValueError(
                     "checkpoint_ignore takes names inside a custom objective, eval_metric or "
-                    f"batch_transform, like 'eval_metric.history', got {name!r}"
+                    f"batch_transform, like 'eval_metric._fn.history', got {name!r}"
                 )
         self.path = path
         self.fingerprint = fingerprint
