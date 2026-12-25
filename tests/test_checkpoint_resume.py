@@ -362,6 +362,52 @@ def test_numpy_and_python_random_numbers_continue(tmp_path, data):
     np.testing.assert_array_equal(fit(None, tmp_path).predict_proba(xv), whole)
 
 
+def test_a_schedule_value_that_builds_on_the_last_one_continues(tmp_path, data):
+    """The state holds it. Going on must not count one step twice."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Cooling(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.output_layer = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("heat", torch.ones(()))
+
+        def set_schedule_t(self, t):
+            self.heat.mul_(0.9)
+
+        def forward(self, x_num, x_cat):
+            return self.output_layer(self.embedding(x_num, x_cat)) * (0.1 + self.heat)
+
+    x, y, xv, yv = data
+    register_model("cooling")(Cooling)
+    try:
+        kw = dict(_KW, model="cooling", model_params=None, n_epochs=4, batch_size=None)
+        whole = MasaClassifier(**kw, eval_metric=_metric()[0]).fit(x, y, eval_set=[(xv, yv)])
+        fit = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+        with pytest.raises(_Interrupt):
+            MasaClassifier(**kw, eval_metric=_metric(2)[0]).fit(x, y, **fit)
+        again = MasaClassifier(**kw, eval_metric=_metric()[0]).fit(x, y, **fit)
+        read = MasaClassifier(**kw, eval_metric=_metric()[0]).fit(x, y, **fit)
+        assert float(whole.models_[0].heat) == pytest.approx(0.9**4)
+        for est in (again, read):
+            np.testing.assert_array_equal(est.predict_proba(xv), whole.predict_proba(xv))
+    finally:
+        del _MODEL_REGISTRY["cooling"]
+
+
+def test_a_file_that_the_system_does_not_give_is_not_called_damaged(tmp_path, data, monkeypatch):
+    """Its owner would delete a good one."""
+    x, y, *_ = data
+    MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(torch, "load", denied)
+    with pytest.raises(PermissionError):
+        MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+
+
 def test_an_unreadable_file_is_named(tmp_path, data):
     x, y, *_ = data
     for content in (b"", b"not a checkpoint"):

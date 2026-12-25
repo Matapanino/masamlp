@@ -461,6 +461,50 @@ def test_a_view_of_a_weight_is_not_copied_without_it(data, registered, how):
     assert not seen
 
 
+def test_a_model_that_keeps_a_view_of_its_weight_in_forward(data, registered):
+    """Nothing stops it before the training, and the training must not be lost after it."""
+    @registered
+    class Seeing(_Registered):
+        def forward(self, x_num, x_cat):
+            self.seen = self.output_layer.weight.detach()
+            return super().forward(x_num, x_cat)
+
+    x, y, xv, yv = data
+    states = {}
+    est = MasaClassifier(**{**_KW, "model": "registered", "model_params": None,
+                            "learning_rate": 1.0}, snapshots=range(1, 25))
+    with pytest.warns(UserWarning, match="'seen' is a view of the weight"):
+        est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+    assert len(est.snapshot_weights_[0]) > 1
+    est.models_[0].seen = None  # the check copies the network
+    _check_by_hand(est, states, range(1, 25), xv, yv)
+
+
+def test_what_shares_memory_with_a_weight_and_can_be_copied(data, registered):
+    """A second name of the weight itself, what the state holds, and a part of a weight that
+    does not change."""
+    @registered
+    class Sharing(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            object.__setattr__(self, "alias", self.output_layer.weight)
+            self.register_buffer("saved", self.output_layer.weight.detach())
+            self.fixed = torch.nn.Parameter(torch.arange(1.0, 5.0), requires_grad=False)
+            self.part = self.fixed.detach()[:1]
+            self.sparse = torch.eye(2).to_sparse()
+
+        def forward(self, x_num, x_cat):
+            out = self.embedding(x_num, x_cat) @ self.alias.t() * self.part
+            return out + self.output_layer.bias
+
+    x, y, xv, yv = data
+    states = {}
+    est = MasaClassifier(**{**_KW, "model": "registered", "model_params": None,
+                            "learning_rate": 1.0}, snapshots=range(1, 25))
+    est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+    assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
+
+
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
 def test_a_last_batch_without_weight_leaves_the_schedule_where_it_was(tmp_path, registered, mode):
     told = []

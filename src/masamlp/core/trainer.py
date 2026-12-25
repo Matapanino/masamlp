@@ -997,14 +997,14 @@ class Trainer:
             first_epoch, should_stop = saved["epochs"], saved["should_stop"]
             global_step = saved["global_step"]
             updates, overflows = saved["updates"], saved["overflows"]
+            if (told_t := saved["told_t"]) is not None:
+                model.set_schedule_t(told_t)  # first: the state may hold what it changes
             model.load_state_dict(saved["model"], strict=not static_keys)
             for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
                 module.load_state_dict(state)
             if ema_params is not None:
                 for name, p in ema_params.items():
                     p.copy_(saved["ema"][name])
-            if (told_t := saved["told_t"]) is not None:
-                model.set_schedule_t(told_t)
             load_optimizer_state(optimizer, saved["optimizer"])
             if scheduler is not None:
                 scheduler.load_state_dict(saved["scheduler"])

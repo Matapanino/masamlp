@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
+import torch
 from torch import Tensor, nn
 
 from masamlp.core.device import module_device
@@ -48,19 +49,23 @@ def spare_copy(model: nn.Module) -> nn.Module:
     """A network of its own for other weights, so that a prediction changes no other one and
     its eval cache fits its weights. It shares the buffers that no kept state holds, such as
     the rows of a retrieval model. Raises where one of these, or an attribute, is a view of a
-    weight: in the copy it would not follow the weight."""
+    weight: in the copy it would not follow the weight. A view of a frozen one need not, and
+    one that the state holds comes with it."""
     own = model.state_dict().keys() - set(getattr(model, "static_state_keys", ()))
     done = {id(buffer): buffer for name, buffer in model.named_buffers() if name not in own}
-    weights = {_memory(weight): name for name, weight in model.named_parameters()}
+    trained = {name: w for name, w in model.named_parameters() if w.requires_grad}
+    weights = {_memory(weight): name for name, weight in trained.items()}
+    themselves = {id(weight) for weight in trained.values()}
     for path, module in model.named_modules():
         for name, value in (*vars(module).items(), *module.named_buffers(recurse=False)):
-            if not isinstance(value, Tensor):
+            place = f"{path}.{name}".lstrip(".")
+            if not isinstance(value, Tensor) or id(value) in themselves or place in own:
                 continue
             if (weight := weights.get(_memory(value))) is not None:
                 raise ValueError(
-                    f"snapshots cannot copy the network: {f'{path}.{name}'.lstrip('.')!r} is a "
-                    f"view of the weight {weight!r}, whose other values it would not get. Make "
-                    "it in forward"
+                    f"snapshots cannot copy the network: {place!r} is a view of the weight "
+                    f"{weight!r}, whose other values it would not get. Compute it in forward, "
+                    "and do not keep it"
                 )
             if not value.is_leaf:  # deepcopy refuses its graph
                 done[id(value)] = value.detach().clone()
@@ -69,7 +74,8 @@ def spare_copy(model: nn.Module) -> nn.Module:
 
 def _memory(tensor: Tensor) -> object:
     """Equal for tensors that share their memory."""
-    if tensor.device.type in ("cpu", "cuda", "mps") and tensor.numel():
+    known = tensor.layout is torch.strided and tensor.device.type in ("cpu", "cuda", "mps")
+    if known and tensor.numel():
         return tensor.device, tensor.untyped_storage().data_ptr()
     return id(tensor if tensor._base is None else tensor._base)
 
@@ -116,20 +122,21 @@ def mix_epochs(
     if hasattr(model, "invalidate_eval_cache"):
         model.invalidate_eval_cache()  # or all members would hold their encoded rows at once
     try:
-        spare = spare_copy(model)  # with what it has learned outside its state
+        clean = spare = spare_copy(model)  # with what it has learned outside its state
     except Exception as err:  # such as a list with a tensor of the last step and its graph
         warnings.warn(
             "snapshots cannot copy the trained network, so its other epochs predict without "
             f"what it holds outside its state_dict(): {err}",
             stacklevel=2,
         )
-        spare = kept.spare.to(module_device(model))
+        clean = kept.spare.to(module_device(model))
         if kept.schedule_t is not None:
-            spare.set_schedule_t(kept.schedule_t)
+            clean.set_schedule_t(kept.schedule_t)
+        spare = spare_copy(clean)  # to predict with: that may leave it as the trained one is
     for epoch, state in kept.states.items():
         if epoch != best_epoch:
             _load(spare, state)
             preds[epoch] = predict(spare)
     weights = choose_weights(preds, score, minimize)
     others = {epoch: kept.states[epoch] for epoch in weights if epoch != best_epoch}
-    return weights, networks(spare, others)
+    return weights, networks(clean, others)
