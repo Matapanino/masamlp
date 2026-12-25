@@ -56,6 +56,7 @@ import os
 import re
 import warnings
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from numbers import Real
 from pathlib import Path
 from typing import Any
@@ -297,6 +298,11 @@ class BaseMasaModel(BaseEstimator):
         of rows with weight zero do not enter the statistics."""
         raise NotImplementedError
 
+    def _read_target(self, y: Any) -> np.ndarray:
+        """The target as given to ``fit`` or in an ``eval_set``, as an array with a row
+        for each row of ``X``."""
+        return as_target(y)
+
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
         """Target as the metrics expect it (original scale / class indices)."""
         raise NotImplementedError
@@ -304,14 +310,36 @@ class BaseMasaModel(BaseEstimator):
     def _default_metric_name(self) -> str:
         raise NotImplementedError
 
+    def _get_metric(self, name: str) -> BaseMetric:
+        return get_metric(name)
+
     def _default_metric(self, objective: BaseObjective) -> BaseMetric:
-        return get_metric(self._default_metric_name())
+        return self._get_metric(self._default_metric_name())
 
     def _adjust_weight(self, weight: np.ndarray | None, y_enc: np.ndarray) -> np.ndarray | None:
         return weight
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None
+
+    def _why_undefined(
+        self, metric: BaseMetric, y: np.ndarray, out_dim: int
+    ) -> tuple[str, str] | None:
+        """Why ``metric`` has no value on the targets ``y``, whatever is predicted, and what
+        to do about it. ``None`` if it has one."""
+        if not isinstance(metric, AUC) or _defines_auc(metric, y, out_dim):
+            return None
+        return (
+            "whose labels hold a single class",
+            "put another metric such as 'logloss' first, or validate on rows of every class",
+        )
+
+    def _strata(self, y: np.ndarray) -> np.ndarray:
+        """Labels whose shares ``validation_fraction`` keeps where there are no classes."""
+        return np.zeros(len(y))
+
+    def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
+        """Called at the end of ``fit``, with the rows that trained the networks."""
 
     def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
         """Architecture defaults per model/task, overridable via
@@ -505,7 +533,8 @@ class BaseMasaModel(BaseEstimator):
                 auxiliary rows. Its preprocessing (scales, categories, PLE bins),
                 class order, target scale and the keys that ``gnn`` found
                 in the data are kept,
-                because the weights depend on them; the optimizer and the schedule
+                because the weights depend on them (``MasaSurvival`` takes its curve
+                from the new rows instead); the optimizer and the schedule
                 start anew. ``model_params`` may change dropout rates, learning-rate
                 factors, initialization and loss terms, but nothing else that the
                 network computes. It has ``n_ens`` members, or one that every member
@@ -578,7 +607,7 @@ class BaseMasaModel(BaseEstimator):
             if ple_bins is not None:
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
-        y_arr = as_target(y)
+        y_arr = self._read_target(y)
         selects_epoch = self.early_stopping_rounds is not None or self.restore_best
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
@@ -691,7 +720,7 @@ class BaseMasaModel(BaseEstimator):
                     "not supported yet (metrics are unweighted)"
                 )
             xe_num, xe_cat = pre.transform(pair[0])
-            ye = as_target(pair[1])
+            ye = self._read_target(pair[1])
             check_consistent_length(xe_num.shape[0], ye)
             eval_sets.append(
                 EvalSet(
@@ -700,7 +729,9 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
-        _check_auc_is_defined(metrics, eval_sets, out_dim, selects_epoch)
+        _check_metrics_are_defined(
+            metrics, eval_sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
+        )
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
@@ -893,6 +924,7 @@ class BaseMasaModel(BaseEstimator):
                 _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
+                self._adapt_start(model, train)
             members.append(model)
         if fresh is not None:
             seed_everything(fresh)
@@ -1132,6 +1164,7 @@ class BaseMasaModel(BaseEstimator):
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
+        self._after_fit(X, y_arr, weight)
         return self
 
     def refit(
@@ -1178,7 +1211,7 @@ class BaseMasaModel(BaseEstimator):
         copied = clone(self).set_params(
             early_stopping_rounds=None,
             restore_best=False,
-            batch_size=getattr(self, "batch_size_", self.batch_size),
+            **self._refit_params(),
         )
         copied.validation_fraction = None  # a subclass need not list it among its arguments
         if self.n_ens == 1 and self.member_params is None:
@@ -1197,10 +1230,18 @@ class BaseMasaModel(BaseEstimator):
             checkpoint_dir=checkpoint_dir, checkpoint_ignore=checkpoint_ignore,
         )
 
+    def _refit_params(self) -> dict[str, Any]:
+        """What ``fit`` chose from the number of its rows and :meth:`refit` keeps."""
+        return {"batch_size": getattr(self, "batch_size_", self.batch_size)}
+
+    def _adapt_start(self, model: torch.nn.Module, train: TabularData) -> None:
+        """Hook: change what ``model`` got from an ``init_model`` before it trains."""
+
     def _check_init_model(self, init_model: Any) -> None:
         """What the weights of ``init_model`` need in order to mean the same here."""
-        if not isinstance(init_model, BaseMasaModel) or (
-            hasattr(init_model, "class_weight") != hasattr(self, "class_weight")
+        if not isinstance(init_model, BaseMasaModel) or any(
+            hasattr(init_model, name) != hasattr(self, name)
+            for name in ("class_weight", "n_intervals")  # each belongs to one kind
         ):
             raise TypeError(
                 f"init_model must be a fitted {type(self).__name__}, got {init_model!r:.80}"
@@ -1335,7 +1376,7 @@ class BaseMasaModel(BaseEstimator):
         metrics: list[BaseMetric] = []
         for item in items:
             if isinstance(item, str):
-                metrics.append(get_metric(item))
+                metrics.append(self._get_metric(item))
             elif isinstance(item, BaseMetric):
                 metrics.append(item)
             elif callable(item):
@@ -1355,7 +1396,7 @@ class BaseMasaModel(BaseEstimator):
         weight = as_sample_weight(sample_weight, len(y))
         # A row without weight has no say in the choice of the epoch either.
         rows = np.arange(len(y)) if weight is None else np.flatnonzero(weight > 0)
-        labels = np.zeros(len(rows))
+        labels = self._strata(y[rows])
         if is_classifier(self):
             labels = y[rows]
             if labels.ndim != 1 or (
@@ -1560,27 +1601,22 @@ class BaseMasaModel(BaseEstimator):
         return serialization.load_model_dir(path, cls)
 
 
-def _check_auc_is_defined(
-    metrics: list[BaseMetric], eval_sets: list[EvalSet], out_dim: int, selects_epoch: bool
+def _check_metrics_are_defined(
+    metrics: list[BaseMetric],
+    eval_sets: list[EvalSet],
+    selects_epoch: bool,
+    why_undefined: Callable[[BaseMetric, np.ndarray], tuple[str, str] | None],
 ) -> None:
-    """Warn about every eval set on which an AUC is undefined, and raise if it is needed
+    """Warn about every eval set on which a metric is undefined, and raise if it is needed
     there to select the epoch."""
-    aucs = [metric for metric in metrics if isinstance(metric, AUC)]
-    if not aucs:
-        return
     for es in eval_sets:
-        undefined = [metric for metric in aucs if not _defines_auc(metric, es.y_metric, out_dim)]
-        if not undefined:
+        reasons = ((metric, why_undefined(metric, es.y_metric)) for metric in metrics)
+        metric, why = next((found for found in reasons if found[1] is not None), (None, None))
+        if why is None:
             continue
-        problem = (
-            f"eval_metric {undefined[0].name!r} is undefined on {es.name}, whose labels hold "
-            "a single class"
-        )
-        if selects_epoch and es is eval_sets[0] and undefined[0] is metrics[0]:
-            raise ValueError(
-                f"{problem}, so it cannot select the best epoch; put another metric such as "
-                "'logloss' first, or validate on rows of every class"
-            )
+        problem = f"eval_metric {metric.name!r} is undefined on {es.name}, {why[0]}"
+        if selects_epoch and es is eval_sets[0] and metric is metrics[0]:
+            raise ValueError(f"{problem}, so it cannot select the best epoch; {why[1]}")
         warnings.warn(f"{problem}; its score there is nan", stacklevel=4)
 
 

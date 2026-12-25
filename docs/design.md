@@ -28,7 +28,8 @@ design decision; do not move the reduction into objectives.
 ## Layering
 
 ```
-regressor.py / classifier.py     target handling only
+regressor.py / classifier.py /   target handling only
+survival.py
         |
 sklearn.py (BaseMasaModel)       fit flow: validate -> preprocess -> resolve
         |                        objective/metrics -> build_model -> Trainer
@@ -48,6 +49,9 @@ core/serialization.py            directory format, weights_only load
   (`_inverse_target` is applied to eval predictions before metrics).
 - Classification metrics receive encoded integer labels and probability
   outputs — identical to repleafgbm.
+- `MasaSurvival` averages members after turning their factors into survival curves. Its
+  objective therefore gives the metrics probabilities per time interval, whose mean over
+  members is that of the curves, and `_inverse_target` turns them into cumulative hazards.
 
 ## Why no DataLoader
 

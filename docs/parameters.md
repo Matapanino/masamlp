@@ -3,7 +3,7 @@
 Every knob in masaMLP lives in one of three places:
 
 - **Estimator parameters** — constructor arguments of `MasaRegressor` /
-  `MasaClassifier` (training loop, preprocessing, hardware). Listed first.
+  `MasaClassifier` / `MasaSurvival` (training loop, preprocessing, hardware). Listed first.
 - **`model_params`** — a dict forwarded to the selected architecture's
   constructor. Depth, width, dropout, and every other architecture knob is
   free per model; the per-architecture tables below are the complete list.
@@ -66,7 +66,8 @@ In `tabr`, `modernnca` and `gnn`, which answer from training rows, a weight also
 what a row passes on: a weight of 2 counts like two copies of the row (in `gnn` relative to
 the mean weight, so the unit of the weights does not matter). The same holds for
 `class_weight`. The label of a row with weight zero is never read, so any number can stand
-in its place (as a class label: any that also occurs elsewhere); its features still
+in its place (as a class label: any that also occurs elsewhere; for `MasaSurvival`: a valid
+time and event); its features still
 enter the scaling of the inputs.
 
 `tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
@@ -386,6 +387,16 @@ The mean of several members (`n_ens`) needs it less.
 | `objective_params` | `None` | Parameters of a built-in `objective` given by its name: `{"alpha": 0.9}` for `"quantile"`, `{"delta": 2.0}` for `"huber"`. Unlike an instance, they are saved with the model, so a loaded one can be refit. A name that the objective does not have is an error. |
 | `target_standardize` | `True` | Standardize the target for training; predictions are transformed back, and metrics are computed on the original scale. Skipped for log-link objectives (`"poisson"`). |
 | `clip_predictions` | `False` | Clip predictions to the observed target range (RealMLP-style). |
+
+### MasaSurvival only
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `n_intervals` | `None` | Number of intervals into which event times cut the time axis; the hazard of a row is a constant multiple of the common one inside each. `None` = a tenth of the number of events, at least 2 (`"cox"`: 5) and at most 30. Each holds the same share of the events; ends that fall on the same time are merged, so there can be fewer. |
+
+Its `objective` is `"hazard"` (default) or `"cox"`, and its
+`eval_metric` is `"survival_nll"` (default), `"c_index"`, `"ibs"` or a metric of your own. See
+[survival.md](survival.md).
 
 ## Shared embedding keys (inside `model_params`)
 
