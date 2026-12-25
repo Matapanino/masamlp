@@ -1324,16 +1324,15 @@ def test_the_mean_time_is_the_area_under_the_curve(objective, monkeypatch):
     model = MasaSurvival(objective=objective, n_ens=2, **STILL).fit(X, (time, event))
     steps = np.unique(time[event == 1])
     enough = np.sort(time)[-10]  # until then ten rows were watched
-    for until in (None, steps[-1], steps[7], (steps[7] + steps[8]) / 2, steps[0] / 2):
-        end = enough if until is None else until
-        edges = np.r_[0.0, steps[steps < end], end]
+    for until in (enough, steps[-1], steps[7], (steps[7] + steps[8]) / 2, steps[0] / 2):
+        edges = np.r_[0.0, steps[steps < until], until]
         area = model.predict_survival_function(X, edges[:-1]) @ np.diff(edges)
         mean = model.predict_mean_time(X, until)
-        assert mean.shape == (200,) and (mean > 0).all() and (mean <= end * (1 + 1e-12)).all()
+        assert mean.shape == (200,) and (mean > 0).all() and (mean <= until * (1 + 1e-12)).all()
         np.testing.assert_allclose(mean, area, rtol=1e-9)
-    whole = model.predict_mean_time(X)
+    whole = model.predict_mean_time(X, enough)
     monkeypatch.setattr("masamlp.survival._VALUES_AT_ONCE", 3 * 2 * len(X))  # three steps
-    np.testing.assert_allclose(model.predict_mean_time(X), whole, rtol=1e-12)
+    np.testing.assert_allclose(model.predict_mean_time(X, enough), whole, rtol=1e-12)
 
 
 def test_the_mean_time_of_a_curve_like_that_of_all_rows():
@@ -1351,16 +1350,15 @@ def test_the_mean_time_goes_on_while_rows_are_observed(tmp_path):
     time, event = np.r_[1.0, np.full(98, 10.0), 1e6], np.r_[1, np.zeros(99, dtype=int)]
     weight = np.r_[np.ones(99), 0.0]
     model = MasaSurvival(**UNTRAINED).fit(X, (time, event), weight)
-    np.testing.assert_allclose(model.predict_mean_time(X), 1 + 9 * 97.5 / 98.5, rtol=2e-2)
-    np.testing.assert_array_equal(model.predict_mean_time(X, 10), model.predict_mean_time(X))
+    np.testing.assert_allclose(model.predict_mean_time(X, 10), 1 + 9 * 97.5 / 98.5, rtol=2e-2)
     model.save_model(str(tmp_path / "m"))
     again = MasaSurvival.load_model(str(tmp_path / "m"))
-    np.testing.assert_array_equal(again.predict_mean_time(X), model.predict_mean_time(X))
+    np.testing.assert_array_equal(again.predict_mean_time(X, 10), model.predict_mean_time(X, 10))
     with pytest.raises(ValueError, match="at most 10.0, how long"):
         model.predict_mean_time(X, 10.1)
 
 
-@pytest.mark.parametrize("until", [0, -1.0, "end", float("nan"), float("inf"), 1e9, True])
+@pytest.mark.parametrize("until", [0, -1.0, "end", float("nan"), float("inf"), 1e9, True, None])
 def test_the_mean_time_ends_where_the_curve_is_known(until):
     X, time, event, _ = table(80)
     model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
@@ -1458,7 +1456,7 @@ def test_a_model_that_goes_on_from_another_knows_its_own_rows_only(tmp_path, end
                 pickle.loads(pickle.dumps(second))):
         np.testing.assert_allclose(one.predict_survival_function(X, [0.9, 1, 2, 9]),
                                    [[1.0, 0.8, 0.4, 0.4]] * 100, rtol=1e-6)
-        np.testing.assert_allclose(one.predict_mean_time(X), 1 + 0.8 + 8 * 0.4, rtol=1e-6)
+        np.testing.assert_allclose(one.predict_mean_time(X, 10), 1 + 0.8 + 8 * 0.4, rtol=1e-6)
         assert (one.predict_quantile(X) == 2.0).all()
         with pytest.raises(ValueError, match="at most 10.0, "):
             one.predict_mean_time(X, 10.1)
@@ -1574,7 +1572,7 @@ def test_evaluate_says_what_it_cannot_do():
         with pytest.raises(NotFittedError):
             model.evaluate(X, (time, event), metric)
     with pytest.raises(NotFittedError):
-        model.predict_mean_time(X)
+        model.predict_mean_time(X, 1.0)
     model.fit(X, (time, event))
     with pytest.raises(ValueError, match="Unknown survival metric 'brier'"):
         model.evaluate(X, (time, event), "brier")
@@ -1763,8 +1761,8 @@ def test_the_fit_names_a_time_at_which_nobody_was_watched():
         warnings.simplefilter("error")
         model.predict_survival_function(X, [2, 6, 12])
         model.predict(X), model.score(X, (start, time, event))
-        for name in _CURVES[:2] + _CURVES[3:]:
-            getattr(model, name)(X)
+        model.predict_survival_function(X), model.predict_cumulative_hazard(X)
+        model.predict_mean_time(X, 12)
     with pytest.warns(UserWarning, match=said):
         twice = clone(model).fit(X, (start, time, event), sample_weight=np.full(200, 0.1))
     np.testing.assert_array_equal(twice._curve.gaps, model._curve.gaps)
@@ -1936,9 +1934,7 @@ def test_most_rows_of_a_table_leave_before_its_last_events():
         assert (model.predict_survival_function(X, alive_at=2010) == 1).all()  # all times_ are over
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        mean = model.predict_mean_time(X)
-        np.testing.assert_array_equal(mean, model.predict_mean_time(X, 1000))
-        model.predict(X), model.predict_survival_function(X)
+        model.predict_mean_time(X, 1000), model.predict(X), model.predict_survival_function(X)
 
 
 @pytest.mark.parametrize("objective", OBJECTIVES)
@@ -1959,7 +1955,7 @@ def test_the_times_of_a_model_end_where_few_rows_are_left(objective):
                 warnings.simplefilter("error")
                 risk = model.predict(X)
                 curve = model.predict_survival_function(X)
-                model.predict_cumulative_hazard(X), model.predict_mean_time(X)
+                model.predict_cumulative_hazard(X), model.predict_mean_time(X, until)
             assert curve.shape == (n, len(times)) and (risk > 0).all()
 
 
@@ -2002,17 +1998,12 @@ def test_the_mean_time_of_rows_that_are_under_way():
     model = MasaSurvival(**UNTRAINED).fit(X, (time, np.ones(20)))
     assert model.watched_until_ == 11 and model.last_time_ == 20
     ages = np.arange(20.0)
-    for alive_at in (10, 19, ages, np.r_[np.zeros(19), 1e-9]):
-        with pytest.raises(ValueError, match="needs an until .* less time is left .* at most 20.0"):
-            model.predict_mean_time(X, alive_at=alive_at)
     with pytest.warns(UserWarning, match=r"after 11 \(nobody after 20\).* for 20 of the 20 "):
         mean = model.predict_mean_time(X, 20, alive_at=ages)
     left = [np.mean(time[time > a] - a) for a in ages]
     np.testing.assert_allclose(mean - ages, left, rtol=0.1)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        first = model.predict_mean_time(X[:2], alive_at=[0, 0])
-        np.testing.assert_array_equal(first, model.predict_mean_time(X[:2], 11))
         assert 10 < model.predict_mean_time(X[:1], 11, alive_at=10) <= 11
     with pytest.warns(UserWarning, match="2 of the 3 rows are known to be without the event") as g:
         assert model.predict_mean_time(X[:3], 11, alive_at=[10, 11, 15]).tolist()[1:] == [11, 11]
@@ -2137,8 +2128,7 @@ def test_every_fit_of_a_table_with_a_gap_says_so_once(tmp_path):
         for saved in (model, loaded):
             np.testing.assert_array_equal(saved._curve.gaps, model._curve.gaps)
             saved.predict(X), saved.score(X, y), saved.evaluate(X, y)
-            for name in ("predict_survival_function", "predict_mean_time"):
-                getattr(saved, name)(X)
+            saved.predict_survival_function(X), saved.predict_mean_time(X, 1.0)
     with pytest.raises(ValueError, match="alive_at must be a number or"):
         model.predict_quantile(X, alive_at=[1.0, 2.0])
 
@@ -2346,19 +2336,19 @@ def test_alive_at_zero_is_before_the_events_there():
     )
     assert model.predict_quantile(X[:1])[0] == 0.0
     assert model.predict_mean_time(X[:1], until=2)[0] == pytest.approx(0.5 + 0.3)
-    assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.5)  # five of ten come to 1
     model.fit(X, (np.repeat([0.0, 2], [6, 4]), np.ones(10)))  # and here no time has enough
     with pytest.warns(UserWarning, match="fewer than 5 .* after 0"):
-        assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.4 * 2)
+        assert model.predict_mean_time(X[:1], 2)[0] == pytest.approx(0.4 * 2)
 
 
 @pytest.mark.parametrize("wrong", [-1.0, np.nan, [1.0, 2.0], "a"])
 def test_a_wrong_alive_at(wrong):
     X, time, event, _ = table(50)
     model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
-    for name in ("predict_survival_function", "predict_quantile", "predict_mean_time"):
+    for name, given in (("predict_survival_function", ()), ("predict_quantile", ()),
+                        ("predict_mean_time", (0.5,))):
         with pytest.raises(ValueError, match="alive_at|could not convert"):
-            getattr(model, name)(X, alive_at=wrong)
+            getattr(model, name)(X, *given, alive_at=wrong)
 
 
 def test_the_mean_of_several_curves_is_scored_where_the_row_was_watched():

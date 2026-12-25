@@ -394,12 +394,11 @@ times over which `predict` averages and `"ibs"` integrates.
 
 Curves fall only at the event times of the training rows, and `predict_quantile` returns one
 of these. `predict_mean_time` is the area under the survival curve up to `until` (the restricted
-mean survival time). A mean without such an end would need the times that censoring hides. `until`
-defaults to `watched_until_`. To compare models, or to put the means of several folds together,
-give all the same `until`: the defaults differ with the rows. With `alive_at` there is no default,
-because the mean time left is at most `until - alive_at`: the longer a row is without the event,
-the shorter it seems. So do not compare rows of different ages by it. Take
-`predict_survival_function` for the same time after each `alive_at`.
+mean survival time). A mean without such an end would need the times that censoring hides, and
+after `watched_until_` it rests on few rows. With `alive_at` the mean time left is at most
+`until - alive_at`: the longer a row is without the event, the shorter it seems. So do not compare
+rows of different ages by it. Take `predict_survival_function` for the same time after each
+`alive_at`.
 
 Only the order of the times counts in the training. Another unit, or any increasing
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects

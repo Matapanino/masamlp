@@ -654,30 +654,18 @@ class MasaSurvival(BaseMasaModel):
         unknown = self._unknown(self._check_alive_at(alive_at, len(output)))
         return np.where(unknown, np.nan, np.where(found, times[by - 1], np.inf))
 
-    def predict_mean_time(
-        self, X: Any, until: float | None = None, *, alive_at: Any = 0.0
-    ) -> np.ndarray:
+    def predict_mean_time(self, X: Any, until: float, *, alive_at: Any = 0.0) -> np.ndarray:
         """The mean time without the event up to ``until``, ``(n,)``: a row whose event comes
         later counts as ``until`` (the restricted mean survival time). It is the area under the
         survival curve. The mean without such an end is not known where rows are censored.
-        ``until`` defaults to ``watched_until_``, which differs between models.
 
         ``alive_at`` as in :meth:`predict_survival_function`; the time counts from 0 all the
-        same. It needs an ``until``, and the mean is at most this. So the longer a row is
-        without the event, the shorter the time that seems to be left. To compare rows, take
+        same, and the mean is at most ``until``. So the longer a row is without the event, the
+        shorter the time that seems to be left. To compare rows, take
         :meth:`predict_survival_function` for the same time after each ``alive_at``."""
         self._check_fitted()
         known = self._curve.seen
-        if until is None:
-            if self._check_alive_at(alive_at, len(X)).any():
-                raise ValueError(
-                    "predict_mean_time needs an until for rows with an alive_at: the later that "
-                    "is, the less time is left until a common end, as if the row had the event "
-                    f"sooner. Give the end that you mean, at most {known!r}, or compare rows by "
-                    "predict_survival_function for the same time after each alive_at"
-                )
-            until = self.watched_until_ or known
-        elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= known:
+        if isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= known:
             raise ValueError(
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
