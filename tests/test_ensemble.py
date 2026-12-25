@@ -286,6 +286,40 @@ def test_vectorized_drop_last_drops_the_short_batch(clf_data):
     assert steps(True) == 2 * 2 * 2
 
 
+def test_a_schedule_value_in_a_new_tensor_reaches_the_training(clf_data):
+    """Also of a model that puts another tensor into its buffer instead of writing into it."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Cooling(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("scale", torch.ones(()), persistent=False)
+
+        def set_schedule_t(self, t):
+            self.scale = torch.full_like(self.scale, 1.0 + 3.0 * t)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat)) * self.scale
+
+    X, y, Xv, yv = clf_data
+    register_model("cooling")(Cooling)
+    try:
+        loop, together = (
+            MasaClassifier(model="cooling", n_ens=2, ens_mode=mode, n_epochs=6, batch_size=None,
+                           learning_rate=0.05, device="cpu", random_state=0)
+            .fit(X, y, eval_set=[(Xv, yv)])
+            for mode in ("loop", "vectorized")
+        )  # fmt: skip
+    finally:
+        del _MODEL_REGISTRY["cooling"]
+    np.testing.assert_allclose(together.predict_proba(Xv), loop.predict_proba(Xv), atol=1e-5)
+    for one, other in zip(
+        loop.member_evals_results_, together.member_evals_results_, strict=True
+    ):
+        np.testing.assert_allclose(one["valid_0"]["logloss"], other["valid_0"]["logloss"], 1e-4)
+
+
 def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
     """Of a buffer outside the state, members that train together have one for all."""
     from masamlp.models import _MODEL_REGISTRY, register_model
@@ -301,7 +335,7 @@ def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
 
         def set_schedule_t(self, t):
             self.cooled.mul_(0.5)
-            self.replaced = torch.tensor(float(t))  # not what the training reads
+            self.replaced = torch.tensor(float(t))
 
         def forward(self, x_num, x_cat):
             if self.training:

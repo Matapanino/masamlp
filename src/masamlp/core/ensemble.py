@@ -387,6 +387,11 @@ def fit_vectorized(
         rates = 1.0 - torch.stack(values)
         drop_ratios[name] = rates / rates[0]
     shared = {name for name in live_buffers if name not in drop_ratios}
+    # Where member 0 holds them: a schedule may also put a new tensor there.
+    places = {}
+    for name in live_buffers:
+        path, _, last = name.rpartition(".")
+        places[name] = models[0].get_submodule(path)._buffers, last
     buffer_dims = {name: None if name in shared else 0 for name in buffers}
     vmodel = torch.vmap(fmodel, in_dims=(0, buffer_dims, None, None), randomness="different")
 
@@ -601,6 +606,10 @@ def fit_vectorized(
                     )
             if model_has_schedule:
                 models[0].set_schedule_t(t)
+                for name, (held, last) in places.items():
+                    live_buffers[name] = held[last]
+                    if name in shared:
+                        buffers[name] = held[last]
                 for name, ratio in drop_ratios.items():
                     buffers[name] = 1.0 - ratio * (1.0 - live_buffers[name])
             if ls_schedule is not None:
