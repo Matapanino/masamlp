@@ -548,62 +548,80 @@ class MasaSurvival(BaseMasaModel):
         return times
 
     def _warn_of_times(
-        self, X: Any, alive_at: Any, times: Any = None, found: np.ndarray | None = None,
+        self, X: Any, alive_at: Any, times: Any = None,
         others: Sequence[MasaSurvival] | None = None,
     ) -> None:  # fmt: skip
         """Where all of ``times`` are over at ``alive_at``, or a curve rests on few training
-        rows at one of them or before, or up to the one that was ``found`` ``(n,)``. Without
-        ``times`` it is about ``times_``, but the end of the curve counts only as far as there were
-        enough rows: hardly any row comes to it. It is for the events of the
-        model and ``others`` together, which are of the same rows."""
+        rows at one of them. It is for the events of the model and ``others`` together, which
+        are of the same rows."""
         self._check_fitted()
         level = 3 if others is None else 4
         curve, start = self._curve, self._check_alive_at(alive_at, len(X))
-        models, enough = (self, *(others or ())), curve.enough_until
-        if found is not None:
-            asked = np.where(np.isfinite(found), found, enough)[:, None]
-        elif times is not None:
-            asked = self._read_times(times, len(X))
+        models = self, *(others or ())
+        if times is not None:
+            near = asked = self._read_times(times, len(X))
         else:
-            asked = np.concatenate([
-                one.times_ if one.times is not None
-                else np.r_[one.times_[:-1], min(one.times_[-1], enough)] for one in models
-            ])
-        end = np.broadcast_to(asked.max(axis=-1, initial=0), len(X))
-        if times is not None and (over := (start > 0) & (end <= start)).any():
-            later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
-            warnings.warn(
-                f"{over.sum()} of the {len(over)} rows are known to be without the event at all "
-                "the times that you ask about, because times count from 0, not from alive_at. "
-                f"For the next 30 days of each row, predict_survival_function takes {later} as "
-                "the times",
-                stacklevel=level,
-            )
-        unsure = np.any([one._curve.rests_on_few(start, asked) for one in models], axis=0)
-        few = unsure.any(axis=1)
-        if not few.any():
+            asked = np.concatenate([one.times_ for one in models])
+            # Hardly any row comes to the end of a curve, so without a time it is not said.
+            end = np.concatenate([
+                np.arange(len(one.times_)) == (len(one.times_) - 1 if one.times is None else -1)
+                for one in models
+            ])  # fmt: skip
+            near = np.where(end, np.minimum(asked, curve.enough_until), asked)
+        self._warn_of_the_past(start, alive_at, asked.max(axis=-1, initial=0), level + 1)
+        unsure = np.any([
+            np.where((start < curve.enough_until)[:, None], *(
+                one._curve.rests_on_few(start, those) for those in (near, asked)
+            )) for one in models
+        ], axis=0)  # fmt: skip
+        if not (few := unsure.any(axis=1)).any():
             return
         those = asked[unsure] if asked.shape == unsure.shape else asked.ravel()[unsure.any(axis=0)]
-        low, high = start[few].min(), max(start[few].max(), those.max())
+        low, high = those.min(), those.max()
+        what = f"time {low:.6g}" if low == high else f"times from {low:.6g} to {high:.6g}"
+        self._warn_of_few(
+            start, few, high, f"the values for {what} unsure",
+            None if times is None else "ask for times up to", level + 1,
+        )  # fmt: skip
+
+    def _warn_of_the_past(self, start: np.ndarray, alive_at: Any, end: Any, level: int) -> None:
+        if not (over := (start > 0) & (end <= start)).any():
+            return
+        later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
+        warnings.warn(
+            f"{over.sum()} of the {len(over)} rows are known to be without the event at all the "
+            "times that you ask about, because times count from 0, not from alive_at. For the "
+            f"next 30 days of each row, predict_survival_function takes {later} as the times",
+            stacklevel=level,
+        )
+
+    def _warn_of_few(
+        self, start: np.ndarray, few: np.ndarray, high: float, makes: str,
+        shorter: str | None, level: int,
+    ) -> None:  # fmt: skip
+        """That what is said of the rows ``few`` ``(n,)`` rests on few training rows somewhere
+        between their ``start`` and ``high``. ``shorter`` is how to ask for less, if it is that
+        for which the user asked."""
+        curve, low = self._curve, start[few].min()
         *early, last = [
             (a, b) for a, b in curve.stretches.tolist() if b > low and (a < high or a == low)
         ]
         where = [f"from {a:.6g} to {b:.6g}" for a, b in [*early, last][:3] if b < np.inf]
+        before = bool(where)
         if last[1] == np.inf:
             where = [*where[:2], f"after {last[0]:.6g} (nobody after {curve.seen:.6g})"]
         text = (
             f"fewer than {curve.few} training rows were under observation {' and '.join(where)}: "
             "the curves know only what happened to these few, and are flat where there was nobody. "
-            f"For {few.sum()} of the {len(few)} rows this makes the values for "
-            + (f"time {high:.6g}" if those.min() == those.max() else
-               f"times from {those.min():.6g} to {those.max():.6g}")
-            + " unsure. n_at_risk(times) says how many there were"
-        )  # fmt: skip
+            f"For {few.sum()} of the {len(few)} rows this makes {makes}"
+            + (", and to a lesser degree those for all later times" if before else "")
+            + ". n_at_risk(times) says how many there were"
+        )
         if last[1] == np.inf:
             text += ". Training rows that were watched for longer would help"
-            if last[0] > start[few].max():
-                text += f", or ask for times up to {last[0]:.6g}"
-        if (early or last[1] < np.inf) and (start[few] == 0).any():
+            if shorter and last[0] > start[few].max():
+                text += f", or {shorter} {last[0]:.6g}"
+        if before and (start[few] == 0).any():
             text += (
                 ". For rows that are known to be without the event at a later time, give it as "
                 "alive_at"
@@ -654,7 +672,12 @@ class MasaSurvival(BaseMasaModel):
             past = reached(middle)
             before, by = np.where(past, before, middle), np.where(past, middle, by)
         quantile = np.where(found, times[by - 1], np.inf)
-        self._warn_of_times(X, alive_at, found=quantile)
+        start, enough = self._check_alive_at(alive_at, len(X)), self._curve.enough_until
+        asked = np.where(np.isfinite(quantile), quantile, np.where(start < enough, enough, np.inf))
+        few = self._curve.rests_on_few(start, asked[:, None])[:, 0]
+        if few.any():
+            high = asked[few].max()
+            self._warn_of_few(start, few, high, "the quantiles unsure", None, 3)
         return quantile
 
     def predict_mean_time(
@@ -663,9 +686,9 @@ class MasaSurvival(BaseMasaModel):
         """The mean time without the event up to ``until``, ``(n,)``: a row whose event comes
         later counts as ``until`` (the restricted mean survival time). It is the area under the
         survival curve. The mean without such an end is not known where rows are censored.
-        ``until`` defaults to ``watched_until_`` and, with ``alive_at``, to ``last_time_``: both
-        differ between models. ``alive_at`` as in :meth:`predict_survival_function`; the time
-        counts from 0 all the same."""
+        ``until`` defaults to ``watched_until_`` and, with ``alive_at``, to ``last_time_``, also
+        for rows with an ``alive_at`` of 0 in an array: both differ between models. ``alive_at``
+        as in :meth:`predict_survival_function`; the time counts from 0 all the same."""
         self._check_fitted()
         known, end = self._curve.seen, until
         if until is None:
@@ -677,13 +700,12 @@ class MasaSurvival(BaseMasaModel):
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
             )
-        self._warn_of_times(X, alive_at, end, None if end else np.full(len(X), until))
         output = self._predict_members_transformed(X).astype(np.float64)
-        start, past = self._read_alive_at(alive_at, output)
-        start = np.minimum(start, until)
+        known_until, past = self._read_alive_at(alive_at, output)
+        start, enough = np.minimum(known_until, until), min(self._curve.enough_until, until)
         times = self._curve.times
         ends = np.r_[0.0, times[times < until], until]  # of what follows 0, 1, ... event times
-        area = np.zeros(len(output))
+        area, unsure = np.zeros(len(output)), np.zeros(len(output))
         size = max(_VALUES_AT_ONCE // max(output.shape[0] * output.shape[1], 1), 1)
         for first in range(0, len(ends) - 1, size):
             steps = np.arange(first, min(first + size, len(ends) - 1))
@@ -691,9 +713,39 @@ class MasaSurvival(BaseMasaModel):
             # width is 0.
             log_share = past[:, None, None] - self._hazard(output, steps)
             survival = np.exp(np.minimum(log_share, 50.0)).mean(axis=1)
-            width = ends[steps + 1] - np.clip(start[:, None], ends[steps], ends[steps + 1])
-            area += (survival * width).sum(axis=1)
+            for part, begin in ((area, start), (unsure, np.maximum(start, enough))):
+                width = ends[steps + 1] - np.clip(begin[:, None], ends[steps], ends[steps + 1])
+                part += (survival * width).sum(axis=1)
+        self._warn_of_the_mean(known_until, past, output, alive_at, end, until, area, unsure)
         return start + area
+
+    def _warn_of_the_mean(
+        self, start: np.ndarray, past: np.ndarray, output: np.ndarray, alive_at: Any,
+        given: float | None, until: float, area: np.ndarray, unsure: np.ndarray,
+    ) -> None:  # fmt: skip
+        """``area`` is the mean time left, and ``unsure`` its part where few rows were left."""
+        enough, under_way = self._curve.enough_until, start < until
+        if given is not None:
+            self._warn_of_the_past(start, alive_at, until, 4)
+        late = (unsure >= 0.1 * area) & (until > enough) & (under_way | (given is None))
+        few = late | self._curve.rests_on_few(start, np.array([min(until, enough)]))[:, 0]
+        if few.any():
+            high, shorter = until if late.any() else min(until, enough), None
+            if given is not None:
+                shorter = "take an until of at most"
+            self._warn_of_few(start, few, high, "the mean times unsure", shorter, 4)
+        # A row counts the same end as all others, but from its own alive_at on.
+        log_share = past - self._mean_hazard(output, self._steps(np.array([until])))[:, 0]
+        cut = (start > 0) & under_way & (log_share > np.log(0.5))
+        if cut.any() and (given is None or np.ptp(start) > 0):
+            warnings.warn(
+                f"{cut.sum()} of the {len(cut)} rows, known to be without the event at alive_at, "
+                f"are more likely to have it after {until:.6g} than before. Their mean time left "
+                "is cut off there, so it is at most until - alive_at, and the longer a row is "
+                "without the event the shorter it seems. To compare rows, take "
+                "predict_survival_function for the same time after each alive_at",
+                stacklevel=3,
+            )
 
     def predict(self, X: Any) -> np.ndarray:
         """Risk, ``(n,)``: the probability that the event has happened by then, averaged over

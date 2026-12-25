@@ -135,9 +135,10 @@ an error.
   `late.n_at_risk([0, 0.01, 0.1])` counts them. An error there moves the whole curve after it,
   but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
-  too high from there on, at all later times. A gap of less than a tenth of the time that you
-  ask about gives no warning, and only you can know whether it matters: if one in ten patients
-  dies in the first day and all of yours joined after it, the curves from 0 on leave that out.
+  too high from there on, at all later times. A gap of less than a hundredth of the time that
+  you ask about gives no warning, nor does a tenth in which a few rows were watched. Only you can
+  know whether it matters: if one in ten patients dies in the first day and all of yours joined
+  after it, the curves from 0 on leave that out.
 - Early event times at which so few rows were watched share one size of step with their
   neighbors, so that a single event seldom takes much of the curve away.
 - If a validation set chooses the epoch, let `"survival_nll"` do it, the default. `"c_index"`
