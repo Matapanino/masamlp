@@ -1188,7 +1188,7 @@ def test_a_start_that_knew_the_hazard_for_longer():
     rng = np.random.default_rng(0)
     X, time = table(1000)[0], rng.exponential(1 / 0.3, 1000)
     first = MasaSurvival(n_intervals=4, **UNTRAINED).fit(X, (np.minimum(time, 10), time <= 10))
-    with pytest.warns(UserWarning, match="flat after 4.9.* until 9.9.* 1.% of all events"):
+    with pytest.warns(UserWarning, match="little after 4.9.* until 9.9.* 1.% of all events"):
         second = MasaSurvival(**UNTRAINED).fit(X, (np.minimum(time, 5), time <= 5),
                                                init_model=first)
     # Few rows were watched for long, but half of these had their event.
@@ -1197,13 +1197,13 @@ def test_a_start_that_knew_the_hazard_for_longer():
     for one in (2.0, 10.0):  # the time of one censored row says nothing
         short = np.minimum(time, 2), time <= 2
         short[0][0], short[1][0] = one, 0
-        with pytest.warns(UserWarning, match="flat after 1.9.* until 9"):
+        with pytest.warns(UserWarning, match="little after 1.9.* until 9"):
             MasaSurvival(**UNTRAINED).fit(X, short, init_model=few)
     # Here it is flat because these rows had no event for a long time.
     immune = np.where(time > 2, 10.0, time), time <= 2
     with pytest.warns(UserWarning) as given:
         MasaSurvival(**UNTRAINED).fit(X, immune, init_model=first)
-    assert not [w for w in given if "flat" in str(w.message)]
+    assert not [w for w in given if "little after" in str(w.message)]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         # What the second model knew ends at 5. A few later times do not matter.
@@ -1224,11 +1224,11 @@ def test_a_start_that_knew_a_rare_event_for_longer():
     for objective in ("hazard", "cox"):  # the curve is that of the new rows in both
         model = MasaSurvival(objective=objective, **UNTRAINED)
         first = clone(model).fit(X, ten)
-        with pytest.warns(UserWarning, match="flat after 0.9.* until 9.9.* [89].% of all events"):
+        with pytest.warns(UserWarning, match="little after 0.9.* until 9.9.* [89].% of all events"):
             clone(model).fit(X, one, init_model=first)
         # Ten rows in ten thousand that were watched for as long say little.
         some = np.r_[one[0], np.full(10, 10.0)], np.r_[one[1], np.zeros(10, dtype=bool)]
-        with pytest.warns(UserWarning, match="flat after 0.9.* until 9.9.* [89].% of all events"):
+        with pytest.warns(UserWarning, match="little after 0.9.* until 9.9.* [89].% of all events"):
             clone(model).fit(np.zeros((10_010, 1)), some, init_model=first)
     # Hardly any of the new rows is left when their curve ends.
     first = MasaSurvival(**UNTRAINED).fit(X, (np.minimum(time / 75, 10), time / 75 <= 10))
@@ -1238,12 +1238,37 @@ def test_a_start_that_knew_a_rare_event_for_longer():
                                       init_model=first)
 
 
+def test_how_much_comes_later_is_asked_at_the_risk_of_the_new_rows():
+    """Half of the events of rows with six times the risk, and few of those with a sixth."""
+    rng, X = np.random.default_rng(0), np.zeros((10_000, 1))
+    time = rng.exponential(1.0, 10_000)
+
+    def y(hazard, end):
+        return np.minimum(time / hazard, end), time / hazard <= end
+
+    model = MasaSurvival(**UNTRAINED)
+    first = clone(model).fit(X, y(0.002, 10))
+    with pytest.warns(UserWarning, match="little after 4.9.* until 9.9.* (4|5).% of all events"):
+        clone(model).fit(X, y(0.012, 5), init_model=first)
+    # One event of the last of ten rows that were watched for longer is no knowledge.
+    end = np.where(np.arange(10_000) < 9990, 1.0, 10.0)
+    times, event = np.minimum(time / 0.004, end), time / 0.004 <= end
+    times[-10:], event[-10:] = np.arange(1.0, 11), np.arange(10) == 7
+    first = clone(model).fit(X, y(0.004, 10))
+    with pytest.warns(UserWarning, match="little after 0.9.* until 9.9.* (8|9).% of all events"):
+        clone(model).fit(X, (times, event), init_model=first)
+    first = clone(model).fit(X, y(0.02, 10))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        clone(model).fit(X, y(0.02 / 6, 9), init_model=first)
+
+
 def test_a_start_that_knows_later_times_than_the_new_rows():
     X, time, event, _ = table(300)
     first = MasaSurvival(**UNTRAINED).fit(X, (time, event))
     short = np.minimum(time, 0.5), event * (time <= 0.5)
     model = MasaSurvival(**UNTRAINED)
-    with pytest.warns(UserWarning, match="flat after 0.4.* init_model .* until"):
+    with pytest.warns(UserWarning, match="little after 0.4.* init_model .* until"):
         model.fit(X, short, init_model=first)
     assert model.last_time_ == 0.5 < model.times_[-1] and first.last_time_ == time.max()
     with pytest.warns(UserWarning, match="flat there"):

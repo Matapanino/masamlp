@@ -44,7 +44,8 @@ needs an `output_layer` for this). Leave `n_intervals` at `None` and give the ti
 unit: only a large mistake is noticed, not weeks instead of months. The last interval gets all
 later events. With `"cox"` the new model gets the network, and the curve that all rows share comes
 from the new rows as well. If these were observed for a shorter time, the curves of both are flat
-after it, whatever the old model knew. A curve of few events is coarse. If both tables describe
+after it, whatever the old model knew. A warning says so where many events would come later, but
+compare the `last_time_` of both too. A curve of few events is coarse. If both tables describe
 the same kind of rows, train on both together.
 
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
