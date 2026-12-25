@@ -6,7 +6,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.base import clone
-from sklearn.model_selection import GroupKFold, KFold, RepeatedKFold, TimeSeriesSplit
+from sklearn.model_selection import (
+    GroupKFold,
+    KFold,
+    RepeatedKFold,
+    StratifiedKFold,
+    TimeSeriesSplit,
+)
 
 from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, cross_fit
 from masamlp.core.metrics import get_metric
@@ -282,7 +288,8 @@ def test_every_fold_has_its_own_checkpoints(table, tmp_path):
     est = MasaRegressor(**KW, restore_best=True)
     whole = cross_fit(est, X, y, cv=3, checkpoint_dir=tmp_path / "run", callbacks=[seen.append])
     assert len(seen) == 12
-    assert sorted(p.name for p in (tmp_path / "run").iterdir()) == ["fold0", "fold1", "fold2"]
+    names = sorted(p.name for p in (tmp_path / "run").iterdir())
+    assert names == ["fold0", "fold1", "fold2", "folds.npz"]
     seen.clear()
     again = cross_fit(est, X, y, cv=3, checkpoint_dir=tmp_path / "run", callbacks=[seen.append])
     assert not seen  # nothing was left to train
@@ -333,12 +340,43 @@ def test_the_members_of_every_fold_have_seeds_of_their_own(table):
     assert [e.random_state for e in fitted.estimators_] == [3, 6, 8, 10]
 
 
-def test_folds_that_change_with_every_call_cannot_be_continued(table, no_fit, tmp_path):
+@pytest.mark.parametrize("kind", ["splitter", "generator", "state"])
+def test_a_run_goes_on_with_the_folds_that_it_began_with(table, tmp_path, kind):
     X, y = table
-    with pytest.raises(ValueError, match="random_state"):
-        cross_fit(
-            MasaRegressor(**KW), X, y, cv=KFold(3, shuffle=True), checkpoint_dir=tmp_path
-        )
+
+    def cv():  # other folds on every call
+        if kind == "state":
+            return KFold(3, shuffle=True, random_state=np.random.RandomState())
+        splitter = KFold(3, shuffle=True)
+        return splitter if kind == "splitter" else splitter.split(X)
+
+    seen = []
+
+    def stop(info):
+        seen.append(info.epoch)
+        if len(seen) == 6:
+            raise KeyboardInterrupt
+
+    est = MasaRegressor(**KW)
+    with pytest.raises(KeyboardInterrupt):
+        cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path, callbacks=[stop])
+    fitted = cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path)
+    again = cross_fit(est, X, y, cv=cv(), checkpoint_dir=tmp_path)
+    np.testing.assert_array_equal(fitted.oof_prediction_, again.oof_prediction_)
+    plain = cross_fit(est, X, y, cv=fitted.splits_)
+    np.testing.assert_array_equal(fitted.oof_prediction_, plain.oof_prediction_)
+
+
+def test_a_folder_with_the_folds_of_another_call_is_refused(table, tmp_path, monkeypatch):
+    X, y = table
+    est, call = MasaRegressor(**KW), dict(checkpoint_dir=tmp_path)
+    cross_fit(est, X, y, cv=3, **call)
+    monkeypatch.setattr(MasaRegressor, "fit", None)
+    for cv in (4, KFold(3), list(KFold(3).split(X)), KFold(3).split(X)):
+        with pytest.raises(ValueError, match="other folds"):
+            cross_fit(est, X, y, cv=cv, **call)
+    with pytest.raises(ValueError, match="other folds"):
+        cross_fit(est, X[:-1], y[:-1], cv=3, **call)
 
 
 def test_a_metric_that_a_later_fold_lacks_is_found_before_the_first_fit(table, no_fit):
@@ -352,13 +390,24 @@ def test_a_metric_that_a_later_fold_lacks_is_found_before_the_first_fit(table, n
         cross_fit(MasaRegressor(**KW, eval_metric=[]), X, y, cv=3)
 
 
+@pytest.mark.parametrize("names", [np.arange(50), [f"g{i}" for i in range(50)]])
 @pytest.mark.parametrize("missing", [np.nan, None, pd.NaT])
-def test_a_row_without_a_group_is_refused(table, no_fit, missing):
+def test_a_row_without_a_group_is_refused(table, no_fit, missing, names):
     X, y = table
-    groups = np.repeat(np.arange(50), 3).astype(object)
+    groups = np.repeat(names, 3).tolist()
     groups[7] = missing
     with pytest.raises(ValueError, match="without a group"):
         cross_fit(MasaRegressor(**KW), X, y, cv=3, groups=groups)
+
+
+def test_a_target_that_a_later_fold_would_refuse_is_found_before_the_first_fit(table, no_fit):
+    X, y = table
+    y = np.abs(y)
+    y[0] = -1.0
+    est = MasaRegressor(**KW, objective="poisson")
+    folds = [(np.arange(75, 150), np.arange(75)), (np.arange(75), np.arange(75, 150))]
+    with pytest.raises(ValueError, match="non-negative"):
+        cross_fit(est, X, y, cv=folds)
 
 
 def test_labels_of_type_object_and_classes_that_only_the_init_model_knows(table):
@@ -366,6 +415,10 @@ def test_labels_of_type_object_and_classes_that_only_the_init_model_knows(table)
     labels = (y > 0.5).astype(int)
     fitted = cross_fit(MasaClassifier(**KW), X, labels.astype(object), cv=3)
     again = cross_fit(MasaClassifier(**KW), X, labels, cv=3)
+    np.testing.assert_array_equal(fitted.oof_prediction_, again.oof_prediction_)
+
+    fitted = cross_fit(MasaClassifier(**KW), X, labels.astype(object), cv=StratifiedKFold(3))
+    again = cross_fit(MasaClassifier(**KW), X, labels, cv=StratifiedKFold(3))
     np.testing.assert_array_equal(fitted.oof_prediction_, again.oof_prediction_)
 
     start = MasaClassifier(**KW).fit(X, three(y))

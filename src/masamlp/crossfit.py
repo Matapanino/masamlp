@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import warnings
 from collections.abc import Iterable
 from pathlib import Path
@@ -93,14 +94,14 @@ def cross_fit(
         sample_weight: Optional weights. A row without weight is predicted, but has no say in
             the choice of the epoch or the scores.
         cv: The number of folds: shuffled, stratified by class for a classifier, and the same
-            for every classifier, or every regressor, whatever its ``random_state``. Or a
+            for equal ``y`` and ``groups`` whatever the estimator and its ``random_state``. Or a
             splitter of scikit-learn, or an iterable of ``(train, held_out)`` row numbers, such
-            as the ``splits_`` of an earlier call, which a blend of a classifier with a
-            regressor needs.
+            as the ``splits_`` of an earlier call: a blend of estimators with other targets
+            needs those.
         groups: Optional group of every row. No group may be on both sides of a fold. A number
             of folds keeps them together; for a regression, those folds are not shuffled.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
-            call continues where it was interrupted; ``cv`` has to give the same folds again.
+            call continues where it was interrupted, with the folds that it began with.
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
             that has seen the rows makes the out-of-fold predictions too good, and a callback
             that remembers something has to start afresh at epoch 0.
@@ -127,24 +128,23 @@ def cross_fit(
             raise ValueError("cross_fit needs a vector of hard class labels")
         classes = np.unique(y)
     if groups is not None:
-        groups = np.asarray(groups)
         if len(groups) != len(y):
             raise ValueError(f"groups has {len(groups)} entries for {len(y)} rows")
-        if len(none := np.flatnonzero(pd.isna(groups))):
+        # Before a list of strings turns a missing one into the string "nan".
+        if len(none := np.flatnonzero(pd.isna(np.asarray(groups, dtype=object)))):
             raise ValueError(f"row {none[0]} is without a group; give such rows one of their own")
-    if isinstance(cv, Iterable):
-        cv = list(cv)
+        groups = np.asarray(groups)
     splits = _splits(cv, X, y, groups, classes)
     if checkpoint_dir is not None:
-        again = _splits(cv, X, y, groups, classes)
-        if not all(np.array_equal(a, b) for one, two in zip(splits, again, strict=True)
-                   for a, b in zip(one, two, strict=True)):  # fmt: skip
-            raise ValueError(
-                "a run with checkpoint_dir could not be continued: cv gives other folds on every "
-                "call; give the splitter a random_state"
-            )
+        splits = _first_splits(Path(checkpoint_dir) / "folds.npz", splits, cv, len(y))
     known = np.asarray(getattr(fit_params.get("init_model"), "classes_", ())).tolist()
     _check_splits(splits, estimator, y, weight, groups, classes, known)
+    rows = np.unique(np.concatenate([rows for split in splits for rows in split]))
+    objective, target = clone(estimator)._setup_target(
+        y[rows], None if weight is None else weight[rows],
+        **({"init_model": start} if (start := fit_params.get("init_model")) else {}),
+    )  # fmt: skip
+    objective.prepare_target(target)  # refuses what a later fold would
     if estimator.validation_fraction is not None:
         warnings.warn(
             "cross_fit does not use validation_fraction: every fold validates on the rows "
@@ -200,11 +200,11 @@ def cross_fit(
 def _splits(
     cv: Any, X: Any, y: np.ndarray, groups: Any, classes: np.ndarray | None
 ) -> list[tuple[np.ndarray, np.ndarray]]:
+    if y.dtype == object:  # which fit takes, and scikit-learn does not
+        y = np.asarray(y.tolist())
     if isinstance(cv, int | np.integer):
         # One seed for all, so that the predictions of several estimators can be blended and
         # their scores compared fold by fold.
-        if classes is not None:
-            y = np.searchsorted(classes, y)  # labels of type object are fine for fit
         if groups is None:
             kind = KFold if classes is None else StratifiedKFold
             cv = kind(cv, shuffle=True, random_state=0)
@@ -212,9 +212,39 @@ def _splits(
             cv = StratifiedGroupKFold(cv, shuffle=True, random_state=0)
         else:
             cv = GroupKFold(cv)
-    elif isinstance(cv, list):
-        cv = check_cv(cv)
+    elif isinstance(cv, Iterable):
+        cv = check_cv(list(cv))
     return [(np.asarray(train), np.asarray(held)) for train, held in cv.split(X, y, groups)]
+
+
+def _first_splits(
+    path: Path, splits: list[tuple[np.ndarray, np.ndarray]], cv: Any, n_rows: int
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The folds of the call that is continued, kept in its folder: a splitter without a seed,
+    or a generator, gives others on every call."""
+    changes = not isinstance(cv, int | np.integer | list | tuple)
+    kind = re.sub(r" at 0x[0-9a-fA-F]+", "", repr(cv)) if changes else ""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = {f"a{i}": s[0] for i, s in enumerate(splits)}
+        rows |= {f"b{i}": s[1] for i, s in enumerate(splits)}
+        unfinished = path.with_suffix(".tmp.npz")
+        np.savez_compressed(unfinished, kind=kind, n_rows=n_rows, **rows)
+        os.replace(unfinished, path)
+        return splits
+    with np.load(path) as kept:
+        first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range((len(kept.files) - 2) // 2)]
+        same = len(first) == len(splits) and int(kept["n_rows"]) == n_rows
+        if not (changes and kind == str(kept["kind"])):
+            same = same and all(
+                np.array_equal(one[0], two[0]) and np.array_equal(one[1], two[1])
+                for one, two in zip(first, splits, strict=True)
+            )
+    if not same:
+        raise ValueError(
+            f"{path.parent} holds the checkpoints of a call with other folds; use another folder"
+        )
+    return first
 
 
 def _check_splits(
