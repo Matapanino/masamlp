@@ -128,27 +128,55 @@ def _log_at_risk(time: np.ndarray, score: np.ndarray, weight: np.ndarray | None)
     return total[np.searchsorted(-time[order], -time, side="right") - 1]
 
 
-def breslow(
+def _over_probability(x: np.ndarray) -> np.ndarray:
+    """``x / (1 - exp(-x))`` for ``x >= 0``."""
+    small = x < 1e-5
+    return np.where(small, 1.0 + x / 2, x / -np.expm1(-np.where(small, 1.0, x)))
+
+
+def cox_baseline(
     time: np.ndarray,
     event: np.ndarray,
     score: np.ndarray,
     weight: np.ndarray | None,
     cuts: np.ndarray,
 ) -> np.ndarray:
-    """Breslow's baseline for the log hazard ratios ``score``: the log of its cumulative
-    hazard at ``cuts``. ``weight`` must be positive."""
-    log_jump = -_log_at_risk(time, score, weight)
-    if weight is not None:
-        log_jump += np.log(weight.astype(np.float64))
-    interval = np.searchsorted(cuts, time)
-    rows = np.flatnonzero((event > 0) & (interval < len(cuts)))
+    """The baseline for the log hazard ratios ``score``: the log of its cumulative hazard at
+    ``cuts``. ``weight`` must be positive.
+
+    It rises at each event time by the ``h`` that makes the rows most likely (Kalbfleisch and
+    Prentice), the solution of ``sum of w * f / (1 - exp(-h * f)) = sum of w * f``, on the
+    left over the events at that time, on the right over the rows at risk, with
+    ``f = exp(score)``. Breslow's ``h`` is the first step of Newton's method below. It is too
+    small where many of the rows at risk have their event at once. For equal scores the
+    result is the :class:`PopulationCurve`."""
+    weight = np.ones(len(time)) if weight is None else weight.astype(np.float64)
+    rows = np.flatnonzero(event > 0)
+    steps, first, place = np.unique(time[rows], return_index=True, return_inverse=True)
+    log_risk = _log_at_risk(time, score, weight)[rows[first]]
+    if steps[-1] == time.max():  # half a row outlives it, as in PopulationCurve
+        log_risk[-1] += np.log1p(0.5 * weight.mean() / weight[time == steps[-1]].sum())
+    part = np.exp(score[rows].astype(np.float64) - log_risk[place])
+    weight = weight[rows]
+    size = np.bincount(place, weight)  # h times the sum at risk
+    for _ in range(100):  # from the left on a falling convex function: never too far
+        x = part * size[place]
+        ratio = _over_probability(x)
+        excess = np.bincount(place, weight * ratio) / size - 1.0
+        slope = np.bincount(place, weight * ratio**2 * np.exp(-x)) / size**2
+        change = np.where(excess > 1e-14, excess / np.maximum(slope, _TINY), 0.0)
+        size += change
+        if (change <= 1e-12 * size).all():
+            break
+    interval = np.searchsorted(cuts, steps)
+    inside = interval < len(cuts)
     increase = np.full(len(cuts), -np.inf)
-    np.logaddexp.at(increase, interval[rows], log_jump[rows])
+    np.logaddexp.at(increase, interval[inside], (np.log(size) - log_risk)[inside])
     return np.logaddexp.accumulate(increase)
 
 
 def cox_hazard(score: np.ndarray, log_base: np.ndarray) -> np.ndarray:
-    """The cumulative hazard, from log hazard ratios and the output of :func:`breslow`."""
+    """The cumulative hazard, from log hazard ratios and :func:`cox_baseline`."""
     return np.exp(np.minimum(score + log_base, _MAX_LOG))
 
 
@@ -192,10 +220,10 @@ def concordance_index(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> 
 class SurvivalNLL(BaseMetric):
     """Mean negative log-likelihood, the loss of ``"hazard"``.
 
-    With ``objective="cox"`` it is the Cox partial likelihood of the scored rows. That is
-    their full likelihood, up to a constant, with the baseline that suits them best, so it
-    needs no baseline before the training has ended, and it is a proper loss where the
-    concordance index only sees the order of the rows."""
+    With ``objective="cox"`` it is the Cox partial likelihood of the scored rows. Unless
+    many events share a time, that is their full likelihood, up to a constant, with the
+    baseline that suits them best. So it needs no baseline before the training has ended, and
+    it is a proper loss where the concordance index only sees the order of the rows."""
 
     name = "survival_nll"
 
@@ -217,50 +245,54 @@ class SurvivalNLL(BaseMetric):
 
 
 class ConcordanceIndex(BaseMetric):
-    """Harrell's C of the risk that ``MasaSurvival.predict`` returns."""
+    """Harrell's C of the risk that ``MasaSurvival.predict`` returns. With ``"cox"`` and
+    members that share an epoch, it is that of their mean score."""
 
     name = "c_index"
     minimize = False
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-        risk = y_pred if y_pred.ndim == 1 else y_pred.mean(axis=1)
+        risk = y_pred if y_pred.ndim == 1 else -np.expm1(-y_pred).mean(axis=1)
         return concordance_index(y_true[:, 0], y_true[:, 1], risk)
 
 
 class IntegratedBrier(BaseMetric):
     """Integrated Brier score: the squared error of the survival curve against 1 (still
     without the event) or 0, averaged over the time from 0 to the last cut by the trapezoidal
-    rule on the cuts. A row censored before a time does not count there; ``censoring``, the
-    curve of the training rows, gives its weight to the others (Graf et al. 1999). Only cuts
-    before the last time of the scored rows count: after it, no row could show that a curve
-    fell too low.
+    rule on the cuts. A row censored before a time does not count there; the censoring curve
+    of the scored rows gives its weight to the others (Graf et al. 1999). Only cuts at which a
+    scored row is known to be alive count: no other could show that a curve fell too low.
 
     With ``objective="cox"``, the baseline is that of the scored rows."""
 
     name = "ibs"
 
-    def __init__(self, times: np.ndarray, censoring: Steps) -> None:
+    def __init__(self, times: np.ndarray) -> None:
         self.times = times
-        self.censoring = censoring
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         time, event = y_true.T
         # At a common time events come first: a row censored there has lived until then.
-        observed = read_steps(self.censoring, self.times, 1.0, before=True)
-        kept = (observed > 0) & (self.times < time.max())
+        alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > self.times
+        kept = alive.any(axis=0)
         if not kept.any():
-            raise UndefinedMetricError("the Brier score needs a row beyond the first interval")
+            raise UndefinedMetricError("no scored row outlives the first interval")
         if y_pred.ndim == 1:
-            if not event.any():
-                raise UndefinedMetricError("Breslow's baseline of the scored rows needs an event")
-            base = breslow(time, event, y_pred, None, self.times)
+            if not (event * (time <= self.times[kept][-1])).any():
+                raise UndefinedMetricError(
+                    "the baseline of the scored rows needs an event before the last of times_ "
+                    "that one of them outlives"
+                )
+            base = cox_baseline(time, event, y_pred, None, self.times)
             y_pred = cox_hazard(y_pred[:, None], base)
         times = self.times[kept]
         survival = np.exp(-y_pred[:, kept])
-        own = np.maximum(read_steps(self.censoring, time, 1.0, before=True), _TINY)
+        censoring = censoring_curve(time, event)
+        own = np.maximum(read_steps(censoring, time, 1.0, before=True), _TINY)
+        observed = read_steps(censoring, times, 1.0, before=True)
         gone = (time[:, None] <= times) & (event[:, None] > 0)
-        alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > times
-        error = gone * survival**2 / own[:, None] + alive * (1.0 - survival) ** 2 / observed[kept]
+        error = gone * survival**2 / own[:, None]
+        error += alive[:, kept] * (1.0 - survival) ** 2 / observed
         brier = np.r_[0.0, error.mean(axis=0)]
         width = np.diff(times, prepend=0.0)
         return float(np.sum(width * (brier[1:] + brier[:-1]) / 2) / times[-1])

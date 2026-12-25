@@ -60,6 +60,8 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
     }
     if task == "classification":
         params["label_smoothing"] = 0.1
+    if task == "survival":
+        params["model_params"] = {"activation": "selu"}  # MasaClassifier has it by default
     return params
 
 

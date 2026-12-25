@@ -1209,7 +1209,7 @@ class BaseMasaModel(BaseEstimator):
         copied = clone(self).set_params(
             early_stopping_rounds=None,
             restore_best=False,
-            batch_size=getattr(self, "batch_size_", self.batch_size),
+            **self._refit_params(),
         )
         copied.validation_fraction = None  # a subclass need not list it among its arguments
         if self.n_ens == 1 and self.member_params is None:
@@ -1227,6 +1227,10 @@ class BaseMasaModel(BaseEstimator):
             X, y, sample_weight, ple_bins=ple_bins, init_model=init_model,
             checkpoint_dir=checkpoint_dir, checkpoint_ignore=checkpoint_ignore,
         )
+
+    def _refit_params(self) -> dict[str, Any]:
+        """What ``fit`` chose from the number of its rows and :meth:`refit` keeps."""
+        return {"batch_size": getattr(self, "batch_size_", self.batch_size)}
 
     def _check_init_model(self, init_model: Any) -> None:
         """What the weights of ``init_model`` need in order to mean the same here."""

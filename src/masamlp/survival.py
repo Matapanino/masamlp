@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from numbers import Integral, Real
 from pathlib import Path
@@ -17,9 +18,8 @@ from masamlp.core.survival import (
     IntegratedBrier,
     PopulationCurve,
     SurvivalNLL,
-    breslow,
-    censoring_curve,
     concordance_index,
+    cox_baseline,
     cox_hazard,
     hazard_from_probabilities,
 )
@@ -45,13 +45,13 @@ class MasaSurvival(BaseMasaModel):
     - ``"hazard"``: the time axis is cut into intervals, and the network says by what factor
       the hazard of a row differs from that of all training rows in each of them.
     - ``"cox"``: one factor per row for all times, trained by the Cox partial likelihood
-      within each batch. After the training, every member gets its own Breslow baseline.
+      within each batch. After the training, every member gets a baseline of its own.
 
     ``n_intervals`` is the number of intervals; ``None`` takes a tenth of the number of
-    events, but between 1 and 30. They end at event times ``times_`` and hold the same share
-    of the events; ends that fall on the same time are one. The predicted cumulative hazard
-    rises in steps at the event times of the training rows. After the last of them it stays
-    flat, because nothing is known there.
+    events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times ``times_``
+    and hold the same share of the events; ends that fall on the same time are one. The
+    predicted cumulative hazard rises in steps at the event times of the training rows. After
+    the last of them it stays flat, because nothing is known there.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
@@ -210,9 +210,10 @@ class MasaSurvival(BaseMasaModel):
                 f"model={self.model!r} does not work with MasaSurvival: it reads the targets of "
                 "training rows or has a loss of its own"
             )
-        inner = [self.model_params, *(m.get("model_params") for m in self.member_params or [])]
-        if any((params or {}).get("brier_coefficient") for params in inner):
-            raise ValueError("brier_coefficient is for classes, not for MasaSurvival")
+        members = [m.get("model_params") for m in self.member_params or [] if isinstance(m, dict)]
+        for name in ("brier_coefficient", "mixture_alpha"):
+            if any((params or {}).get(name) for params in (self.model_params, *members)):
+                raise ValueError(f"{name} is for classes, not for MasaSurvival")
         for name in ("objective", "n_intervals"):
             if init_model is not None and getattr(init_model, name) != getattr(self, name):
                 raise ValueError(f"init_model was fitted with other values of [{name!r}]")
@@ -224,11 +225,23 @@ class MasaSurvival(BaseMasaModel):
         if events == 0:
             raise ValueError("there is no event among the training rows, only censored times")
         if init_model is None or self.objective == "cox":
-            n_intervals = n_intervals or max(1, min(30, events // 10))
+            # One factor for all times would pull the hazard ratios of rows towards 1, because
+            # rows at high risk leave first. "cox" has no factors to learn, only a grid.
+            fewest = 5 if self.objective == "cox" else 2
+            n_intervals = n_intervals or max(fewest, min(30, events // 10))
+            self._n_intervals = n_intervals
             self._curve = PopulationCurve.fit(*rows, n_intervals)
         else:  # its outputs are factors on this curve
-            self._curve = init_model._curve
-        self._censoring = censoring_curve(*rows)
+            self._curve, self._n_intervals = init_model._curve, init_model._n_intervals
+            late = int((rows[1] * (rows[0] > self._curve.times[-1])).sum())
+            if late:
+                message = (
+                    f"{late} of {events} events happened after {self._curve.times[-1]:g}, the last "
+                    "event of init_model, and count as censored there; times need the same unit"
+                )
+                if late == events:
+                    raise ValueError(message)
+                warnings.warn(message, stacklevel=3)
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
@@ -241,7 +254,8 @@ class MasaSurvival(BaseMasaModel):
             seen = np.ones(len(y), dtype=bool) if weight is None else weight > 0
             (time, event), scores = y[seen].T, self._predict_members_transformed(X)[seen, :, 0]
             weight = None if weight is None else weight[seen]
-            base = [breslow(time, event, score, weight, self._curve.times) for score in scores.T]
+            times = self._curve.times
+            base = [cox_baseline(time, event, score, weight, times) for score in scores.T]
             self._log_base = np.insert(np.stack(base), 0, -np.inf, axis=1)
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
@@ -259,7 +273,7 @@ class MasaSurvival(BaseMasaModel):
         if name == "c_index":
             return ConcordanceIndex()
         if name == "ibs":
-            return IntegratedBrier(self.times_, self._censoring)
+            return IntegratedBrier(self.times_)
         return SurvivalNLL(self._curve)
 
     def _why_undefined(
@@ -275,6 +289,12 @@ class MasaSurvival(BaseMasaModel):
         except UndefinedMetricError as err:
             return f"because {err}", "validate on rows with more events or longer times"
         return None
+
+    def _refit_params(self) -> dict[str, Any]:
+        params = super()._refit_params()
+        if not getattr(self, "used_init_model_", False):  # its curve has them already
+            params["n_intervals"] = self._n_intervals
+        return params
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None if self.objective == "cox" else hazard_from_probabilities
@@ -327,10 +347,10 @@ class MasaSurvival(BaseMasaModel):
         return np.where(found, times[by - 1], np.inf)
 
     def predict(self, X: Any) -> np.ndarray:
-        """Risk, ``(n,)``: the cumulative hazard averaged over ``times_``, the more events
-        expected of a row, and the earlier, the larger. If hazards are proportional it orders
-        the rows as their hazard ratio does. It is no probability; compare it between rows."""
-        return self.predict_cumulative_hazard(X).mean(axis=1)
+        """Risk, ``(n,)``: the probability that the event has happened by then, averaged over
+        ``times_``. The sooner a row is likely to have its event, the larger. If hazards are
+        proportional it orders the rows as their hazard ratio does."""
+        return -np.expm1(-self.predict_cumulative_hazard(X)).mean(axis=1)
 
     def score(self, X: Any, y: Any) -> float:
         """Harrell's concordance index of :meth:`predict`."""
@@ -342,7 +362,7 @@ class MasaSurvival(BaseMasaModel):
     # ------------------------------------------------------------------ #
     def save_model(self, path: str) -> None:
         super().save_model(path)
-        arrays = vars(self._curve).copy()
+        arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
         np.savez(Path(path) / _CURVES, **arrays)
@@ -353,6 +373,7 @@ class MasaSurvival(BaseMasaModel):
         with np.load(Path(path) / _CURVES) as stored:
             model._curve = PopulationCurve(stored["times"], stored["total"], stored["ends"])
             model._log_base = stored["log_base"] if "log_base" in stored else None
+            model._n_intervals = int(stored["n_intervals"])
         return model
 
 
@@ -392,7 +413,7 @@ def as_survival_target(y: Any) -> np.ndarray:
     except (TypeError, ValueError) as err:
         raise ValueError(f"events must be 0 (censored) or 1: {err}") from err
     if not np.isin(event, (0.0, 1.0)).all():
-        raise ValueError("events must be 0 (censored) or 1")
+        raise ValueError("events must be 0 (censored) or 1, and the time comes first in y")
     if len(time) != len(event):
         raise ValueError(f"y has {len(time)} times and {len(event)} events")
     return np.column_stack([time, event])

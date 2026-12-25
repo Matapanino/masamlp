@@ -31,8 +31,10 @@ split a tuple, so give them another form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `init_model`, `refit` and saving work
 as for the other estimators. Weights also count in the curves of the training rows.
-`validation_fraction` keeps the share of events. An `init_model` needs the same `objective`
-and `n_intervals`; except with `"cox"`, its `times_` and curve are kept.
+`validation_fraction` keeps the share of events. A row of weight 0 still needs a valid time and
+event. An `init_model` needs the same `objective` and `n_intervals`. Except with `"cox"`, its
+`times_` and curve are kept, so the times must be in the same unit, and events after its last
+one count as censored there (with a warning).
 
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
@@ -51,26 +53,34 @@ adds `H(t | x_i)`. One with its event at step `j` adds the `H` before that step,
 of the probability `1 - exp(-h_j * exp(r_ik))` of the event there. Many rows may have their
 event at the same time, so times in whole days, months or years need no other treatment.
 
-An output of 0 is the curve of all training rows. The factors may differ between intervals,
-so the curves of two rows may cross.
+An output of 0 is the curve of all training rows. If no row outlives the last event, that curve
+would end at 0; half a row is then taken to outlive it. The factors may differ between
+intervals, so the curves of two rows may cross.
 
 **`"cox"`** has one output per row, a factor for all times. Its loss is the Cox partial
 likelihood, with Breslow's handling of ties, among the rows of each batch; small batches make
-it noisy. After the training, each member gets Breslow's baseline, computed on all training
-rows. A network that fits these much better than new rows makes its curves too steep; compare
-`"ibs"` with that of `"hazard"` if you need the curves and not only the order.
+it noisy. Where many rows have their event at the same time it finds too small differences
+between rows: use `"hazard"` there. After the training, each member gets the baseline under
+which its hazard ratios make all training rows most likely. A network that fits these much
+better than new rows makes its curves too steep; compare `"ibs"` with that of `"hazard"` if
+you need the curves and not only the order.
 
 Several members, also the inner ones of `tabm`, average `S`.
 
-`predict` is `H` averaged over `times_`. With `"cox"` and a single member it orders the rows
-like their hazard ratio.
+`predict` is the probability `1 - S` that the event has happened by then, averaged over
+`times_`. With `"cox"` and a single member it orders the rows like their hazard ratio.
 
 ## Intervals
 
-`n_intervals=None` takes a tenth of the number of events, at least 1 and at most 30. The
+`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The
 intervals end at event times and hold the same share of the events, because the events of an
 interval decide how well its factor can be learned. Ends on the same time are merged, so with
-few distinct times there are fewer intervals. `times_` holds the ends.
+few distinct times there are fewer intervals. `times_` holds the ends. One interval is not
+a proportional-hazards model: rows at high risk have their events early, when the common steps
+are small, so a single factor per row makes the rows look more alike than they are.
+
+`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets
+`times_`, over which `predict` averages and `"ibs"` integrates.
 
 Curves rise only at the event times of the training rows, and `predict_quantile` returns one
 of these.
@@ -84,11 +94,12 @@ transformation to positive times, gives the same network, unless `"ibs"` selects
 |---|---|
 | `"survival_nll"` | Default. The training loss of `"hazard"`. With `"cox"`, the partial likelihood of the rows of the `eval_set`: there is no baseline before the training has ended, and unlike the concordance index it also sees whether the hazard ratios have the right size. |
 | `"c_index"` | Harrell's concordance index of `predict`; larger is better. Only risks that are exactly equal count as ties. |
-| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the training rows, from 0 to the last of `times_` before the last time in the `eval_set`. With `"cox"`, the baseline is that of the scored rows. |
+| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the scored rows, from 0 to the last of `times_` at which one of them is known to be alive. With `"cox"`, the baseline is that of the scored rows. |
 
-`"ibs"` differs from `integrated_brier_score` of scikit-survival in two ways: the time from 0
-to the first of `times_` counts, and a row with an event is weighted by the chance of being
-observed until just before it.
+`"ibs"` differs from `integrated_brier_score` of scikit-survival. The time from 0 to the first
+of `times_` counts. The censoring distribution is that of the scored rows, so they may have
+been observed for a shorter time than the training rows. And a row counts as observed until
+its own time: one censored at `t` is known to be alive there.
 
 A metric of your own gets the two columns time and event as `y_true`. `y_pred` is the
 cumulative hazard at `times_`, one column for each; with `"cox"` it is the log hazard ratio.
