@@ -315,9 +315,10 @@ def cross_fit(
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         preds[i] = pred
         scored = slice(None) if weight is None else weight[held] > 0
-        scores[i] = est._score_rows(
-            take[held[scored]], _targets(est, y, held[scored]), pred[scored]
-        )
+        with once(said, f"fold {i}"):
+            scores[i] = est._score_rows(
+                take[held[scored]], _targets(est, y, held[scored]), pred[scored]
+            )
 
     fitted.estimators_, fitted.splits_, fitted.fold_scores_ = estimators, splits, scores
     fitted.oof_prediction_ = _mean_of_folds(preds, splits, len(y))

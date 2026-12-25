@@ -214,6 +214,21 @@ def test_every_fold_has_its_share_of_the_events(table):
         np.testing.assert_array_equal(one[1], other[1])
 
 
+def test_events_after_the_last_one_of_the_training_rows_name_the_fold(table):
+    X, y = table
+    X, y = X[(order := np.argsort(y[:, 0]))], y[order]
+    events = np.flatnonzero(y[:, 1])
+    for late in (2, 3):  # with few events, one or two of them happen to be the last
+        held = np.r_[np.arange(0, events[-late], 10), events[-late]:240]
+        folds = [(np.setdiff1d(np.arange(240), held), held)]
+        with warnings.catch_warnings(record=True) as given:
+            warnings.simplefilter("always")
+            cross_fit(MasaSurvival(**{**KW, "restore_best": False}), X, y, cv=folds)
+        said = [str(w.message) for w in given if "came after" in str(w.message)]
+        assert len(said) == (late == 3)
+    assert said[0].startswith(f"fold 0: 3 of the {int(y[held, 1].sum())} events came after")
+
+
 def test_groups_of_stretches(table):
     X, y = table
     subject = np.arange(len(y)) // 2
