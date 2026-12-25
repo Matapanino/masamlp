@@ -92,9 +92,11 @@ from masamlp.core.objectives import (
     transform_members,
 )
 from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snapshots
+from masamlp.core.snapshots import mix_epochs
 from masamlp.core.trainer import (
     EvalSet,
     TrainerConfig,
+    TrainResult,
     fit_member,
     predict_transformed,
 )
@@ -1124,6 +1126,13 @@ class BaseMasaModel(BaseEstimator):
                     stacklevel=3,
                 )
 
+        weights = networks = None
+        if self.snapshots is not None:
+            weights, networks = self._mix_epochs(
+                members, results, objective, eval_sets[0], metrics[0], inverse
+            )
+
+        self.snapshot_weights_, self._snapshot_models = weights, networks
         self.preprocessor_ = pre
         self.models_ = members
         self.model_ = members[0]
@@ -1147,15 +1156,49 @@ class BaseMasaModel(BaseEstimator):
         self.member_evals_results_ = [result.evals_result for result in results]
         self.best_iterations_ = [result.best_iteration for result in results]
         self.best_scores_ = [result.best_score for result in results]
-        self.snapshot_weights_ = self._snapshot_models = None
-        if self.snapshots is not None:
-            self.snapshot_weights_ = [result.snapshot_weights for result in results]
-            self._snapshot_models = [result.snapshot_models for result in results]
         # The unsuffixed attributes describe the first member.
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
         return self
+
+    def _mix_epochs(
+        self,
+        members: list[torch.nn.Module],
+        results: list[TrainResult],
+        objective: BaseObjective,
+        valid: EvalSet,
+        metric: BaseMetric,
+        inverse: Callable[[np.ndarray], np.ndarray] | None,
+    ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module]]]:
+        """The epochs that ``snapshots`` mixes for each member, chosen on what ``predict``
+        returns for ``valid``. The fit can have scored other predictions: model="gpt" with
+        fewer column orders, a vectorized one without ``amp_predict``."""
+
+        def predict(model: torch.nn.Module) -> np.ndarray:
+            return predict_transformed(
+                model,
+                valid.data,
+                lambda raw: apply_transform(raw, objective.transform_name),
+                self.eval_batch_size,
+                autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
+                rows=valid.rows,
+            )
+
+        def score(pred: np.ndarray) -> float:
+            return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
+
+        mixtures = []
+        for model, result in zip(members, results, strict=True):
+            mixture = {}, {}  # of a member that diverged at once
+            if result.kept is not None and result.best_iteration is not None:
+                mixture = mix_epochs(
+                    model, result.best_iteration + 1, result.kept, predict, score, metric.minimize
+                )
+            result.kept = None
+            mixtures.append(mixture)
+        weights, networks = map(list, zip(*mixtures, strict=True))
+        return weights, networks
 
     def refit(
         self,

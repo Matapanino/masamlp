@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from masamlp.core.snapshots import with_weights
+from masamlp.core.snapshots import networks, spare_copy
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
@@ -255,8 +255,8 @@ def load_model_dir(path: str, cls: type) -> Any:
     if weights is not None:
         est.snapshot_weights_ = [dict(member) for member in weights]
         est._snapshot_models = [
-            {epoch: with_weights(model, kept) for epoch, kept in snapshots.items()}
-            for model, snapshots in zip(est.models_, state["snapshots"], strict=True)
+            networks(spare_copy(model), states)
+            for model, states in zip(est.models_, state["snapshots"], strict=True)
         ]
 
     est.dropped_params_ = manifest.get("dropped_params", [])

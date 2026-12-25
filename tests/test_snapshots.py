@@ -7,6 +7,7 @@ import copy
 import itertools
 import json
 import pickle
+import threading
 import weakref
 
 import numpy as np
@@ -25,6 +26,7 @@ from masamlp.core.schedules import cycle_ends
 from masamlp.core.snapshots import choose_weights
 from masamlp.data.dataset import TabularData
 from masamlp.generative import field_log_likelihood, sample
+from masamlp.models import _MODEL_REGISTRY, register_model
 
 # The rate of coslog4 is lowest after epochs 2, 5 and 11 of 24.
 _KW = dict(model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=24, batch_size=32,
@@ -69,8 +71,8 @@ def _outputs(est, member, state, x):
     net = copy.deepcopy(est.models_[member]).eval()
     net.load_state_dict(state)
     tables = map(torch.from_numpy, est.preprocessor_.transform(x))
-    with torch.no_grad():
-        out = apply_transform(net(*tables), est.transform_name_).numpy()
+    with torch.no_grad(), torch.autocast("cpu", torch.bfloat16, enabled=est.amp_predict):
+        out = apply_transform(net(*tables), est.transform_name_).float().numpy()
     return out[:, 0] if out.shape[1] == 1 else out
 
 
@@ -91,7 +93,6 @@ def _by_hand(est, member, states, kept, xv, yv):
         picked.append(min(tried, key=tried.get))
         scores.append(tried[picked[-1]])
     chosen = picked[: int(np.argmin(np.round(scores, 9))) + 1]
-    assert chosen[0] == best
     return {e: chosen.count(e) / len(chosen) for e in set(chosen)}
 
 
@@ -300,6 +301,122 @@ def test_the_last_epoch_is_the_last_that_runs(data, mode, how):
     named = MasaClassifier(**kw, snapshots=[2, 20]).fit(x, y, **fit)
     for member, weights in enumerate(named.snapshot_weights_):  # neither the last nor 20
         assert set(weights) <= {2, named.best_iterations_[member] + 1}
+
+
+def test_the_weights_are_chosen_on_what_predict_gives(data):
+    """model="gpt" scores a fit with fewer column orders than it predicts with."""
+    x, y, xv, yv = data
+    table, valid = (pd.DataFrame(np.round(part), columns=list("abcd")) for part in (x, xv))
+    states = {}
+    est = MasaClassifier(
+        model="gpt", model_params={"d_model": 16, "n_layers": 1, "n_heads": 2, "n_fit_orders": 1},
+        n_epochs=12, batch_size=16, learning_rate=0.01, device="cpu", n_threads=1,
+        snapshots=range(1, 13),
+    ).fit(table, y, eval_set=[(valid, yv)], callbacks=[_record(states)])
+    assert _check_by_hand(est, states, range(1, 13), valid, yv)[0] > 1
+    best = _outputs(est, 0, states[0][est.best_iteration_ + 1], valid)
+    assert _score(est, yv)(est.predict_proba(valid)[:, 1]) <= _score(est, yv)(best)
+
+
+def test_the_weights_are_chosen_in_the_precision_of_predict(data):
+    x, y, xv, yv = data
+    states = {}
+    est = MasaClassifier(**_KW, n_ens=3, ens_mode="vectorized", amp_predict=True,
+                         snapshots=range(1, 25))
+    with pytest.warns(UserWarning, match="amp_predict is ignored"):
+        est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+    assert max(_check_by_hand(est, states, range(1, 25), xv, yv)) > 1
+
+
+def test_a_metric_may_write_into_its_argument(data):
+    x, y, xv, yv = data
+
+    def hits(y_true, pred):
+        return float(((pred > 0.5) == y_true).mean())
+
+    def rounds_in_place(y_true, pred):
+        pred[:] = pred > 0.5
+        return hits(y_true, pred)
+
+    a, b = (
+        MasaClassifier(
+            **_KW, snapshots=range(1, 25), eval_metric=make_metric(metric, "hits", minimize=False)
+        ).fit(x, y, eval_set=[(xv, yv)])
+        for metric in (hits, rounds_in_place)
+    )
+    assert len(a.snapshot_weights_[0]) > 1 and a.snapshot_weights_ == b.snapshot_weights_
+
+
+class _Registered(torch.nn.Module):
+    def __init__(self, embedding, out_dim, buffered=False):
+        super().__init__()
+        self.embedding, self.output_layer = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+        self.scale = 1.0
+        if buffered:
+            del self.scale
+            self.register_buffer("scale", torch.tensor(1.0), persistent=False)
+
+    def forward(self, x_num, x_cat):
+        return self.output_layer(self.embedding(x_num, x_cat)) * self.scale
+
+
+@pytest.fixture
+def registered():
+    yield lambda model: register_model("registered")(model)
+    del _MODEL_REGISTRY["registered"]
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_a_model_that_reads_its_schedule_when_it_predicts(tmp_path, data, registered, mode):
+    @registered
+    class Cooling(_Registered):
+        def set_schedule_t(self, t):
+            if "scale" in self._buffers:
+                self.scale.fill_(4 - 3.5 * t)
+            else:
+                self.scale = 4 - 3.5 * t
+
+    x, y, xv, yv = data
+    states = {}
+    kw = {**_KW, "model": "registered", "model_params": {"buffered": mode == "vectorized"},
+          "learning_rate": 1.0}
+    est = MasaClassifier(**kw, n_ens=2, ens_mode=mode, snapshots=range(1, 25))
+    fit = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    est.fit(x, y, **fit, callbacks=[_record(states)])
+    assert max(_check_by_hand(est, states, range(1, 25), xv, yv)) > 1
+    again = clone(est).fit(x, y, **fit)  # only reads the files of the finished fit
+    assert again.snapshot_weights_ == est.snapshot_weights_
+    np.testing.assert_array_equal(again.predict_proba(xv), est.predict_proba(xv))
+
+
+def test_a_model_that_keeps_a_tensor_of_its_last_step(data, registered):
+    @registered
+    class Remembering(_Registered):
+        def forward(self, x_num, x_cat):
+            out = super().forward(x_num, x_cat)
+            if self.training:
+                self.last = out
+            return out
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    assert len(est.snapshot_weights_[0]) > 1
+
+
+def test_a_model_that_cannot_be_copied_fails_before_training(data, registered):
+    @registered
+    class Locked(_Registered):
+        def __init__(self, embedding, out_dim):
+            super().__init__(embedding, out_dim)
+            self.lock = threading.Lock()
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None}
+    MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    with pytest.raises(TypeError, match="lock"):
+        MasaClassifier(**kw, snapshots="cycles").fit(
+            x, y, eval_set=[(xv, yv)], callbacks=[lambda info: pytest.fail("trained")])
 
 
 def test_a_vectorized_fit_lets_go_of_the_first_stack(data, monkeypatch):
@@ -567,6 +684,18 @@ def test_a_resumed_fit_equals_an_uninterrupted_one(tmp_path, data, monkeypatch, 
         assert resumed.best_iterations_ == whole.best_iterations_
         assert resumed.member_evals_results_ == whole.member_evals_results_
         np.testing.assert_array_equal(resumed.predict_proba(xv), whole.predict_proba(xv))
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_a_checkpoint_without_the_option_is_as_before(tmp_path, data, mode):
+    x, y, xv, yv = data
+    names = []
+    for snapshots in (None, "cycles"):
+        folder = tmp_path / str(snapshots)
+        MasaClassifier(**{**_KW, "n_epochs": 8}, n_ens=2, ens_mode=mode, restore_best=True,
+                       snapshots=snapshots).fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=folder)
+        names.append(set(torch.load(folder / "member000.pt", weights_only=True)))
+    assert names[1] - names[0] == {"snapshots"}
 
 
 FILES = {

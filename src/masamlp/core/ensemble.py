@@ -50,7 +50,7 @@ from masamlp.core.schedules import (
     resolve_schedule,
     resolve_snapshots,
 )
-from masamlp.core.snapshots import mix_epochs, on_host
+from masamlp.core.snapshots import KeptEpochs, spare_copy
 from masamlp.core.trainer import (
     NEVER_FINITE,
     NEVER_TRAINED,
@@ -71,7 +71,6 @@ from masamlp.core.trainer import (
     forward_in_chunks,
     scaled_step,
     transform_batch,
-    valid_score,
     weighted_loss,
 )
 from masamlp.data.dataset import TabularData
@@ -345,6 +344,9 @@ def fit_vectorized(
 
     seed_everything(config.random_state)
     check_zero_weight = _may_have_zero_weight_batch(train.weight)
+    kept_epochs = [
+        KeptEpochs(spare_copy(model)) if config.snapshots is not None else None for model in models
+    ]
     for model in models:
         model.to(device)
     train = train.to(device)
@@ -445,8 +447,9 @@ def fit_vectorized(
         TrainResult(
             evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets},
             full_batch=steps_per_epoch == 1 and not drop_last,
+            kept=kept_epochs[j],
         )
-        for _ in range(k)
+        for j in range(k)
     ]
     tracking = config.early_stopping_rounds is not None and bool(eval_sets)
     cycles = []
@@ -457,14 +460,9 @@ def fit_vectorized(
         if tracking
         else None
     )
-    snapshots = config.snapshots if tracking else None
-    keep_after = resolve_snapshots(snapshots, config.lr_scheduler, config.n_epochs)
-    keep_last = isinstance(snapshots, str)
+    keep_after = resolve_snapshots(config.snapshots, config.lr_scheduler, config.n_epochs)
+    keep_last = isinstance(config.snapshots, str)
     always_due = {*cycles, *keep_after}
-    # Per member: finished epochs -> weights and predictions on valid_0.
-    kept_epochs: list[dict[int, tuple[dict[str, Tensor], Tensor]]] = [{} for _ in range(k)]
-    best_preds: dict[int, Tensor] = {}
-    valid_preds: dict[int, Tensor] = {}
     stacked = list(params.values())
     ema_params = (
         {name: p.detach().clone() for name, p in params.items()} if ema_decay is not None else None
@@ -514,7 +512,7 @@ def fit_vectorized(
 
     def keep_epoch(members: list[int], epoch: int) -> None:
         for j in members:
-            kept_epochs[j][epoch + 1] = on_host(member_state(j)), valid_preds[j]
+            kept_epochs[j].keep(epoch + 1, member_state(j))
 
     training = list(range(k))  # members still collecting epochs of their own
     lost: set[int] = set()
@@ -537,8 +535,6 @@ def fit_vectorized(
             if tolerate_divergence:
                 drop_diverged([j for j in members if not np.isfinite(preds[j]).all()], epoch)
                 members = [j for j in members if j not in lost]
-            if snapshots is not None and es is eval_sets[0]:
-                valid_preds.update({j: torch.from_numpy(preds[j]) for j in members})
             to_target = inverse_target or (lambda pred: pred)
             if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
                 mean = to_target(np.mean([preds[j] for j in members], axis=0))
@@ -555,10 +551,7 @@ def fit_vectorized(
                 j: shared_score if shared_epoch else results[j].evals_result[name0][metric0][-1]
                 for j in members
             }
-            better = [j for j in members if stoppers[j].update(scores[j], epoch)]
-            keep_weights(better)
-            if snapshots is not None:
-                best_preds.update({j: valid_preds[j] for j in better})
+            keep_weights([j for j in members if stoppers[j].update(scores[j], epoch)])
 
     first_epoch = epochs_run = 0
     saved = checkpoint.load() if checkpoint is not None else None
@@ -574,7 +567,9 @@ def fit_vectorized(
                 for name, p in live.items():
                     p.copy_(stored[name])
         kept, lost, training = set(saved["kept"]), set(saved["lost"]), saved["training"]
-        kept_epochs, best_preds = saved["kept_epochs"], saved["best_preds"]
+        if config.snapshots is not None:
+            for epochs, states in zip(kept_epochs, saved["snapshots"], strict=True):
+                epochs.states = states
         load_optimizer_state(optimizer, saved["optimizer"])
         if scheduler is not None:
             scheduler.load_state_dict(saved["scheduler"])
@@ -728,8 +723,6 @@ def fit_vectorized(
                     "ema": ema_params or {},
                     "kept_params": kept_params,
                     "kept": sorted(kept),
-                    "kept_epochs": kept_epochs,
-                    "best_preds": best_preds,
                     "lost": sorted(lost),
                     "training": training,
                     "optimizer": optimizer.state_dict(),
@@ -738,6 +731,8 @@ def fit_vectorized(
                     "stoppers": [stopper.state() for stopper in stoppers or []],
                     "evals_results": [result.evals_result for result in results],
                     "rng": rng_state(device, gen),
+                    **({} if config.snapshots is None else {
+                        "snapshots": [epochs.states for epochs in kept_epochs]}),
                 }
             )
         if halted and eval_sets and rest:
@@ -780,11 +775,6 @@ def fit_vectorized(
             if j > 0 and model_has_schedule and global_step:
                 model.set_schedule_t((global_step - 1) / total_steps)
             model.eval()
-    if snapshots is not None:
-        score = valid_score(metrics[0], eval_sets[0], inverse_target)
-        for j, best_pred in best_preds.items():
-            results[j].snapshot_weights, results[j].snapshot_models = mix_epochs(
-                models[j], stoppers[j].best_epoch + 1, best_pred, kept_epochs[j], score,
-                metrics[0].minimize,
-            )  # fmt: skip
+            if kept_epochs[j] is not None and model_has_schedule and global_step:
+                kept_epochs[j].schedule_t = (global_step - 1) / total_steps
     return results
