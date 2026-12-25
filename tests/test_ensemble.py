@@ -320,7 +320,7 @@ def test_a_schedule_value_in_a_new_tensor_reaches_the_training(clf_data):
         np.testing.assert_allclose(one["valid_0"]["logloss"], other["valid_0"]["logloss"], 1e-4)
 
 
-@pytest.mark.parametrize("kind", ["none", "shared"])
+@pytest.mark.parametrize("kind", ["none", "shared", "later", "emptied"])
 def test_a_schedule_that_members_together_cannot_follow_is_an_error(clf_data, kind):
     """They would train without the value, or with that of the start."""
     from masamlp.models import _MODEL_REGISTRY, register_model
@@ -329,11 +329,12 @@ def test_a_schedule_that_members_together_cannot_follow_is_an_error(clf_data, ki
         def __init__(self, embedding, out_dim):
             super().__init__()
             self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
-            self.register_buffer("scale", None if kind == "none" else torch.ones(()), False)
-            self.register_buffer("again", self.scale, False)
+            self.register_buffer("scale", torch.ones(()) if kind == "shared" else None, False)
+            self.register_buffer("again", torch.ones(()) if kind == "emptied" else self.scale, False)
 
         def set_schedule_t(self, t):
-            self.again = torch.tensor(1.0 + t)
+            if kind != "later" or t >= 0.5:  # of the second epoch
+                self.again = None if kind == "emptied" else torch.tensor(1.0 + t)
 
         def forward(self, x_num, x_cat):
             return self.out(self.embedding(x_num, x_cat)) * (1.0 if self.again is None
@@ -349,6 +350,33 @@ def test_a_schedule_that_members_together_cannot_follow_is_an_error(clf_data, ki
         est.set_params(ens_mode="loop").fit(X, y)
     finally:
         del _MODEL_REGISTRY["late"]
+
+
+def test_a_schedule_may_put_one_tensor_in_the_place_of_several(clf_data):
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Joined(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("a", torch.ones(()), False)
+            self.register_buffer("b", torch.ones(()), False)
+
+        def set_schedule_t(self, t):
+            self.a = self.b = torch.tensor(1.0 + t)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat) * self.a) * self.b
+
+    X, y, _, _ = clf_data
+    register_model("joined")(Joined)
+    kw = dict(model="joined", n_ens=2, n_epochs=3, batch_size=None, device="cpu", random_state=0)
+    try:
+        together, alone = (MasaClassifier(**kw, ens_mode=mode).fit(X, y).predict_proba(X)
+                           for mode in ("vectorized", "loop"))
+    finally:
+        del _MODEL_REGISTRY["joined"]
+    np.testing.assert_allclose(together, alone, atol=1e-5)
 
 
 def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
