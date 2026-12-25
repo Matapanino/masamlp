@@ -1311,8 +1311,9 @@ def test_the_mean_time_is_the_area_under_the_curve(objective, monkeypatch):
     X, time, event, _ = table(200, grid=20)
     model = MasaSurvival(objective=objective, n_ens=2, **STILL).fit(X, (time, event))
     steps = np.unique(time[event == 1])
+    enough = np.sort(time)[-10]  # until then ten rows were watched
     for until in (None, steps[-1], steps[7], (steps[7] + steps[8]) / 2, steps[0] / 2):
-        end = time.max() if until is None else until
+        end = enough if until is None else until
         edges = np.r_[0.0, steps[steps < end], end]
         area = model.predict_survival_function(X, edges[:-1]) @ np.diff(edges)
         mean = model.predict_mean_time(X, until)
@@ -1794,12 +1795,51 @@ def test_what_a_prediction_rests_on():
         for a, b in rng.integers(0, 30, (20, 2)):
             a, b = min(a, time.max()), max(a, b)
             asked = range(a + 1 if a else 0, b + 1)
-            want = (any(hit[t] for t in asked) or sum(few[t] for t in asked if t) > 0.01 * (b - a)
-                    or a >= end or b > time.max())
-            got = curve.rests_on_few(np.array([float(a)]), np.array([float(b)]))
-            assert got.tolist() == [want]
-            seen.add(want)
-    assert seen == {True, False}
+            before = (any(hit[t] for t in asked) or a >= end
+                      or sum(few[t] for t in asked if t) > 0.01 * (b - a))
+            others = rng.integers(0, b + 1, 3)  # an earlier time counts by itself
+            itself = [few[t] and t > a for t in (b, *others)]
+            both = curve.rests_on_few(np.array([a, a]), np.array([[b] * 4, [b, *others]]))
+            assert both.tolist() == [before or itself[0], before or any(itself)]
+            assert curve.rests_on_few(np.array([a]), np.r_[others, b]).tolist() == [both[1]]
+            seen.add((before, itself[0], any(itself)))
+    assert {(True, True, True), (False, False, False)} < seen
+
+
+def test_an_early_time_counts_whatever_else_is_asked():
+    """All rows join after a day. With a year in the list, too, S(1) was 1 without a word."""
+    r = np.random.default_rng(0)
+    time = 1 + r.exponential(300, 1000)
+    X, y = np.zeros((1000, 1)), (np.ones(1000), np.minimum(time, 400), (time < 400).astype(float))
+    model = MasaSurvival(**UNTRAINED).fit(X, y)
+    for times in ([1], [1, 30, 365], np.tile([365.0, 1, 30], (1000, 1))):
+        with pytest.warns(UserWarning, match="from 0 to 1: .* For 1000 of the 1000 rows"):
+            model.predict_survival_function(X, times)
+    with warnings.catch_warnings():  # a day is less than 1 % of these
+        warnings.simplefilter("error")
+        model.predict_survival_function(X, [200, 365])
+        model.predict_survival_function(X)
+
+
+def test_what_the_warning_advises():
+    """For the end other times or other rows. alive_at only if it was not given."""
+    r = np.random.default_rng(0)
+    start = np.r_[np.zeros(4), r.uniform(0.2, 1, 296)]
+    time = start + r.exponential(2, 300)
+    X, y = np.zeros((300, 1)), (start, np.minimum(time, 6), (time < 6).astype(float))
+    model = MasaSurvival(**UNTRAINED).fit(X, y)
+
+    def said(times, alive_at):
+        with pytest.warns(UserWarning, match="^fewer than 10 ") as given:
+            model.predict_survival_function(X[:2], times, alive_at=alive_at)
+        text = str(given[0].message)
+        return "alive_at" in text, "Ask for times up to" in text
+
+    end = model._curve.stretches[-1, 0]
+    assert said([1.5], 0) == (True, False) == said([1.5], [0, 3])
+    assert said([1.5], 0.1) == (False, False)
+    assert said([end + 0.1], 2.0) == (False, True)
+    assert said([end + 0.1], 0) == (True, True)
 
 
 def test_a_short_time_with_few_rows_counts_if_something_happened_in_it():
@@ -1874,10 +1914,28 @@ def test_most_rows_of_a_table_leave_before_its_last_events():
                 lambda: model.predict_quantile(X),
                 lambda: model.predict_survival_function(X, [2090], alive_at=2010),
                 lambda: model.predict_survival_function(X, alive_at=2010),
+                lambda: model.predict_survival_function(X),
                 lambda: model.predict_mean_time(X, alive_at=2010),
                 lambda: model.predict_mean_time(X, 2050)):
         with pytest.warns(UserWarning, match=r"after 1000 \(nobody after 2100\)"):
             ask()
+    with warnings.catch_warnings():  # the mean up to 1000, not one of which nine rows make 40 %
+        warnings.simplefilter("error")
+        mean = model.predict_mean_time(X)
+    np.testing.assert_array_equal(mean, model.predict_mean_time(X, 1000))
+
+
+def test_the_mean_time_after_a_fit_from_a_model_with_longer_times():
+    """The new rows were watched for half as long: the mean ends there, and nothing is wrong."""
+    X, time, event, _ = table(400)
+    old = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    half = float(np.median(time))
+    y = np.minimum(time, half), event * (time < half)
+    new = MasaSurvival(**UNTRAINED).fit(X, y, init_model=old)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mean = new.predict_mean_time(X)
+    np.testing.assert_array_equal(mean, new.predict_mean_time(X, half))
 
 
 def test_an_age_beyond_all_training_rows():
@@ -2178,7 +2236,11 @@ def test_alive_at_zero_is_before_the_events_there():
         model.predict_survival_function(X[:1], [0, 1], alive_at=0), [[0.5, 0.3]]
     )
     assert model.predict_quantile(X[:1])[0] == 0.0
-    assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.5 + 0.3)
+    assert model.predict_mean_time(X[:1], until=2)[0] == pytest.approx(0.5 + 0.3)
+    assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.5)  # five of ten come to 1
+    model.fit(X, (np.repeat([0.0, 2], [6, 4]), np.ones(10)))  # and here no time has enough
+    with pytest.warns(UserWarning, match="fewer than 5 .* after 0"):
+        assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.4 * 2)
 
 
 @pytest.mark.parametrize("wrong", [-1.0, np.nan, 1e9, [1.0, 2.0], "a"])

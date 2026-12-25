@@ -471,20 +471,23 @@ class MasaSurvival(BaseMasaModel):
         others: Sequence[MasaSurvival] | None = None,
     ) -> None:  # fmt: skip
         """Where all of ``times`` are over at ``alive_at``, or a curve rests on few training
-        rows before the last of them, or before the one that was ``found`` ``(n,)``. Without
-        ``times`` the end of the curve does not count: hardly any row comes so far. It is for the
-        events of the model and ``others`` together, which are of the same rows."""
+        rows at one of them or before, or up to the one that was ``found`` ``(n,)``. Without
+        ``times`` it is about ``times_``, but the last of these counts only as far as there were
+        enough rows: hardly any row comes to the end of a curve. It is for the events of the
+        model and ``others`` together, which are of the same rows."""
         self._check_fitted()
         level = 3 if others is None else 4
         curve, start = self._curve, self._check_alive_at(alive_at, len(X))
-        tail = curve.stretches[-1, 0]
-        if self.used_init_model_ and self.objective == "hazard":  # whose rows gave times_
-            tail = max(tail, self.times_[:-1].max(initial=0.0))
-        end = np.full(len(X), tail)
+        models, enough = (self, *(others or ())), curve.enough_until
         if found is not None:
-            end = np.where(np.isfinite(found), found, tail)
+            asked = np.where(np.isfinite(found), found, enough)[:, None]
         elif times is not None:
-            end = np.broadcast_to(self._read_times(times, len(X)).max(axis=-1, initial=0), len(X))
+            asked = self._read_times(times, len(X))
+        else:
+            asked = np.concatenate(
+                [np.r_[one.times_[:-1], min(one.times_[-1], enough)] for one in models]
+            )
+        end = np.broadcast_to(asked.max(axis=-1, initial=0), len(X))
         if times is not None and (over := (start > 0) & (end <= start)).any():
             later = "alive_at[:, None] + 30" if np.ndim(alive_at) else "alive_at + 30"
             warnings.warn(
@@ -494,8 +497,7 @@ class MasaSurvival(BaseMasaModel):
                 "the times",
                 stacklevel=level,
             )
-        models = (self, *(others or ()))
-        few = np.any([model._curve.rests_on_few(start, end) for model in models], axis=0)
+        few = np.any([one._curve.rests_on_few(start, asked) for one in models], axis=0)
         if not few.any():
             return
         low, high = start[few].min(), np.maximum(start, end)[few].max()
@@ -505,15 +507,23 @@ class MasaSurvival(BaseMasaModel):
         where = [f"from {a:.6g} to {b:.6g}" for a, b in [*early, last][:3] if b < np.inf]
         if last[1] == np.inf:
             where = [*where[:2], f"after {last[0]:.6g} (nobody after {curve.seen:.6g})"]
-        warnings.warn(
+        text = (
             f"fewer than {curve.few} training rows were under observation {' and '.join(where)}: "
             "the curves know only what happened to these few, and are flat where there was nobody. "
             f"For {few.sum()} of the {len(few)} rows this makes the values for that time and for "
             "all later ones unsure. n_at_risk(times) says how many there were"
-            + (". For rows that are known to be without the event at a later time, give it as "
-               "alive_at" if early or last[1] < np.inf else ""),
-            stacklevel=level,
         )
+        if last[1] == np.inf:
+            text += (
+                f". Ask for times up to {last[0]:.6g}, or add training rows that were watched for "
+                "longer"
+            )
+        if (early or last[1] < np.inf) and (start[few] == 0).any():
+            text += (
+                ". For rows that are known to be without the event at a later time, give it as "
+                "alive_at"
+            )
+        warnings.warn(text, stacklevel=level)
 
     def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
         output = self._predict_members_transformed(X).astype(np.float64)
@@ -565,22 +575,22 @@ class MasaSurvival(BaseMasaModel):
     def predict_mean_time(
         self, X: Any, until: float | None = None, *, alive_at: Any = 0.0
     ) -> np.ndarray:
-        """The mean time without the event up to ``until``, ``(n,)``, by default up to the
-        longest time of the training rows, which differs between models: a row whose event
-        comes later counts as ``until`` (the restricted mean survival time). It is the area
-        under the survival curve. The mean without such an end is not known where rows are
-        censored. ``alive_at`` as in :meth:`predict_survival_function`; the time counts from 0
-        all the same."""
+        """The mean time without the event up to ``until``, ``(n,)``: a row whose event comes
+        later counts as ``until`` (the restricted mean survival time). It is the area under the
+        survival curve. The mean without such an end is not known where rows are censored. By
+        default it is the last time that ten training rows reached (half of them, if there are
+        less than 20), which differs between models. ``alive_at`` as in
+        :meth:`predict_survival_function`; the time counts from 0 all the same."""
         self._check_fitted()
-        asked, known = until, self._curve.seen
+        known = self._curve.seen
         if until is None:
-            until = known
+            until = self._curve.enough_until or known
         elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= known:
             raise ValueError(
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
             )
-        self._warn_of_times(X, alive_at, asked)
+        self._warn_of_times(X, alive_at, until)
         output = self._predict_members_transformed(X).astype(np.float64)
         start, past = self._read_alive_at(alive_at, output)
         start = np.minimum(start, until)
