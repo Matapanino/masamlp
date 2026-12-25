@@ -21,17 +21,17 @@ def lines(call):
     return {w.filename for w in own}
 
 
-def half_missing(weight=None):
-    """A fit that warns in ``fit`` itself and in the training loop, which is far below it."""
-    y = X[:, 0] * 2.0
-    return MasaRegressor(**SMALL, validation_fraction=0.2, amp=True, compile=True), y
-
-
 def test_warnings_of_a_fit_and_of_what_calls_it():
-    model, y = half_missing()
-    assert lines(lambda: model.fit(X, y)) == {__file__}
-    assert lines(lambda: cross_fit(model, X, y, cv=2)) == {__file__}
-    best = MasaRegressor(**SMALL, restore_best=True).fit(X, y, np.ones(120), eval_set=[(X, y)])
+    y = X[:, 0] * 2.0
+    # The training loop, far below fit, warns that it does not compile the members, and
+    # MasaRegressor.fit that six rows choose the epoch.
+    several = {**SMALL, "model": "realmlp", "model_params": {"hidden_sizes": [8]}, "device": "cpu",
+               "n_ens": 2, "ens_mode": "vectorized", "compile": True}
+    assert lines(lambda: MasaRegressor(**several).fit(X, y)) == {__file__}
+    assert lines(lambda: cross_fit(MasaRegressor(**several), X, y, cv=2)) == {__file__}
+    best = MasaRegressor(**SMALL, restore_best=True)
+    few = [(X[:6], y[:6])]
+    assert lines(lambda: best.fit(X, y, np.ones(120), eval_set=few)) == {__file__}
     assert lines(lambda: best.refit(X, y)) == {__file__}
 
 
