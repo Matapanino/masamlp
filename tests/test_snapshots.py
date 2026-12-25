@@ -9,6 +9,7 @@ import json
 import pickle
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from sklearn.base import clone
@@ -21,6 +22,7 @@ from masamlp.core.parallel import predict_members_grouped
 from masamlp.core.schedules import cycle_ends
 from masamlp.core.snapshots import choose_weights
 from masamlp.data.dataset import TabularData
+from masamlp.generative import field_log_likelihood, sample
 
 # The rate of coslog4 is lowest after epochs 2, 5 and 11 of 24.
 _KW = dict(model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=24, batch_size=32,
@@ -368,6 +370,33 @@ def test_a_prediction_that_fails_changes_nothing(data, monkeypatch):
     with pytest.raises(RuntimeError, match="out of luck"):
         est.predict_proba(xv[:50])
     np.testing.assert_array_equal(est.predict_proba(xv), before)
+
+
+def test_a_generative_model_samples_and_explains_with_its_mixture(data):
+    x, y, xv, yv = data
+    table, valid = (pd.DataFrame(np.round(part), columns=list("abcd")) for part in (x, xv))
+    est = MasaClassifier(model="gpt", model_params={"d_model": 16, "n_layers": 1, "n_heads": 2},
+                         n_epochs=8, batch_size=32, learning_rate=0.01, device="cpu", n_threads=1,
+                         snapshots=range(1, 9))
+    est.fit(table, y, eval_set=[(valid, yv)])
+    epochs, weights = zip(*est.snapshot_weights_[0].items(), strict=True)
+    assert len(epochs) > 1
+    nets = [est._snapshot_models[0].get(epoch, est.model_) for epoch in epochs]
+    alone, drawn = [], {}
+    for i, net in enumerate(nets):
+        single = copy.copy(est)
+        single.snapshot_weights_, single.models_, single.model_ = None, [net], net
+        alone.append(field_log_likelihood(single, valid))
+
+        def count(labels, *args, i=i, draw=net.sample):
+            drawn[i] = drawn.get(i, 0) + len(labels)
+            return draw(labels, *args)
+
+        net.sample = count
+    np.testing.assert_allclose(
+        field_log_likelihood(est, valid), np.average(alone, axis=0, weights=weights))
+    assert len(sample(est, 1000, random_state=0)) == 1000
+    assert [drawn[i] for i in range(len(nets))] == [round(1000 * w) for w in weights]
 
 
 # --------------------------------------------------------------------- #

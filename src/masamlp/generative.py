@@ -57,7 +57,8 @@ def sample(
 
     ``label`` fixes the class; otherwise labels follow the fitted class prior.
     ``temperature`` below 1 stays closer to typical rows. An ensemble's members
-    each draw an equal share. Generated rows can repeat training rows.
+    each draw an equal share, of which every epoch that ``snapshots`` mixes draws its
+    weight. Generated rows can repeat training rows.
 
     ``given`` holds some of the columns for ``n`` rows. They stay as they are, and
     the other columns are drawn from ``p(others | given, label)``, without ``label``
@@ -88,7 +89,11 @@ def sample(
         y = rng.choice(len(prior), size=n, p=prior / prior.sum())
     else:
         y = np.zeros(n, dtype=np.int64)  # drawn below
-    for model, share in zip(members, np.array_split(np.arange(n), len(members)), strict=True):
+    shares = []
+    for nets, rows in zip(est._mixtures(), np.array_split(np.arange(n), len(members)), strict=True):
+        ends = np.round(np.cumsum([weight for _, weight in nets]) * len(rows)).astype(int)
+        shares += zip([net for net, _ in nets], np.split(rows, ends[:-1]), strict=True)
+    for model, share in shares:
         model.eval()
         for start in range(0, len(share), batch_size):
             rows = share[start : start + batch_size]
@@ -115,10 +120,11 @@ def sample(
 
 def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) -> np.ndarray:
     """``log p(column | class, columns read before it)``, averaged over the
-    column orders and the members: ``(n_rows, n_columns, n_classes)``.
+    column orders, the members and the epochs that ``snapshots`` mixes:
+    ``(n_rows, n_columns, n_classes)``.
 
     Summed over columns and added to the log prior, it is the log posterior up
-    to a constant (for one member, exactly the model's own). A column's
+    to a constant (for one network, exactly the model's own). A column's
     difference between classes is its evidence, which makes a useful feature
     for a second-stage model.
     """
@@ -127,7 +133,7 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     slots = est.preprocessor_.field_slots_
     starts = np.cumsum([0, *slots[:-1]])
     total = 0.0
-    for model in members:
+    for model, weight in [net for nets in est._mixtures() for net in nets]:
         model.eval()
         device = module_device(model)
         with torch.inference_mode():
@@ -137,5 +143,6 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
                 .numpy()
                 for i in range(0, max(1, len(codes)), batch_size)
             ]
-        total = total + np.add.reduceat(np.concatenate(parts).astype(np.float64), starts, axis=1)
+        parts = np.concatenate(parts).astype(np.float64)
+        total = total + weight * np.add.reduceat(parts, starts, axis=1)
     return total / len(members)

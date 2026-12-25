@@ -52,6 +52,8 @@ for net in model.models_:
     net.n_orders = 2          # 1 or an even number
 ```
 
+With `snapshots`, this reaches the networks of the best epochs only.
+
 `log p(y)` comes from the weighted class frequencies of the training rows; a class without
 any weight counts as half an average row, but `sample` never draws it. If the classes are
 distributed differently at prediction time, adjust the probabilities.
@@ -67,7 +69,7 @@ scores = field_log_likelihood(model, X_test)      # (rows, columns, classes)
 evidence = scores[:, :, 1] - scores[:, :, 0]      # per column, for class 1
 ```
 
-For a single model (`n_ens=1`), `evidence` summed over columns plus the log prior odds
+For a single model (`n_ens=1`, no `snapshots`), `evidence` summed over columns plus the log prior odds
 is the model's logit. The separate columns can be useful features for a second-stage
 model. Compute them out of fold for the rows the second stage trains on: a model has seen
 its own training rows with their labels and scores them too well.
