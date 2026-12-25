@@ -532,3 +532,33 @@ def test_a_warning_names_the_folds_that_replace_random_ones(table, tmp_path, rec
     np.testing.assert_array_equal(other.splits_[0][1], first.splits_[0][1])
     with pytest.raises(ValueError, match="other folds"):
         fit(4, 1)
+
+
+def test_a_refused_call_leaves_no_folds_behind(table, tmp_path):
+    X, y = table
+    call = dict(checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="both sides"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=[(np.arange(80), half[1])], **call)
+    assert not list(tmp_path.iterdir())
+    cross_fit(MasaRegressor(**KW), X, y, cv=[half], **call)
+
+
+def test_folds_that_nothing_was_trained_on_are_replaced(table, tmp_path):
+    X, y = table
+    call = dict(checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="nothing"):
+        cross_fit(MasaRegressor(**{**KW, "model": "nothing"}), X, y, cv=3, **call)
+    fitted = cross_fit(MasaRegressor(**KW), X, y, cv=2, **call)
+    with np.load(tmp_path / "folds.npz") as kept:
+        np.testing.assert_array_equal(kept["b1"], fitted.splits_[1][1])
+
+
+def test_checkpoints_of_unknown_folds_do_not_get_those_of_a_wrong_call(table, tmp_path):
+    X, y = table
+    est, call = MasaRegressor(**KW), dict(checkpoint_dir=tmp_path)
+    whole = cross_fit(est, X, y, cv=3, **call)
+    (tmp_path / "folds.npz").unlink()
+    with pytest.raises(ValueError, match="belongs to another fit"):
+        cross_fit(est, X, y, cv=2, **call)
+    again = cross_fit(est, X, y, cv=3, **call)
+    np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)

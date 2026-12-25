@@ -145,8 +145,9 @@ def cross_fit(
         cv = check_cv(list(cv))  # a generator gives its folds only once
     split = partial(_splits, cv, X, y, groups, classes)
     splits = split()
-    if checkpoint_dir is not None:
-        splits = _first_splits(Path(checkpoint_dir) / "folds.npz", splits, split, len(y))
+    folds = None if checkpoint_dir is None else Path(checkpoint_dir) / "folds.npz"
+    if folds is not None:
+        splits = _first_splits(folds, splits, split, len(y))
     known = np.asarray(getattr(start, "classes_", ())).tolist()
     _check_splits(splits, estimator, y, weight, groups, classes, known)
     rows = np.unique(np.concatenate([train for train, _ in splits]))
@@ -155,6 +156,8 @@ def cross_fit(
         **({} if start is None else {"init_model": start}),
     )  # fmt: skip
     objective.prepare_target(target)  # refuses what a later fold would
+    if folds is not None:
+        _keep_splits(folds, splits, len(y))
     if estimator.validation_fraction is not None:
         warnings.warn(
             "cross_fit does not use validation_fraction: every fold validates on the rows "
@@ -232,12 +235,6 @@ def _first_splits(
     """The folds that the run in this folder began with. A splitter without a seed goes on with
     them; whatever gives the same folds on every call has to give those."""
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        rows = {f"a{i}": s[0] for i, s in enumerate(splits)}
-        rows |= {f"b{i}": s[1] for i, s in enumerate(splits)}
-        unfinished = path.with_suffix(".tmp.npz")
-        np.savez_compressed(unfinished, n_rows=n_rows, **rows)
-        os.replace(unfinished, path)
         return splits
     with np.load(path) as kept:
         first = [(kept[f"a{i}"], kept[f"b{i}"]) for i in range(len(kept.files) // 2)]
@@ -250,11 +247,31 @@ def _first_splits(
             stacklevel=3,
         )
         return first
-    raise ValueError(
-        f"{path.parent} holds the checkpoints of a call with other folds. Use another folder; or "
-        "continue that call with a cv that gives its folds again, such as a list or a splitter "
-        "with a seed"
-    )
+    if _has_checkpoints(path.parent):
+        raise ValueError(
+            f"{path.parent} holds the checkpoints of a call with other folds. Use another folder; "
+            "or continue that call with a cv that gives its folds again, such as a list or a "
+            "splitter with a seed"
+        )
+    path.unlink()  # nothing was trained on them
+    return splits
+
+
+def _keep_splits(path: Path, splits: Splits, n_rows: int) -> None:
+    """Write the folds of a run that begins. Checkpoints without a file of folds stay so: the
+    fits compare their rows, and may refuse these."""
+    if path.exists() or _has_checkpoints(path.parent):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = {f"a{i}": s[0] for i, s in enumerate(splits)}
+    rows |= {f"b{i}": s[1] for i, s in enumerate(splits)}
+    unfinished = path.with_suffix(".tmp.npz")
+    np.savez_compressed(unfinished, n_rows=n_rows, **rows)
+    os.replace(unfinished, path)
+
+
+def _has_checkpoints(folder: Path) -> bool:
+    return any(folder.glob("fold*/*.pt"))
 
 
 def _same(ones: Splits, others: Splits) -> bool:
