@@ -234,8 +234,8 @@ model.snapshot_weights_                               # such as [{51: 0.3, 119: 
 ```
 
 A network makes other mistakes after another cycle of its learning rate, so that the mean
-of a few epochs often predicts better than the best one, at no cost in training. It adds to
-`n_ens`, whose members each get a mixture of their own.
+of a few epochs often predicts better than the best one, at no cost in training. It works
+with `n_ens`: every member gets a mixture of its own.
 
 - `snapshots="cycles"` keeps the weights where a cycle of `lr_scheduler` ends (after every
   epoch at which the learning rate is at a local minimum) and after the last epoch that
@@ -244,25 +244,35 @@ of a few epochs often predicts better than the best one, at no cost in training.
 - `snapshots=[10, 20, 30]` keeps the weights after the 10th, 20th and 30th epoch, counted
   like `stop_epoch`. Those that an early stop leaves out are ignored.
 
-The kept epochs and the best one then get weights by greedy selection on `valid_0`: ten
-times, the epoch that most improves the first metric of the mean joins it, and the best mean
-on the way is taken. It starts from the best epoch, so the mixture is never worse there, and
-an epoch that does not help gets no weight. `snapshot_weights_` holds the result, one dict
-per member of finished epochs and their weights.
+The cycles of `"coslog4"` end after 1/15, 1/5 and 7/15 of `n_epochs` (17, 51 and 119 of 256;
+3, 10 and 22 of 48). `early_stopping_rounds="cycle"` can stop only at the second or third of
+them: the last cycle, once begun, runs to its end.
 
-`predict`, `predict_proba` and the per-member predictions return the mixture. They take as
-many forward passes as epochs have a weight. During `fit` every kept epoch needs memory for a
-copy of the weights, afterwards those with a weight do; the training rows of a retrieval
-model are not copied. `models_`, `best_iteration_`, `best_score_` and `evals_result_`
-describe the best epoch, from which a fit with this model as `init_model` starts too.
+After the training, the kept epochs and the best one predict `valid_0` once more, as
+`predict` does, and get weights by greedy selection: ten times, the epoch that most improves
+the first metric of the mean joins it, and the best mean on the way is taken. An epoch that
+does not help gets no weight. This calls the metric up to ten times per kept epoch, which
+counts for a slow one. `snapshot_weights_` holds the result, one dict per member. Its keys
+count finished epochs, as `n_epochs` and `stop_epoch` do: the best epoch has the key
+`best_iteration_ + 1`.
 
-The weights are fitted to the validation rows. With very few of them (some dozens, or a
-class with a handful of rows) the mixture can fit their noise and be worse than the best
-epoch on new rows, and its score on `valid_0` is optimistic: compare models on other rows.
+`predict`, `predict_proba` and the per-member predictions return the mixture. During `fit`
+every kept epoch needs memory on the CPU for a copy of the weights. Afterwards each one with
+a weight costs what another member costs: a forward pass, its weights and, in a retrieval
+model, its own encoding of the training rows. `models_`, `best_iteration_`, `best_score_` and
+`evals_result_` describe the best epoch, from which a fit with this model as `init_model`
+starts too.
+
+On `valid_0` no member's mixture is worse than its best epoch, but the mean of several
+members can be. The weights are fitted to these rows. With very few of them (some dozens, or
+a class with a handful of rows) the mixture can fit their noise and be worse than the best
+epoch on new rows. Predictions for `valid_0` know its labels, more so than with the best
+epoch alone: compare models on other rows, and for out-of-fold predictions that feed a stack
+or a blend, pass no `eval_set` and set `validation_fraction` in each fold.
 
 `refit` cannot choose weights without validation rows. `model.set_params(snapshots=None)`
-before `refit` trains on all rows to the best epoch. `epoch_selection="ensemble"` and
-RealPack do not work with `snapshots`.
+before `refit` trains on all rows to the best epoch. RealPack and, with several members,
+`epoch_selection="ensemble"` do not work with `snapshots`.
 
 ### Shared per-step schedules
 
