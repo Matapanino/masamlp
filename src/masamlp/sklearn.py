@@ -1280,6 +1280,7 @@ class BaseMasaModel(BaseEstimator):
         self.resolved_member_model_params_ = member_model_params
         self.dropped_params_: list[str] = []
         self.used_init_model_ = init_model is not None
+        self.used_sample_weight_ = sample_weight is not None
         self.batch_size_ = self.batch_size
         if results[0].full_batch:
             self.batch_size_ = None  # refit makes one step per epoch too, on more rows
@@ -1353,7 +1354,8 @@ class BaseMasaModel(BaseEstimator):
         on all of them. The copy keeps every setting, seed and schedule and needs
         no ``eval_set``. ``batch_size="auto"`` keeps the size it chose in the original
         fit, and a fit that made one step per epoch, all rows in one batch, is refit
-        that way. Otherwise more rows mean more optimizer steps per epoch.
+        that way. Otherwise more rows mean more optimizer steps per epoch. The other
+        arguments of ``fit`` have to be given again, such as ``sample_weight``.
         """
         check_is_fitted(self, "models_")
         if self.snapshots is not None:
@@ -1378,6 +1380,12 @@ class BaseMasaModel(BaseEstimator):
             )
         if getattr(self, "used_init_model_", False) and init_model is None:
             raise ValueError("this model was fitted from an init_model; pass it to refit too")
+        if getattr(self, "used_sample_weight_", False) and sample_weight is None:
+            warnings.warn(
+                "this model was fitted with a sample_weight, which refit does not repeat: pass "
+                "the weights of these rows to it too",
+                stacklevel=2,
+            )
         missing = [name for name in self._missing_params() if name != "eval_metric"]
         if missing:
             raise ValueError(
