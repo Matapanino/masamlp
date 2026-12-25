@@ -275,10 +275,132 @@ def test_a_start_from_a_model_of_the_same_causes():
 def test_a_score_that_no_validation_row_of_a_cause_defines_says_so_first():
     X, time, event = table()
     estimator = MasaSurvival(**TRAINED, restore_best=True, eval_metric="c_index")
-    model, only = CompetingRisks(estimator, causes=[1, 2]), event != 2
+    model = CompetingRisks(estimator, causes=[1, 2])
+    last = time[event == 2].max()  # nobody was watched for longer than the one event 2
+    only = (time < last) & (event != 2) | (time == last) & (event == 2)
     with pytest.raises(ValueError, match="'c_index' is undefined on valid_0 for the cause 2"):
         model.fit(X, (time, event), eval_set=[(X[only], (time[only], event[only]))],
                   callbacks=[lambda _: pytest.fail("trained")])
+
+
+@pytest.mark.parametrize("objective, metric", [
+    ("cox", None), ("cox", "ibs"), ("hazard", "c_index"), ("hazard", None),
+])
+def test_validation_rows_without_a_cause_say_so_first(objective, metric):
+    """They would choose the epoch that expects the fewest events of it."""
+    X, time, event = table()
+    estimator = MasaSurvival(**TRAINED, objective=objective, eval_metric=metric, restore_best=True)
+    model, only, trained = CompetingRisks(estimator, causes=[1, 2]), event != 2, []
+    fit = dict(eval_set=[(X[only], (time[only], event[only]))], callbacks=[trained.append])
+    if (objective, metric) == ("hazard", None):
+        with pytest.warns(UserWarning, match="valid_0 has no event 2.* fewest"):
+            model.fit(X, (time, event), **fit)
+        assert trained
+        return
+    with pytest.raises(ValueError, match="valid_0 .*cause 2.*more rows|valid_0 has no event 2"):
+        model.fit(X, (time, event), **fit)
+    assert not trained
+
+
+def test_a_brier_score_does_not_choose_epochs_well_here():
+    X, time, event = table()
+    estimator = MasaSurvival(**TRAINED, eval_metric="ibs", restore_best=True)
+    with pytest.warns(UserWarning, match="'ibs' .* other causes .* 'survival_nll'"):
+        CompetingRisks(estimator, causes=[1, 2]).fit(
+            X, (time, event), eval_set=[(X, (time, event))])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # it only watches
+        CompetingRisks(clone(estimator).set_params(restore_best=False), causes=[1, 2]).fit(
+            X, (time, event), eval_set=[(X, (time, event))])
+
+
+def test_callbacks_of_all_causes_or_of_each():
+    X, time, event = table()
+    model, seen = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]), {1: [], 2: []}
+
+    def stops_after(epochs, cause):
+        def callback(info):
+            seen[cause].append(info.epoch)
+            if len(seen[cause]) == epochs:
+                info.stop()
+        return callback
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.fit(X, (time, event), callbacks={1: [stops_after(3, 1)], 2: [stops_after(1, 2)]})
+        assert seen == {1: [0, 1, 2], 2: [0]}
+        model.fit(X, (time, event), callbacks={2: [stops_after(6, 2)]})  # and the 5 before it
+        assert seen == {1: [0, 1, 2], 2: [0, *range(5)]}
+    total = []  # like one that stops when the time is up
+    with pytest.warns(UserWarning, match="stopped the cause 2 after its first epoch.*=.1: "):
+        model.fit(X, (time, event),
+                  callbacks=[lambda info: total.append(1) or (len(total) >= 5 and info.stop())])
+    assert len(total) == 6
+    with pytest.raises(ValueError, match=r"callbacks .* \[3\]"):
+        model.fit(X, (time, event), callbacks={3: []})
+
+
+def test_a_refit_trains_every_cause_to_its_epoch_on_all_rows(tmp_path):
+    X, time, event = table()
+    estimator = MasaSurvival(**{**TRAINED, "n_epochs": 30}, restore_best=True, random_state=1,
+                             validation_fraction=0.25)
+    chosen = CompetingRisks(estimator, causes=[1, 2]).fit(X, (time, event))
+    weight = np.arange(400) % 3
+    whole = chosen.refit(X, (time, event), weight)
+    epochs = [est.best_iteration_ for est in chosen.estimators_]
+    assert epochs[0] != epochs[1]
+    for est, own, cause in zip(chosen.estimators_, whole.estimators_, [1, 2], strict=True):
+        alone = est.refit(X, (time, event == cause), weight)
+        np.testing.assert_array_equal(own.predict(X), alone.predict(X))
+    same = CompetingRisks(clone(estimator).set_params(n_epochs=0, validation_fraction=None,
+                                                      restore_best=False), causes=[1, 2])
+    same.fit(X, (time, event), weight)  # what the rows themselves say
+    np.testing.assert_array_equal(whole._ties, same._ties)
+    np.testing.assert_array_equal(whole._least, same._least)
+    assert whole.estimator.get_params() == estimator.get_params()  # for another fit
+    whole.save_model(tmp_path / "whole")
+    loaded = CompetingRisks.load_model(tmp_path / "whole")
+    assert loaded.estimator.get_params() == estimator.get_params()
+    np.testing.assert_array_equal(
+        loaded.predict_cumulative_incidence(X), whole.predict_cumulative_incidence(X))
+    with pytest.raises(ValueError, match="no training row has the event 2"):
+        chosen.refit(X[event != 2], (time[event != 2], event[event != 2]))
+    with pytest.raises(ValueError, match="refit needs a best epoch"):
+        CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, event)).refit(
+            X, (time, event))
+    second = CompetingRisks(estimator, causes=[1, 2]).fit(X, (time, event), init_model=whole)
+    with pytest.raises(ValueError, match="pass it to refit"):
+        second.refit(X, (time, event))
+    second.refit(X, (time, event), init_model=whole, checkpoint_dir=tmp_path / "c")
+    assert {path.name for path in (tmp_path / "c").iterdir()} == {"cause1", "cause2"}
+
+
+def test_settings_that_change_after_the_fit_are_for_the_next_one(tmp_path):
+    X, time, event = table()
+    model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, event))
+    want = model.score(X, (time, event)), model.evaluate(X, (time, event))
+    model.set_params(causes=[2, 1])
+    assert model.score(X, (time, event)) == want[0]
+    np.testing.assert_array_equal(model.evaluate(X, (time, event)), want[1])
+    model.save_model(tmp_path / "m")
+    loaded = CompetingRisks.load_model(tmp_path / "m")
+    assert loaded.causes_ == [1, 2] and loaded.score(X, (time, event)) == want[0]
+
+
+def test_rows_that_are_certain_to_end_have_a_brier_score():
+    """The parts of 1 can add up to a little more than 1, the score of which was nan."""
+    rng = np.random.default_rng(0)
+    X, time = np.zeros((4000, 1)), np.arange(4000) % 400 + 1.0
+    event = rng.integers(1, 3, 4000)
+    event[-1] = 0
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, event))
+    factors = rng.uniform(0, 20, (4000, 1, 30)), np.full((4000, 1, 30), -40.0)  # hardly any 2
+    for est, factor in zip(model.estimators_, factors, strict=True):
+        est._predict_members_transformed = lambda X, f=factor: f
+    assert model.predict_cumulative_incidence(X).max() <= 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert np.isfinite(model.evaluate(X, (time, event))).all()
 
 
 @pytest.mark.parametrize("causes", [[1, 2], np.array([2, 1]), (2.0, 1.0)])

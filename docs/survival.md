@@ -197,25 +197,34 @@ cumulative incidence function (CIF) or the absolute risk:
 from masamlp import CompetingRisks
 
 cause = np.where(event, rng.integers(1, 3, 1000), 0)  # 0: censored, 1: relapse, 2: death
+y = np.column_stack([time, cause])
 one = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
-both = CompetingRisks(one, causes=[1, 2]).fit(X, (time, cause))
-both.predict_cumulative_incidence(X, [0.5, 1])        # (rows, causes, times)
-both.predict_survival_function(X, [0.5, 1])           # neither until then
-both.evaluate(X, (time, cause), times=[0.5, 1, 2])    # Brier score of each cause
-both.score(X, (time, cause))                          # to compare settings: larger is better
+both = CompetingRisks(one, causes=[1, 2]).fit(X[:800], y[:800])
+both.score(X[800:], y[800:])                          # to compare settings: larger is better
+both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # Brier score of each cause
+final = both.refit(X, y)                              # all rows, each cause to its best epoch
+risk = final.predict_cumulative_incidence(X, [0.5, 1])  # (rows, causes, times)
+risk[:, 0, 1]                                         # a relapse until 1: the first cause
+final.predict_survival_function(X, [0.5, 1])          # neither until then
 ```
 
+**Which causes.** Name every way in which a row can end, also those that you do not want to
+predict. A row that ended by something else is not censored: with the event 0 it counts as one
+that could still have the others later, and their probabilities come out too high.
+
 A row ends with its first event. So "death" here is a death without a relapse before it, and
-`predict_survival_function` is the probability of neither. For death as such, before or after a
-relapse, fit a plain `MasaSurvival` to the time of the death.
+`predict_survival_function` is the probability of neither. Death as such, before or after a
+relapse, is another table: fit a plain `MasaSurvival` to the time of the death, or for the living
+the last time they were seen, also after a relapse. `(time, cause == 2)` is not that.
 
 **How it works.** It trains one `MasaSurvival` per cause, in `estimators_`, on all rows, with those
 that ended by another cause as censored: up to then nothing had happened by this one. These are
 cause-specific hazards; it is not the model of Fine and Gray. The cumulative incidences and the
 probability of no event add up to 1 at every time. Without effects of the columns they are the
-Aalen-Johansen estimates, also where several causes have events at the same time. The causes may
-depend on each other. Only the rows with event 0 have to be censored for reasons that have
-nothing to do with what would have come, given the columns.
+Aalen-Johansen estimates, also where several causes have events at the same time, but not where
+steps of few rows were joined because rows enter late. The causes may depend on each other. Only
+the rows with event 0 have to be censored for reasons that have nothing to do with what would
+have come, given the columns.
 
 **One curve alone is not a forecast.** `1 - S` of one of the `estimators_` leaves out that the other
 causes take rows away, so it is too high, and those of all causes can add up to more than 1. With
@@ -223,19 +232,23 @@ two causes of equal and constant risk, half of the rows end by each, but `1 - S`
 both. It would be what happens in a world without the other causes only if the causes had
 nothing to do with each other, given the columns, and no data can show that.
 
-**Who will have it by when** is a question for `predict_cumulative_incidence(X, [t])[:, k, 0]`. Do
-not sort rows by the prediction of one of the `estimators_`: a customer who may cancel soon but
-will move to another product even sooner has a high risk to cancel at any moment, and yet seldom
-does. To see what a column does to the incidence, predict twice, with two values of it.
+**Who will have it by when** is a question for `predict_cumulative_incidence(X, [t])[:, k, 0]`,
+where `k` counts `causes` from 0. Do not sort rows by the prediction of one of the `estimators_`,
+nor judge the order by its `score`: a customer who may cancel soon but will move to another
+product even sooner has a high risk to cancel at any moment, and yet seldom does. To see what a
+column does to the incidence, predict twice, with two values of it.
 
 **Settings.** With `restore_best` or `early_stopping_rounds` every cause gets its own best epoch,
 so that a frequent one does not decide for a rare one. All of them validate on the same rows: an
 `eval_set`, or what `validation_fraction` holds out. Without one of these two options every cause
-keeps its last epoch, even with an `eval_set`. A cause with few events still learns little.
-`score` is the log-likelihood of when the rows ended and by which cause, for a `GridSearchCV` over
-`estimator__learning_rate` and the like. It also takes rows that enter late, which `evaluate` does
-not. `init_model` is another `CompetingRisks` with the same causes. `alive_at`, times for each
-row, `save_model` and `load_model` work as above.
+keeps its last epoch, even with an `eval_set`. `callbacks` is a list for all causes, which are
+trained one after the other, or a dict such as `{1: [...], 2: [...]}`: one that stops when a time
+is up would leave nothing to the second cause. `score` is the log-likelihood of when the rows
+ended and by which cause, for a `GridSearchCV` over `estimator__learning_rate` and the like, with
+`y` as an array. It also takes rows that enter late, which `evaluate` does not. `init_model` is
+another `CompetingRisks` with the same causes. `alive_at`, times for each row, `save_model` and
+`load_model` work as above; there is no `predict`, quantile or mean time. After the fit,
+settings such as the `device` belong to each of the `estimators_`.
 
 ## Metrics
 
