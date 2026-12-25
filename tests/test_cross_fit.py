@@ -634,7 +634,8 @@ def test_the_folds_that_still_fit_can_stay(table, tmp_path):
     first = cross_fit(est, X, y, **call)
     new = y.copy()
     new[-1] += 1.0
-    with pytest.raises(ValueError, match=r"fold 2: .* only .*fold2: fold 1 still fits"):
+    words = r"fold 2: .* Fold 1 still fits. .* only .*fold2. To begin anew"
+    with pytest.raises(ValueError, match=words):
         cross_fit(est, X, new, **call)
     for path in (tmp_path / "fold2").glob("member*.pt"):
         path.unlink()
@@ -714,7 +715,7 @@ def test_the_folds_by_time_of_the_readme(table):
     X, y = table
     text = (Path(__file__).parents[1] / "README.md").read_text()
     code = text.split("# time: of each row")[1].split("```")[0].split("fitted =")[0]
-    time = pd.Series(np.random.default_rng(1).permutation(np.repeat(np.arange(30), 5)))
+    time = pd.Series(np.random.default_rng(1).permutation(np.repeat(np.arange(50), 3)))
     time.index = known_at = np.arange(150)[::-1]  # labels that are not positions
     known = pd.Series(time.to_numpy() + 2, index=known_at)
     names = {"np": np, "time": time, "known": known, "TimeSeriesSplit": TimeSeriesSplit}

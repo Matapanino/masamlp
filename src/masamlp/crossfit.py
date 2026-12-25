@@ -209,11 +209,15 @@ def cross_fit(
                 eval_set=[(take[chosen], y[chosen])], **extra,
             )
         except AnotherFit as err:
-            # What was given to the folds before it, their rows among them, is what they had.
-            only = f". Or delete only {folders[i]}: fold {done[-1]} still fits" if done else ""
+            advice = "All folds have to be of one call: to"
+            if done:  # it had the same rows and settings, as far as these can be compared
+                advice = (
+                    f"Fold {done[-1]} still fits. So if nothing but the data was changed, delete "
+                    f"only {folders[i]}. To"
+                )
             raise ValueError(
-                f"fold {i}: {err}. All folds have to be of one call: to begin anew, delete "
-                f"folds.npz and fold0, fold1 and so on in {checkpoint_dir}{only}"
+                f"fold {i}: {err}. {advice} begin anew, delete folds.npz and fold0, fold1 and so "
+                f"on in {checkpoint_dir}"
             ) from err
         done.append(i)
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
