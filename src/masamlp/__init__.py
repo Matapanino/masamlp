@@ -29,12 +29,14 @@ from masamlp.presets import (
 )
 from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
+from masamlp.survival import MasaSurvival
 
 __version__ = "0.16.1"
 
 __all__ = [
     "MasaRegressor",
     "MasaClassifier",
+    "MasaSurvival",
     "RealPackClassifier",
     "RealPackRegressor",
     "BaseMetric",
