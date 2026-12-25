@@ -1809,7 +1809,7 @@ def test_what_a_prediction_rests_on():
             way = range(a + 1 if a else 0, b + 1)
             return bool(any(hit[t] for t in way) or b > a and (
                 few[b] or sum(few[t] for t in way if t) > 0.1 * (b - a)
-                or sum(none[t] for t in way if t) > 0.01 * (b - a)))
+                or sum(none[t] for t in way if t) > 0.05 * (b - a)))
 
         got = curve.rests_on_few(a, times)
         assert got.tolist() == [
@@ -1828,16 +1828,16 @@ def test_an_early_time_counts_whatever_else_is_asked():
     X, y = np.zeros((1000, 1)), (np.ones(1000), np.minimum(time, 400), (time < 400).astype(float))
     model = MasaSurvival(**UNTRAINED).fit(X, y)
     said = "from 0 to 1: .* For 1000 of the 1000 .* the values for {} unsure.* all later times"
-    for times, which in (([1], "time 1"), ([99], "time 99"), ([99, 365], "time 99"),
+    for times, which in (([1], "time 1"), ([19], "time 19"), ([19, 365], "time 19"),
                          ([1, 9, 365], "times from 1 to 9"),
                          (np.tile([365.0, 1, 9], (1000, 1)), "times from 1 to 9"),
-                         (np.linspace(0, 365, 1000), "times from 0.365365 to 99.7447")):
+                         (np.linspace(0, 365, 1000), "times from 0.365365 to 19.7297")):
         with pytest.warns(UserWarning, match=said.format(which)):
             model.predict_survival_function(X, times)
-    with warnings.catch_warnings():  # a day is less than a hundredth of these
+    with warnings.catch_warnings():  # a day is less than a twentieth of these
         warnings.simplefilter("error")
-        model.predict_survival_function(X, [101])
-        model.predict_survival_function(X, [101, 365])
+        model.predict_survival_function(X, [21])
+        model.predict_survival_function(X, [21, 365])
         # And a tenth is enough where some rows were there, without an event.
         some = np.r_[np.zeros(5), y[0][5:]], np.r_[np.full(5, 400.0), y[1][5:]], y[2]
         some[2][:5] = 0

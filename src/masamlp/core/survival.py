@@ -172,7 +172,7 @@ class PopulationCurve:
         """Which of ``times`` ``(t,)`` or ``(n, t)`` rest on less than ``few`` rows, for each row
         with a ``start`` ``(n,)``: ``(n, t)``. Less were under observation at that time, or in a
         part of the way from the start to it in which something happened or that is more than a
-        tenth of the way, or a hundredth if nobody was there. A time up to the start rests on
+        tenth of the way, or a twentieth if nobody was there. A time up to the start rests on
         nothing."""
         at = np.maximum(self.watched[0], 0.0)
         there, spans = self.n_at_risk(at), np.diff(at, prepend=0.0)
@@ -183,7 +183,7 @@ class PopulationCurve:
         found = np.empty((len(start), times.shape[-1]), dtype=bool)
         for k, t in enumerate(times.T):
             found[:, k] = self.n_at_risk(t) < self.few
-            for length, share in ((few, 0.1), (none, 0.01)):
+            for length, share in ((few, 0.1), (none, 0.05)):
                 part = np.interp(t, at, length) - np.interp(start, at, length)
                 found[:, k] |= part > share * (t - start)
             found[:, k] &= t > start

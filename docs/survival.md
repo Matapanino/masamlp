@@ -135,7 +135,7 @@ an error.
   `late.n_at_risk([0, 0.01, 0.1])` counts them. An error there moves the whole curve after it,
   but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
-  too high from there on, at all later times. A gap of less than a hundredth of the time that
+  too high from there on, at all later times. A gap of less than a twentieth of the time that
   you ask about gives no warning, nor does a tenth in which a few rows were watched. Only you can
   know whether it matters: if one in ten patients dies in the first day and all of yours joined
   after it, the curves from 0 on leave that out.
