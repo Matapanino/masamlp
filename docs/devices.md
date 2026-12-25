@@ -118,9 +118,9 @@ enough. Design record: ADR 0002/0003/0004; survey:
   never changes convergence behavior per device. TPUs like large batches:
   for throughput on big data, set `batch_size` (and re-tune
   `learning_rate`) explicitly.
-- All models but `gnn`, `gpt` and `xrfm`, which have not been tried, train and
-  predict on XLA. Speed targets and measurements
-  cover the matmul-heavy six (resnet, realmlp, ft_transformer,
+- All models but `gnn`, `gpt`, `xrfm`, `hierarchical_realmlp` and
+  `auxiliary_ordinal`, which have not been tried, train and predict on XLA. Speed targets and
+  measurements cover the matmul-heavy six (resnet, realmlp, ft_transformer,
   tab_transformer, tabr, modernnca) — see `docs/verdicts/`. The
   entmax/sort-based models (danet, gandalf, grn) and lnn work but are not
   tuned for TPU.

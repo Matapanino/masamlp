@@ -69,6 +69,13 @@ from masamlp import MasaClassifier, aoarm_params
 model = MasaClassifier(**aoarm_params(n_rows=len(X_train)))
 ```
 
+This is experimental, and not the way to the best score. On 30 public tables, with at most 10,000
+rows to train on, the loss of this preset was 15% above that of `realmlp_td_params` on average (5%
+on the median table), in about five times the time. Averaged with RealMLP it helped as much as more
+seeds of RealMLP do in the same time, not more. What RealMLP cannot do is to
+[draw rows and fill gaps](#rows-and-evidence); how good those are on real tables has not been
+measured.
+
 The preset sets `label_position="any"` in `model_params`, which makes the label one more
 column, turns on [exact numbers](#exact-numbers), and scales the network and the number
 of updates to the table.

@@ -97,7 +97,7 @@ there is none. The options of each model are in
 | | `modernnca` | Weighted mean of the targets of near rows. `modernnca_params()` | As `tabr` |
 | | `gnn` | Rows that share a value pass on their targets, [around another network](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#gnn--graph-network-over-the-rows) | Ids and categories with few rows each. With a few hundred rows it can be worse than the other network alone |
 | | `xrfm` | Kernel regression that [learns which directions matter](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric), without epochs. `xrfm_params()` | Up to some 10,000 rows, mostly numbers, some of which matter more than others, and a target that is not mostly noise. Up to 10,000 rows, the time grows with their cube |
-| **Generative** | `gpt` | Learns how the rows of each class look, and applies Bayes' rule. `gpt_params()` for large tables on a GPU. `aoarm_params(n_rows)` learns the label too, for tables of any size and for regression | As a member of a blend, because it makes other mistakes, and to [draw or complete rows](https://github.com/Matapanino/masamlp/blob/main/docs/generative.md) |
+| **Generative** | `gpt` | Learns how the rows of each class look, and applies Bayes' rule. `gpt_params()` for large tables on a GPU | As a member of a blend, because it makes other mistakes, and to [draw or complete rows](https://github.com/Matapanino/masamlp/blob/main/docs/generative.md) |
 
 `tabr`, `modernnca` and `gnn` keep the training rows with their labels. Asked about such a row, they
 find the row itself, and look far better than they are:
@@ -144,6 +144,8 @@ from masamlp import time_folds
 folds = time_folds(time, known=known, as_of=as_of, test_days=7)
 fitted = cross_fit(estimator, X, y, cv=folds)
 ```
+
+Rows that no fold holds out, such as those before the first one, have NaN in `oof_prediction_`.
 
 [docs/validation.md](https://github.com/Matapanino/masamlp/blob/main/docs/validation.md) says how to describe your case. It also has blends, one
 model from all rows, starting from a fitted model and continuing an interrupted fit.

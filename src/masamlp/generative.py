@@ -173,7 +173,7 @@ def field_log_likelihood(est: MasaClassifier, X: Any, batch_size: int = 2048) ->
     Summed over columns and added to the log prior, it is the log posterior up
     to a constant (for one network, exactly the model's own, but with
     ``label_position="any"`` that of ``read="first"``, not of the default ``"last"``).
-    A column's difference between classes is its evidence, which makes a useful
+    A column's difference between classes is its evidence, which can be a
     feature for a second-stage model.
     """
     members = _members(est)
