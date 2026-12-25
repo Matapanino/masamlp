@@ -44,6 +44,7 @@ _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
 _CAT_MISSING = ("unknown", "category")
 #: Bound on common-scale values, in standard deviations.
 _COMMON_LIMIT = 1e4
+_ROWS_AT_ONCE = 100_000
 # Categories are stored as the str() of their values, which JSON can hold. The same
 # number has other strings in columns of other dtypes; _same_number lists them.
 _MISSING = "__nan__"
@@ -151,18 +152,27 @@ def _normal_ppf(u: np.ndarray) -> np.ndarray:
 
 
 def _column_quantiles(x: np.ndarray, m: int) -> np.ndarray:
-    """``np.quantile(x, np.linspace(0, 1, m), axis=0)`` with one sort per column.
+    """``np.quantile(x, np.linspace(0, 1, m), axis=0)`` with one sort per column, in place.
 
     NumPy selects the ``m`` positions one by one, which is slow for columns with
     many equal values: 0.5 s for 150 one-hot columns of 3000 rows.
     """
-    x = np.sort(x, axis=0)
+    x.sort(axis=0)
     position = np.linspace(0.0, 1.0, m) * (len(x) - 1)
     below = np.floor(position).astype(np.int64)
     low, high = x[below], x[np.minimum(below + 1, len(x) - 1)]
     share = (position - below)[:, None]
     # The same two formulas as NumPy, for identical rounding.
     return np.where(share < 0.5, low + (high - low) * share, high - (high - low) * (1 - share))
+
+
+def _quartiles(x: np.ndarray) -> np.ndarray:
+    """Median, lower and upper quartile of every column, with a copy of one at a time."""
+    out = np.empty((3, x.shape[1]))
+    for j in range(x.shape[1]):
+        out[0, j] = np.median(x[:, j])
+        out[1:, j] = np.quantile(x[:, j], (0.25, 0.75))
+    return out
 
 
 def as_matrix(X: Any) -> np.ndarray:
@@ -264,6 +274,15 @@ class TabularPreprocessor:
             finite = col[np.isfinite(col)]
             self.medians_[j] = np.median(finite) if finite.size else 0.0
         num = self._impute(num)
+        self.common_idx_ = [
+            j for j, i in enumerate(self.numeric_idx_)
+            if self.feature_names_in_[i] in (self.common_scale_cols or ())
+        ]
+        if self.common_idx_:
+            block = num[:, self.common_idx_]
+            self.common_center_ = float(block.mean())
+            varies = block.max() > block.min()  # the std of tiny values can still be 0
+            self.common_scale_ = (float(block.std()) or 1.0) if varies else 1.0
 
         if self.numeric_scaler in ("quantile", "midrank"):
             m = int(min(self.max_quantiles, max(num.shape[0], 2)))
@@ -280,30 +299,19 @@ class TabularPreprocessor:
             std = num.std(axis=0)
             self.scale_ = np.where(varies & (std > 0), std, 1.0)
         elif self.numeric_scaler == "robust":
-            self.center_ = np.median(num, axis=0)
-            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
+            self.center_, q25, q75 = _quartiles(num)
             scale = q75 - q25
             self.scale_ = np.where(scale > 0, scale, 1.0)
         elif self.numeric_scaler == "rssc":
             # RealMLP: interquartile range, min-max fallback where it is zero,
             # and factor 0 for train-constant features (stay constant later).
-            self.center_ = np.median(num, axis=0)
-            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
+            self.center_, q25, q75 = _quartiles(num)
             quant_diff = q75 - q25
             zero_iqr = quant_diff == 0.0
             quant_diff[zero_iqr] = 0.5 * (num.max(axis=0) - num.min(axis=0))[zero_iqr]
             factors = 1.0 / (quant_diff + 1e-30)
             factors[quant_diff == 0.0] = 0.0
             self.factors_ = factors
-        self.common_idx_ = [
-            j for j, i in enumerate(self.numeric_idx_)
-            if self.feature_names_in_[i] in (self.common_scale_cols or ())
-        ]
-        if self.common_idx_:
-            block = num[:, self.common_idx_]
-            self.common_center_ = float(block.mean())
-            varies = block.max() > block.min()  # the std of tiny values can still be 0
-            self.common_scale_ = (float(block.std()) or 1.0) if varies else 1.0
         return self
 
     # ------------------------------------------------------------------ #
@@ -312,6 +320,16 @@ class TabularPreprocessor:
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
         self._check_columns(X, df)
+        n_num, n_cat = self.transform_width()
+        x_num = np.empty((len(df), n_num), dtype=np.float32)
+        x_cat = np.empty((len(df), n_cat), dtype=np.int64)
+        # Some rows at a time: a step needs several float64 copies of what it works on.
+        for start in range(0, len(df), _ROWS_AT_ONCE):
+            rows = slice(start, start + _ROWS_AT_ONCE)
+            x_num[rows], x_cat[rows] = self._transform(df.iloc[rows])
+        return x_num, x_cat
+
+    def _transform(self, df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
         num = self._matrix(df)
         missing = np.where(np.isfinite(num[:, self.missing_pos_]), -1.0, 1.0)
         num = self._impute(num)
@@ -423,7 +441,7 @@ class TabularPreprocessor:
             # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
             # pd.NA among numbers would prevent that.
             return pd.DataFrame(np.where(pd.isna(arr), None, arr)).infer_objects()
-        return pd.DataFrame(arr)
+        return pd.DataFrame(arr, copy=False)
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
         if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
@@ -490,7 +508,8 @@ class TabularPreprocessor:
         return {i % n for i in idx}
 
     def _numbers(self, df: pd.DataFrame) -> np.ndarray:
-        block = df.iloc[:, self.numeric_idx_]
+        every = self.numeric_idx_ == list(range(df.shape[1]))
+        block = df if every else df.iloc[:, self.numeric_idx_]  # iloc would copy an array
         times = [j for j, dtype in enumerate(block.dtypes) if dtype.kind in "mM"]
         if not times:
             return block.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)

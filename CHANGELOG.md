@@ -62,6 +62,11 @@ New:
   largest one, choose the epoch.
 - All warnings name the line of your code, also those that come from inside the training.
 
+Memory, with unchanged results:
+
+- The preprocessing needs about half as much memory on top of the table: `fit` holds one float64
+  copy of it instead of two, and predictions work on 100,000 rows at a time.
+
 Results that change without a new argument:
 
 - A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
