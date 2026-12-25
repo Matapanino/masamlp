@@ -55,8 +55,8 @@ import torch
 from torch import Tensor, nn
 
 from masamlp.core.trainer import flat_cos
-from masamlp.models.base import FeatureEmbedding
-from masamlp.models.layers import ScalingLayer
+from masamlp.models.base import FeatureEmbedding, LinearSkip
+from masamlp.models.layers import Mish, ScalingLayer, mish
 from masamlp.models.realmlp import (
     ParametricActivation,
     ScheduledDropout,
@@ -66,11 +66,15 @@ from masamlp.models.realmlp import (
 # RealM owns its BatchEnsemble activation/initialization paths. Its supported
 # surface must not grow when the separate RealMLP implementation adds options.
 _ACTIVATIONS = {
-    "mish": torch.nn.functional.mish,
+    "mish": mish,
     "selu": torch.selu,
     "relu": torch.relu,
 }
 _INIT_MODES = ("ntp", "std+he5")
+
+#: Size of the largest activation, ``(rows, k, width)``, in the ``std+he5`` start
+#: of several members. The walk holds about four of them at once.
+_INIT_BYTES = 64 * 2**20
 
 #: ``member_init`` values for the **first** adapter — the one that turns the
 #: shared embedding into k different member representations.  ``"auto"``
@@ -129,9 +133,9 @@ class BatchEnsembleLinear(nn.Module):
         The resulting ``(d_out,)`` bias is copied to every member.
         """
         n, k, d_in = x.shape
-        flat = (x * self.r).reshape(n * k, d_in)
         w = torch.randn_like(self.weight)
-        pre = (flat @ w) / math.sqrt(d_in)
+        # Divided as in forward, not always by the root of d_in.
+        pre = ((x * self.r).reshape(n * k, d_in) @ w) / math.sqrt(self.in_features)
         std = pre.std(dim=0, correction=0, keepdim=True)
         # A constant unit has no variance to normalize; keep its random weight scale.
         std = torch.where(std == 0, torch.ones_like(std), std.clamp_min(1e-30))
@@ -223,6 +227,8 @@ class RealMNet(nn.Module):
         *,
         preserve_output_bias_init: bool = False,
         pytabkit_decay: bool = False,
+        linear_skip_idx: list[int] | None = None,
+        linear_skip_lr_factor: float = 1.0,
     ) -> None:
         super().__init__()
         if not isinstance(k, int) or isinstance(k, bool) or k < 1:
@@ -274,7 +280,7 @@ class RealMNet(nn.Module):
             self._init_first_adapter(k, embedding.d_out, member_init, adapter_std)
         )
         fn = _ACTIVATIONS[activation]
-        act_cls = {"mish": nn.Mish, "selu": nn.SELU, "relu": nn.ReLU}[activation]
+        act_cls = {"mish": Mish, "selu": nn.SELU, "relu": nn.ReLU}[activation]
         layers: list[nn.Module] = []
         d_in = embedding.d_out
         for width in hidden_sizes:
@@ -289,10 +295,16 @@ class RealMNet(nn.Module):
                     else nn.Dropout(dropout)
                 )
             d_in = width
+        if layers:
+            layers[0].in_features = getattr(embedding, "fan_in", embedding.d_out)
         self.trunk = nn.Sequential(*layers)
         self.output_layer = EnsembleNTPHead(d_in, out_dim, k, zero_init=zero_init_output)
-        if scale_position == "first_layer":
+        if scale_position == "first_layer" and getattr(embedding, "num_scaling", True):
             self.front_scale = ScalingLayer(embedding.d_out)
+        if linear_skip_idx is not None:
+            self.linear_skip = LinearSkip(
+                linear_skip_idx, embedding.n_num, out_dim, linear_skip_lr_factor
+            )
 
     @staticmethod
     def _init_first_adapter(k: int, d: int, member_init: str, std: float) -> Tensor:
@@ -329,15 +341,25 @@ class RealMNet(nn.Module):
         if not member_batches:
             h = h.unsqueeze(1)
         h = h * self.first_adapter                    # (n, k, e) per member
-        return self.output_layer(self.trunk(h))      # (n, k, out_dim)
+        out = self.output_layer(self.trunk(h))       # (n, k, out_dim)
+        skip = getattr(self, "linear_skip", None)
+        return out if skip is None else out + skip(x_num)
 
     @torch.no_grad()
     def data_init(self, x_num: Tensor, x_cat: Tensor) -> None:
         """Estimator hook: pytabkit's data-driven RealMLP-TD init, walked over
         the **member** activations (see :meth:`BatchEnsembleLinear.data_init_`).
-        A no-op under the default ``init_mode="ntp"``."""
+        A no-op under the default ``init_mode="ntp"``. Every row counts ``k``
+        times, so several members share a budget of memory and see fewer rows
+        of a large table."""
         if self.init_mode != "std+he5":
             return
+        layers = [m for m in self.trunk if isinstance(m, BatchEnsembleLinear)]
+        widest = max([self.first_adapter.shape[-1]] + [m.weight.shape[1] for m in layers])
+        take = max(1, _INIT_BYTES // (4 * self.k * widest))
+        if self.k > 1 and len(x_num) > take:
+            rows = torch.randperm(len(x_num))[:take]
+            x_num, x_cat = x_num[rows], x_cat[rows]
         was_training = self.training
         self.eval()                      # dropout must be identity during the walk
         h = self.embedding(x_num, x_cat)
@@ -391,11 +413,13 @@ class RealMNet(nn.Module):
             if self.embedding.num_embedding is not None
             else []
         )
+        skip = getattr(self, "linear_skip", None)
+        own = [skip.param_group()] if skip is not None else []
         first_w = [first.weight] if first is not None else []
         first_b = [first.bias] if first is not None else []
         assigned = {
             id(p) for p in adapters + weights + biases + scale + act + plr + first_w + first_b
-        }
+        } | {id(p) for g in own for p in g["params"]}
         other = [p for p in self.parameters() if p.requires_grad and id(p) not in assigned]
         ff = self.first_layer_lr_factor
         bf = self.bias_lr_factor * af
@@ -418,5 +442,6 @@ class RealMNet(nn.Module):
             {"params": act, "lr_factor": self.act_lr_factor},
             {"params": plr, "lr_factor": self.plr_lr_factor},
             {"params": other, "lr_factor": 1.0},
+            *own,
         ]
         return [g for g in groups if g["params"]]

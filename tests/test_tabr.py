@@ -3,6 +3,7 @@ import pytest
 import torch
 
 from masamlp.classifier import MasaClassifier
+from masamlp.core.objectives import make_objective
 from masamlp.models import build_model
 from masamlp.regressor import MasaRegressor
 
@@ -37,9 +38,35 @@ def test_tabr_roundtrip_keeps_candidates(tmp_path, clf_data):
     )
 
 
-def test_tabr_multioutput_regression_rejected():
-    with pytest.raises(ValueError, match="multi-output"):
-        build_model("tabr", dict(_PARAMS), 4, [], 2, None)
+def test_tabr_several_targets(tmp_path, reg_data):
+    X, y, X_test, y_test = reg_data
+    Y, Y_test = (np.column_stack([t, -2 * t + 5]) for t in (y, y_test))
+    m = MasaRegressor(n_epochs=40, batch_size=32, **_KW).fit(X, Y)
+    pred = m.predict(X_test)
+    assert pred.shape == Y_test.shape
+    assert (((pred - Y_test) ** 2).mean(0) < ((Y_test - Y.mean(0)) ** 2).mean(0) / 2).all()
+    m.save_model(tmp_path / "model")
+    np.testing.assert_allclose(
+        MasaRegressor.load_model(tmp_path / "model").predict(X_test), pred, rtol=0, atol=1e-5
+    )
+
+
+def test_tabr_reads_the_labels_of_every_target():
+    model = build_model("tabr", dict(_PARAMS), 4, [], 2, None).eval()
+    x_num, x_cat, y = torch.randn(30, 4), torch.zeros(30, 0, dtype=torch.int64), torch.randn(30, 2)
+    raws = []
+    for change in ([0.0, 0.0], [1.0, 0.0], [0.0, 1.0]):
+        model.set_candidates(x_num, x_cat, y + torch.tensor(change))
+        raws.append(model(x_num, x_cat))
+    assert raws[0].shape == (30, 2)
+    assert not torch.allclose(raws[0], raws[1]) and not torch.allclose(raws[0], raws[2])
+
+
+def test_tabr_needs_one_output_for_each_target(reg_data):
+    X, y, _, _ = reg_data
+    objective = make_objective(lambda raw, y: ((raw - y[:, None]) ** 2).mean(1), out_dim=3)
+    with pytest.raises(ValueError, match=r"3 output\(s\) for 1 target"):
+        MasaRegressor(objective=objective, n_epochs=1, **_KW).fit(X, y)
 
 
 def test_tabr_forward_without_candidates_raises():

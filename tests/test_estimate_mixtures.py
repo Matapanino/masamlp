@@ -35,7 +35,7 @@ _KW = dict(model_params={"hidden_sizes": [16]}, n_epochs=2, batch_size=64, devic
            n_threads=1, learning_rate=0.01)
 
 
-@pytest.mark.parametrize("scaler", ["quantile", "standard", "robust", "rssc", "none"])
+@pytest.mark.parametrize("scaler", ["quantile", "midrank", "standard", "robust", "rssc", "none"])
 def test_estimates_share_one_scale_and_other_columns_keep_theirs(scaler):
     df, _ = _frame()
     df.loc[3, "fine"] = np.nan

@@ -34,10 +34,11 @@ from torch.nn.modules.batchnorm import _BatchNorm
 from masamlp.core.callbacks import EpochHook
 from masamlp.core.checkpoint import FitCheckpoint, restore_rng, rng_state
 from masamlp.core.device import resolve_amp, resolve_device, set_threads
-from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric
-from masamlp.core.objectives import _OBJECTIVE_REGISTRY, BaseObjective
+from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
+from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective
 from masamlp.core.optimizers import (
     StackedAdamW,
+    load_optimizer_state,
     muon_param_groups,
     optimizer_eval,
     optimizer_train,
@@ -46,6 +47,7 @@ from masamlp.core.optimizers import (
 from masamlp.core.schedules import resolve_epoch_count, resolve_schedule
 from masamlp.core.trainer import (
     NEVER_FINITE,
+    NEVER_TRAINED,
     EarlyStopper,
     EvalSet,
     TrainerConfig,
@@ -57,7 +59,12 @@ from masamlp.core.trainer import (
     _may_have_zero_weight_batch,
     _prediction_inputs,
     _resolve_batch_size,
+    batch_generator,
+    ema_decay_at,
+    eval_rows,
     forward_in_chunks,
+    scaled_step,
+    transform_batch,
     weighted_loss,
 )
 from masamlp.data.dataset import TabularData
@@ -91,10 +98,12 @@ def check_vectorizable(model: nn.Module, model_name: str | None = None) -> None:
             )
 
 
-def _name_factors(model: nn.Module) -> dict[str, tuple[float, float]]:
+def _name_factors(
+    model: nn.Module, param_factors: dict[str, dict[str, float]] | None = None
+) -> dict[str, tuple[float, float]]:
     """(lr_factor, wd_factor) per parameter name, from the member-0 grouping."""
     by_id: dict[int, tuple[float, float]] = {}
-    for group in _build_param_groups(model, [], 1.0):
+    for group in _build_param_groups(model, [], 1.0, param_factors=param_factors):
         for p in group["params"]:
             by_id[id(p)] = (group["lr_factor"], group["wd_factor"])
     return {name: by_id.get(id(p), (1.0, 1.0)) for name, p in model.named_parameters()}
@@ -115,7 +124,7 @@ def member_losses(
     :func:`weighted_loss` call per member.
     """
     raw = raw.float()
-    if raw.ndim != 3 or type(objective) not in _ROWWISE_OBJECTIVES:
+    if raw.ndim != 3 or type(objective) not in ROWWISE_OBJECTIVES:
         return torch.stack(
             [weighted_loss(objective, y, r, weight, member_batches=member_batches) for r in raw]
         )
@@ -126,9 +135,6 @@ def member_losses(
         return loss.mean(dim=1)
     total = weight.sum()
     return (loss * weight).sum(dim=1) / torch.where(total > 0, total, torch.ones_like(total))
-
-
-_ROWWISE_OBJECTIVES = frozenset(_OBJECTIVE_REGISTRY.values())
 
 
 def _per_member(value: Any, k: int, name: str) -> list:
@@ -153,20 +159,30 @@ def _member_optimizer(
     slices of the stacked storage (whose gradients the caller must assign).
     """
     config = configs[0]
-    factors = [_name_factors(model) for model in models]
+    factors = [_name_factors(model, config.param_factors) for model in models]
     same = all(
         f == factors[0]
         and c.learning_rate == config.learning_rate
         and c.weight_decay == config.weight_decay
         for f, c in zip(factors, configs, strict=True)
     )
-    adam = config.optimizer in ("adam", "adamw")
-    if adam and not same:
+    if not same:
+        # Below, torch checks the settings of the first member at most.
+        for model, c in zip(models, configs, strict=True):
+            group = {"params": [torch.zeros(1)],
+                     "pytabkit_decay": getattr(model, "pytabkit_decay", False)}
+            _make_optimizer(c.optimizer, [group], c.learning_rate, c.weight_decay, c.betas,
+                            c.weight_decay_mode)
+    if config.optimizer in ("adam", "adamw") and not same:
+        if config.optimizer_fused:
+            warnings.warn(
+                "optimizer_fused has no effect on vectorized members with different learning "
+                "rates or weight decays; they share an optimizer without a fused kernel",
+                stacklevel=2,
+            )
         coupled = config.weight_decay_mode == "coupled" or (
             config.weight_decay_mode == "auto" and config.optimizer == "adam"
         )
-        if coupled and any(getattr(m, "pytabkit_decay", False) for m in models):
-            raise ValueError("pytabkit_decay requires decoupled Adam/AdamW")
 
         def column(name: str, values: list[float]) -> Tensor:
             p = params[name]
@@ -201,7 +217,9 @@ def _member_optimizer(
             member = {name: p.detach()[j].requires_grad_(True) for name, p in params.items()}
             slices.append(member)
             names = {id(p): name for name, p in model.named_parameters()}
-            member_groups = _build_param_groups(model, [], member_config.learning_rate)
+            member_groups = _build_param_groups(
+                model, [], member_config.learning_rate, param_factors=config.param_factors
+            )
             if config.optimizer == "muon":
                 member_groups = muon_param_groups(model, member_groups)
             for group in member_groups:
@@ -236,6 +254,26 @@ def _clip_member_grads(params: list[Tensor], max_norm: float) -> None:
         g.mul_(scale.view(-1, *[1] * (g.ndim - 1)))
 
 
+def _buffer_names(model: nn.Module) -> dict[str, str]:
+    """Every name of a buffer, with the first name of the same tensor."""
+    first: dict[int, str] = {}
+    named = model.named_buffers(remove_duplicate=False)
+    return {name: first.setdefault(id(buffer), name) for name, buffer in named}
+
+
+def _check_same_buffers(before: dict[str, str], after: dict[str, str]) -> None:
+    changed = sorted(
+        before.keys() ^ after.keys()
+        | {n for n, first in before.items() if after.get(n) != after.get(first)}
+    )
+    if changed:
+        raise ValueError(
+            "set_schedule_t of this model filled or emptied a buffer, or separated a shared one: "
+            f"{changed}. Members that train together would not see the new value; register each "
+            'buffer with a tensor of its own, or use ens_mode="loop"'
+        )
+
+
 def fit_vectorized(
     models: list[nn.Module],
     objective: BaseObjective | list[BaseObjective],
@@ -248,6 +286,7 @@ def fit_vectorized(
     checkpoint: FitCheckpoint | None = None,
     on_epoch: EpochHook | None = None,
     shared_epoch: bool = False,
+    batch_seed: int | None = None,
 ) -> list[TrainResult]:
     """Train ``k`` models of one architecture together.
 
@@ -263,6 +302,9 @@ def fit_vectorized(
 
     ``shared_epoch`` scores the average of the members' predictions and gives
     all of them its best epoch, instead of each member its own.
+
+    ``batch_seed`` replaces ``random_state`` for the batch order, so that several
+    calls can share their batches without sharing their dropout masks.
     """
     k = len(models)
     configs = _per_member(config, k, "config")
@@ -363,6 +405,12 @@ def fit_vectorized(
         rates = 1.0 - torch.stack(values)
         drop_ratios[name] = rates / rates[0]
     shared = {name for name in live_buffers if name not in drop_ratios}
+    # Where member 0 holds them: a schedule may also put a new tensor there.
+    held_at_first = _buffer_names(models[0])
+    places = {}
+    for name in live_buffers:
+        path, _, last = name.rpartition(".")
+        places[name] = models[0].get_submodule(path)._buffers, last
     buffer_dims = {name: None if name in shared else 0 for name in buffers}
     vmodel = torch.vmap(fmodel, in_dims=(0, buffer_dims, None, None), randomness="different")
 
@@ -400,9 +448,7 @@ def fit_vectorized(
             "that supports member-indexed inputs"
         )
     inner_k = int(getattr(base, "k", 1))
-    gen = torch.Generator()
-    if config.random_state is not None:
-        gen.manual_seed(config.random_state)
+    gen = batch_generator(config.random_state if batch_seed is None else batch_seed)
     # drop_last (pytabkit's default) makes every step a full batch; with
     # fewer rows than one batch there is nothing to drop.
     drop_last = bool(config.drop_last) and not full_batch and n >= batch_size
@@ -410,10 +456,14 @@ def fit_vectorized(
         1 if full_batch else int(n // batch_size if drop_last else np.ceil(n / batch_size))
     )
     total_steps = max(1, config.n_epochs * steps_per_epoch)
-    global_step = 0
+    global_step = updates = overflows = 0
 
+    metric_names = history_names(metrics)
     results = [
-        TrainResult(evals_result={es.name: {m.name: [] for m in metrics} for es in eval_sets})
+        TrainResult(
+            evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets},
+            full_batch=steps_per_epoch == 1 and not drop_last,
+        )
         for _ in range(k)
     ]
     tracking = config.early_stopping_rounds is not None and bool(eval_sets)
@@ -451,7 +501,8 @@ def fit_vectorized(
             return vmodel(final_params, buffers, *_prediction_inputs(data, start, stop))
 
         with torch.inference_mode():
-            chunks = list(forward_in_chunks(forward, len(data), config.eval_batch_size))
+            rows = eval_rows(base, config.eval_batch_size, device)
+            chunks = list(forward_in_chunks(forward, len(data), rows, base))
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:
@@ -482,11 +533,36 @@ def fit_vectorized(
             results[j].diverged = True
             training.remove(j)
 
+    def evaluate(members: list[int], epoch: int) -> None:
+        shared_score = None
+        for es in eval_sets:
+            preds = predict_members(es.data, members)
+            if tolerate_divergence:
+                drop_diverged([j for j in members if not np.isfinite(preds[j]).all()], epoch)
+                members = [j for j in members if j not in lost]
+            to_target = inverse_target or (lambda pred: pred)
+            if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
+                mean = to_target(np.mean([preds[j] for j in members], axis=0))
+                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
+            for j in members:
+                pred = to_target(preds[j])
+                for name, metric in zip(metric_names, metrics, strict=True):
+                    results[j].evals_result[es.name][name].append(
+                        evaluate_metric(metric, es.y_metric, pred)
+                    )
+        if stoppers is not None:
+            name0, metric0 = eval_sets[0].name, metrics[0].name
+            scores = {
+                j: shared_score if shared_epoch else results[j].evals_result[name0][metric0][-1]
+                for j in members
+            }
+            keep_weights([j for j in members if stoppers[j].update(scores[j], epoch)])
+
     first_epoch = epochs_run = 0
     saved = checkpoint.load() if checkpoint is not None else None
     if saved is not None:
         first_epoch, global_step = saved["epochs"], saved["global_step"]
-        epochs_run = first_epoch
+        epochs_run, updates, overflows = first_epoch, saved["updates"], saved["overflows"]
         with torch.no_grad():
             for live, stored in [
                 (params, saved["params"]),
@@ -496,7 +572,7 @@ def fit_vectorized(
                 for name, p in live.items():
                     p.copy_(stored[name])
         kept, lost, training = set(saved["kept"]), set(saved["lost"]), saved["training"]
-        optimizer.load_state_dict(saved["optimizer"])
+        load_optimizer_state(optimizer, saved["optimizer"])
         if scheduler is not None:
             scheduler.load_state_dict(saved["scheduler"])
         if saved["scaler"]:
@@ -515,6 +591,8 @@ def fit_vectorized(
         base.train()
         optimizer_train(optimizer)
         epoch_losses = torch.zeros(k, device=device)
+        used_rows = 0
+        tried = False
         batches = _make_epoch_batches(
             n_rows=n,
             batch_size=batch_size,
@@ -526,11 +604,15 @@ def fit_vectorized(
         )
         for idx in batches:
             batch = train if idx is None else train.slice(idx)
+            t = global_step / total_steps
+            global_step += 1
             # Match Trainer.fit: an all-zero-weight minibatch has no training
             # objective, so skip its optimizer step instead of dividing by 0.
             if check_zero_weight and not torch.any(batch.weight > 0):
                 continue
-            t = global_step / total_steps
+            n_batch = len(batch)
+            if config.batch_transform is not None:
+                batch = transform_batch(config.batch_transform, batch, whole=idx is None)
             if per_step_schedule is not None:
                 factor = per_step_schedule(t)
                 for group in optimizer.param_groups:
@@ -543,12 +625,15 @@ def fit_vectorized(
                     )
             if model_has_schedule:
                 models[0].set_schedule_t(t)
+                for name, (held, last) in places.items():
+                    live_buffers[name] = held[last]
+                    if name in shared:
+                        buffers[name] = held[last]
                 for name, ratio in drop_ratios.items():
                     buffers[name] = 1.0 - ratio * (1.0 - live_buffers[name])
             if ls_schedule is not None:
                 for obj, ls_base in zip(objectives, ls_bases, strict=True):
                     obj.label_smoothing = ls_base * ls_schedule(t)
-            global_step += 1
 
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled):
                 raw = vmodel(params, buffers, batch.x_num, batch.x_cat)  # (k, n, out)
@@ -575,70 +660,68 @@ def fit_vectorized(
             if config.grad_clip is not None:
                 scaler.unscale_(optimizer)
                 _clip_member_grads(stacked, config.grad_clip)
-            scale_before = scaler.get_scale() if ema_params is not None else None
-            scaler.step(optimizer)
-            scaler.update()
-            if ema_params is not None and scaler.get_scale() >= scale_before:
-                _ema_step(params, ema_params, ema_decay)
-            epoch_losses += losses.detach() * (len(batch) / n)
+            losses = losses.detach()
+            step_succeeded = scaled_step(scaler, optimizer, losses)
+            tried = True
+            if step_succeeded is not True:
+                # As in Trainer.fit: the infinite loss of a skipped step is no divergence.
+                counted = step_succeeded | torch.isfinite(losses).all()
+                losses = torch.where(counted, losses, 0.0)
+                n_batch = n_batch * counted
+                overflows += ~step_succeeded
+                if ema_params is not None:
+                    step_succeeded = bool(step_succeeded)  # a host sync
+            updates += step_succeeded
+            if ema_params is not None and step_succeeded:
+                _ema_step(params, ema_params, ema_decay_at(config, updates))
+            epoch_losses += losses * (n_batch / n)
+            used_rows += n_batch
 
+        if model_has_schedule:
+            _check_same_buffers(held_at_first, _buffer_names(models[0]))
         # One host sync per epoch keeps the GPU pipeline full.
-        epoch_values = epoch_losses.cpu().numpy()
-        drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
+        used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
+        epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
+        if tried:
+            drop_diverged([j for j in training if not np.isfinite(epoch_values[j])], epoch)
         if not training:
             break
         if scheduler is not None:
             scheduler.step()
 
         optimizer_eval(optimizer)
-        shared_score = None
-        for es in eval_sets:
-            preds = predict_members(es.data, training)
-            if tolerate_divergence:
-                drop_diverged(
-                    [j for j in training if not np.isfinite(preds[j]).all()], epoch
-                )
-            to_target = inverse_target or (lambda pred: pred)
-            if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
-                mean = to_target(np.mean([preds[j] for j in training], axis=0))
-                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
-            for j in training:
-                pred = to_target(preds[j])
-                for metric in metrics:
-                    results[j].evals_result[es.name][metric.name].append(
-                        evaluate_metric(metric, es.y_metric, pred)
-                    )
+        due = [j for j in training if epoch % config.eval_every == 0 or epoch == stop_epochs[j] - 1]
+        if eval_sets and due:
+            evaluate(due, epoch)
 
         if config.verbose > 0 and (epoch % config.verbose == 0 or epoch == executed_epochs - 1):
             parts = [f"[{epoch}] mean_train_loss: {np.mean(epoch_values[training]):.5f}"]
-            if eval_sets:
+            if eval_sets and due:
                 name0, metric0 = eval_sets[0].name, metrics[0].name
-                values = [results[j].evals_result[name0][metric0][-1] for j in training]
+                scored = [j for j in due if j not in lost]
+                values = [results[j].evals_result[name0][metric0][-1] for j in scored]
                 parts.append(f"{name0}-{metric0} (mean over {len(values)}): {np.mean(values):.5f}")
             print("  ".join(parts))
 
-        if stoppers is not None:
-            name0, metric0 = eval_sets[0].name, metrics[0].name
-            scores = {
-                j: shared_score if shared_epoch else results[j].evals_result[name0][metric0][-1]
-                for j in training
-            }
-            keep_weights([j for j in training if stoppers[j].update(scores[j], epoch)])
-            training = [j for j in training if not stoppers[j].should_stop]
-        elif keeps_weights:
+        if stoppers is None and keeps_weights:
             keep_weights([j for j in training if epoch == stop_epochs[j] - 1])
-        training = [j for j in training if epoch + 1 < stop_epochs[j]]
         halted = on_epoch is not None and on_epoch(
             epoch,
             epoch_values,
             [result.evals_result for result in results],
             member_state,
         )
+        rest = [j for j in training if j not in due]
+        if stoppers is not None:
+            training = [j for j in training if not stoppers[j].should_stop]
+        training = [j for j in training if epoch + 1 < stop_epochs[j]]
         if checkpoint is not None and (not training or halted or checkpoint.due()):
             checkpoint.save(
                 {
                     "epochs": epoch + 1,
                     "global_step": global_step,
+                    "updates": updates,
+                    "overflows": overflows,
                     "params": params,
                     "ema": ema_params or {},
                     "kept_params": kept_params,
@@ -653,9 +736,15 @@ def fit_vectorized(
                     "rng": rng_state(device, gen),
                 }
             )
+        if halted and eval_sets and rest:
+            # The callback made it their last epoch. The file above does not hold these
+            # scores: a fit that goes on from there would have had none here.
+            evaluate(rest, epoch)
         if not training or halted:
             break
 
+    if overflows and not updates:
+        raise NonFiniteError(NEVER_TRAINED)
     if stoppers is not None and executed_epochs:
         never = [j for j in range(k) if stoppers[j].best_epoch < 0 and j not in lost]
         if never and not tolerate_divergence:
@@ -678,11 +767,17 @@ def fit_vectorized(
 
     # Unstack back into the individual member modules. Non-persistent buffers
     # are shared rather than stacked and absent from ``state_dict``; member 0
-    # already holds the last schedule values and the others recompute theirs.
+    # already holds the last schedule values and the others recompute theirs. The
+    # others also get what the training wrote into member 0's.
+    written = dict(models[0].named_buffers(remove_duplicate=False))
     with torch.no_grad():
         for j, model in enumerate(models):
             model.load_state_dict(member_state(j))
-            if j > 0 and model_has_schedule and global_step:
-                model.set_schedule_t((global_step - 1) / total_steps)
+            if j:
+                if model_has_schedule and global_step:
+                    model.set_schedule_t((global_step - 1) / total_steps)
+                for name, buffer in model.named_buffers():
+                    if name in shared and not torch.equal(buffer, written[name]):
+                        buffer.copy_(written[name])
             model.eval()
     return results

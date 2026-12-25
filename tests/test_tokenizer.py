@@ -156,3 +156,21 @@ def test_generated_values_of_integer_types_numpy_does_not_know():
     tokens = FieldTokenizer().fit(frame)
     out = tokens.decode(tokens.transform(frame)[1], np.random.default_rng(0))["a"]
     np.testing.assert_allclose(out.astype(float), values)
+
+
+def test_a_number_outside_the_fitted_range_is_read_as_its_end():
+    """Its own digits never stood together in a training row."""
+    fitted = pd.DataFrame({"v": np.repeat(np.arange(1001), 3)})
+    tokenizer = FieldTokenizer().fit(fitted)
+    assert tokenizer.columns_[0]["kind"] == "digits"
+    codes = tokenizer.transform(pd.DataFrame({"v": [1500, 1000, -7, 0]}))[1]
+    assert (codes[0] == codes[1]).all() and (codes[2] == codes[3]).all()
+
+
+def test_dates_that_an_old_model_read_in_ticks_are_generated_in_ticks():
+    ticks = np.arange(10) * 1.6e17
+    tokenizer = FieldTokenizer(None).fit(pd.DataFrame({"when": ticks}))
+    tokenizer.dtypes_, tokenizer.times_in_seconds_ = ["datetime64[ns]"], False  # as in 0.16
+    codes = tokenizer.transform(pd.DataFrame({"when": ticks}))[1]
+    rows = tokenizer.decode(codes, np.random.default_rng(0))
+    np.testing.assert_allclose(rows["when"], ticks)

@@ -7,7 +7,9 @@ and thread-safety contracts on CPU via an injected device plan.
 
 from __future__ import annotations
 
+import signal
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -112,6 +114,61 @@ def test_sharded_failure_leaves_estimator_unfitted(monkeypatch, reg_data):
         m.fit(X, y)
     with pytest.raises(NotFittedError):
         m.predict(X)
+
+
+def _other_threads():
+    return [t for t in threading.enumerate()
+            if t.name.startswith("masamlp-fit") and t is not threading.current_thread()]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
+def test_a_failure_or_ctrl_c_stops_every_device_after_its_epoch(
+    monkeypatch, tmp_path, reg_data, failure
+):
+    X, y, X_val, _ = reg_data
+    one_device = MasaRegressor(**_kwargs()).fit(X, y).predict(X_val)
+    monkeypatch.setattr(  # two names of the CPU, so two workers
+        sklearn_mod, "resolve_device_plan",
+        lambda device, n: [torch.device("cpu"), torch.device("cpu", 0)],
+    )
+    # Only the stop saves progress: no other epoch is due.
+    monkeypatch.setattr("masamlp.core.checkpoint.FitCheckpoint.due", lambda self: False)
+    epochs, both_train = [], threading.Barrier(2)
+
+    def interrupted(info):
+        epochs.append(info.members)
+        if info.epoch == 2:
+            both_train.wait(30)
+            if info.members == (1,) and failure is RuntimeError:
+                raise RuntimeError("out of luck")
+            if info.members == (1,):
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        deadline = time.monotonic() + 30
+        waits = info.members == (0,) and info.epoch == 2 and failure is RuntimeError
+        while waits and _other_threads():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        time.sleep(0.05)
+
+    est = MasaRegressor(**_kwargs())
+    # A process that a shell started in the background ignores SIGINT.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(failure):
+            est.fit(X, y, callbacks=[interrupted], checkpoint_dir=tmp_path)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    # Not by asking the threads: in Python 3.10 an interrupted join() calls them stopped.
+    finished = len(epochs)
+    time.sleep(0.5)
+    assert len(epochs) == finished
+    done = epochs.count((0,))
+    assert 3 <= done < 6  # of 8
+    # What stopped was saved as unfinished, also for a call with callbacks.
+    epochs.clear()
+    est.fit(X, y, callbacks=[lambda info: epochs.append(info.members)], checkpoint_dir=tmp_path)
+    assert epochs.count((0,)) == 8 - done
+    np.testing.assert_array_equal(est.predict(X_val), one_device)
 
 
 def test_sharded_candidate_storage_shared(monkeypatch, clf_data):

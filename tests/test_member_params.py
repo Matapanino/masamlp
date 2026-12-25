@@ -103,6 +103,27 @@ def test_minibatch_members_match_single_member_chunks(data):
     )
 
 
+@pytest.mark.parametrize("seed", [0, None])
+def test_chunks_share_their_batches_but_not_their_dropout_masks(data, seed):
+    x, y, xv, _ = data
+    rows = []
+
+    def record(batch):
+        rows.append(batch.x_num[:, 0].tolist())
+        return batch
+
+    kw = dict(batch_size=16, random_state=seed, batch_transform=record,
+              model_params={"hidden_sizes": [12], "dropout": 0.5})
+    members = [dict(random_state=0)] * 3  # they start alike
+    split = _pack(members, **kw, ens_chunk_size=1).fit(x, y).predict_proba_members(xv)
+    assert not np.allclose(split[:, 0], split[:, 1], atol=1e-3)
+    assert not np.allclose(split[:, 1], split[:, 2], atol=1e-3)
+    assert rows[:24] == rows[24:48] == rows[48:]
+    if seed is not None:  # the first chunk trains as if it were the only one
+        alone = _pack(members[:1], **kw).fit(x, y).predict_proba_members(xv)
+        np.testing.assert_array_equal(split[:, 0], alone[:, 0])
+
+
 def test_members_with_other_shapes_train_in_their_own_group(data):
     x, y, xv, _ = data
     members = [
@@ -223,6 +244,35 @@ def test_invalid_member_params(data, members, match):
         MasaClassifier(**_BASE, n_ens=2, member_params=members).fit(x, y)
 
 
+@pytest.mark.parametrize("rates", [(0.01, 0.01), (0.01, 0.02)])
+@pytest.mark.parametrize("change,match", [
+    (dict(weight_decay_mode="couple"), "weight_decay_mode"),
+    (dict(optimizer_betas=(0.9, 1.5)), "beta"),
+    (dict(weight_decay=-0.1), "weight_decay"),
+])
+def test_optimizer_settings_are_checked_for_any_mix_of_members(data, rates, change, match):
+    x, y, _, _ = data
+    est = _pack([dict(learning_rate=rate) for rate in rates], **change)
+    with pytest.raises(ValueError, match=match):
+        est.fit(x, y)
+
+
+@pytest.mark.parametrize("optimizer", ["adam", "sgd"])
+def test_every_members_learning_rate_is_checked(data, optimizer):
+    x, y, _, _ = data
+    est = _pack([dict(learning_rate=0.01), dict(learning_rate=-0.01)], optimizer=optimizer)
+    with pytest.raises(ValueError, match="learning rate"):
+        est.fit(x, y)
+
+
+def test_members_with_other_rates_say_that_they_do_not_use_the_fused_kernel(data):
+    x, y, xv, _ = data
+    plain = _pack(_MEMBERS).fit(x, y).predict_proba(xv)
+    with pytest.warns(UserWarning, match="optimizer_fused"):
+        fused = _pack(_MEMBERS, optimizer_fused=True).fit(x, y).predict_proba(xv)
+    np.testing.assert_array_equal(fused, plain)
+
+
 def test_label_smoothing_is_classification_only(data):
     x, y, _, _ = data
     with pytest.raises(ValueError, match="label_smoothing"):
@@ -282,3 +332,19 @@ def test_graph_key_reads_whole_arrays():
     for wrap in (np.asarray, torch.from_numpy, list):
         assert graph_key("custom", {"v": wrap(a)}) != graph_key("custom", {"v": wrap(b)})
         assert graph_key("custom", {"v": wrap(a)}) == graph_key("custom", {"v": wrap(a.copy())})
+
+
+def test_members_of_a_wrapping_model_keep_the_shared_settings_of_the_trunk(data):
+    x, y, *_ = data
+    shared = {"neighbor_heads": 0, "trunk_params": {"hidden_sizes": [12]}}
+    members = [
+        {},
+        {"model_params": {"trunk_params": {"dropout": 0.1}}},
+        {"model_params": {"trunk_params": {"hidden_sizes": [6]}}},
+        {"model_params": {"trunk": "tabm", "trunk_params": {"k": 2, "d": 8}}},  # another network
+    ]
+    est = _pack(members, model="gnn", model_params=shared, mode="loop", n_epochs=1).fit(x, y)
+    first, dropped, small, other = (p["trunk_params"] for p in est.resolved_member_model_params_)
+    assert dropped == {**first, "dropout": 0.1}
+    assert small == {**first, "hidden_sizes": [6]}
+    assert other == {"k": 2, "d": 8}

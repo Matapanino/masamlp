@@ -285,6 +285,64 @@ def test_scale_position_first_layer_moves_the_gain():
         assert not torch.equal(trunk_out(), base)
 
 
+FIRST_LAYER = {"scale_position": "first_layer", "hidden_sizes": [8]}
+WITH_FRONT_SCALE = {
+    "realmlp": FIRST_LAYER,
+    "realm": {**FIRST_LAYER, "k": 2},
+    "gnn": {"trunk_params": FIRST_LAYER},
+    "hierarchical_realmlp": {
+        "hierarchies": [{"feature": 0, "levels": [{"values": [0.0, 1.0], "counts": [2, 3]}]}],
+        "backbone_params": FIRST_LAYER,
+    },
+    "auxiliary_ordinal": {
+        "parent_num_idx": [0, 1], "parent_cat_idx": [], "excluded_num_idx": [2],
+        "excluded_cat_idx": [0], "auxiliary_target_cat_idx": 0,
+        "auxiliary_class_order": [1, 2], "backbone_params": FIRST_LAYER,
+    },
+}
+
+
+@pytest.mark.parametrize("name", WITH_FRONT_SCALE)
+@pytest.mark.parametrize("num_scaling", [None, False, True])
+def test_without_num_scaling_there_is_no_scale_layer_anywhere(name, num_scaling):
+    given = {} if num_scaling is None else {"num_scaling": num_scaling}
+    model = build_model(name, {**WITH_FRONT_SCALE[name], **given}, 3, [3], 1, "pbld")
+    layers = [n for n, _ in model.named_parameters()
+              if n.endswith(".scale") and not n.startswith("auxiliary.")]
+    # Not given, the layer that scale_position asks for is there, as it always was.
+    assert len(layers) == (num_scaling is not False) and all("front_scale" in n for n in layers)
+
+
+@pytest.mark.parametrize("name", ["realmlp", "realm"])
+def test_a_table_of_categories_has_the_front_scale_too(name):
+    model = build_model(name, {**WITH_FRONT_SCALE[name], "num_scaling": True}, 0, [3, 4], 1)
+    assert model.front_scale.scale.numel() == model.embedding.d_out
+
+
+@pytest.mark.parametrize("name", WITH_FRONT_SCALE)
+def test_a_model_saved_with_the_front_scale_all_the_same_still_loads(tmp_path, name):
+    """0.16 made the layer with ``num_scaling=False`` too, and saved it."""
+    import json
+
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(60, 3)), columns=list("abc"))
+    X["d"] = np.resize(["u", "v"], 60)
+    params = {**WITH_FRONT_SCALE[name], "num_scaling": True}
+    est = MasaClassifier(model=name, model_params=params, num_embedding="pbld", n_epochs=1,
+                         cat_encoding="embedding", device="cpu").fit(X, np.arange(60) // 7 % 2)
+    est.save_model(str(tmp_path))
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    for saved in (manifest["params"]["model_params"], manifest["fitted"]["resolved_model_params"]):
+        saved["num_scaling"] = False
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    for _ in range(2):
+        loaded = MasaClassifier.load_model(str(tmp_path))
+        np.testing.assert_array_equal(loaded.predict_proba(X), est.predict_proba(X))
+        loaded.save_model(str(tmp_path))
+
+
 def test_onehot_max_categories_moves_the_split():
     """The estimator now exposes the hybrid encoder's cardinality threshold."""
     import pandas as pd

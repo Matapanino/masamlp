@@ -30,6 +30,25 @@ def test_predict_save_and_refit(tmp_path, name):
     est.save_model(str(tmp_path / "m"))
     np.testing.assert_array_equal(predict(type(est).load_model(str(tmp_path / "m"))), predict(est))
     clone(est).fit(X, y)
+    clone(est).fit(X, y, init_model=est)
+
+
+def test_options_added_later_take_their_defaults():
+    stored = pickle.loads(FILE.read_bytes())
+    est = pickle.loads(stored["pickles"]["realmlp"])
+    for name, value in type(est)().get_params().items():
+        assert name in vars(est), name
+        if name in ("batch_transform", "epoch_selection", "estimate_cols"):
+            assert getattr(est, name) == value
+
+    class Tuned(type(est)):
+        def __init__(self, extra=3, **params):
+            super().__init__(**params)
+            self.extra = extra
+
+    old = Tuned.__new__(Tuned)
+    old.__setstate__({k: v for k, v in vars(est).items() if k != "batch_transform"})
+    assert (old.extra, old.batch_transform) == (3, None)
 
 
 @pytest.mark.parametrize("saved", [False, True])

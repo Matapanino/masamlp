@@ -174,6 +174,32 @@ def realm_td_params(
     return params
 
 
+def tabm_params(k: int = 32) -> dict[str, Any]:
+    """Default recipe of the TabM authors (TabM with piecewise-linear embeddings).
+
+    The learning rate is constant, so training runs until the validation score has
+    not improved for 16 epochs: ``fit`` needs an ``eval_set``, or the estimator a
+    ``validation_fraction``. Tune the learning rate (1e-4 to 5e-3), weight decay
+    (0, or 1e-4 to 1e-1), ``d`` and ``n_blocks`` first.
+    A ``k`` of 16 or 24 is enough for exploration.
+    """
+    return {
+        "model": "tabm",
+        "num_embedding": "ple",
+        "model_params": {
+            "variant": "full", "k": k, "d": 512, "dropout": 0.1,
+            "n_bins": 48, "d_num_embedding": 16,
+        },
+        "n_epochs": 256,
+        "early_stopping_rounds": 16,
+        "batch_size": 256,
+        "optimizer": "adamw",
+        "learning_rate": 2e-3,
+        "weight_decay": 3e-4,
+        "grad_clip": 1.0,
+    }
+
+
 def gpt_params() -> dict[str, Any]:
     """Starting recipe for ``model="gpt"``, the generative classifier: a short
     one-cycle schedule with gradient clipping. Meant for large tables on a GPU;

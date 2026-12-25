@@ -32,7 +32,7 @@ MAX_NAMED = 100
 
 
 #: Settings that can hold the user's own code and values.
-CUSTOM_SETTINGS = ("objective", "eval_metric")
+CUSTOM_SETTINGS = ("objective", "eval_metric", "batch_transform")
 
 Fingerprint = dict[tuple[str | int, ...], str]
 
@@ -47,8 +47,8 @@ class FitCheckpoint:
         for name in ignore:
             if name.split(".")[0] not in CUSTOM_SETTINGS:
                 raise ValueError(
-                    "checkpoint_ignore takes names inside a custom objective or eval_metric, "
-                    f"like 'eval_metric.history', got {name!r}"
+                    "checkpoint_ignore takes names inside a custom objective, eval_metric or "
+                    f"batch_transform, like 'eval_metric.history', got {name!r}"
                 )
         self.path = path
         self.fingerprint = fingerprint
@@ -61,6 +61,8 @@ class FitCheckpoint:
         try:
             state = torch.load(self.path, map_location="cpu", weights_only=True)
         except (EOFError, OSError, RuntimeError, pickle.UnpicklingError) as err:
+            if isinstance(err, OSError) and err.errno is not None:
+                raise  # such as a missing permission: the file may be good
             raise ValueError(f"{self.path} is unreadable; delete it to train anew") from err
         self._check_same_fit(state["fingerprint"])
         return state
@@ -78,6 +80,8 @@ class FitCheckpoint:
         listed = {k: v for k, v in changed.items() if not k.startswith("resolved")} or changed
         if not listed:
             return
+        if "masamlp version" in listed:  # what else differs may only be new options
+            listed = {"masamlp version": listed["masamlp version"]}
         message = f"{self.path} belongs to another fit. Different: {', '.join(listed.values())}. "
         if all(name.split(".")[0] in CUSTOM_SETTINGS for name in listed):
             message += (

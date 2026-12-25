@@ -8,7 +8,9 @@ from typing import Any
 import numpy as np
 from sklearn.base import RegressorMixin
 
-from masamlp.core.objectives import BaseObjective, get_objective
+from masamlp.core.metrics import BaseMetric, Pinball
+from masamlp.core.objectives import BaseObjective, Quantile, get_objective
+from masamlp.data.dataset import TabularData
 from masamlp.sklearn import BaseMasaModel, resolve_custom_objective
 
 
@@ -31,7 +33,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
+        validation_fraction: float | None = None,
         epoch_selection: str = "member",
+        eval_every: int = 1,
         n_epochs: int = 256,
         stop_epoch: int | None = None,
         batch_size: int | str | None = "auto",
@@ -53,6 +57,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
+        cat_missing: str = "unknown",
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
@@ -60,11 +65,15 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         member_params: list[dict[str, Any]] | None = None,
         weight_decay_schedule: str = "none",
         weight_decay_mode: str = "auto",
+        param_factors: dict[str, dict[str, float]] | None = None,
         label_smoothing_schedule: str = "none",
         drop_last: bool = False,
         share_training_batches: bool = True,
+        batch_transform: Callable[[TabularData], TabularData] | None = None,
         ema_decay: float | None = None,
+        ema_debias: bool = False,
         candidate_budget: int | None = None,
+        objective_params: dict[str, Any] | None = None,
         target_standardize: bool = True,
         clip_predictions: bool = False,
         device: str = "auto",
@@ -83,7 +92,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
             restore_best=restore_best,
+            validation_fraction=validation_fraction,
             epoch_selection=epoch_selection,
+            eval_every=eval_every,
             n_epochs=n_epochs,
             stop_epoch=stop_epoch,
             batch_size=batch_size,
@@ -105,6 +116,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             categorical_features=categorical_features,
             cat_encoding=cat_encoding,
             onehot_max_categories=onehot_max_categories,
+            cat_missing=cat_missing,
             optimizer_betas=optimizer_betas,
             n_ens=n_ens,
             ens_mode=ens_mode,
@@ -112,10 +124,13 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             member_params=member_params,
             weight_decay_schedule=weight_decay_schedule,
             weight_decay_mode=weight_decay_mode,
+            param_factors=param_factors,
             label_smoothing_schedule=label_smoothing_schedule,
             drop_last=drop_last,
             share_training_batches=share_training_batches,
+            batch_transform=batch_transform,
             ema_decay=ema_decay,
+            ema_debias=ema_debias,
             candidate_budget=candidate_budget,
             device=device,
             amp=amp,
@@ -126,19 +141,23 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             verbose=verbose,
             random_state=random_state,
         )
+        self.objective_params = objective_params
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions
 
     def _setup_target(
-        self, y: np.ndarray, weight: np.ndarray | None = None
+        self,
+        y: np.ndarray,
+        weight: np.ndarray | None = None,
+        init_model: BaseMasaModel | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
         if y.dtype == object:
             raise ValueError("regression targets must be numeric")
-        spec = self.objective
-        if spec is None:
-            objective = get_objective("squared_error")
-        elif isinstance(spec, str):
-            objective = get_objective(spec)
+        spec = "squared_error" if self.objective is None else self.objective
+        if isinstance(spec, str):
+            objective = get_objective(spec, **(self.objective_params or {}))
+        elif self.objective_params:
+            raise ValueError("objective_params needs a built-in objective given by its name")
         else:
             objective = resolve_custom_objective(
                 spec, transform="identity", out_dim=None, target_dtype="float32"
@@ -157,10 +176,19 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         # Raw outputs must live on the target scale for standardization to be
         # invertible; skip it for log-link objectives like Poisson.
         standardize = self.target_standardize and objective.transform_name == "identity"
+        if init_model is not None and (init_model.target_mean_ is not None) != standardize:
+            raise ValueError(
+                "init_model was trained on another target scale: target_standardize and the "
+                "objective's output transform must match"
+            )
         if standardize:
-            self.target_mean_ = np.atleast_1d(seen.mean(axis=0)).astype(np.float64)
-            std = np.atleast_1d(seen.std(axis=0)).astype(np.float64)
-            self.target_std_ = np.where(std > 0, std, 1.0)
+            if init_model is None:
+                self.target_mean_ = np.atleast_1d(seen.mean(axis=0)).astype(np.float64)
+                std = np.atleast_1d(seen.std(axis=0)).astype(np.float64)
+                self.target_std_ = np.where(std > 0, std, 1.0)
+            else:
+                self.target_mean_ = init_model.target_mean_
+                self.target_std_ = init_model.target_std_
             mean = self.target_mean_ if y_enc.ndim == 2 else self.target_mean_[0]
             scale = self.target_std_ if y_enc.ndim == 2 else self.target_std_[0]
             y_enc = (y_enc - mean) / scale
@@ -169,6 +197,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         else:
             self.target_mean_ = None
             self.target_std_ = None
+            if weight is not None:  # a placeholder may not even be a valid target
+                y_enc = y_enc.copy()
+                y_enc[weight == 0] = seen[0]
         return objective, y_enc
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
@@ -177,11 +208,18 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     def _default_metric_name(self) -> str:
         return "rmse"
 
-    def _model_param_defaults(self) -> dict[str, Any]:
-        if self.model == "realmlp":
+    def _default_metric(self, objective: BaseObjective) -> BaseMetric:
+        own = type(self)._default_metric_name is not MasaRegressor._default_metric_name
+        if isinstance(objective, Quantile) and not own:  # a subclass knows better
+            return Pinball(objective.alpha)
+        return super()._default_metric(objective)
+
+    def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
+        model = model or self.model
+        if model == "realmlp":
             # RealMLP-TD-S uses Mish for regression.
             return {"num_scaling": True, "activation": "mish"}
-        return super()._model_param_defaults()
+        return super()._model_param_defaults(model)
 
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         mean, std = self.target_mean_, self.target_std_
@@ -201,7 +239,8 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
 
     def predict(self, X: Any) -> np.ndarray:
         """Predict on the original target scale; ``(n,)`` for single-output,
-        ``(n, k)`` for multi-output."""
+        ``(n, k)`` for multi-output. ``tabr``, ``modernnca`` and ``gnn`` retrieve
+        training rows: for one of those, the prediction reads its own target."""
         pred = self._predict_transformed(X)
         inverse = self._inverse_target()
         return inverse(pred) if inverse is not None else pred

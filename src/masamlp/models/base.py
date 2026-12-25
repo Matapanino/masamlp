@@ -156,6 +156,19 @@ class PiecewiseLinearEmbedding(nn.Module):
         return self.linear(x) + piecewise
 
 
+def _fitted_ple(
+    bins: list[list[float]] | list[Tensor] | None, n_features: int, d_embedding: int
+) -> PiecewiseLinearEmbedding:
+    if bins is None:
+        raise ValueError(
+            "num_embedding='ple' needs fitted quantile bins; use an estimator's "
+            "fit method or construct PiecewiseLinearEmbedding directly"
+        )
+    if len(bins) != n_features:
+        raise ValueError(f"ple_bins has {len(bins)} features, expected {n_features}")
+    return PiecewiseLinearEmbedding(bins, d_embedding)
+
+
 def _auto_emb_dim(cardinality: int) -> int:
     return int(min(32, max(2, round(1.6 * cardinality**0.56))))
 
@@ -184,6 +197,26 @@ def _resolve_column_idx(idx: object, n_num: int, param: str) -> list[int] | None
             f"{param} positions {bad} are out of range for {n_num} numeric columns"
         )
     return sorted(positions)
+
+
+class LinearSkip(nn.Module):
+    """Zero-initialized linear map from some numeric inputs onto the output of a
+    model with members: ``(n, f)`` or ``(n, k, f)`` in, ``(n, 1 or k, out_dim)`` out."""
+
+    def __init__(self, idx: list[int], n_num: int, out_dim: int, lr_factor: float) -> None:
+        super().__init__()
+        self.idx = _resolve_column_idx(idx, n_num, "linear_skip_idx")
+        self.lr_factor = lr_factor
+        self.register_buffer("_idx", torch.tensor(self.idx, dtype=torch.int64), persistent=False)
+        self.weight = nn.Parameter(torch.zeros(len(self.idx), out_dim))
+        self.bias = nn.Parameter(torch.zeros(out_dim))
+
+    def forward(self, x_num: Tensor) -> Tensor:
+        out = x_num.index_select(-1, self._idx) @ self.weight + self.bias
+        return out if x_num.ndim == 3 else out.unsqueeze(1)
+
+    def param_group(self) -> dict:
+        return {"params": [self.weight, self.bias], "lr_factor": self.lr_factor, "wd_factor": 0.0}
 
 
 class PeriodicEmbedding(nn.Module):
@@ -315,6 +348,7 @@ class FeatureEmbedding(nn.Module):
     """
 
     unknown_category_zero = False  # pickles from before 0.16 lack the attribute
+    n_extra = 0  # inputs a wrapping model computes, the last numeric columns
 
     def __init__(
         self,
@@ -325,7 +359,7 @@ class FeatureEmbedding(nn.Module):
         n_frequencies: int = 16,
         sigma: float = 0.1,
         cat_emb_dim: int | None = None,
-        num_scaling: bool = False,
+        num_scaling: bool | None = None,
         num_embedding_idx: list[int] | None = None,
         ple_bins: list[list[float]] | list[Tensor] | None = None,
         num_input_chunks: list[int] | None = None,
@@ -339,9 +373,11 @@ class FeatureEmbedding(nn.Module):
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
             raise ValueError("model needs at least one numeric or categorical feature")
+        if num_embedding == "ple" and ple_bins is not None and len(ple_bins) == 0:
+            num_embedding = None  # fitted on a table without numeric columns
         self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
-        self.has_num_embedding = num_embedding is not None
+        self.has_num_embedding = num_embedding is not None and n_num > 0
         self.num_input_chunks = list(num_input_chunks or [1] * n_num)
         if any(size < 1 for size in self.num_input_chunks) or sum(
             self.num_input_chunks
@@ -358,6 +394,8 @@ class FeatureEmbedding(nn.Module):
                 "num_embedding_idx routes a subset of the numeric columns through the "
                 "numeric embedding, so it needs num_embedding to be set"
             )
+        # None: no scale here, but one that sits elsewhere is not refused.
+        self.num_scaling = num_scaling is None or bool(num_scaling)
         self.scaling = ScalingLayer(n_num) if num_scaling and n_num > 0 else None
         self.num_embedding: nn.Module | None = None
         # Selection runs through fixed int64 buffers: no data-dependent
@@ -384,18 +422,7 @@ class FeatureEmbedding(nn.Module):
         embedded_chunk_sizes: list[int] = []
         if n_num > 0 and num_embedding is not None:
             if num_embedding == "ple":
-                if ple_bins is None:
-                    raise ValueError(
-                        "num_embedding='ple' needs fitted quantile bins; use an estimator's "
-                        "fit method or construct PiecewiseLinearEmbedding directly"
-                    )
-                if len(ple_bins) != n_embedded:
-                    raise ValueError(
-                        f"ple_bins has {len(ple_bins)} features, expected {n_embedded}"
-                    )
-                self.num_embedding = PiecewiseLinearEmbedding(
-                    ple_bins, d_num_embedding
-                )
+                self.num_embedding = _fitted_ple(ple_bins, n_embedded, d_num_embedding)
                 d_num = n_embedded * d_num_embedding + self.n_bypass
                 embedded_chunk_sizes = [d_num_embedding] * n_embedded
             elif num_embedding == "periodic":
@@ -458,6 +485,13 @@ class FeatureEmbedding(nn.Module):
             self.feature_chunk_sizes.append(n_mixtures)
         if sum(self.feature_chunk_sizes) != self.d_out:
             raise RuntimeError("feature chunk sizes do not cover the embedding output")
+
+    @property
+    def fan_in(self) -> int:
+        """Inputs of the first layer that belong to the table. A layer that
+        divides by the root of their number must not count the inputs a
+        wrapping model adds, or the table's own would shrink."""
+        return self.d_out - self.n_extra
 
     def adapter_feature_groups(self) -> list[list[int]]:
         """Output coordinates per original feature, including split embedding routes.
@@ -549,7 +583,8 @@ class TokenEmbedding(nn.Module):
     default) tokenizes every numeric column through ``num_embedding``,
     unchanged from before. Rejected when ``tokenize_numeric=False``
     (TabTransformer): numerics never become tokens there, so there is no
-    per-column token to route.
+    per-column token to route. Only ``"ple"``, whose bins belong to single
+    columns, takes it there and leaves the other columns as they are.
 
     ``forward`` returns ``(tokens, num_flat)`` with shapes
     ``(n, n_tokens, d_token)`` and ``(n, d_num_flat)``.
@@ -573,10 +608,13 @@ class TokenEmbedding(nn.Module):
         *,
         unknown_category_zero: bool = False,
         categorical_bias: bool = False,
+        ple_bins: list[list[float]] | list[Tensor] | None = None,
     ) -> None:
         super().__init__()
         if n_num == 0 and not cat_cardinalities:
             raise ValueError("model needs at least one numeric or categorical feature")
+        if num_embedding == "ple" and ple_bins is not None and len(ple_bins) == 0:
+            num_embedding = None  # fitted on a table without numeric columns
         self.unknown_category_zero = unknown_category_zero
         self.n_num = n_num
         self.tokenize_numeric = tokenize_numeric
@@ -589,7 +627,8 @@ class TokenEmbedding(nn.Module):
             num_embedding_idx, n_num, "num_embedding_idx"
         )
         if self.num_embedding_idx is not None:
-            if not tokenize_numeric:
+            # Quantile bins belong to the columns they were fitted on.
+            if not tokenize_numeric and num_embedding != "ple":
                 raise ValueError(
                     "num_embedding_idx (num_embedding_cols) is not supported here: "
                     "numeric features never become tokens in this model (they bypass "
@@ -602,7 +641,7 @@ class TokenEmbedding(nn.Module):
                 )
         n_embedded = n_num if self.num_embedding_idx is None else len(self.num_embedding_idx)
         n_bypass = n_num - n_embedded
-        if self.num_embedding_idx is not None:
+        if self.num_embedding_idx is not None and tokenize_numeric:
             taken = set(self.num_embedding_idx)
             # Fixed int64 buffers, not a data-dependent gather: no shape
             # variation in ``forward`` (one XLA graph per batch shape), and
@@ -636,13 +675,15 @@ class TokenEmbedding(nn.Module):
                         lite=lite,
                         flatten=False,
                     )
-                    if n_bypass:
-                        self.num_bypass_tokens = LinearTokens(n_bypass, d_token)
+                elif num_embedding == "ple":
+                    self.num_tokens = _fitted_ple(ple_bins, n_embedded, d_token)
                 else:
                     raise ValueError(
                         f"num_embedding {num_embedding!r} is not supported for "
-                        "token-based models; use 'plr', 'plr-lite', 'pl', 'pbld', or None"
+                        "token-based models; use 'ple', 'plr', 'plr-lite', 'pl', 'pbld', or None"
                     )
+                if n_bypass:
+                    self.num_bypass_tokens = LinearTokens(n_bypass, d_token)
             else:
                 # Flat numeric path (TabTransformer): reuse the flat embedding
                 # without its categorical part or double scaling.
@@ -653,6 +694,8 @@ class TokenEmbedding(nn.Module):
                     d_num_embedding=d_num_embedding,
                     n_frequencies=n_frequencies,
                     sigma=sigma,
+                    num_embedding_idx=self.num_embedding_idx,
+                    ple_bins=ple_bins,
                 )
                 self.d_num_flat = self.num_flat_embedding.d_out
         self.cat_embeddings = nn.ModuleList(
@@ -701,3 +744,35 @@ class TokenEmbedding(nn.Module):
         else:
             out = x_num.new_zeros(x_num.shape[0], 0, self.d_token)
         return out, num_flat
+
+
+class TrunkWrapper:
+    """Mixin of a model that adds inputs or outputs to another one, its
+    ``trunk``, which answers what the estimator and the trainer ask."""
+
+    trunk: nn.Module
+
+    @property
+    def output_layer(self) -> nn.Module:
+        return self.trunk.output_layer
+
+    @property
+    def preserve_output_bias_init(self) -> bool:
+        return getattr(self.trunk, "preserve_output_bias_init", False)
+
+    @property
+    def pytabkit_decay(self) -> bool:
+        return getattr(self.trunk, "pytabkit_decay", False)
+
+    @property
+    def amp_auto(self) -> bool | str | dict:
+        return getattr(self.trunk, "amp_auto", True)
+
+    def set_schedule_t(self, t: float) -> None:
+        if hasattr(self.trunk, "set_schedule_t"):
+            self.trunk.set_schedule_t(t)
+
+    def _trunk_groups(self) -> list[dict]:
+        if hasattr(self.trunk, "param_groups"):
+            return [dict(group) for group in self.trunk.param_groups()]
+        return [{"params": list(self.trunk.parameters())}]

@@ -509,17 +509,6 @@ def test_realm_rejects_vectorized_outer_ensemble(clf_data):
     assert m.predict_proba_members(X_test).shape == (len(X_test), 4, 2)
 
 
-def test_realm_rejects_linear_skip_with_a_clear_message(clf_data):
-    """The additive linear skip lives on ``realmlp``; the estimator's
-    ``model_accepts`` check must name that rather than raise a TypeError."""
-    X, y, _, _ = clf_data
-    with pytest.raises(ValueError, match="linear_skip_cols is not supported"):
-        MasaClassifier(
-            model="realm", model_params={"hidden_sizes": [16], "k": 2},
-            linear_skip_cols=["0"], n_epochs=1, device="cpu",
-        ).fit(X, y)
-
-
 # --------------------------------------------------------------------- #
 # (h) The (n, k, out) objective path.
 # --------------------------------------------------------------------- #
@@ -589,3 +578,88 @@ def test_realm_module_has_no_vmap_path():
         assert not any(
             isinstance(node, ast.For | ast.While) for node in ast.walk(body)
         ), fn.__qualname__
+
+
+# --------------------------------------------------------------------- #
+# The data-driven start inside a wrapping model
+# --------------------------------------------------------------------- #
+def _shared_columns(n=400):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(n, 3))
+    ids = rng.integers(40, size=n)
+    X = np.column_stack([x, x[:, 0] + 0.1 * rng.normal(size=n), ids])
+    return X, x[:, 0] + 2 * rng.normal(size=40)[ids]
+
+
+@pytest.mark.parametrize("name", ["realm", "gnn"])
+def test_he5_units_start_with_unit_variance_in_forward(monkeypatch, name):
+    """The first layer divides by the root of the table's own inputs, without
+    those a wrapping model adds, and its start has to divide by the same."""
+    seen = []
+    original = RealMNet.data_init
+
+    def capture(net, x_num, x_cat):
+        original(net, x_num, x_cat)
+        layers = [m for m in net.trunk if isinstance(m, BatchEnsembleLinear)]
+        hooks = [m.register_forward_hook(lambda m, _, out: seen.append((out - m.bias) / m.s))
+                 for m in layers]
+        with torch.no_grad():
+            net.eval()(x_num, x_cat)
+        for hook in hooks:
+            hook.remove()
+        seen.append(net.embedding.n_extra)
+
+    monkeypatch.setattr(RealMNet, "data_init", capture)
+    inner = {"init_mode": "std+he5", "hidden_sizes": [16, 8], "k": 3}
+    params = inner if name == "realm" else {"trunk": "realm", "trunk_params": inner}
+    X, y = _shared_columns()
+    MasaRegressor(
+        model=name, model_params=params, n_epochs=0, device="cpu", random_state=0
+    ).fit(X, y)
+    *activations, n_extra = seen
+    assert (n_extra > 0) == (name != "realm")
+    for pre in activations:
+        std = pre.flatten(0, 1).std(0, correction=0)
+        torch.testing.assert_close(std, torch.ones_like(std), atol=1e-4, rtol=0)
+
+
+def _init_activations(monkeypatch, rows, **params):
+    """Shapes the data-driven start walks over, without the memory: on "meta"."""
+    shapes = []
+    original = BatchEnsembleLinear.data_init_
+    monkeypatch.setattr(BatchEnsembleLinear, "data_init_",
+                        lambda layer, x: shapes.append(x.shape) or original(layer, x))
+    model = build_model(
+        "realm", {"init_mode": "std+he5", "zero_init_output": False, **params}, 5, [], 1
+    ).to("meta")
+    model.data_init(torch.empty(rows, 5, device="meta"),
+                    torch.empty(rows, 0, dtype=torch.long, device="meta"))
+    return shapes
+
+
+@pytest.mark.parametrize("k, width, rows", [(32, 256, 2048), (8, 256, 8192), (8, 1024, 2048)])
+def test_he5_start_holds_a_bounded_number_of_member_rows(monkeypatch, k, width, rows):
+    shapes = _init_activations(monkeypatch, 65536, k=k, hidden_sizes=[16, width, 16])
+    assert [shape[0] for shape in shapes] == [rows] * 3
+    # Four such activations are held at once.
+    assert 4 * max(4 * shape.numel() for shape in shapes) <= 256 * 2**20
+    assert _init_activations(monkeypatch, 1000, k=k, hidden_sizes=[width])[-1][0] == 1000
+
+
+def test_he5_start_of_one_member_sees_the_rows_that_realmlp_sees(monkeypatch):
+    assert _init_activations(monkeypatch, 65536, k=1, hidden_sizes=[1024])[0][0] == 65536
+
+
+def test_he5_start_draws_its_rows_from_the_whole_table(monkeypatch):
+    monkeypatch.setattr("masamlp.models.realm._INIT_BYTES", 4 * 500 * 3 * 16)
+    model = build_model("realm", {"init_mode": "std+he5", "hidden_sizes": [16], "k": 3}, 1, [], 1)
+    x = torch.linspace(-1, 1, 5000)[:, None]  # sorted: the first rows are all alike
+    model.data_init(x, torch.empty(5000, 0, dtype=torch.long))
+    layer = model.trunk[0]
+    with torch.no_grad():
+        first = model.embedding(x, torch.empty(5000, 0, dtype=torch.long))
+        if model.front_scale is not None:
+            first = model.front_scale(first)
+        pre = (layer(first[:, None] * model.first_adapter) - layer.bias) / layer.s
+    std = pre.flatten(0, 1).std(0)
+    torch.testing.assert_close(std, torch.ones_like(std), atol=0.1, rtol=0)

@@ -25,11 +25,12 @@ from masamlp.presets import (
     realm_td_params,
     realmlp_params,
     realmlp_td_params,
+    tabm_params,
 )
 from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
 
-__version__ = "0.16.1"
+__version__ = "0.17.0.dev0"
 
 __all__ = [
     "MasaRegressor",
@@ -53,6 +54,7 @@ __all__ = [
     "realm_td_params",
     "modernnca_params",
     "gpt_params",
+    "tabm_params",
     "realpack_search_space",
     "__version__",
 ]

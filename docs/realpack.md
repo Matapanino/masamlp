@@ -21,6 +21,14 @@ final.save_model("model")
 extra. The validation rows choose both the epochs and the members, so their score
 is optimistic: compare models on rows that `fit` never saw.
 
+## What it buys
+
+On 25 public classification tables with up to 10,000 training rows, 16 configurations of
+which the best 4 are averaged beat 4 seeds of the preset on 23. The test log loss was
+2.6% lower on average and 1.3% in the median, for 4.5 times the training time. Against 8
+seeds it was 1.5% and 0.9% lower (22 tables), for 2.4 times the time. How it compares
+with as many seeds as fit into the same time has not been measured yet.
+
 ## The template and the search space
 
 `estimator` carries everything the members share: preprocessing, batch size,
@@ -60,9 +68,9 @@ member) instead of `search_space`.
 Vectorized members share batches and one forward/backward pass, never weights,
 gradients or optimizer moments. Settings that change the network's graph, such as
 layer widths, split the pack into groups that train one after another
-(`pack.candidates_.ens_groups_`). Learning rate, decay, label smoothing, seeds and
-dropout rates do not split a group, so a few widths and many rates search
-fastest. `ens_chunk_size` on the template limits the members per group when memory
+(`pack.candidates_.ens_groups_`). Learning rate, decay, label smoothing and seeds do
+not split a group, nor do dropout rates while the network has a `dropout_schedule`, as in
+the default template; so a few widths and many rates search fastest. `ens_chunk_size` on the template limits the members per group when memory
 runs out.
 
 Without `early_stopping_rounds` on the template, every member runs the whole

@@ -7,16 +7,17 @@ what makes ``sample_weight`` (and ``class_weight``) work uniformly for every
 objective, including user-supplied ones wrapped with :func:`make_objective`.
 
 Raw model outputs are ``(n, out_dim)``. Weight-shared inner ensembles (TabM)
-emit per-member outputs ``(n, k, out_dim)`` instead; the trainer flattens the
-members into rows *before* the objective sees them (``weighted_loss`` in
-core/trainer.py), so objectives — including customs — never see a member
-dim. ``transform`` maps raw outputs to the prediction scale, averaging the
+emit per-member outputs ``(n, k, out_dim)`` instead. Objectives never see that
+member dim (``weighted_loss`` in core/trainer.py): the built-in ones get the
+rows of all members at once, a custom one gets the batch of one member per
+call. ``transform`` maps raw outputs to the prediction scale, averaging the
 members of a 3D input; its behaviour is identified by ``transform_name`` so
 a saved model can predict without reconstructing the objective object.
 """
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
@@ -35,6 +36,8 @@ def transform_members(raw: Tensor, transform_name: str) -> Tensor:
     elementwise (softmax over the last dim), so per-member ``(n, k, out)``
     inputs keep their member dim. The hook ``predict_members`` /
     ``predict_proba_members`` build on."""
+    if raw.dtype in (torch.float16, torch.bfloat16):
+        raw = raw.float()  # in bf16, the sigmoid of 6.25 is already 1.0
     if transform_name == "identity":
         return raw
     if transform_name == "sigmoid":
@@ -185,12 +188,15 @@ class PoissonRegression(BaseObjective):
         return super().prepare_target(y)
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
-        raw = raw_pred.clamp(max=_MAX_LOG)
-        return (torch.exp(raw) - y_true * raw).mean(dim=1)
+        # Above the limit, where predictions no longer grow, the loss goes on in a
+        # straight line: its gradient pushes the output back down, whatever the target.
+        above = F.relu(raw_pred - _MAX_LOG)
+        raw = torch.where(above > 0, _MAX_LOG, raw_pred)
+        return (torch.exp(raw) * (1.0 + above) - y_true * raw).mean(dim=1)
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        mean = float(np.atleast_1d(_weighted_mean(y, weight))[0])
-        return np.asarray([np.log(max(mean, 1e-12))], dtype=np.float32)
+        mean = np.atleast_1d(_weighted_mean(y, weight))
+        return np.log(np.maximum(mean, 1e-12)).astype(np.float32)
 
 
 class BinaryLogistic(BaseObjective):
@@ -223,7 +229,8 @@ class BinaryLogistic(BaseObjective):
 
 
 class MulticlassSoftmax(BaseObjective):
-    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode."""
+    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode,
+    or on an ``(n, K)`` matrix of class probabilities."""
 
     name = "multiclass_softmax"
     transform_name = "softmax"
@@ -238,7 +245,8 @@ class MulticlassSoftmax(BaseObjective):
         return self.n_classes if self.n_classes is not None else int(np.max(y)) + 1
 
     def prepare_target(self, y: np.ndarray) -> Tensor:
-        return torch.from_numpy(np.asarray(y, dtype=np.int64))
+        soft = np.ndim(y) == 2
+        return torch.from_numpy(np.asarray(y, dtype=np.float32 if soft else np.int64))
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
         return F.cross_entropy(
@@ -246,9 +254,11 @@ class MulticlassSoftmax(BaseObjective):
         )
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        k = self.out_dim(y)
-        onehot = np.eye(k, dtype=np.float64)[np.asarray(y, dtype=np.int64)]
-        priors = np.clip(_weighted_mean(onehot, weight), 1e-12, None)
+        if np.ndim(y) == 2:
+            shares = np.asarray(y, dtype=np.float64)
+        else:
+            shares = np.eye(self.out_dim(y), dtype=np.float64)[np.asarray(y, dtype=np.int64)]
+        priors = np.clip(_weighted_mean(shares, weight), 1e-12, None)
         return np.log(priors).astype(np.float32)
 
 
@@ -309,7 +319,8 @@ def make_objective(
 
     Args:
         fn: ``(y_true, raw_pred) -> Tensor`` of shape ``(n,)`` — the
-            **unreduced** per-sample loss. ``raw_pred`` is ``(n, out_dim)``;
+            **unreduced** per-sample loss. ``raw_pred`` is ``(n, out_dim)``,
+            the batch of one ensemble member, so a loss may compare its rows;
             ``y_true`` is float32 ``(n, out_dim)`` (or int64 ``(n,)`` with
             ``target_dtype="int64"``). If ``fn`` is an ``nn.Module``, its
             parameters are trained jointly with the model.
@@ -347,8 +358,17 @@ _OBJECTIVE_REGISTRY: dict[str, type[BaseObjective]] = {
     MulticlassSoftmax.name: MulticlassSoftmax,
 }
 
+# These score every row on its own, so the rows of several ensemble members can share
+# a call. A custom objective, or a subclass of these, may compare the rows of a batch.
+ROWWISE_OBJECTIVES = frozenset(_OBJECTIVE_REGISTRY.values())
+
 
 def get_objective(name: str, **kwargs: object) -> BaseObjective:
     if name not in _OBJECTIVE_REGISTRY:
         raise ValueError(f"Unknown objective {name!r}. Available: {sorted(_OBJECTIVE_REGISTRY)}")
-    return _OBJECTIVE_REGISTRY[name](**kwargs)  # type: ignore[arg-type]
+    cls = _OBJECTIVE_REGISTRY[name]
+    accepted = list(inspect.signature(cls).parameters)
+    unknown = [key for key in kwargs if key not in accepted]
+    if unknown:
+        raise ValueError(f"objective {name!r} has no parameters {unknown}; it accepts {accepted}")
+    return cls(**kwargs)  # type: ignore[arg-type]

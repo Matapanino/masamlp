@@ -157,3 +157,26 @@ def test_ema_decay_out_of_range_raises(reg_data):
     X, y, _, _ = reg_data
     with pytest.raises(ValueError, match="ema_decay"):
         MasaRegressor(n_epochs=2, ema_decay=1.5, **_KW).fit(X, y)
+
+
+@pytest.mark.parametrize("ens", [{"n_ens": 3}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_without_a_seed_every_loop_draws_its_own_batches(reg_data, ens):
+    X, y, _, _ = reg_data
+    first_rows = []
+
+    def record(batch):
+        first_rows.append(batch.x_num[:, 0].tolist())
+        return batch
+
+    kw = dict(model="realmlp", n_epochs=1, batch_size=len(y) // 2 + 1, device="cpu", **ens,
+              batch_transform=record)
+    for _ in range(2):
+        MasaRegressor(**kw, random_state=None).fit(X, y)
+    orders = first_rows[::2]  # the first of two batches, for each fit and training loop
+    assert len(orders) == (6 if ens["n_ens"] == 3 else 2)
+    assert all(a != b for i, a in enumerate(orders) for b in orders[:i])
+    first_rows.clear()
+    for _ in range(2):  # the process-wide generator is the only source
+        torch.manual_seed(5)
+        MasaRegressor(**kw, random_state=None).fit(X, y)
+    assert first_rows[: len(first_rows) // 2] == first_rows[len(first_rows) // 2 :]

@@ -11,6 +11,7 @@ loaded estimator requires re-setting them.
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ import torch
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
+from masamlp.utils.validation import as_list
 
 _MANIFEST = "manifest.json"
 _PRE_JSON = "preprocessor.json"
@@ -58,7 +60,14 @@ def save_model_dir(est: Any, path: str) -> None:
     out = Path(path)
     out.mkdir(parents=True, exist_ok=True)
 
-    params, dropped = _json_safe_params(est.get_params())
+    params = est.get_params()
+    if isinstance(params.get("class_weight"), dict):
+        # As pairs: the keys of a JSON object are strings, class labels need not be.
+        params["class_weight"] = list(params["class_weight"].items())
+    columns = params.get("categorical_features")
+    if columns is not None and not isinstance(columns, str):  # an array or pd.Index, for example
+        params["categorical_features"] = as_list(columns)
+    params, dropped = _json_safe_params(params)
     # A loaded model that is saved again still lacks what the first save dropped.
     dropped += [name for name in est._missing_params() if name not in dropped]
     if "model_params" in dropped:
@@ -85,6 +94,7 @@ def save_model_dir(est: Any, path: str) -> None:
         "best_score": est.best_score_,
         "evals_result": est.evals_result_,
         "batch_size": getattr(est, "batch_size_", est.batch_size),
+        "used_init_model": getattr(est, "used_init_model_", False),
     }
     for key in ("best_iterations", "best_scores", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
@@ -139,6 +149,27 @@ def save_model_dir(est: Any, path: str) -> None:
         torch.save({"members": [_cpu_state(m) for m in members]}, out / _STATE)
 
 
+def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:
+    """Rewrite ``params`` whose network had the weights ``state`` before 0.17 as those that
+    build it now. Only for weights that do not fit: a registered model may use the same
+    names for arguments and layers of its own."""
+    if params.get("num_scaling") is False and any(
+        key.endswith("front_scale.scale") for key in state
+    ):
+        params["num_scaling"] = True  # False did not stop this layer
+    inner = params.get("backbone_params")
+    if not inner or not isinstance(inner, dict):
+        inner = params
+    widths = [
+        value.shape[1] for key, value in state.items()
+        if re.fullmatch(r"(ev\.)?trunk\.\d+\.weight", key)
+    ]
+    if widths and inner.get("tower_hidden_sizes") is not None and not any(
+        "towers." in key for key in state
+    ):
+        inner["tower_hidden_sizes"] = widths  # a single group of all columns ignored them
+
+
 def load_model_dir(path: str, cls: type) -> Any:
     src = Path(path)
     manifest = json.loads((src / _MANIFEST).read_text())
@@ -150,7 +181,10 @@ def load_model_dir(path: str, cls: type) -> Any:
             f"load it with {manifest['estimator']}.load_model"
         )
 
-    est = cls(**manifest["params"])
+    params = manifest["params"]
+    if isinstance(params.get("class_weight"), list):  # a dict in files from before 0.17
+        params["class_weight"] = dict(params["class_weight"])
+    est = cls(**params)
     fitted = manifest["fitted"]
 
     pre_meta = json.loads((src / _PRE_JSON).read_text())
@@ -166,8 +200,8 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.resolved_member_model_params_ = member_params
     state = torch.load(src / _STATE, weights_only=True, map_location="cpu")
     states = state["members"] if n_members > 1 else [state]
-    est.models_ = []
-    for member_state, params in zip(states, member_params, strict=True):
+
+    def build(params: dict[str, Any] | None, state: dict[str, torch.Tensor]) -> torch.nn.Module:
         model = build_model(
             est.model,
             params,
@@ -184,15 +218,29 @@ def load_model_dir(path: str, cls: type) -> Any:
                 torch.zeros(shapes["x_num"], dtype=torch.float32),
                 torch.zeros(shapes["x_cat"], dtype=torch.int64),
                 torch.zeros(shapes["y"], dtype=getattr(torch, shapes["y_dtype"])),
-                torch.ones(shapes["y"][0]) if "cand_w" in member_state else None,
+                torch.ones(shapes["y"][0]) if "cand_w" in state else None,
             )
-        model.load_state_dict(member_state)
+        model.load_state_dict(state)
+        return model
+
+    est.models_ = []
+    for member_state, params in zip(states, member_params, strict=True):
+        if est.model == "tabm" and (params or {}).get("n_blocks") is None:
+            # The automatic depth was another one before 0.17 for a table without numbers.
+            blocks = {key.split(".")[1] for key in member_state if key.startswith("backbone.")}
+            params = {**(params or {}), "n_blocks": len(blocks)}
+        try:
+            model = build(params, member_state)
+        except RuntimeError:  # the weights do not fit: maybe a network from before 0.17
+            former_meaning(params or {}, member_state)
+            model = build(params, member_state)
         model.eval()
         est.models_.append(model)
     est.model_ = est.models_[0]
 
     est.dropped_params_ = manifest.get("dropped_params", [])
     est.batch_size_ = fitted.get("batch_size", est.batch_size)
+    est.used_init_model_ = fitted.get("used_init_model", False)
     est.objective_ = None
     est.transform_name_ = fitted["transform_name"]
     est.out_dim_ = fitted["out_dim"]

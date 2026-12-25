@@ -24,7 +24,7 @@ With embedding width `e`, hidden widths `d_1 … d_L` and `out` outputs:
 
 ```text
 z = embedding(x_num, x_cat)          # (n, e)      shared (PBLD / one-hot / routing)
-z = front_scale(z)                   # (n, e)      shared, if scale_position="first_layer"
+z = front_scale(z)                   # (n, e)      shared, if scale_position="first_layer" and num_scaling is not False
 h = z[:, None, :] * r0               # (n, k, e)   <- one representation becomes k
 
 for each layer l:                    # BatchEnsembleLinear
@@ -50,9 +50,9 @@ activation `alpha` — is a single tensor.
 ## Training and prediction
 
 - **Loss** = the mean of the per-member losses. The trainer flattens the
-  member axis into rows before the objective runs (`weighted_loss`), so every
-  objective, `sample_weight` and custom losses work unchanged and never see a
-  member dim. This is *not* the loss of the mean prediction: the mean loss
+  member axis into rows for a built-in objective and calls a custom one once
+  per member (`weighted_loss`), so every objective and `sample_weight` work
+  unchanged and never see a member dim. This is *not* the loss of the mean prediction: the mean loss
   gives each member a proper supervised gradient, where the loss of the mean
   couples members and invites collapse.
 - **Evaluation** = the member mean on the prediction scale (`apply_transform`
@@ -73,7 +73,10 @@ activation `alpha` — is a single tensor.
   rows** `(n*k, d)`: one shared weight has to be fitted against all member
   representations, not one of them. The resulting bias is copied to every
   member, so at init the members differ only through the first adapter —
-  exactly as TabM's reference does.
+  exactly as TabM's reference does. The walk uses up to 65,536 rows. With
+  `k > 1` it takes a random part of them if one activation would need more
+  than 64 MiB: with a widest layer of 256, `k=8` sees 8,192 rows and `k=32`
+  sees 2,048.
 
 ## Cost — read this before raising `k`
 
@@ -110,10 +113,8 @@ lr, flat_cos weight decay, scheduled dropout, EMA) reproduce RealMLP bit for
 bit. Left trainable — the normal case — the rank-1 adapters move, so a `k=1`
 `realm` is a mild overparametrization of RealMLP rather than a copy of it.
 
-Two `realmlp` behaviours deliberately do **not** carry over:
+One `realmlp` behaviour deliberately does **not** carry over:
 
-- `linear_skip_idx` / `linear_skip_cols` (the additive linear skip) is not
-  implemented for `realm`; the estimator says so by name.
 - `ens_mode="vectorized"` is rejected. `realm` already vectorizes its inner
   ensemble; stacking whole models on top of it with `torch.func` is the wrong
   axis (k × `n_ens` member-forwards in one vmap). The outer `n_ens` axis

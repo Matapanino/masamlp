@@ -494,3 +494,33 @@ def test_the_order_of_num_embedding_idx_does_not_matter(embedding):
         for idx in ([1, 3], [3, 1])
     )
     np.testing.assert_array_equal(first, second)
+
+
+@pytest.mark.parametrize("model, inside", [
+    ("realmlp", None), ("tabm", None), ("gnn", "trunk_params"),
+])  # fmt: skip
+@pytest.mark.parametrize("own", [None, 0.5])
+def test_the_factor_reaches_a_skip_given_by_position(model, inside, own):
+    """``linear_skip_lr_factor`` applies to ``linear_skip_idx`` too; one that stands next to it
+    in ``model_params`` is closer and wins."""
+    df, y = _routing_frame(120)
+    params = {"linear_skip_idx": [0]} | ({} if own is None else {"linear_skip_lr_factor": own})
+    m = MasaClassifier(
+        model=model, model_params={inside: params} if inside else params,
+        linear_skip_lr_factor=0.0, n_epochs=1, device="cpu", random_state=0,
+    ).fit(df, y)
+    skip = [p for name, p in m.model_.named_parameters() if "skip" in name]
+    assert skip and all(bool(p.any()) == (own is not None) for p in skip)
+
+
+def test_model_params_win_over_the_routing_options():
+    df, y = _routing_frame(120)
+    m = MasaClassifier(
+        model="realmlp", model_params={**_TINY, "linear_skip_lr_factor": 0.25},
+        linear_skip_cols=["te_b"], linear_skip_lr_factor=4.0, n_ens=2,
+        member_params=[{}, {"model_params": {"linear_skip_idx": [0], "linear_skip_lr_factor": 2}}],
+        n_epochs=1, device="cpu", random_state=0,
+    ).fit(df, y)
+    assert [(net.linear_skip_idx, net.linear_skip_lr_factor) for net in m.models_] == [
+        ([1], 0.25), ([0], 2),
+    ]  # fmt: skip

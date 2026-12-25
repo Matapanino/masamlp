@@ -145,6 +145,15 @@ class StackedAdamW(torch.optim.Optimizer):
         return loss
 
 
+def load_optimizer_state(optimizer: torch.optim.Optimizer, state: dict) -> None:
+    """Continue from a checkpoint, which another device may have written: whether one
+    kernel updates all parameters stays as it was chosen for this one."""
+    for own, saved in zip(optimizer.param_groups, state["param_groups"], strict=True):
+        if "fused" in own:
+            saved["fused"] = own["fused"]
+    optimizer.load_state_dict(state)
+
+
 def validate_optimizer_recipe(name: str, lr_scheduler: str, ema_decay: float | None) -> None:
     if name == 'schedulefree_adamw' and (lr_scheduler != 'none' or ema_decay is not None):
         raise ValueError("schedulefree_adamw requires lr_scheduler='none' and ema_decay=None")

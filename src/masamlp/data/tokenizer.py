@@ -3,7 +3,8 @@
 Every column becomes one or more slots of about ``max_tokens`` values, most
 significant first, so a model can predict a value coarse-to-fine:
 
-* categories and numeric columns with few distinct values: one slot;
+* categories: one slot, or the digits of their rank in alphabetical order;
+* numeric columns with few distinct values: one slot;
 * numbers with a short decimal form (``37.4``, ``152300``): groups of decimal
   digits, so ``12.3`` and ``312.3`` share their last slot;
 * other numbers: a quantile bin, then a sub-bin within it.
@@ -15,16 +16,17 @@ Missing is a value of its own when the fitting rows contain it. Code 0 means
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from masamlp.data.preprocessing import (
-    _MISSING,
     TabularPreprocessor,
-    _factorize_keys,
+    _fit_categories,
     _lookup_codes,
+    _seconds,
 )
 
 _MAX_DECIMALS = 4
@@ -37,7 +39,9 @@ class FieldTokenizer(TabularPreprocessor):
     """``transform`` returns ``(empty (n, 0) float block, (n, n_slots) codes)``."""
 
     def __init__(
-        self, categorical_features: str | list[int] | list[str] = "auto", max_tokens: int = 256
+        self,
+        categorical_features: str | list[int] | list[str] | list[bool] | None = "auto",
+        max_tokens: int = 256,
     ) -> None:
         super().__init__("none", categorical_features)
         self.max_tokens = max_tokens
@@ -46,15 +50,13 @@ class FieldTokenizer(TabularPreprocessor):
     # Fitting
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> FieldTokenizer:
+        self.times_in_seconds_ = True
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
         self.dtypes_ = [str(dtype) for dtype in df.dtypes]
         self.categorical_idx_ = sorted(self._resolve_categorical(df))
-        beyond = [i for i in self.categorical_idx_ if not 0 <= i < df.shape[1]]
-        if beyond:
-            raise IndexError(f"categorical_features {beyond} do not exist in {df.shape[1]} columns")
         self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in self.categorical_idx_]
         categorical = set(self.categorical_idx_)
         self.columns_ = [
@@ -74,17 +76,17 @@ class FieldTokenizer(TabularPreprocessor):
         ]
 
     def _fit_categorical(self, col: pd.Series) -> dict[str, Any]:
-        codes, keys = _factorize_keys(col)
-        keys = sorted(set(keys) - {_MISSING})
+        keys, missing = _fit_categories(col)
         # Neighbouring keys share a first slot, so common prefixes stay together.
-        base = self.max_tokens if len(keys) > self.max_tokens else None
-        ranks = np.arange(len(keys))
+        bases: list[int] = []
+        while len(keys) > self.max_tokens ** (len(bases) + 1):
+            bases.insert(0, self.max_tokens ** (len(bases) + 1))
         return {
             "kind": "category",
             "keys": keys,
-            "bases": [base] if base else [],
-            "parts": [np.unique(p).tolist() for p in _split(ranks, [base] if base else [])],
-            "missing": bool((codes < 0).any()),
+            "bases": bases,
+            "parts": [np.unique(p).tolist() for p in _split(np.arange(len(keys)), bases)],
+            "missing": missing,
         }
 
     def _fit_numeric(self, values: np.ndarray) -> dict[str, Any]:
@@ -102,6 +104,7 @@ class FieldTokenizer(TabularPreprocessor):
             digits = np.round(distinct * 10.0**decimals).astype(np.int64)
             bases = _digit_bases(digits, limit)
             return {**spec, "kind": "digits", "decimals": decimals, "bases": bases,
+                    "limits": [int(digits[0]), int(digits[-1])],
                     "parts": [np.unique(p).tolist() for p in _split(digits, bases)]}
         coarse = min(_COARSE_BINS, limit)
         fine = int(np.clip(len(seen) // (_FINE_BINS * coarse), 1, _FINE_BINS))
@@ -164,18 +167,33 @@ class FieldTokenizer(TabularPreprocessor):
                 if observed:
                     level += np.asarray(observed)[np.clip(part - 1, 0, len(observed) - 1)] * scale
             values = _value(spec, level, missing, rng)
-            if not missing.any() and dtype == "bool":
-                values = values == "True"
+            if dtype == "boolean" or (dtype == "bool" and not missing.any()):
+                values = values == "True" if spec["kind"] == "category" else values != 0
+                if dtype == "boolean":  # a type that can hold missing cells
+                    values = pd.array(values, dtype="boolean")
+                    values[missing] = pd.NA
             elif not missing.any() and spec["kind"] != "category" and _INTEGER.fullmatch(dtype):
-                # New digit combinations can lie outside the range of a small type.
+                # In a model of 0.16, new digits can lie outside the range of a small type.
                 limits = np.iinfo(dtype.lower())
                 values = np.clip(np.rint(values), limits.min, limits.max).astype(dtype.lower())
+            elif (
+                self.times_in_seconds_
+                and spec["kind"] != "category"
+                and dtype.startswith(("datetime64", "timedelta64"))
+            ):
+                convert = pd.to_datetime if dtype.startswith("datetime") else pd.to_timedelta
+                values = pd.Series(convert(values, unit="s")).dt.round("us")
+                if "," in dtype:  # a time zone
+                    values = values.dt.tz_localize("UTC")
+                with suppress(TypeError):  # the text of some zones is no name: UTC
+                    values = values.astype(dtype)
             out.append(pd.Series(values))
         return pd.concat(out, axis=1).set_axis(self.feature_names_in_, axis=1)
 
-    @staticmethod
-    def _numeric(df: pd.DataFrame, i: int) -> np.ndarray:
+    def _numeric(self, df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
+        if col.dtype.kind in "mM" and self.times_in_seconds_:
+            return _seconds(col)
         values = col.to_numpy(dtype=np.float64, na_value=np.nan)
         dtype = getattr(col.dtype, "numpy_dtype", col.dtype)  # also pandas' Float32
         if dtype in (np.float32, np.float16):
@@ -204,6 +222,7 @@ class FieldTokenizer(TabularPreprocessor):
             "max_tokens": self.max_tokens,
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
+            "times_in_seconds": self.times_in_seconds_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,
@@ -214,6 +233,7 @@ class FieldTokenizer(TabularPreprocessor):
         self = cls(meta["categorical_features"], meta["max_tokens"])
         self.feature_names_in_ = list(meta["feature_names_in"])
         self.fitted_dataframe_ = meta["fitted_dataframe"]
+        self.times_in_seconds_ = meta.get("times_in_seconds", False)
         self.n_features_in_ = len(self.feature_names_in_)
         self.columns_ = meta["columns"]
         self.dtypes_ = list(meta["dtypes"])
@@ -276,7 +296,10 @@ def _level(spec: dict[str, Any], values: np.ndarray) -> np.ndarray:
             return np.zeros(len(values), dtype=np.int64)
         return _nearest(spec["values"], values)
     if spec["kind"] == "digits":
-        return np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"]).astype(np.int64)
+        digits = np.round(np.clip(values, -1e12, 1e12) * 10.0 ** spec["decimals"])
+        # Beyond the fitted range, digits stand together that no training row had so.
+        # (A model of 0.16 has no limits.)
+        return np.clip(digits, *spec.get("limits", (-np.inf, np.inf))).astype(np.int64)
     edges = np.asarray(spec["edges"])
     return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
 
@@ -286,13 +309,18 @@ def _value(
 ) -> np.ndarray:
     if spec["kind"] == "category":
         n = len(spec["keys"])
-        # The last first-slot value may cover fewer keys than the second slot has.
-        start = (n - 1) // spec["bases"][0] * spec["bases"][0] if spec["bases"] else 0
-        level = np.where(level >= n, rng.integers(start, max(n, 1), len(level)), level)
+        # The last value of a slot may cover fewer keys than the next slot has. Codes
+        # beyond them become one of the keys that share the most leading slots.
+        for base in spec["bases"][::-1] or [n + 1]:
+            start = max(n - 1, 0) // base * base
+            beyond = (level >= n) & (level // base == start // base)
+            level = np.where(beyond, rng.integers(start, max(n, 1), len(level)), level)
         return np.array([*spec["keys"], None], dtype=object)[np.where(missing, n, level)]
     if spec["kind"] == "values":
         out = np.asarray(spec["values"] or [np.nan])[np.clip(level, 0, None)]
     elif spec["kind"] == "digits":
+        if "limits" in spec:  # not in models of 0.16
+            level = np.clip(level, *spec["limits"])
         out = level / 10.0 ** spec["decimals"]
     else:
         edges = np.asarray(spec["edges"])

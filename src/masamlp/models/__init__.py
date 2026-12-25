@@ -35,11 +35,13 @@ from masamlp.models.base import (
     PiecewiseLinearEmbedding,
     PLREmbedding,
     TokenEmbedding,
+    TrunkWrapper,
     compute_quantile_bins,
 )
 from masamlp.models.danet import DANet
 from masamlp.models.ft_transformer import FTTransformer
 from masamlp.models.gandalf import GandalfNet, GatedFeatureLearningUnit
+from masamlp.models.gnn import TabularGNN
 from masamlp.models.gpt import TabularGPT
 from masamlp.models.grn import GatedResidualBlock, GRNNet
 from masamlp.models.hierarchical import HierarchicalRealMLPNet
@@ -87,13 +89,56 @@ _NON_PARAM_KEYS = frozenset(
         "embedding_config",
         "out_dim",
         "n_label_classes",
+        "transform_name",
+        "robust",
+        "found_keys",
+        "column_names",
+        "n_num",
         "slot_sizes",
         "field_slots",
     }
 )
 
+# Besides dropout rates and ``*_lr_factor``s, what a fit from ``init_model`` may set anew.
+# Everything here steers the start, the training or the retrieval of its rows, or asks
+# for a choice that comes with the fitted model.
+_FREE_PARAMS = frozenset(
+    {
+        "sigma",
+        "init_mode",
+        "zero_init_output",
+        "preserve_output_bias_init",
+        "member_init",
+        "adapter_std",
+        "official_adapter_init",
+        "feature_sparsity",
+        "learnable_sparsity",
+        "pytabkit_decay",
+        "official_weight_decay",
+        "auxiliary_weight",
+        "brier_coefficient",
+        "mixture_alpha",
+        "shrinkage",
+        "virtual_batch_size",
+        "sample_rate",
+        "context_size",
+        "neighbor_rows",
+        "candidate_chunk_size",
+        "n_fit_orders",
+        "fuse_projections",
+        "transform_name",
+        "robust",
+        "n_bins",
+        "_ple_bins",
+        "found_keys",
+    }
+)
+
 
 def register_model(name: str) -> Callable[[Callable[..., nn.Module]], Callable[..., nn.Module]]:
+    """Make a network of yours available as ``model=name``. ``docs/design.md`` says where it has
+    to keep values that change in the training, or its predictions are wrong without an error."""
+
     def decorator(builder: Callable[..., nn.Module]) -> Callable[..., nn.Module]:
         if name in _MODEL_REGISTRY:
             raise ValueError(f"Model {name!r} is already registered")
@@ -118,6 +163,7 @@ register_model("gandalf")(GandalfNet)
 register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
 register_model("gpt")(TabularGPT)
+register_model("gnn")(TabularGNN)
 
 
 def graph_key(name: str, params: dict) -> str:
@@ -125,9 +171,31 @@ def graph_key(name: str, params: dict) -> str:
     shared = getattr(_MODEL_REGISTRY.get(name), "shared_graph_params", None)
     params = params if shared is None else shared(params)
     # Arrays and tensors by value: their repr shortens and rounds.
-    return json.dumps(
-        params, sort_keys=True, default=lambda v: v.tolist() if hasattr(v, "tolist") else repr(v)
-    )
+    return json.dumps(params, sort_keys=True, default=_plain)
+
+
+def network_params(name: str, params: dict) -> dict:
+    """What decides how the model ``name`` reads its weights, defaults included."""
+    full: dict = {}
+    for builder in (FeatureEmbedding, _MODEL_REGISTRY.get(name)):
+        signature = inspect.signature(builder).parameters if builder is not None else {}
+        full.update({k: p.default for k, p in signature.items() if p.default is not p.empty})
+    full.update(params)
+    key, inner = inner_network(name, full)
+    if key is None and full.get("backbone_params"):
+        key, inner = "backbone_params", "realmlp"  # what a dict of that name is for
+    if key in full and isinstance(full[key] or {}, dict):
+        full[key] = network_params(inner, full[key] or {})
+    fixed = {
+        key: value for key, value in full.items()
+        if key not in _FREE_PARAMS and "dropout" not in key and not key.endswith("lr_factor")
+    }
+    # As a saved model holds them: a tuple becomes a list.
+    return json.loads(json.dumps(fixed, default=_plain))
+
+
+def _plain(value: object) -> object:
+    return value.tolist() if hasattr(value, "tolist") else repr(value)
 
 
 def _check_model_params(name: str, builder: Callable[..., nn.Module], params: dict) -> None:
@@ -157,16 +225,37 @@ def reads_tokens(name: str) -> bool:
     return embedding_kind(name) == "fields"
 
 
-def model_accepts(name: str, param: str) -> bool:
+def model_accepts(name: str, param: str, by_name: bool = False) -> bool:
     """Whether the registered model ``name`` accepts ``param`` in
     ``model_params`` — used to reject an estimator-level option a model does
-    not implement with a message naming the option the user actually typed."""
+    not implement with a message naming the option the user actually typed.
+    With ``by_name``, a model's ``**kwargs`` do not count."""
     if name not in _MODEL_REGISTRY:
         raise ValueError(f"Unknown model {name!r}. Available: {sorted(_MODEL_REGISTRY)}")
     signature = inspect.signature(_MODEL_REGISTRY[name]).parameters
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()):
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.values()) and not by_name:
         return True
     return param in signature
+
+
+def wraps_trunk(name: str) -> bool:
+    """Whether the model is built around another registered one."""
+    builder = _MODEL_REGISTRY.get(name)
+    return isinstance(builder, type) and issubclass(builder, TrunkWrapper)
+
+
+def inner_network(name: str, params: dict) -> tuple[str | None, str | None]:
+    """Which of ``params`` holds the ``model_params`` of a network inside the model
+    ``name``, and the name of that network. Any other registered model may use the same
+    key for an argument of its own."""
+    if wraps_trunk(name):
+        return "trunk_params", params.get("trunk", "realmlp")
+    builder = _MODEL_REGISTRY.get(name)
+    if isinstance(builder, type) and issubclass(
+        builder, HierarchicalRealMLPNet | AuxiliaryOrdinalNet
+    ):
+        return "backbone_params", "realmlp"
+    return None, None
 
 
 def build_model(
@@ -218,10 +307,56 @@ def build_model(
             )
         slots = private_embed_kwargs["_field_slots"]
         return builder(cat_cardinalities, slots, out_dim, **params)
+    if hasattr(builder, "n_extra_numeric"):
+        # Inputs the model computes itself, next to the numeric columns and
+        # past the numeric embedding, whose bins and indices the caller set.
+        if n_num == 0 or embed_kwargs.get("ple_bins") == []:  # nothing to embed
+            num_embedding = None
+        elif num_embedding is not None and embed_kwargs.get("num_embedding_idx") is None:
+            embed_kwargs["num_embedding_idx"] = list(range(n_num))
+        params["n_num"] = n_num
+        n_extra = builder.n_extra_numeric(params, n_num + len(cat_cardinalities))
+    else:
+        n_extra = 0
     embedding = FeatureEmbedding(
-        n_num, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
+        n_num + n_extra, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
+    embedding.n_extra = n_extra
     return builder(embedding=embedding, out_dim=out_dim, **params)
+
+
+def build_trunk(
+    name: str, params: dict | None, embedding: FeatureEmbedding, out_dim: int
+) -> nn.Module:
+    """A registered model as the inner network of another one."""
+    if name not in _MODEL_REGISTRY:
+        raise ValueError(f"Unknown model {name!r} as trunk. Available: {sorted(_MODEL_REGISTRY)}")
+    builder, params = _MODEL_REGISTRY[name], dict(params or {})
+    problem = None
+    if embedding_kind(name) != "flat":
+        problem = "reads one token per column; a trunk reads one vector per row"
+    elif hasattr(builder, "set_candidates"):
+        problem = "retrieves training rows itself"
+    elif wraps_trunk(name):
+        problem = "is itself wrapped around a trunk"
+    elif hasattr(builder, "fit_init"):
+        problem = "prepares itself on the training rows (fit_init), which a trunk cannot"
+    elif (
+        hasattr(builder, "training_terms")
+        or getattr(builder, "computes_loss", False)
+        or params.get("mixture_alpha")
+    ):
+        problem = "brings a loss of its own"
+    if problem:
+        raise ValueError(f"trunk={name!r} does not work here: it {problem}")
+    for option in ("tower_groups", "first_layer_groups"):
+        if params.get(option) is not None:
+            raise ValueError(f"trunk_params cannot hold {option}: the trunk has inputs of its own")
+    _check_model_params(name, builder, params)
+    trunk = builder(embedding=embedding, out_dim=out_dim, **params)
+    if hasattr(trunk, "training_terms"):  # an option may add them to the instance
+        raise ValueError(f"trunk={name!r} does not work here: it brings a loss of its own")
+    return trunk
 
 
 __all__ = [
@@ -252,6 +387,7 @@ __all__ = [
     "TabTransformer",
     "TabM",
     "TabularGPT",
+    "TabularGNN",
     "EnsembleHead",
     "ModernNCA",
     "GandalfNet",

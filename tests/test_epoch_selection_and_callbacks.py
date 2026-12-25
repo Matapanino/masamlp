@@ -104,6 +104,24 @@ def test_callbacks_see_every_epoch_and_the_weights(data, mode):
 
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
+@pytest.mark.parametrize("skipped", ["short batch", "batch without weight"])
+def test_the_training_loss_is_the_mean_over_the_rows_that_trained(data, mode, skipped):
+    x, y, *_ = data
+    losses = []
+    weight = None
+    if skipped == "batch without weight":
+        weight = np.zeros(100)
+        weight[:5] = 1  # most of the batches of 8 have none of these rows
+    est = MasaRegressor(
+        **{**_KW, "batch_size": 8, "n_epochs": 2, "eval_metric": "rmse"}, n_ens=2, ens_mode=mode,
+        objective=lambda y_true, raw: raw[:, 0] * 0 + 1, drop_last=True,
+    )
+    est.fit(x, y.astype(float), sample_weight=weight,
+            callbacks=[lambda info: losses.extend(info.train_loss.values())])
+    assert losses == pytest.approx([1.0] * 4)
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
 @pytest.mark.parametrize("tracking", [False, True])
 def test_stop_ends_the_training_and_the_same_call_continues(tmp_path, data, mode, tracking):
     x, y, xv, yv = data

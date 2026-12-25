@@ -286,6 +286,167 @@ def test_vectorized_drop_last_drops_the_short_batch(clf_data):
     assert steps(True) == 2 * 2 * 2
 
 
+def test_a_schedule_value_in_a_new_tensor_reaches_the_training(clf_data):
+    """Also of a model that puts another tensor into its buffer instead of writing into it."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Cooling(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("scale", torch.ones(()), persistent=False)
+
+        def set_schedule_t(self, t):
+            self.scale = torch.full_like(self.scale, 1.0 + 3.0 * t)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat)) * self.scale
+
+    X, y, Xv, yv = clf_data
+    register_model("cooling")(Cooling)
+    try:
+        loop, together = (
+            MasaClassifier(model="cooling", n_ens=2, ens_mode=mode, n_epochs=6, batch_size=None,
+                           learning_rate=0.05, device="cpu", random_state=0)
+            .fit(X, y, eval_set=[(Xv, yv)])
+            for mode in ("loop", "vectorized")
+        )  # fmt: skip
+    finally:
+        del _MODEL_REGISTRY["cooling"]
+    np.testing.assert_allclose(together.predict_proba(Xv), loop.predict_proba(Xv), atol=1e-5)
+    for one, other in zip(
+        loop.member_evals_results_, together.member_evals_results_, strict=True
+    ):
+        np.testing.assert_allclose(one["valid_0"]["logloss"], other["valid_0"]["logloss"], 1e-4)
+
+
+@pytest.mark.parametrize("kind", ["none", "shared", "later", "emptied"])
+def test_a_schedule_that_members_together_cannot_follow_is_an_error(clf_data, kind):
+    """They would train without the value, or with that of the start."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Late(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            one = torch.ones(())
+            self.register_buffer("scale", one if kind == "shared" else None, False)
+            self.register_buffer("again", one if kind in ("shared", "emptied") else None, False)
+
+        def set_schedule_t(self, t):
+            if kind != "later" or t >= 0.5:  # of the second epoch
+                self.again = None if kind == "emptied" else torch.tensor(1.0 + t)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat)) * (1.0 if self.again is None
+                                                             else self.again)
+
+    X, y, _, _ = clf_data
+    register_model("late")(Late)
+    est = MasaClassifier(model="late", n_ens=2, ens_mode="vectorized", n_epochs=2,
+                         batch_size=None, device="cpu", random_state=0)
+    try:
+        with pytest.raises(ValueError, match='set_schedule_t .*again.* ens_mode="loop"'):
+            est.fit(X, y)
+        est.set_params(ens_mode="loop").fit(X, y)
+    finally:
+        del _MODEL_REGISTRY["late"]
+
+
+def test_a_schedule_may_put_one_tensor_in_the_place_of_several(clf_data):
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Joined(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("a", torch.ones(()), False)
+            self.register_buffer("b", torch.ones(()), False)
+
+        def set_schedule_t(self, t):
+            self.a = self.b = torch.tensor(1.0 + t)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat) * self.a) * self.b
+
+    X, y, _, _ = clf_data
+    register_model("joined")(Joined)
+    kw = dict(model="joined", n_ens=2, n_epochs=3, batch_size=None, device="cpu", random_state=0)
+    try:
+        together, alone = (MasaClassifier(**kw, ens_mode=mode).fit(X, y).predict_proba(X)
+                           for mode in ("vectorized", "loop"))
+    finally:
+        del _MODEL_REGISTRY["joined"]
+    np.testing.assert_allclose(together, alone, atol=1e-5)
+
+
+def test_a_member_that_ends_early_where_two_buffers_are_one_tensor(clf_data):
+    """The other member follows a later value of ``t``, at which they are apart again."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Joined(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("a", torch.zeros(()), False)
+            self.register_buffer("b", torch.zeros(()), False)
+
+        def set_schedule_t(self, t):
+            if t < 0.5:
+                self.a = self.b = torch.tensor(1.0)
+            else:
+                self.a.fill_(2.0)
+                self.b.fill_(2.0)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat) * self.a) * self.b
+
+    X, y, _, _ = clf_data
+    register_model("joined")(Joined)
+    kw = dict(model="joined", n_ens=2, n_epochs=3, batch_size=None, device="cpu", random_state=0)
+    try:
+        together, alone = (MasaClassifier(**kw, ens_mode=mode).fit(X, y).predict_proba(X)
+                           for mode in ("vectorized", "loop"))
+    finally:
+        del _MODEL_REGISTRY["joined"]
+    np.testing.assert_allclose(together, alone, atol=1e-5)
+
+
+def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
+    """Of a buffer outside the state, members that train together have one for all."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Counting(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("steps", torch.zeros(()), persistent=False)
+            self.register_buffer("cooled", torch.ones(()), persistent=False)
+            self.register_buffer("ones", torch.ones(1).expand(8), persistent=False)
+            self.register_buffer("replaced", torch.zeros(()), persistent=False)
+
+        def set_schedule_t(self, t):
+            self.cooled.mul_(0.5)
+            self.replaced = torch.tensor(float(t))
+
+        def forward(self, x_num, x_cat):
+            if self.training:
+                self.steps.add_(1)
+            return self.out(self.embedding(x_num, x_cat)) * (1 + self.steps) * self.ones.mean()
+
+    X, y, _, _ = clf_data
+    register_model("counting")(Counting)
+    try:
+        est = MasaClassifier(model="counting", n_ens=2, ens_mode="vectorized", n_epochs=3,
+                             batch_size=None, device="cpu", random_state=0)
+        nets = est.fit(X, y).models_
+        assert [int(net.steps) for net in nets] == [3, 3]
+        assert [float(net.cooled) for net in nets] == [0.125, 0.125]
+        assert [round(float(net.replaced), 6) for net in nets] == [0.666667, 0.666667]
+    finally:
+        del _MODEL_REGISTRY["counting"]
+
+
 def test_a_model_with_shared_weights_trains_the_same_in_both_modes(clf_data):
     from masamlp.models import _MODEL_REGISTRY, register_model
 

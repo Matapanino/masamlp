@@ -1,3 +1,5 @@
+from functools import partial
+
 import numpy as np
 import pytest
 
@@ -60,7 +62,7 @@ def test_plain_callable_metric_is_wrapped(reg_data):
 @pytest.mark.parametrize("direction", [True, False])
 def test_explicit_direction_is_kept_without_a_warning(direction, recwarn):
     metric = make_metric(lambda y, p: 0.5, minimize=direction)
-    assert MasaRegressor(eval_metric=metric)._resolve_metrics()[0].minimize is direction
+    assert MasaRegressor(eval_metric=metric)._resolve_metrics(None)[0].minimize is direction
     assert len(recwarn) == 0
 
 
@@ -69,3 +71,28 @@ def test_undeclared_direction_warns_and_minimizes():
         assert make_metric(lambda y, p: 0.5).minimize is True
     with pytest.raises(ValueError, match="minimize"):
         make_metric(lambda y, p: 0.5, minimize="auto")
+
+
+@pytest.mark.parametrize("ens", [{}, {"n_ens": 2, "ens_mode": "vectorized"}])
+def test_metrics_of_one_name_have_histories_of_their_own(reg_data, ens):
+    X, y, X_val, y_val = reg_data
+
+    def error(y_true, y_pred, sign):
+        return sign * _rmse(y_true, y_pred)
+
+    metrics = [make_metric(partial(error, sign=sign), minimize=True) for sign in (1, -1, 1)]
+    metrics.append(make_metric(partial(error, sign=2), name="custom_metric_2", minimize=True))
+    m = MasaRegressor(**{**_KW, "model": "realmlp", "model_params": None, "n_epochs": 12},
+                      eval_metric=metrics, restore_best=True, learning_rate=0.05, **ens)
+    m.fit(X, y, eval_set=[(X_val, y_val)])
+    for history, best, score in zip(
+        m.member_evals_results_, m.best_iterations_, m.best_scores_, strict=True
+    ):
+        history = history["valid_0"]
+        assert list(history) == [
+            "custom_metric", "custom_metric_3", "custom_metric_4", "custom_metric_2",
+        ]
+        first, second, third, fourth = history.values()
+        assert len(first) == 12 and first == third
+        assert second == [-v for v in first] and fourth == [2 * v for v in first]
+        assert best == int(np.argmin(first)) and score == min(first)
