@@ -1272,11 +1272,11 @@ class BaseMasaModel(BaseEstimator):
                 ", ".join(str(getattr(results[i], name)) for i in ended)
                 for name in ("diverged_at", "best_iteration")
             )
-            mean = " and counts in the mean of the members" if self.n_ens > 1 else ""
             warn(
                 f"the training{who} diverged at epoch {at}: the loss or the predictions were not "
-                f"finite. The best epoch before, {best}, is kept{mean}, also if it is a bad one: "
-                "see best_scores_. Try a lower learning_rate or grad_clip",
+                f"finite. The best epoch before, {best}, is kept and takes part in the "
+                "predictions, also if it is a bad one: see best_scores_ of the fitted estimator. Try a lower "
+                "learning_rate or grad_clip",
                 each=True,
             )
 
@@ -1314,7 +1314,7 @@ class BaseMasaModel(BaseEstimator):
         self.used_sample_weight_ = sample_weight is not None
         self.used_ple_bins_ = ple_bins is not None
         self.batch_size_ = self.batch_size
-        if results[0].full_batch:
+        if next(result for result in results if not result.diverged).full_batch:
             self.batch_size_ = None  # refit makes one step per epoch too, on more rows
         elif self.batch_size == "auto":
             self.batch_size_ = TrainerConfig.default_batch_size
@@ -1428,6 +1428,17 @@ class BaseMasaModel(BaseEstimator):
             raise ValueError(
                 f"{missing} could not be saved with this model; set them again with "
                 "set_params before refit"
+            )
+        ended = {i: at for i, at in enumerate(getattr(self, "diverged_at_", None) or ())
+                 if at is not None}
+        if ended:
+            who = f" of the members {list(ended)}" if self.n_ens > 1 else ""
+            warn(
+                f"the training{who} diverged at epoch {', '.join(map(str, ended.values()))} of "
+                "the fit. The refit trains until the best epoch before, with more steps if there "
+                "are more rows, so it may diverge as well, or end just before. Better fit again "
+                "with a lower learning_rate or grad_clip",
+                each=True,
             )
         copied = clone(self).set_params(
             early_stopping_rounds=None,

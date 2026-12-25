@@ -554,6 +554,11 @@ def fit_vectorized(
             # In fp16 the members share one loss scale: one of them stops the updates of all.
             alone = stoppers is not None and not shared_epoch and not scaler.is_enabled()
             if not alone or any(stoppers[j].best_epoch < 0 for j in members):
+                if scaler.is_enabled():
+                    text += (
+                        ". In float16 all vectorized members share one loss scale, so one that "
+                        "diverges ends the training of all: ens_mode='loop' or amp=False does not"
+                    )
                 raise NonFiniteError(text)
         for j in members:
             results[j].diverged_at = epoch

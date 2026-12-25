@@ -163,7 +163,7 @@ class TrainResult:
     best_score: float | None = None
     # An ensemble that tolerates divergence can outlive a member that blew up.
     diverged: bool = False
-    # The epoch at which the training diverged, of a member that keeps its best one before.
+    # The epoch at which the training diverged. The member keeps its best one before.
     diverged_at: int | None = None
     # Whether every epoch was one step on all rows.
     full_batch: bool = False
@@ -914,7 +914,9 @@ class Trainer:
         def diverge(epoch: int, text: str) -> None:
             """The training ends: at its best epoch before, or without a model."""
             if best_state is None or not keep_best:
-                raise NonFiniteError(text)
+                error = NonFiniteError(text)
+                error.epoch = epoch
+                raise error
             result.diverged_at = epoch
 
         def evaluate(epoch: int) -> bool:
@@ -1345,6 +1347,6 @@ def fit_member(
     initial = copy.deepcopy({k: v for k, v in model.state_dict().items() if k not in static})
     try:
         return Trainer().fit(model, *args, **hooks, keep_best=False)
-    except NonFiniteError:
+    except NonFiniteError as err:
         model.load_state_dict(initial, strict=not static)
-        return TrainResult(diverged=True)
+        return TrainResult(diverged=True, diverged_at=err.epoch)

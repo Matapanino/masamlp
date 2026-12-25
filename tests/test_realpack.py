@@ -125,6 +125,24 @@ def test_diverging_members_are_dropped_not_fatal(data):
             assert sorted(most.selected_indices_) == [0, 1, 2]
 
 
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_what_is_known_of_a_diverged_member(data, mode):
+    x, y, xv, yv = data
+    members = [dict(learning_rate=1e30), *_MEMBERS[:3]]
+    est = _estimator(optimizer="sgd", ens_mode=mode, lr_scheduler="none", batch_size="auto")
+    pack = _pack(est, member_params=members).fit(x, y, eval_set=(xv, yv))
+    ended = pack.candidates_.diverged_at_
+    assert isinstance(ended[0], int) and ended[1:] == [None] * 3
+    # All rows were one batch, so they are in the refit as well, also if member 0 diverged.
+    assert pack.candidates_.batch_size_ is None and pack.estimator_.batch_size_ is None
+    # Dropping a member without a word is for the search only.
+    again = pack.estimator_.set_params(
+        member_params=[dict(learning_rate=1e30), dict(learning_rate=0.01)]
+    )
+    with pytest.warns(UserWarning, match=r"members \[0\] diverged at epoch 1: "):
+        again.fit(x, y, eval_set=[(xv, yv)])
+
+
 def test_sampling_is_seeded_and_covers_training_and_model_settings(data):
     x, y, xv, yv = data
     space = dict(learning_rate=[0.01, 0.03], dropout=[0.1, 0.2], label_smoothing=[0.0, 0.1])

@@ -73,7 +73,8 @@ Results that change without a new argument:
 - A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
   `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
   error that also lost the other members. `RealPack` still drops such a member; if fewer than
-  `top_k` are left it now warns and takes these.
+  `top_k` are left it now warns and takes these. Its `refit` keeps one step per epoch, where the fit
+  had one, also if the first member diverged. `refit` warns of members that diverged in the fit.
 - A function of `sklearn.metrics` as `eval_metric` is maximized if its name ends in `_score`, like
   `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
   chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without

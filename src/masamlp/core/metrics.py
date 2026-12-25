@@ -21,6 +21,8 @@ NOT_FINITE = "Evaluation predictions must be finite; try a lower learning_rate"
 class NonFiniteError(ValueError):
     """Training diverged: the loss or the predictions are no longer finite."""
 
+    epoch: int | None = None  # where, if one member ended there
+
 
 class UndefinedMetricError(ValueError):
     """The labels do not define this metric, such as the AUC of a single class."""

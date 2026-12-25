@@ -195,7 +195,8 @@ or `None`. The member still counts in the mean, so compare its score in `best_sc
 of the others: an epoch before the end can be a bad one. Without `restore_best` and
 `early_stopping_rounds`, with `epoch_selection="ensemble"`, for `ens_mode="vectorized"` in float16
 or if no epoch was good, it is a `NonFiniteError`: lower the `learning_rate`, or set `grad_clip`.
-In `refit` it is one as well.
+In `refit` it is one as well, and a member that diverged in the fit brings a warning there: with
+more rows an epoch has more steps, and the best one may come after the end.
 After a change, fit again before the `refit`, because its epochs were chosen with the old settings.
 
 ## Continue an interrupted fit

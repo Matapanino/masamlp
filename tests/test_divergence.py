@@ -67,7 +67,7 @@ def test_predictions_that_are_not_finite_end_the_training_too(monkeypatch, ema_d
         return predict(*args, **kwargs) * (np.nan if len(calls) == 5 else 1.0)
 
     monkeypatch.setattr(trainer, "predict_transformed", breaks)
-    said = "the training diverged at epoch 4: .* The best epoch before, 3, is kept, also"
+    said = "the training diverged at epoch 4: .* The best epoch before, 3, is kept and takes part"
     with pytest.warns(UserWarning, match=said):
         model = fitted(learning_rate=0.01, ema_decay=ema_decay)
     assert model.best_iteration_ == 3 and len(calls) == 5
@@ -114,10 +114,21 @@ def test_the_cause_that_diverged_is_named():
         both.fit(X[:150], y[:150], eval_set=[(X[150:], y[150:])])
 
 
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_a_refit_names_the_members_that_diverged(mode):
+    """More rows are more steps, so the best epoch of such a member may come after its end."""
+    with pytest.warns(UserWarning, match="is kept"):
+        model = fitted(**TWO, ens_mode=mode)
+    said = rf"members \[1\] diverged at epoch {model.diverged_at_[1]} of the fit"
+    with pytest.warns(UserWarning, match=said) as given:
+        model.refit(X[:150], Y[:150])
+    assert len(given) == 1 and given[0].filename == __file__
+
+
 def test_one_loss_scale_for_all_members_cannot_tell_which_one_diverged(monkeypatch):
     """In float16 the first infinite gradient stops the updates of every member."""
     enabled = torch.amp.GradScaler.is_enabled
     monkeypatch.setattr(torch.amp.GradScaler, "is_enabled", lambda self: True)
-    with pytest.raises(NonFiniteError, match="non-finite at epoch"):
+    with pytest.raises(NonFiniteError, match="non-finite at epoch .* float16 .* ens_mode='loop'"):
         fitted(**TWO, ens_mode="vectorized")
     monkeypatch.setattr(torch.amp.GradScaler, "is_enabled", enabled)
