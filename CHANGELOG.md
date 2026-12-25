@@ -2,10 +2,23 @@
 
 ## 0.18 (unreleased)
 
-The files of this version cannot be read by an earlier one, and a fit that was interrupted with an
-earlier one does not go on: finish it before you upgrade. If you come from 0.16, the notes on 0.17
-below are for you too. An estimator class of yours must not use the name of the new argument
-`snapshots` for something else.
+There was no release of 0.17: everything since 0.16.1 is here.
+
+Before you upgrade:
+
+- Finish a fit with a `checkpoint_dir` that was interrupted. This version cannot continue it.
+- Earlier versions cannot read the files of this one. It reads theirs, but for the corrected numbers
+  of `sample` a `gpt` has to be fitted again.
+- Models of yours registered as `"gnn"` or `"xrfm"` need another name now, also as `"model"` in the
+  `manifest.json` of saved estimators.
+- An estimator class of yours must not use the names of new arguments for something else:
+  `batch_transform`, `cat_missing`, `ema_debias`, `eval_every`, `objective_params`,
+  `param_factors`, `snapshots` and `validation_fraction`. Methods whose name begins with an
+  underscore are not for subclasses: some have new arguments, such as `_resolve_metrics` and
+  `_member_predictions`.
+- The same `random_state` gives other numbers than before, on a CPU at least by rounding.
+- Where warnings are errors, some fits now stop: those with dates as text, and those whose epoch
+  is chosen by fewer than ten validation rows.
 
 New:
 
@@ -51,7 +64,7 @@ New:
   solved in closed form instead of trained. Held-out training rows choose its bandwidth,
   ridge, number of rounds and, up to 256 inputs, between a full and a diagonal metric. Its
   least squares fit of classes is turned into probabilities. `xrfm_params()` sets the
-  preprocessing it needs. A model of yours registered as `"xrfm"` needs another name now.
+  preprocessing it needs.
 - A column of dates as text, such as 2024-01-31, 31.1.2024 or 1/31/24, brings a warning: each
   date is a category there, and the later ones are unknown. The results are the same. Where
   warnings are errors, `fit` now stops.
@@ -62,59 +75,12 @@ New:
 - `fit` warns if fewer than ten validation rows, or for classes fewer than ten outside the
   largest one, choose the epoch.
 - All warnings name the line of your code, also those that come from inside the training.
-
-Memory, with unchanged results:
-
-- The preprocessing needs about half as much memory on top of the table: `fit` holds one float64
-  copy of it instead of two, and predictions work on 100,000 rows at a time.
-
-Results that change without a new argument:
-
-- A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
-  `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
-  error that also lost the other members. `RealPack` still drops such a member; if fewer than
-  `top_k` are left it now warns and takes these. Its `refit` keeps one step per epoch, where the fit
-  had one, also if the first member diverged. `refit` warns of members that diverged in the fit.
-- A function of `sklearn.metrics` as `eval_metric` is maximized if its name ends in `_score`, like
-  `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
-  chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without
-  the warning.
-- `model="gpt"` reads a row without its columns that hold an unseen category, or a missing cell
-  where `fit` had none in that column. Until now they were read as empty ones, which no training
-  row had. Such rows get other predictions, also from saved models. All others keep theirs.
-- `sample` without a `label` draws the classes as often as the training rows had them, also with
-  `class_weight`. With `"balanced"`, a class of 1% came in half of the rows. For a model saved by
-  an earlier version, give the `label`s or fit it again.
-- `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
-  no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
-  large on average. In the outer two bins the values near the end count one by one, so that a
-  single outlier stays about one row. A model saved by an earlier version has to be fitted
-  again for this.
-- `sample` returns whole numbers for a column of integers also if some of its cells are missing.
-- With `ens_mode="vectorized"` and a registered model whose `set_schedule_t` writes into a
-  persistent buffer, all members keep the buffer that they were trained with, like the first
-  one, and not the last value of the schedule.
-
-## 0.17 (unreleased)
-
-The files of this version cannot be read by an earlier one, and a fit with a `checkpoint_dir` that
-was interrupted with an earlier one does not go on: finish it before you upgrade.
-
-Methods whose name begins with an underscore are not for subclasses: some have new arguments, such
-as `_resolve_metrics` and `_member_predictions`. The estimators read these new arguments as
-attributes: `batch_transform`, `cat_missing`, `ema_debias`, `eval_every`, `objective_params`,
-`param_factors` and `validation_fraction`. If a subclass of yours has one of these names for
-something else, rename it.
-
-New:
-
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.
   Any model that reads one vector per row and has no loss of its own can be that network. The
   training rows decide which columns connect rows; `key_columns` names some that must or must
-  not. A model of yours registered as `"gnn"` needs another name now,
-  also as `"model"` in the `manifest.json` of saved estimators.
+  not.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
@@ -154,6 +120,34 @@ New:
 
 Results that change without a new argument:
 
+- A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
+  `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
+  error that also lost the other members. `RealPack` still drops such a member; if fewer than
+  `top_k` are left it now warns and takes these. Its `refit` keeps one step per epoch, where the fit
+  had one, also if the first member diverged. `refit` warns of members that diverged in the fit.
+- A function of `sklearn.metrics` as `eval_metric` is maximized if its name ends in `_score`, like
+  `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
+  chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without
+  the warning.
+- `model="gpt"` reads a row without its columns that hold an unseen category, or a missing cell
+  where `fit` had none in that column. Until now they were read as empty ones, which no training
+  row had. Such rows get other predictions, also from saved models. All others keep theirs.
+- `sample` without a `label` draws the classes as often as the training rows had them, also with
+  `class_weight`. With `"balanced"`, a class of 1% came in half of the rows. For a model saved by
+  an earlier version, give the `label`s or fit it again.
+- `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
+  no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
+  large on average. In the outer two bins the values near the end count one by one, so that a
+  single outlier stays about one row. A model saved by an earlier version has to be fitted
+  again for this.
+- `sample` keeps every number between the smallest and the largest of its column in `fit`.
+  New combinations of digits could give 1099 in a column that ends at 1000. Predictions
+  read a number outside this range as the end of it, no longer as such a combination. A
+  model saved by 0.16 has to be fitted again for both.
+- `sample` returns whole numbers for a column of integers also if some of its cells are missing.
+- `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
+  as it was, not as `False` in every row, and one of pandas' `boolean` type with that type
+  instead of the words "True" and "False" or numbers.
 - A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
   it found them. It used to seed them, so every `np.random` draw after a fit repeated, and
   `KFold(shuffle=True)` without a seed made the same folds in every run. Seeds in
@@ -247,11 +241,11 @@ Results that change without a new argument:
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the batches
   that trained, each counted by its number of rows. Batches left out by `drop_last` or for
   having no weight counted as loss zero.
-- Of the entries below, these change results as well: the start of a `realm` with `k > 1` on
-  many rows, `mish` (by rounding), numbers outside the range of `fit` for `gpt`,
-  `categorical_features` as a mask or with negative positions, `tabm` without numeric inputs
-  or with Muon, the training table as `eval_set` of `tabr` and `modernnca`, and two options of
-  `auxiliary_ordinal`.
+- Of the entries under "Faster and leaner" and "Fixed", these change results as well: the start of
+  a `realm` with `k > 1` on many rows, `mish` (by rounding), numbers outside the range of `fit`
+  for `gpt`, `categorical_features` as a mask or with negative positions, `tabm` without numeric
+  inputs or with Muon, the training table as `eval_set` of `tabr` and `modernnca`, and two options
+  of `auxiliary_ordinal`.
 
 Faster and leaner:
 
@@ -281,36 +275,21 @@ Faster and leaner:
   `k=32` and layers of 256 units. Above that limit (there more than 2,048 rows, with `k=8`
   more than 8,192) the start uses a random part of the rows, so such fits give other results
   than before.
+- The preprocessing needs about half as much memory on top of the table: `fit` holds one float64
+  copy of it instead of two, and predictions work on 100,000 rows at a time.
 
 Fixed:
 
 - `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a T4 and on Apple GPUs.
   It ended in "LSE is not correctly aligned" or in another error of PyTorch, whose attention
   kernels cannot train several members at once on every GPU. The members now use the plain formula.
-- `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
-  as it was, not as `False` in every row, and one of pandas' `boolean` type with that type
-  instead of the words "True" and "False" or numbers.
-- `sample` keeps every number between the smallest and the largest of its column in `fit`.
-  New combinations of digits could give 1099 in a column that ends at 1000. Predictions
-  read a number outside this range as the end of it, no longer as such a combination. A
-  model saved by 0.16 has to be fitted again for both.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device. A checkpoint of another version of masamlp names the two versions in the error, not
   the options that one of them lacks. The folder of a finished fit cannot be used to skip it
   either: the same call in a new folder trains again.
-- With `ens_mode="vectorized"`, every member of a registered model keeps what the training
-  wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t`
-  that puts a new tensor there now has its effect: the training went on with the old one.
-  If it fills or empties a buffer, or separates two names of one tensor, the fit says to use
-  `ens_mode="loop"`.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.
-- In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss": its
-  step was skipped and changes nothing, also not the statistics of batch normalization,
-  which the forward pass has already touched. An epoch without any finite loss still raises
-  an error, and so does a fit whose steps were all skipped, which used to return an
-  untrained model.
 - Evaluation and prediction that ran out of GPU memory remember the number of rows that
   fitted, instead of failing again in every epoch and every `predict`. Setting another
   `eval_batch_size` starts over.
@@ -370,6 +349,17 @@ Fixed:
   the fit used to change the predictions.
 - `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
   `auxiliary_ordinal` take effect. They were accepted and ignored.
+- With `ens_mode="vectorized"`, every member of a registered model keeps the buffers that it was
+  trained with. What the training wrote in place into a buffer with `persistent=False` was kept
+  for the first member only, and the others got the last value that `set_schedule_t` wrote into a
+  persistent one. A `set_schedule_t` that puts a new tensor there now has its effect: the
+  training went on with the old one. If it fills or empties a buffer, or separates two names of
+  one tensor, the fit says to use `ens_mode="loop"`.
+- In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss": its
+  step was skipped and changes nothing, also not the statistics of batch normalization,
+  which the forward pass has already touched. An epoch without any finite loss counts
+  as a diverged one. A fit whose steps were all skipped raises an error. It used to return an
+  untrained model.
 
 ## 0.16.1 (2026-12-23)
 
