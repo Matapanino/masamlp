@@ -18,6 +18,7 @@ from masamlp.core.objectives import (
     get_objective,
     make_objective,
 )
+from masamlp.crossfit import CrossFitted, cross_fit
 from masamlp.models import register_model
 from masamlp.presets import (
     gpt_params,
@@ -48,6 +49,8 @@ __all__ = [
     "PoissonRegression",
     "BinaryLogistic",
     "MulticlassSoftmax",
+    "cross_fit",
+    "CrossFitted",
     "register_model",
     "realmlp_params",
     "realmlp_td_params",

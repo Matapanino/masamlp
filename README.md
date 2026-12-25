@@ -142,6 +142,22 @@ length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 all rows were one batch in the original fit: then they are in `refit` too.
 `batch_size="auto"` keeps the size it chose for the original fit.
 
+### One fit per fold
+
+```python
+from masamlp import cross_fit
+
+fitted = cross_fit(MasaClassifier(**params, restore_best=True), X, y, cv=5)
+fitted.oof_prediction_          # of every row, by the estimator that did not train on it
+fitted.oof_score_
+fitted.predict_proba(X_test)    # the mean of the five estimators
+```
+
+Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
+estimator chooses its epoch on other rows and every row trains four of the five.
+`groups=` keeps the rows of a group together, and `cv` also takes the splitters of
+scikit-learn. The estimators are in `estimators_`, their rows in `splits_`.
+
 ### Start from a fitted model
 
 ```python
