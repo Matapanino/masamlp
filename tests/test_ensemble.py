@@ -297,9 +297,11 @@ def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
             self.register_buffer("steps", torch.zeros(()), persistent=False)
             self.register_buffer("cooled", torch.ones(()), persistent=False)
             self.register_buffer("ones", torch.ones(1).expand(8), persistent=False)
+            self.register_buffer("replaced", torch.zeros(()), persistent=False)
 
         def set_schedule_t(self, t):
             self.cooled.mul_(0.5)
+            self.replaced = torch.tensor(float(t))  # not what the training reads
 
         def forward(self, x_num, x_cat):
             if self.training:
@@ -314,6 +316,7 @@ def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
         nets = est.fit(X, y).models_
         assert [int(net.steps) for net in nets] == [3, 3]
         assert [float(net.cooled) for net in nets] == [0.125, 0.125]
+        assert [round(float(net.replaced), 6) for net in nets] == [0.666667, 0.666667]
     finally:
         del _MODEL_REGISTRY["counting"]
 

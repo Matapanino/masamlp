@@ -136,6 +136,9 @@ _FREE_PARAMS = frozenset(
 
 
 def register_model(name: str) -> Callable[[Callable[..., nn.Module]], Callable[..., nn.Module]]:
+    """Make a network of yours available as ``model=name``. ``docs/design.md`` says where it has
+    to keep values that change in the training, or its predictions are wrong without an error."""
+
     def decorator(builder: Callable[..., nn.Module]) -> Callable[..., nn.Module]:
         if name in _MODEL_REGISTRY:
             raise ValueError(f"Model {name!r} is already registered")

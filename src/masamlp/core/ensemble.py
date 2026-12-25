@@ -737,6 +737,7 @@ def fit_vectorized(
     # are shared rather than stacked and absent from ``state_dict``; member 0
     # already holds the last schedule values and the others recompute theirs. The
     # others also get what the training wrote into member 0's.
+    written = dict(models[0].named_buffers())
     with torch.no_grad():
         for j, model in enumerate(models):
             model.load_state_dict(member_state(j))
@@ -744,7 +745,7 @@ def fit_vectorized(
                 if model_has_schedule and global_step:
                     model.set_schedule_t((global_step - 1) / total_steps)
                 for name, buffer in model.named_buffers():
-                    if name in shared and not torch.equal(buffer, live_buffers[name]):
-                        buffer.copy_(live_buffers[name])
+                    if name in shared and not torch.equal(buffer, written[name]):
+                        buffer.copy_(written[name])
             model.eval()
     return results
