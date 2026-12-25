@@ -134,18 +134,26 @@ with events after it.
 
 `alive_at`, a number or one for each row, is for a row that is known to have had no event until
 then: its curve is 1 up to that time and `S(t) / S(alive_at)` after it. It works for every model
-and in `predict_quantile` and `predict_mean_time` too, whose times still count from 0.
+and in `predict_quantile` and `predict_mean_time` too. All times still count from 0. For a machine
+that has run for 400 days, the next 30 days end at 430:
+
+```python
+age = start[in_table]                                         # one for each row
+late.predict_survival_function(X_late, age[:, None] + 0.1, alive_at=age)   # 0.1 more, (n, 1)
+late.predict_quantile(X_late, alive_at=age) - age                          # median time left
+```
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone. An
   error there moves the whole curve after it, but not one with a later `alive_at`.
 - Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
   too high from there on, at all later times. `unwatched_` lists the stretches of time in which
-  fewer than ten rows were watched, and a prediction across one of them warns. It does not warn
-  if hardly any event is missing, less than 0.01 per row at the mean rate of the whole table. Only
-  you can know whether that rate holds there: if one in ten patients dies in the first month and
-  all of yours joined after it, the curves from 0 on leave that out and nothing says so.
-- Early event times that fewer than ten rows outlive share one size of step with their
-  neighbors, so that a single event does not take half of the curve away. In the same way, the
+  fewer than ten rows were watched, and a prediction across one of them warns, unless hardly any
+  event is missing: less than 0.01 per row at the mean rate of the whole table, or at that just
+  before or after the stretch if it is higher. Only you can know whether that holds there: if one
+  in ten patients dies in the first week and all of yours joined after it, the curves from 0 on
+  leave that out and may not say so.
+- Early event times at which fewer than ten rows were watched share one size of step with their
+  neighbors, so that a single event seldom takes much of the curve away. In the same way, the
   end of a curve from a late `alive_at` rests on the few rows that were watched that long.
 - Choose epochs by `"survival_nll"`, the default. `"c_index"` compares rows by their whole
   curves from 0 on, also by the part before a row entered. So does `score`, by which

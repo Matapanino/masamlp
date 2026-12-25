@@ -326,8 +326,11 @@ class MasaSurvival(BaseMasaModel):
         rows = np.random.default_rng(0).permutation(len(train))
         if train.weight is not None:
             rows = rows[train.weight.numpy()[rows] > 0]
-        # The first rows of this order that reach an interval are enough for it.
-        reach = train.y.numpy()[rows, 0][:, None] >= np.arange(size)
+        # The first rows of this order that were watched in an interval are enough for it.
+        last, _, _, *first = train.y.numpy()[rows].T
+        reach = last[:, None] >= np.arange(size)
+        if first:  # the interval of the start, and the size of its steps before that
+            reach &= first[0][:, None] <= np.arange(size)
         reach &= np.cumsum(reach, axis=0) <= _ROWS_OF_A_LEVEL
         rows, reach = rows[reach.any(axis=1)], reach[reach.any(axis=1)]
         some = train.slice(torch.from_numpy(rows))
@@ -335,7 +338,7 @@ class MasaSurvival(BaseMasaModel):
         raw = np.clip(raw, -_MAX_LOG, _MAX_LOG).reshape(len(rows), -1, size).astype(np.float64)
         located = some.y.numpy().astype(np.float64)
         at_risk = np.where(reach, self._curve.at_risk(located), 0.0)
-        step = np.where(reach & (located[:, :1] == np.arange(size)), located[:, 2:], 0.0)
+        step = np.where(reach & (located[:, :1] == np.arange(size)), located[:, 2:3], 0.0)
         weight = None if some.weight is None else some.weight.numpy().astype(np.float64)
         level = common_level(raw, at_risk - step, step, weight)
         if not (known := at_risk.any(axis=0)).all():  # intervals without an event of these rows
@@ -363,12 +366,13 @@ class MasaSurvival(BaseMasaModel):
             starts, count = np.unique(start[0][start[0] > 0], return_counts=True)
             ends = np.sort(time[event == 0])
             same = np.searchsorted(ends, starts, "right") - np.searchsorted(ends, starts)
-            if np.minimum(same, count).sum() >= 0.5 * count.sum():
+            share = np.minimum(same, count).sum() / max(count.sum(), 1)
+            if share >= 0.2:
                 warnings.warn(
-                    "most rows that enter late start where another one ends without the event. "
-                    "If the rows are stretches of the same subjects, validation_fraction puts "
-                    "some of them on both sides, and the validation is too good: give an "
-                    "eval_set with all rows of its subjects",
+                    f"{share:.0%} of the rows that enter late start where another one ends "
+                    "without the event. If these are stretches of the same subjects, "
+                    "validation_fraction puts some of them on both sides, and the validation is "
+                    "too good: give an eval_set with all rows of its subjects",
                     stacklevel=5,
                 )
         return X, y, weight, [(X_held, held)]
@@ -457,30 +461,54 @@ class MasaSurvival(BaseMasaModel):
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
     ) -> np.ndarray:
         """``-log`` of :meth:`predict_survival_function`, ``(n, len(times))``."""
-        self._warn_of_unwatched_times(X, alive_at, times)
+        self._warn_of_times(X, alive_at, times)
         return self._cumulative_hazard(X, times, alive_at)
 
-    def _warn_of_unwatched_times(self, X: Any, alive_at: Any, times: Any = None) -> None:
+    def _read_times(self, times: Any, n_rows: int) -> np.ndarray:
+        """``(t,)`` or, with times of its own for each row, ``(n, t)``."""
+        if times is None:
+            return self.times_
+        times = np.atleast_1d(np.asarray(times, dtype=np.float64))
+        if times.ndim > 1 and times.shape != (n_rows, times.shape[1]):
+            raise ValueError(
+                "times must be a list for all rows, or a table with one line for each of the "
+                f"{n_rows} rows, got the shape {times.shape}"
+            )
+        if np.isnan(times).any():
+            raise ValueError("times must not contain NaN")
+        return times
+
+    def _warn_of_times(self, X: Any, alive_at: Any, times: Any = None) -> None:
+        """Where all of ``times`` are over at ``alive_at``, or a curve has to pass a stretch of
+        time that says too little."""
         self._check_fitted()
-        if not len(self.unwatched_):
-            return
-        end = np.inf if times is None else np.max(times, initial=0.0)
-        missed = self._curve.missed(self._check_alive_at(alive_at, len(X)), end) > 0.01
-        if missed.any():
-            stretches = " and ".join(f"from {a!r} to {b!r}" for a, b in self.unwatched_.tolist())
+        start, end = self._check_alive_at(alive_at, len(X)), np.full(len(X), np.inf)
+        if times is not None:
+            end = np.broadcast_to(self._read_times(times, len(X)).max(axis=-1, initial=0), len(X))
+        if (over := (start > 0) & (end <= start)).any():
             warnings.warn(
-                f"hardly any training row was under observation {stretches}. What happened then "
-                "is missing from the curves, so all their later values, not only those of that "
-                f"time, are probably too high for {missed.sum()} of the {len(missed)} rows. For "
-                "rows known to be without the event at a later time, give it as alive_at",
+                f"{over.sum()} of the {len(over)} rows are known to be without the event at all "
+                "the times that you ask about, because times count from 0, not from alive_at. "
+                "For the next 30 days of each row, predict_survival_function takes "
+                "alive_at[:, None] + 30 as the times",
+                stacklevel=3,
+            )
+        missed = self._curve.missed(start, end)
+        if (some := missed.sum(axis=1) > 0.01).any():
+            crossed = self.unwatched_[missed[some].any(axis=0)].tolist()
+            stretches = " and ".join(f"from {a!r} to {b!r}" for a, b in crossed)
+            warnings.warn(
+                f"fewer than ten training rows were under observation {stretches}: the curves "
+                "know of that time only what happened to these, and nothing if there was nobody, "
+                "so all their later values, not only those of that time, may be far off, mostly "
+                f"too high, for {some.sum()} of the {len(some)} rows. For rows known to be "
+                "without the event at a later time, give it as alive_at",
                 stacklevel=3,
             )
 
     def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
         output = self._predict_members_transformed(X).astype(np.float64)
-        times = self.times_ if times is None else np.asarray(times, dtype=np.float64).reshape(-1)
-        if np.isnan(times).any():
-            raise ValueError("times must not contain NaN")
+        times = self._read_times(times, len(output))
         start, past = self._read_alive_at(alive_at, output)
         hazard = self._mean_hazard(output, self._steps(times)) - past[:, None]
         return np.where(times <= np.where(start > 0, start, -1.0)[:, None], 0.0, hazard.clip(0.0))
@@ -489,11 +517,13 @@ class MasaSurvival(BaseMasaModel):
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
     ) -> np.ndarray:
         """The probability of no event up to each of ``times``, ``(n, len(times))``; at
-        ``times_`` if ``None``. After the last of ``times_`` it no longer falls.
+        ``times_`` if ``None``. ``times`` may also be ``(n, t)``, with times of its own for each
+        row. After the last of ``times_`` the probability no longer falls.
 
         ``alive_at``, a number or one for each row: how long the row is known to be without the
-        event already. The probability is 1 up to then."""
-        self._warn_of_unwatched_times(X, alive_at, times)
+        event already. The probability is 1 up to then. All times count from 0: that of 30 more
+        days is at ``times=alive_at[:, None] + 30``."""
+        self._warn_of_times(X, alive_at, times)
         return np.exp(-self._cumulative_hazard(X, times, alive_at))
 
     def predict_quantile(self, X: Any, q: float = 0.5, *, alive_at: Any = 0.0) -> np.ndarray:
@@ -503,7 +533,7 @@ class MasaSurvival(BaseMasaModel):
         :meth:`predict_survival_function`; the time counts from 0 all the same."""
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")
-        self._warn_of_unwatched_times(X, alive_at)
+        self._warn_of_times(X, alive_at)
         output = self._predict_members_transformed(X).astype(np.float64)
         enough = self._read_alive_at(alive_at, output)[1] - np.log1p(-q)
 
@@ -528,7 +558,7 @@ class MasaSurvival(BaseMasaModel):
         under the survival curve. The mean without such an end is not known where rows are
         censored. ``alive_at`` as in :meth:`predict_survival_function`; the time counts from 0
         all the same."""
-        self._warn_of_unwatched_times(X, alive_at, until)
+        self._check_fitted()
         known = self._curve.seen
         if until is None:
             until = known
@@ -537,6 +567,7 @@ class MasaSurvival(BaseMasaModel):
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
             )
+        self._warn_of_times(X, alive_at, until)
         output = self._predict_members_transformed(X).astype(np.float64)
         start, past = self._read_alive_at(alive_at, output)
         start = np.minimum(start, until)
