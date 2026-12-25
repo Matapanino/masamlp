@@ -3,9 +3,9 @@
 ## Project summary
 
 masaMLP is a PyTorch tabular deep learning library and the sibling of
-repleafgbm (same author, same API philosophy). It ships eleven architectures
-(resnet, realmlp, ft_transformer, tab_transformer, danet, tabr, modernnca,
-gandalf, grn, lnn, tabm) behind two sklearn-compatible estimators, and
+repleafgbm (same author, same API philosophy). It ships the architectures of
+`models/__init__.py` behind sklearn-compatible estimators (`MasaRegressor`,
+`MasaClassifier`, `MasaSurvival`), and
 differentiates from existing libraries (pytabkit, pytorch_tabular) by making
 **sample_weight, custom objectives, custom metrics, and early stopping on
 any metric** first-class.

@@ -2,8 +2,9 @@
 
 ## 0.18 (unreleased)
 
-The files of this version cannot be read by an earlier one. If you come from 0.16, the notes on
-0.17 below are for you too. An estimator class of yours must not use the name of the new argument
+The files of this version cannot be read by an earlier one, and a fit that was interrupted with an
+earlier one does not go on: finish it before you upgrade. If you come from 0.16, the notes on 0.17
+below are for you too. An estimator class of yours must not use the name of the new argument
 `snapshots` for something else.
 
 New:
@@ -25,15 +26,15 @@ New:
   out as `eval_set`, and returns their out-of-fold predictions, the scores of all folds and
   the mean of all estimators. With `validation_fraction` the epochs are chosen on a part of the
   training rows instead, so that no row has a say in its own score. With a number for `cv` and
-  the same `y` and `groups`, all
-  classifiers get the same folds, and all regressors do; a blend of both kinds passes
-  `cv=fitted.splits_`. `time_folds` makes folds for rows in time order, which learn only from
-  targets that were complete before the days that they hold out. `fitted.out_of_fold(predict)`
-  gives any other out-of-fold prediction, such as quantiles or survival curves. All folds of a
-  `MasaSurvival` get the same `times`.
+  the same `y` and `groups`, all classifiers get the same folds, and all regressors do; a blend
+  of both kinds passes `cv=fitted.splits_`. `time_folds` makes folds for rows in time order,
+  which learn only from targets that were complete before the days that they hold out.
+  `fitted.out_of_fold(predict)` gives any other out-of-fold prediction, such as quantiles or
+  survival curves. All folds of a `MasaSurvival` get the same `times`.
 - Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
   ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
-  Registered models do not support it.
+  Registered models, `xrfm`, `MasaSurvival`, `RealPack` and `epoch_selection="ensemble"` do not
+  support it.
 - `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
   brought no better epoch.
 - `label_position="any"` in the `model_params` of `gpt` trains the label as one more
@@ -71,11 +72,12 @@ Results that change without a new argument:
 
 - A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
   `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
-  error that also lost the other members. `RealPack` still
-  drops such a member; if fewer than `top_k` are left it now warns and takes these.
+  error that also lost the other members. `RealPack` still drops such a member; if fewer than
+  `top_k` are left it now warns and takes these.
 - A function of `sklearn.metrics` as `eval_metric` is maximized if its name ends in `_score`, like
   `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
-  chosen.
+  chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without
+  the warning.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
   large on average. A model saved by an earlier version has to be fitted again for this.
@@ -85,11 +87,14 @@ Results that change without a new argument:
 
 ## 0.17 (unreleased)
 
-The files of this version cannot be read by an earlier one. Methods whose name begins with an
-underscore are not for subclasses: some have new arguments, such as `_resolve_metrics` and
-`_member_predictions`. The estimators read these new arguments as attributes: `batch_transform`,
-`cat_missing`, `ema_debias`, `eval_every`, `objective_params`, `param_factors` and
-`validation_fraction`. If a subclass of yours has one of these names for something else, rename it.
+The files of this version cannot be read by an earlier one, and a fit with a `checkpoint_dir` that
+was interrupted with an earlier one does not go on: finish it before you upgrade.
+
+Methods whose name begins with an underscore are not for subclasses: some have new arguments, such
+as `_resolve_metrics` and `_member_predictions`. The estimators read these new arguments as
+attributes: `batch_transform`, `cat_missing`, `ema_debias`, `eval_every`, `objective_params`,
+`param_factors` and `validation_fraction`. If a subclass of yours has one of these names for
+something else, rename it.
 
 New:
 
@@ -278,8 +283,8 @@ Fixed:
   model saved by 0.16 has to be fitted again for both.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device. A checkpoint of another version of masamlp names the two versions in the error, not
-  the options that one of them lacks. Finish an interrupted fit before you upgrade. The folder of
-  a finished fit cannot be used to skip it either: the same call in a new folder trains again.
+  the options that one of them lacks. The folder of a finished fit cannot be used to skip it
+  either: the same call in a new folder trains again.
 - With `ens_mode="vectorized"`, every member of a registered model keeps what the training
   wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t`
   that puts a new tensor there now has its effect: the training went on with the old one.
