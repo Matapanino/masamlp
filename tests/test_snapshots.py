@@ -434,6 +434,51 @@ def test_a_model_that_keeps_a_tensor_of_its_last_step(data, registered, how):
     assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
 
 
+def test_a_view_of_a_weight_is_not_copied_without_it(data, registered):
+    @registered
+    class Tied(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.tied = self.output_layer.weight.t()
+
+        def forward(self, x_num, x_cat):
+            return self.embedding(x_num, x_cat) @ self.tied
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None}
+    est = MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    assert est.best_iteration_ > 0
+    seen = []
+    with pytest.raises(RuntimeError, match="deepcopy"):
+        MasaClassifier(**kw, snapshots="cycles").fit(
+            x, y, eval_set=[(xv, yv)], callbacks=[seen.append]
+        )
+    assert not seen
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_a_last_batch_without_weight_leaves_the_schedule_where_it_was(registered, mode):
+    told = []
+
+    @registered
+    class Cooling(_Registered):
+        def set_schedule_t(self, t):
+            told.append(t)
+            self.scale.fill_(4 - 3.5 * t)
+
+    kw = {**_KW, "model": "registered", "model_params": {"buffered": True}, "batch_size": 1,
+          "n_epochs": 1, "ens_mode": mode, "n_ens": 1 + (mode == "vectorized")}
+    last = set()
+    for row in range(4):
+        told.clear()
+        weight = np.where(np.arange(4) == row, 0.0, 1.0)
+        nets = MasaClassifier(**kw).fit(np.arange(4.0)[:, None], [0, 1, 0, 1], weight).models_
+        assert len(told) == 3 + len(nets) - 1 and max(told) == told[-1]
+        assert [float(net.scale) for net in nets] == [4 - 3.5 * told[-1]] * len(nets)
+        last.add(told[-1])
+    assert last == {0.5, 0.75}  # one of the four rows is the last of the epoch
+
+
 @pytest.mark.parametrize("how", ["attribute", "buffer", "saved"])
 def test_a_model_that_learns_something_else_while_it_trains(tmp_path, data, registered, how):
     """A mean of the rows it has seen: only in the last case do the kept weights hold it."""

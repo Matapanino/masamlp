@@ -772,20 +772,21 @@ def fit_vectorized(
     # are shared rather than stacked and absent from ``state_dict``: a member that
     # was not told the last schedule value computes them anew. That is all but
     # member 0, and all of a finished fit that a checkpoint brought back. The others
-    # get what the training wrote into member 0's.
+    # also get what the training wrote into member 0's.
+    if model_has_schedule and global_step and told_t is None:
+        told_t = (global_step - 1) / total_steps
+        models[0].set_schedule_t(told_t)
     with torch.no_grad():
         for j, model in enumerate(models):
             state = member_state(j)
             if j:
+                if told_t is not None:
+                    model.set_schedule_t(told_t)
                 for name, buffer in model.named_buffers():
-                    if name in shared:
+                    if name in shared and not torch.equal(buffer, live_buffers[name]):
                         buffer.copy_(live_buffers[name])
-            if model_has_schedule and global_step:
-                last_t = (global_step - 1) / total_steps
-                if j or told_t != last_t:
-                    model.set_schedule_t(last_t)
-                if kept_epochs[j] is not None:
-                    kept_epochs[j].schedule_t = last_t
+            if kept_epochs[j] is not None:
+                kept_epochs[j].schedule_t = told_t
             model.load_state_dict(state)
             model.eval()
     return results

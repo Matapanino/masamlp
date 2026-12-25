@@ -50,9 +50,13 @@ def spare_copy(model: nn.Module) -> nn.Module:
     the rows of a retrieval model."""
     own = model.state_dict().keys() - set(getattr(model, "static_state_keys", ()))
     done = {id(buffer): buffer for name, buffer in model.named_buffers() if name not in own}
+    trained = {id(tensor) for tensor in (*model.parameters(), *model.buffers())}
     for module in model.modules():
         for value in (*vars(module).values(), *module.buffers(recurse=False)):
-            if isinstance(value, Tensor) and not value.is_leaf:  # deepcopy refuses its graph
+            # deepcopy refuses a graph, and has to where the tensor is a view of a weight:
+            # its copy would stay as it is when the weight changes.
+            if (isinstance(value, Tensor) and not value.is_leaf
+                    and id(value._base) not in trained):
                 done[id(value)] = value.detach().clone()
     return copy.deepcopy(model, done)
 

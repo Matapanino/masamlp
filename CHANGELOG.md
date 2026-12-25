@@ -179,7 +179,7 @@ Fixed:
   device. A checkpoint of another version of masamlp names the two versions in the error, not
   the options that one of them lacks: finish an interrupted fit before you upgrade.
 - With `ens_mode="vectorized"`, every member of a registered model keeps what the training
-  wrote into a buffer with `persistent=False`, not only the first one.
+  wrote in place into a buffer with `persistent=False`, not only the first one.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.

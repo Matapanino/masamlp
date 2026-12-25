@@ -1203,14 +1203,13 @@ class Trainer:
             model.trusted_batch_indices = False
         if computes_loss:
             model.fitting = False
-        if model_has_schedule and global_step:
-            last_t = (global_step - 1) / total_steps
-            if told_t != last_t:
-                # A finished fit that a checkpoint brought back. Before the best weights: a
-                # value that is part of the state is that of their epoch.
-                model.set_schedule_t(last_t)
-            if kept is not None:
-                kept.schedule_t = last_t
+        if model_has_schedule and global_step and told_t is None:
+            # A finished fit that a checkpoint brought back. Before the best weights: a
+            # value that is part of the state is that of their epoch.
+            told_t = (global_step - 1) / total_steps
+            model.set_schedule_t(told_t)
+        if kept is not None:
+            kept.schedule_t = told_t
         if overflows and not updates:
             raise NonFiniteError(NEVER_TRAINED)
         if stopper is not None and stopper.best_epoch < 0 and executed_epochs:
