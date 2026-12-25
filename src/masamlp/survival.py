@@ -684,9 +684,16 @@ class MasaSurvival(BaseMasaModel):
         higher predicted probability of it than one that has not; larger is better.
 
         ``times``: where ``"ibs"`` and ``"ipa"`` compare the curves, by default at ``times_``,
-        which differ between models, and the one time of ``"auc"``. ``"survival_nll"`` counts in
-        steps of the curve of the training rows, and compares models with the same training rows
-        and weights only."""
+        which differ between models, and the one time of ``"auc"``. A warning names those that too
+        few of the scored rows could reach (ten, or a tenth of them if they are less than 100) or
+        that are after the longest time of the training rows. ``"survival_nll"`` counts in steps
+        of the curve of the training rows, and compares models with the same training rows and
+        weights only.
+
+        ``"ibs"`` differs from ``integrated_brier_score`` of scikit-survival: the time from 0 to
+        the first of ``times`` counts, with an error of 0 at 0; the censoring distribution is that
+        of the scored rows, not of the training rows, which may have been observed for longer; and
+        a row that is censored at ``t`` is known to be alive there."""
         self._check_fitted()
         if metric not in (*METRICS, "ipa", "auc"):
             raise ValueError(

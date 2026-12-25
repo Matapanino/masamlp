@@ -179,7 +179,8 @@ has four tensors:
   one-hot and missing-value indicator columns if those are on
 - `x_cat` — category codes; `0` means unknown or missing (see `cat_missing`). In `gpt`, which
   reads only tokens, it holds the codes of every column, and `x_num` has none
-- `y` — class indices, or the standardized regression target
+- `y` — class indices, or the standardized regression target. For `MasaSurvival` it says in
+  columns where in the intervals each row ended: take or repeat rows of it, but do not average them
 - `weight` — row weights, or `None`
 
 ```python
@@ -946,7 +947,7 @@ choose nothing, so a `validation_fraction` for them only takes rows away. The tr
 of `callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the
 table; a fit that finds its solution in `checkpoint_dir` does not report it again.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,
-`num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model` and
+`num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model`, `snapshots` and
 `ens_mode="vectorized"` are errors.
 
 **How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,

@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 import torch
 
-from masamlp import MasaClassifier
+from masamlp import MasaClassifier, MasaRegressor
 from masamlp.data.dataset import TabularData
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.generative import sample
@@ -374,3 +374,13 @@ def test_a_drawn_label_and_its_row_come_from_one_order(monkeypatch):
     y, order = net.sample_labels(given, torch.Generator().manual_seed(0))
     net.sample(y, torch.Generator().manual_seed(1), given=given, order=order)
     assert len(orders) == 1 and torch.equal(orders[0], order)
+
+
+def test_a_regression_has_no_rows_to_sample():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(60, 2))
+    params = {"label_position": "any", "read": "last"}
+    est = MasaRegressor(model="gpt", model_params=params, n_epochs=0, device="cpu")
+    est.fit(X, X[:, 0])
+    with pytest.raises(ValueError, match="needs a MasaClassifier .* got a MasaRegressor"):
+        sample(est, 5)

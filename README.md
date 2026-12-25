@@ -196,6 +196,8 @@ here with a `MasaSurvival` (see [docs/survival.md](docs/survival.md)).
     counts in `oof_score_` like the others, so look at `fold_scores_` as well.
   - For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
     learned from the most rows.
+  - `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
+    cut them off at the first day of each fold is in [docs/survival.md](docs/survival.md).
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
   `clone(estimator).fit(X, y)`. Give either one what `cross_fit` got for the fit, such as

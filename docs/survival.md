@@ -32,7 +32,10 @@ model.evaluate(new, y_new, "ipa", times=[0.5, 1, 2]) # 0: no better than one cur
 **All times count from time 0 of the row**, in predictions too. `[3]` is the first three months
 of a new customer. For one who has been with you for 12 months, the next three are `[15]` with
 `alive_at=12`; without it you get the risk of a beginner, and no warning. Several rows at once
-take `times=age[:, None] + 3, alive_at=age` ([example](#rows-that-enter-late)).
+take `times=age[:, None] + 3, alive_at=age` ([example](#rows-that-enter-late)). The columns stay
+those of time 0 all the same, as in the training rows. With the invoices of today, the answer is
+about a customer who had that many on the first day. A model that knows columns as they change
+learns from [one row per stretch](#rows-that-enter-late).
 
 | Your table | `y` | |
 |---|---|---|
@@ -46,8 +49,10 @@ not negative. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give
 form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
-estimators. Weights also count in the curves of the training rows. `validation_fraction` keeps
-the share of events. A row of weight 0 still needs a valid time and event.
+estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, and
+its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
+warn. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
+of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
 
@@ -62,8 +67,9 @@ classification without label smoothing. They are a starting point, not a tuned s
   limits).
 - Curves, quantiles and mean times warn if fewer than ten training rows (half of them, if there
   are less than 20) were watched at a time that you ask about, or on the way to it at an event or
-  for more than a tenth of the way. If you name no time, the last of `times_` does not count, because few rows are left there in every table. `predict`, `score` and
-  `evaluate` do not warn of this.
+  for more than a tenth of the way. If you name no time, the last of `times_` does not count,
+  because few rows are left there in every table. `predict`, `score` and `evaluate` do not warn
+  of this.
 - Censoring must not tell anything about the event beyond what the columns do. The weights of
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
@@ -83,7 +89,8 @@ start = rng.uniform(0, 0.5, 1000)
 in_table = start < time
 X_late, y_late = X[in_table], np.column_stack([start, time, event])[in_table]
 
-late = MasaSurvival(model="realmlp").fit(X_late, y_late)
+late = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
+late = late.fit(X_late, y_late).refit(X_late, y_late)         # its best epoch, on all rows
 late.predict_survival_function(X_late, [0.5, 1])              # from time 0 on
 late.predict_survival_function(X_late, [0.5, 1], alive_at=start[in_table])
 ```
@@ -109,11 +116,14 @@ those that still run, at their age of today, not at their start. For a machine t
 
 ```python
 running = y_late[:, 2] == 0
-X_now, age = X_late[running], y_late[running, 1]              # one age for each row
-late.predict_survival_function(X_now, age[:, None] + 0.1, alive_at=age)    # 0.1 more, (n, 1)
-late.predict_quantile(X_now, alive_at=age) - age                           # median time left
+X_run, age = X_late[running], y_late[running, 1]              # one age for each row
+late.predict_survival_function(X_run, age[:, None] + 0.1, alive_at=age)    # 0.1 more, (n, 1)
+late.predict_quantile(X_run, alive_at=age) - age                           # median time left
 ```
 
+These machines are training rows, without a failure. A network that was trained for too long has
+learned that of each of them, and takes them for safer than they are. So choose the epoch on
+validation rows, as above, or ask for each machine a model of `cross_fit` that did not see it.
 For the oldest of them a warning says that fewer than ten training rows were watched for so
 long. After the last failure the curve is flat, so the oldest machine seems to be the
 safest; and if the very oldest one failed, the curve falls to a third there because of it alone.
@@ -137,8 +147,8 @@ an error.
 - If the columns of a subject change, cut its time into one row per stretch: `(0, 5, 0)` and
   `(5, 9, 1)`, each with the columns as they were known at its start. Predictions take the
   columns to stay as they are. Rows of one subject belong on the same side of every split:
-  `GroupKFold` does that. `validation_fraction` splits by row, so make the `eval_set` yourself.
-  `evaluate` gives the mean of the rows, not of the subjects.
+  `groups` of `cross_fit` or `GroupKFold` do that. `validation_fraction` splits by row, so make
+  the `eval_set` yourself. `evaluate` gives the mean of the rows, not of the subjects.
 - `"cox"`, `"ibs"`, `"ipa"` and `"auc"` do not take such rows. To see how much the columns
   help, compare the `"survival_nll"` with that of a model whose only column is constant.
 
@@ -200,11 +210,12 @@ that stops at a fixed time leaves less to the later ones, so give each its own l
 is no `predict`, quantile or mean time.
 
 The cumulative incidences and the probability of no event add up to 1 at every time. Without
-effects of the columns they are the Aalen-Johansen estimates, except where steps of few rows
-were joined because rows enter late. The causes may depend on each other; only the censoring
-must not.
+effects of the columns they are the Aalen-Johansen estimates, with two exceptions: half a row is
+taken to outlive the last event if no row does, and steps of few rows are joined where rows enter
+late. The causes may depend on each other; only the censoring must not.
 
-Predictions for rows that a model has not seen, of each cause until time 1:
+`cross_fit` does not take several causes. Predictions for rows that a model was not trained on,
+which only chose its epoch, of each cause until time 1:
 
 ```python
 from sklearn.base import clone
@@ -225,52 +236,73 @@ for train, held in StratifiedKFold(5, shuffle=True, random_state=0).split(X, cau
 from masamlp import cross_fit
 
 fitted = cross_fit(MasaSurvival(model="realmlp", restore_best=True), X, (time, event), cv=5)
-fitted.oof_score_, fitted.fold_scores_                # the first eval_metric: "survival_nll"
+fitted.oof_score_, fitted.fold_scores_                # "survival_nll": smaller is better
 fitted.out_of_fold(lambda est, rows: est.predict_survival_function(X[rows], [0.5, 1]))
-np.mean([est.predict_survival_function(X, [0.5, 1]) for est in fitted.estimators_], axis=0)
+X_new = rng.normal(size=(3, 4))                       # for rows of X this is too good
+np.mean([est.predict_survival_function(X_new, [0.5, 1]) for est in fitted.estimators_], axis=0)
 ```
 
 - `out_of_fold` asks for every row the estimator that held it out: here for the curves at two
-  times. `oof_prediction_` is the risk that `predict` gives, by the `times_` of each estimator:
-  good enough to sort the rows, but no probability at a time that you know.
+  times.
+- `oof_prediction_` is the risk that `predict` gives: the probability of the event, averaged over
+  `times_`. All these estimators have the same `times_`, which depend on `y` alone, so the risks of
+  all folds, and of other settings, can be compared.
 - A score is what `evaluate` says of one estimator and the rows that it held out, `oof_score_`
   the mean of the folds. To compare two settings, give both the same `cv`.
 - Every fold gets its share of the events. If a subject has several rows, give its number for
   each row as `groups`.
 
+**Folds in the order of time.** With `cv=time_folds(...)` a fold would still learn what happened to
+its training rows after the day on which it begins to predict. So fit such folds one by one, with
+every training row as it was known on that day:
+
+```python
+from masamlp import time_folds
+
+began = rng.integers(0, 700, 1000)                    # the day of the time 0 of each row
+days = np.ceil(365 * time)                            # how many days it was watched
+for train, held in time_folds(began, test_days=90, n_splits=3):
+    known = began[held].min() - began[train]          # so many of them until that day
+    y_then = np.minimum(days[train], known), event[train] & (days[train] <= known)
+    fold = MasaSurvival(model="realmlp", restore_best=True)
+    fold.fit(X[train], y_then, eval_set=[(X[held], (days[held], event[held]))])
+    fold.evaluate(X[held], (days[held], event[held]), "auc", times=30)
+```
+
 ## Metrics
 
-| `eval_metric` | |
-|---|---|
-| `"survival_nll"` | Default. The training loss of `"hazard"`. With `"cox"`, the partial likelihood of the rows of the `eval_set`: there is no baseline before the training has ended, and unlike the concordance index it also sees whether the hazard ratios have the right size. |
-| `"c_index"` | Harrell's concordance index of `predict`; larger is better. Only risks that are exactly equal count as ties. It sees the order of the rows and nothing else, and where the true curves cross and many rows are censored, a wrong order can score higher than the right one. So look at it, but select epochs by one of the other two. |
-| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the scored rows, from 0 to the last of `times_` at which ten of them could have been seen (a tenth of them, if they are less than 100). With `"cox"`, the baseline is that of the scored rows; if these are few, that favors hazard ratios that are too large. |
+| | Better | As `eval_metric` | Rows that enter late | `times` in `evaluate` |
+|---|---|---|---|---|
+| `"survival_nll"` | smaller | the default | yes | |
+| `"c_index"` | larger | look at it, but do not choose the epoch by it | yes | |
+| `"ibs"` | smaller | yes | no | where to compare the curves |
+| `"ipa"` | larger | no | no | where to compare the curves |
+| `"auc"` | larger | no | no | one time |
 
-`"ibs"` differs from `integrated_brier_score` of scikit-survival. The time from 0 to the first
-of `times_` counts. The censoring distribution is that of the scored rows, so they may have
-been observed for a shorter time than the training rows. And a row counts as observed until
-its own time: one censored at `t` is known to be alive there.
+`evaluate(X, y, metric, times)` returns all of them after the training, by the curves that the
+model predicts.
 
-After the training, `evaluate(X, y, metric)` returns these metrics, and also `"ipa"` and `"auc"`,
-by the curves that the model predicts. A `"cox"` model then has its own baseline, from the
-training rows, so its `"survival_nll"` and `"ibs"` can be compared with those of a `"hazard"`
-model of the same rows.
-
-- `"survival_nll"` counts an event in steps of the curve of the training rows, and compares
-  models with the same training rows and weights only. Of two others, the one whose rows had
-  the lower hazard looks better for nothing.
-- Give `"ibs"` the same `times` for all models: `times_` depends on the training rows and on
-  `n_intervals`. It averages from time 0, where the error is taken as 0. Of the times that you
-  give, a warning names those that too few of the scored rows could reach, which do not
-  count, and those after the longest time of the training rows, where the curves are only flat.
+- `"survival_nll"` is the loss of `"hazard"`: how probable the model found what was seen. It
+  counts an event in steps of the curve of the training rows, and compares models with the same
+  training rows and weights only. Of two others, the one whose rows had the lower hazard looks
+  better for nothing. While a `"cox"` model trains it is the partial likelihood of the rows of the
+  `eval_set`, because there is no baseline yet; afterwards, by `evaluate`, it can be compared with
+  that of a `"hazard"` model.
+- `"c_index"` is Harrell's concordance index of `predict`: how often the row with the higher risk
+  has its event first. Only risks that are exactly equal count as ties. Where the true curves cross
+  and many rows are censored, a wrong order can score higher than the right one.
+- `"ibs"`, the integrated Brier score, is the squared error of the curves against what happened,
+  averaged over the time from 0 to the last of `times`, without those that too few of the scored
+  rows could reach. Give all models the same `times`: by default they are `times_`, which depend on
+  the training rows and on `n_intervals`.
 - `"ipa"` says how good a model is by itself: the share of the `"ibs"` of the Kaplan-Meier
   curve of the training rows, the same for every row, that the model takes away. 0 is no
-  better than that curve, 1 is perfect. Times after its end do not count, with a warning.
-- `"auc"` answers "who has the event until `times`", one number: how often a row that has it by
-  then got a higher probability than one that has not, with ties as one half. 0.5 is a guess.
-  Rows censored before are left out, and the others get the weights of `"ibs"` for that. Prefer
-  it to `"c_index"` if a time matters: that also asks who of two rows has the event first when
-  both have it, or both later, and there a model with a wrong answer to your question can win
+  better than that curve, 1 is perfect.
+- `"auc"` answers "who has the event until `times`": how often a row that has it by then got a
+  higher probability than one that has not. 0.5 is a guess. Rows censored before are left out, and
+  the others get the weights of `"ibs"` for that. Prefer it to `"c_index"` if a time matters: that
+  also asks who of two rows has the event first when both have it, or both later, and there a
+  model with a wrong answer to your question can win
   ([Blanche, Kattan and Gerds 2019](https://doi.org/10.1093/biostatistics/kxy006)).
 
 In a search, larger must be better:
@@ -284,12 +316,9 @@ search.fit(X, np.column_stack([time, event])).best_params_
 ```
 
 A metric of your own gets the two columns time and event as `y_true`, and the start as a third
-one if any row has one after 0. `y_pred` is the
-cumulative hazard at `times_`, one column for each; with `"cox"` it is the log hazard ratio.
-With `"cox"` and several members that share an epoch (`tabm`, or
-`epoch_selection="ensemble"`), metrics see the mean of their log ratios, while predictions
-average their curves. With `"hazard"` such members average their curves at `times_`, and
-`"survival_nll"` takes the mean to rise between these like the curve of all training rows.
+one if any row has one after 0. `y_pred` is the cumulative hazard at `times_`, one column for
+each; with `"cox"` it is the log hazard ratio, and that of members that share an epoch (`tabm`, or
+`epoch_selection="ensemble"`) the mean of theirs.
 
 Without an event in the `eval_set`, `"c_index"` is undefined and becomes `nan`, and so do the
 other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises before it trains.
@@ -334,22 +363,18 @@ interval decide how well its factor can be learned. Ends on the same time are me
 few distinct times there are fewer intervals. After a start from an `init_model` with
 `"hazard"` they are its intervals, up to the end of the last one, and hold other shares of the
 events. `times_` holds the ends, and `last_time_` the longest time of the training rows. With one
-interval the hazards of the rows are proportional, but the baseline is the curve of all rows,
-which is not that of a row with factor 1: rows at high risk have their events early, when the
-common steps are small, so the factors make the rows look more alike than they are.
+interval the hazards of the rows are proportional.
 
 `"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets
 `times_`, over which `predict` averages and `"ibs"` integrates.
 
-Curves rise only at the event times of the training rows, and `predict_quantile` returns one
+Curves fall only at the event times of the training rows, and `predict_quantile` returns one
 of these. `predict_mean_time` is the area under the survival curve up to `until` (the restricted
-mean survival time). A mean without such an end would need the times that censoring hides, and
-one up to the longest time of all can rest on a handful of rows for a large part. So `until`
-defaults to `watched_until_`, the last time that ten training rows reached (half of them, if
-there are less than 20). Rows that are under way may be older than that: with `alive_at` it
-defaults to `last_time_`, and a warning says from where on few rows were left. To compare models,
-or to put the means of several folds together, give all the same `until`: the defaults differ
-with the rows.
+mean survival time). A mean without such an end would need the times that censoring hides. `until`
+defaults to `watched_until_`, the last time that ten training rows reached (half of them, if there
+are less than 20). Rows that are under way may be older than that: with `alive_at` it defaults to
+`last_time_`, and a warning says from where on few rows were left. To compare models, or to put
+the means of several folds together, give all the same `until`: the defaults differ with the rows.
 
 Only the order of the times counts in the training. Another unit, or any increasing
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects
