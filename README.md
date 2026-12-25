@@ -157,9 +157,9 @@ Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
 estimator chooses its epoch on other rows and every row trains four of the five.
 The estimators are in `estimators_`, their rows in `splits_`.
 
-- **Blends.** With a number for `cv`, estimators with the same `y` and `groups` get the same
-  folds. For any other blend, such as one with another target or another library, give the
-  others `cv=fitted.splits_`.
+- **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
+  same folds, and all regressors do. For any other blend, such as a classifier with a
+  regressor, another target or another library, give the others `cv=fitted.splits_`.
 - **Scores.** With `restore_best` or `early_stopping_rounds` the held-out rows also choose the
   epoch, so `oof_score_` is slightly too good. Without them it is clean.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.

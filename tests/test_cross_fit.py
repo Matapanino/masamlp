@@ -427,3 +427,14 @@ def test_labels_of_type_object_and_classes_that_only_the_init_model_knows(table)
     fitted = cross_fit(MasaClassifier(**KW), X, three(y), cv=folds, init_model=start)
     assert fitted.classes_.tolist() == ["low", "mid", "top"]
     assert fitted.oof_prediction_.shape == (150, 3)
+
+
+def test_a_classifier_and_a_regressor_share_folds_only_through_splits(table):
+    X, y = table
+    labels = (y > 0.5).astype(int)
+    first = cross_fit(MasaClassifier(**KW), X, labels, cv=3)
+    held = [h.tolist() for _, h in first.splits_]
+    other = cross_fit(MasaRegressor(**KW), X, labels, cv=3)
+    assert [h.tolist() for _, h in other.splits_] != held  # not stratified
+    same = cross_fit(MasaRegressor(**KW), X, labels, cv=first.splits_)
+    assert [h.tolist() for _, h in same.splits_] == held

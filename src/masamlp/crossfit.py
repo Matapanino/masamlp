@@ -93,11 +93,11 @@ def cross_fit(
         y: Their targets. A classifier needs hard labels in a vector.
         sample_weight: Optional weights. A row without weight is predicted, but has no say in
             the choice of the epoch or the scores.
-        cv: The number of folds: shuffled, stratified by class for a classifier, and the same
-            for equal ``y`` and ``groups`` whatever the estimator and its ``random_state``. Or a
-            splitter of scikit-learn, or an iterable of ``(train, held_out)`` row numbers, such
-            as the ``splits_`` of an earlier call: a blend of estimators with other targets
-            needs those.
+        cv: The number of folds: shuffled, and stratified by class for a classifier. For equal
+            ``y`` and ``groups`` all classifiers get the same folds, and all regressors do,
+            whatever their settings. Or a splitter of scikit-learn, or an iterable of
+            ``(train, held_out)`` row numbers, such as the ``splits_`` of an earlier call: a
+            blend of a classifier with a regressor, or of other targets, needs those.
         groups: Optional group of every row. No group may be on both sides of a fold. A number
             of folds keeps them together; for a regression, those folds are not shuffled.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same

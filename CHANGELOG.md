@@ -6,7 +6,8 @@ New:
 
 - `cross_fit(estimator, X, y, cv=5)` fits one estimator per fold, each with the rows it holds
   out as `eval_set`, and returns their out-of-fold predictions, the scores of all folds and
-  the mean of all estimators. Estimators with the same `y` and `groups` get the same folds.
+  the mean of all estimators. With the same `y` and `groups`, all classifiers get the same
+  folds, and all regressors do; a blend of both kinds passes `cv=fitted.splits_`.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.
