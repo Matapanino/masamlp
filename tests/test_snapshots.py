@@ -162,11 +162,14 @@ CASES = {
 @pytest.mark.parametrize("name", CASES)
 def test_a_classifier_equals_the_mixture_by_hand(data, name):
     x, y, xv, yv = data
-    states = {}
-    est = MasaClassifier(**{**_KW, **CASES[name]}, snapshots="cycles")
-    est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
-    sizes = _check_by_hand(est, states, _CYCLES, xv, yv)
-    assert max(sizes) > 1  # or the test shows nothing
+    for seed in range(5):  # one epoch may be best alone, which would show nothing
+        states = {}
+        est = MasaClassifier(**{**_KW, **CASES[name]}, snapshots="cycles", random_state=seed)
+        est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+        if max(_check_by_hand(est, states, _CYCLES, xv, yv)) > 1:
+            break
+    else:
+        pytest.fail("no fit mixed several epochs")
     every = CASES[name].get("eval_every", 1)
     scored = [e for e in range(24) if e % every == 0 or e + 1 in _CYCLES]
     for history in est.member_evals_results_:
