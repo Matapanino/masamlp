@@ -50,7 +50,7 @@ from masamlp.core.schedules import (
     resolve_schedule,
     resolve_snapshots,
 )
-from masamlp.core.snapshots import KeptEpochs, spare_copy
+from masamlp.core.snapshots import on_cpu
 from masamlp.core.trainer import (
     NEVER_FINITE,
     NEVER_TRAINED,
@@ -260,6 +260,23 @@ def _clip_member_grads(params: list[Tensor], max_norm: float) -> None:
         g.mul_(scale.view(-1, *[1] * (g.ndim - 1)))
 
 
+def _buffer_names(model: nn.Module) -> dict[str, str]:
+    """Every name of a buffer, with the first name of the same tensor."""
+    first: dict[int, str] = {}
+    named = model.named_buffers(remove_duplicate=False)
+    return {name: first.setdefault(id(buffer), name) for name, buffer in named}
+
+
+def _check_same_buffers(before: dict[str, str], after: dict[str, str]) -> None:
+    changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+    if changed:
+        raise ValueError(
+            f"set_schedule_t of this model filled an empty buffer or separated a shared one: "
+            f"{changed}. Members that train together would not see the new value; register each "
+            'buffer with a tensor of its own, or use ens_mode="loop"'
+        )
+
+
 def fit_vectorized(
     models: list[nn.Module],
     objective: BaseObjective | list[BaseObjective],
@@ -344,9 +361,7 @@ def fit_vectorized(
 
     seed_everything(config.random_state)
     check_zero_weight = _may_have_zero_weight_batch(train.weight)
-    kept_epochs = [
-        KeptEpochs(spare_copy(model)) if config.snapshots is not None else None for model in models
-    ]
+    kept_epochs = [{} if config.snapshots is not None else None for _ in models]
     for model in models:
         model.to(device)
     train = train.to(device)
@@ -396,6 +411,7 @@ def fit_vectorized(
         drop_ratios[name] = rates / rates[0]
     shared = {name for name in live_buffers if name not in drop_ratios}
     # Where member 0 holds them: a schedule may also put a new tensor there.
+    held_at_first = _buffer_names(models[0])
     places = {}
     for name in live_buffers:
         path, _, last = name.rpartition(".")
@@ -518,7 +534,7 @@ def fit_vectorized(
 
     def keep_epoch(members: list[int], epoch: int) -> None:
         for j in members:
-            kept_epochs[j].keep(epoch + 1, member_state(j))
+            kept_epochs[j][epoch + 1] = on_cpu(member_state(j))
 
     training = list(range(k))  # members still collecting epochs of their own
     lost: set[int] = set()
@@ -575,7 +591,7 @@ def fit_vectorized(
         kept, lost, training = set(saved["kept"]), set(saved["lost"]), saved["training"]
         if config.snapshots is not None:
             for epochs, states in zip(kept_epochs, saved["snapshots"], strict=True):
-                epochs.states = states
+                epochs.update(states)
         if (told_t := saved["told_t"]) is not None:
             models[0].set_schedule_t(told_t)
         load_optimizer_state(optimizer, saved["optimizer"])
@@ -632,6 +648,9 @@ def fit_vectorized(
             if model_has_schedule:
                 models[0].set_schedule_t(t)
                 told_t = t
+                if held_at_first is not None:
+                    _check_same_buffers(held_at_first, _buffer_names(models[0]))
+                    held_at_first = None
                 for name, (held, last) in places.items():
                     live_buffers[name] = held[last]
                     if name in shared:
@@ -746,7 +765,7 @@ def fit_vectorized(
                     "evals_results": [result.evals_result for result in results],
                     "rng": rng_state(device, gen),
                     **({} if config.snapshots is None else {
-                        "snapshots": [epochs.states for epochs in kept_epochs]}),
+                        "snapshots": kept_epochs}),
                 }
             )
         if halted and eval_sets and rest:
@@ -794,8 +813,6 @@ def fit_vectorized(
                 for name, buffer in model.named_buffers():
                     if name in shared and not torch.equal(buffer, written[name]):
                         buffer.copy_(written[name])
-            if kept_epochs[j] is not None:
-                kept_epochs[j].schedule_t = told_t
             model.load_state_dict(state)
             model.eval()
     return results

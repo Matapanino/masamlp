@@ -52,7 +52,7 @@ from masamlp.core.schedules import (
     resolve_snapshots,
 )
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
-from masamlp.core.snapshots import KeptEpochs, spare_copy
+from masamlp.core.snapshots import copy_network, on_cpu
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
 from masamlp.utils.random import seed_everything
@@ -160,8 +160,8 @@ class TrainResult:
     diverged: bool = False
     # Whether every epoch was one step on all rows.
     full_batch: bool = False
-    # With ``snapshots``, until the estimator has mixed them.
-    kept: KeptEpochs | None = None
+    # With ``snapshots``, until the estimator has mixed them: weights by finished epochs.
+    kept: dict[int, dict[str, Tensor]] | None = None
 
 
 # Rows per evaluation chunk of the built-in models on a CPU, where activations that leave
@@ -777,7 +777,9 @@ class Trainer:
         if device.type == "cpu":
             set_threads(config.n_threads)
 
-        kept = KeptEpochs(spare_copy(model)) if config.snapshots is not None else None
+        kept = {} if config.snapshots is not None else None
+        if kept is not None:
+            copy_network(model)  # what cannot be copied fails now, not after the training
         model.to(device)
         extra_modules = objective.torch_modules()
         for module in extra_modules:
@@ -997,9 +999,10 @@ class Trainer:
             first_epoch, should_stop = saved["epochs"], saved["should_stop"]
             global_step = saved["global_step"]
             updates, overflows = saved["updates"], saved["overflows"]
-            if (told_t := saved["told_t"]) is not None:
-                model.set_schedule_t(told_t)  # first: the state may hold what it changes
             model.load_state_dict(saved["model"], strict=not static_keys)
+            if (told_t := saved["told_t"]) is not None:
+                model.set_schedule_t(told_t)  # may read a weight, or write into the state
+                model.load_state_dict(saved["model"], strict=not static_keys)
             for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
                 module.load_state_dict(state)
             if ema_params is not None:
@@ -1014,7 +1017,7 @@ class Trainer:
                 stopper.load_state(saved["stopper"])
             best_state = saved["best_state"]
             if kept is not None:
-                kept.states = saved["snapshots"]
+                kept.update(saved["snapshots"])
             result.evals_result = saved["evals_result"]
             restore_rng(saved["rng"], device, gen, config.seed_scope == "global")
             if config.verbose > 0:
@@ -1142,7 +1145,7 @@ class Trainer:
             if due:
                 evaluate(epoch)
                 if epoch + 1 in keep_after or (keep_last and (last or should_stop)):
-                    kept.keep(epoch + 1, current_state())
+                    kept[epoch + 1] = on_cpu(current_state())
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or last):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
@@ -1182,7 +1185,7 @@ class Trainer:
                         "best_state": best_state,
                         "evals_result": result.evals_result,
                         "rng": rng_state(device, gen),
-                        **({} if kept is None else {"snapshots": kept.states}),
+                        **({} if kept is None else {"snapshots": kept}),
                     }
                 )
             if stopped:
@@ -1195,7 +1198,7 @@ class Trainer:
                 if not due:
                     evaluate(epoch)
                 if keep_last:
-                    kept.keep(epoch + 1, current_state())
+                    kept[epoch + 1] = on_cpu(current_state())
                 if ema_params is not None:
                     _swap_in_params(model, saved_params)
             if should_stop or halted:
@@ -1206,8 +1209,6 @@ class Trainer:
             model.trusted_batch_indices = False
         if computes_loss:
             model.fitting = False
-        if kept is not None:
-            kept.schedule_t = told_t
         if overflows and not updates:
             raise NonFiniteError(NEVER_TRAINED)
         if stopper is not None and stopper.best_epoch < 0 and executed_epochs:
