@@ -25,6 +25,8 @@ pip install masamlp        # Python 3.10 or newer; brings torch, pandas and scik
 
 ## The first model
 
+The examples on this page run from top to bottom, in one session.
+
 ```python
 from sklearn.datasets import load_breast_cancer
 from sklearn.metrics import log_loss
@@ -39,6 +41,8 @@ model = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
 model.fit(X_train, y_train)
 print(log_loss(y_test, model.predict_proba(X_test)))
 final = model.refit(X, y)          # a new model from all rows, trained up to the best epoch
+final.save_model("my_model")       # a folder; loading it runs no pickled code
+final = MasaClassifier.load_model("my_model")
 ```
 
 - **The recipe.** `realmlp_td_params` follows the RealMLP paper: preprocessing, learning rate
@@ -52,8 +56,10 @@ final = model.refit(X, y)          # a new model from all rows, trained up to th
 - **Without both,** `fit` keeps the last epoch and does not warn. If it fits the training rows too
   closely, its probabilities can be much worse than those of the best epoch.
 - **Time** grows with rows × epochs. For a large table begin with `{**params, "n_epochs": 32}`.
+  Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.
 - **Dates** come out of `read_csv` as text, and as text every new date is an unknown category.
-  [Convert them](docs/parameters.md#preprocessing-and-numeric-embeddings) with `pd.to_datetime`.
+  [Convert them](docs/parameters.md#preprocessing-and-numeric-embeddings) with `pd.to_datetime`, and
+  `dayfirst=True` if the day comes first.
 
 ## Next steps
 
@@ -62,8 +68,8 @@ A suggested order. The numbers are from the docs; a step without one has no publ
 | Step | Cost | What to expect |
 |---|---|---|
 | Several seeds: `n_ens=4` | 4 times the training | The mean of four networks that start from different seeds. |
-| [RealPack](#realpack-search-and-ensemble-in-one-fit): try 16 settings, keep the best 4 | 4.5 times the training of 4 seeds | Better than 4 seeds on 23 of 25 public classification tables with up to 10,000 training rows. The test log loss was 2.6% lower on average, 1.3% in the median. Not compared yet with as many seeds as fit into the same time. |
-| [A temperature](docs/parameters.md#probabilities-for-a-log-loss) for the probabilities | Rows that were not used for training, and scikit-learn 1.8 or newer | Corrects a network that is too sure of itself. The mean of several needs it less. |
+| [RealPack](#realpack-search-and-ensemble-in-one-fit): try 16 settings, keep the best 4 | 16 networks of 32 epochs, together twice the epochs of the first model | With 64 epochs for each network, better than 4 seeds on 23 of 25 public classification tables with up to 10,000 training rows, in 4.5 times their time. The test log loss was 2.6% lower on average, 1.3% in the median. Not compared yet with as many seeds as fit into the same time, nor with 256 epochs. |
+| [A temperature](docs/parameters.md#probabilities-for-a-log-loss) for the probabilities | Rows that you set aside before the first fit, neither for training nor for the score, and scikit-learn 1.8 or newer. After `refit(X, y)` there are none left | Corrects a network that is too sure of itself. The mean of several needs it less. |
 | [Several epochs of one fit](docs/parameters.md#several-epochs-of-one-fit): `snapshots="cycles"` | No training, but about 1,000 validation rows or more. `refit` cannot repeat it | Often a little better than the best epoch alone. |
 | A blend with another kind of model: gradient boosting, `xrfm`, `gpt` | The training of that model | Other mistakes, which a mean can cancel. Choose its weights on [out-of-fold predictions](#cross-validation). |
 | Not at first: `epoch_selection="ensemble"`, [mixup](docs/parameters.md#batch-transforms) | | Worse than the default on 21, and on 18, of 25 public classification tables. |
@@ -179,14 +185,16 @@ reg.evals_result_["valid_0"]["cost"]    # after every epoch
 
 - **A loss** is a function, or an `nn.Module` whose weights are trained too. It must not take the
   mean over the rows, or `sample_weight` cannot work. `gpt` and `xrfm` take no loss of yours.
+  `save_model` does not store it: set it again before a `refit` of the loaded model.
 - **The first metric chooses the epoch.** Without `eval_metric` that is the RMSE, also for a loss of
   yours that prefers other predictions. For classes leave it to the log loss: F1 and accuracy jump
   from epoch to epoch, and with rare classes it was [measurably worse](docs/known_issues.md) to stop
   by the balanced accuracy (KI-012).
 - **Weights** multiply the loss of each row, and `class_weight="balanced"` does so by class. The
   probabilities then lean towards the classes that weigh more. Metrics count all rows alike.
+  Give `sample_weight` to `refit` again: it does not remember them.
 
-## Survival times, saving
+## Survival times
 
 ```python
 from masamlp import MasaSurvival
@@ -195,13 +203,10 @@ failure, end = rng.exponential(60, len(X_train)), rng.exponential(90, len(X_trai
 surv = MasaSurvival(**realmlp_td_params("survival"), validation_fraction=0.2, restore_best=True)
 surv.fit(X_train, (np.minimum(failure, end), failure <= end))   # when, and whether by the event
 surv.predict_survival_function(X_test, times=[30, 90])          # P(no event until then)
-surv.save_model("my_model")     # a folder; loading it runs no pickled code
-surv = MasaSurvival.load_model("my_model")
 ```
 
 If a row can end in one of several ways, such as a relapse or a death without one,
-`CompetingRisks` gives the probability of each: see [the guide](docs/survival.md). All estimators
-are saved this way, but not a loss of your own: a later `refit` needs it again.
+`CompetingRisks` gives the probability of each: see [the guide](docs/survival.md).
 
 ## Devices
 

@@ -235,7 +235,7 @@ for train, held in StratifiedKFold(5, shuffle=True, random_state=0).split(X, cau
 ## One fit per fold
 
 `cross_fit` trains one model for each fold, with the rows that the fold holds out as its
-`eval_set`. The README says more about it:
+`eval_set`. [validation.md](validation.md#one-fit-per-fold) says more about it:
 
 ```python
 from masamlp import cross_fit

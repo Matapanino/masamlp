@@ -3,7 +3,8 @@
 ## 0.18 (unreleased)
 
 The files of this version cannot be read by an earlier one. If you come from 0.16, the notes on
-0.17 below are for you too.
+0.17 below are for you too. An estimator class of yours must not use the name of the new argument
+`snapshots` for something else.
 
 New:
 
@@ -50,9 +51,12 @@ New:
   ridge, number of rounds and, up to 256 inputs, between a full and a diagonal metric. Its
   least squares fit of classes is turned into probabilities. `xrfm_params()` sets the
   preprocessing it needs. A model of yours registered as `"xrfm"` needs another name now.
-- A column of dates as text, which is a category per date, brings a warning.
+- A column of dates as text, such as 2024-01-31, 31.1.2024 or 1/31/24, brings a warning: each
+  date is a category there, and the later ones are unknown. The results are the same. Where
+  warnings are errors, `fit` now stops.
 - A registered model may set `solved = True` and implement `solve(train, generator)`, which
   then takes the place of gradient training.
+- `refit` without a `sample_weight` warns if the fit had one: it does not repeat the weights.
 
 Results that change without a new argument:
 
@@ -67,7 +71,9 @@ Results that change without a new argument:
 
 The files of this version cannot be read by an earlier one. Methods whose name begins with an
 underscore are not for subclasses: some have new arguments, such as `_resolve_metrics` and
-`_member_predictions`.
+`_member_predictions`. The estimators read these new arguments as attributes: `batch_transform`,
+`cat_missing`, `ema_debias`, `eval_every`, `objective_params`, `param_factors` and
+`validation_fraction`. If a subclass of yours has one of these names for something else, rename it.
 
 New:
 
@@ -218,6 +224,9 @@ Results that change without a new argument:
 
 Faster and leaner:
 
+- Adam and AdamW, the default, update all parameters on a CPU with one kernel. This can change
+  the results of every model by rounding, which a long training can amplify into visible
+  differences between single predictions.
 - Faster on a CPU, measured with one thread on a cloud machine: about 10% less time per
   training step for `realmlp` and `resnet`; prediction takes 0.7 times as long with
   `realmlp`, 0.8 with `tabr` and 0.4 with `modernnca`. Results change only by rounding.
@@ -253,8 +262,8 @@ Fixed:
   model saved by 0.16 has to be fitted again for both.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device. A checkpoint of another version of masamlp names the two versions in the error, not
-  the options that one of them lacks. Finish an interrupted fit before you upgrade; one that
-  was complete is not read either, and trains again in a new folder.
+  the options that one of them lacks. Finish an interrupted fit before you upgrade. The folder of
+  a finished fit cannot be used to skip it either: the same call in a new folder trains again.
 - With `ens_mode="vectorized"`, every member of a registered model keeps what the training
   wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t`
   that puts a new tensor there now has its effect: the training went on with the old one.
