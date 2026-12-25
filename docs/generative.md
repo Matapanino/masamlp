@@ -31,8 +31,9 @@ Columns become tokens directly from the raw values, so `numeric_scaler`,
   `37 | 4`. Rows that share leading digits share what was learned about them.
 - Other numbers become a quantile bin and a sub-bin inside it.
 - Dates and durations are read as numbers of seconds.
-- Missing is a value like any other. A category never seen in `fit` is skipped, and a
-  number never seen in `fit` is read as a close one that was.
+- Missing is a value like any other, if the column had missing cells in `fit`. Otherwise it is
+  skipped, like a category never seen in `fit`: the row is read without this column. A number
+  never seen in `fit` is read as a close one that was.
 
 In training, each row reads its columns in a new random order. A prediction averages
 the log-likelihood over `n_orders` fixed orders, each paired with its reverse, and
@@ -84,7 +85,9 @@ label is read last: one pass per order, whatever the number of classes. `"first"
 Bayes' rule, as above. `"both"` averages the two log posteriors. `sample` and
 `field_log_likelihood` always read the label first. A reading that no row was trained for
 is an error: with `p_label_last=1` or `gen_weight=0`, no column learns to follow the
-label, and with `p_label_first=1` the label never follows the columns.
+label, and with `p_label_first=1` the label never follows the columns. With `p_label_last=1`,
+a skipped column still takes its place before the label, as an empty one: the network never
+learned to predict the label after some of the columns.
 
 `MasaRegressor` learns a distribution over about 64 points of the label, fewer for a small
 table, and predicts its mean. The points are the smallest and the largest label and the

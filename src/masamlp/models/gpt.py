@@ -385,6 +385,13 @@ class TabularGPT(nn.Module):
             return x, y
         return torch.cat([x, y.unsqueeze(1) + 1], dim=1), torch.zeros_like(y)
 
+    def _unseen_last(self, x: Tensor, order: Tensor) -> Tensor:
+        """``order``, one per row, with the slots that hold code 0 moved behind all others,
+        where nothing reads them: no training row had such a token."""
+        if self.any_order and self.p_label_last == 1:
+            return order  # the label was never read earlier than last
+        return order.gather(1, (x.gather(1, order) == 0).int().argsort(dim=1, stable=True))
+
     def _waves(self, z: Tensor) -> Tensor:
         """Smooth functions of a number: itself and cosines, ``(..., _N_WAVES + 1)``."""
         z = z.unsqueeze(-1)
@@ -436,7 +443,7 @@ class TabularGPT(nn.Module):
         if self.any_order:
             index, share = self._label_target(y)
         x, y = self._with_label(x, self._classes(y))
-        order = order.expand(len(x), -1)
+        order = self._unseen_last(x, order.expand(len(x), -1))
         h = self._hidden(x, y, order, z)
         h = h.gather(1, order.argsort(dim=1).unsqueeze(-1).expand_as(h))
         if self.any_order:
@@ -467,10 +474,18 @@ class TabularGPT(nn.Module):
         """``log p(y | all columns)``, ``(n, n_classes)``: the label read last, averaged
         over the evaluation orders. For a numeric label the probabilities are averaged, so
         that the mean of the label is the mean over the orders."""
+        gaps = (x == 0).any(dim=1).nonzero()[:, 0]
+        known = F.pad(x[gaps], (0, 1), value=1)
         x, start = self._with_label(x, x.new_full((len(x),), -1))
 
         def score(order: Tensor) -> Tensor:
-            h = self._hidden(x, start, order.expand(len(x), -1), z, last=True)[:, -1]
+            order = order.expand(len(x), -1)
+            h = self._hidden(x, start, order, z, last=True)[:, -1]
+            if len(gaps):  # there the label comes before the columns with an unseen value
+                order = self._unseen_last(known, order[gaps])
+                numbers = None if z is None else z[gaps]
+                own = self._hidden(x[gaps], start[gaps], order, numbers)
+                h = h.index_copy(0, gaps, own[order == x.shape[1] - 1])
             logits = self.label_head(h).float()
             return logits.softmax(-1) if self.numeric_label else logits.log_softmax(-1)
 
@@ -502,12 +517,14 @@ class TabularGPT(nn.Module):
 
     def _given_first(self, given: Tensor, generator: torch.Generator) -> Tensor:
         """One random order of the columns, except that each row begins with those
-        that ``given`` holds. A label that is a column comes before them."""
+        that ``given`` holds, and ends with those that it holds as unseen (code 0). A label
+        that is a column comes first."""
         keys = torch.rand(1, self.n_fields, generator=generator).to(given.device)
         if self.any_order:
             keys[:, -1] = -1.0
-            given = F.pad(given, (0, 1))
-        return (keys[:, self.slot_field] - (given >= 0).float()).argsort(dim=1, stable=True)
+            given = F.pad(given, (0, 1), value=1)
+        place = (given == 0).float() - (given > 0).float()
+        return (keys[:, self.slot_field] + place).argsort(dim=1, stable=True)
 
     @torch.no_grad()
     def sample_labels(

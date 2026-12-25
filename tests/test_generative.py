@@ -205,12 +205,12 @@ def test_each_row_is_drawn_from_its_own_conditional_distribution():
     given = torch.full((3 * n, 2), -1)
     given[:n, 0] = 2  # column 1 is drawn given column 0 ...
     given[n : 2 * n, 1] = 3  # ... and the other way round, in the same batch
-    given[2 * n :, 0] = 0  # a value that fit never saw
+    given[2 * n :, 0] = 0  # a value that fit never saw: column 1 does not read it
     y = torch.ones(len(given), dtype=torch.int64)
     codes = net.sample(y, torch.Generator().manual_seed(0), 1.0, given)
     assert torch.equal(codes[given >= 0], given[given >= 0])
-    for start, order in ((0, [0, 1]), (n, [1, 0]), (2 * n, [0, 1])):
-        rows, drawn = slice(start, start + n), order[1]
+    for start, order in ((0, [0, 1]), (n, [1, 0]), (2 * n, [1, 0])):
+        rows, drawn = slice(start, start + n), 0 if start == n else 1
         x = given[rows][:3].clone()
         x[:, drawn] = torch.arange(1, 4)
         with torch.no_grad():

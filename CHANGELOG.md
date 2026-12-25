@@ -78,6 +78,9 @@ Results that change without a new argument:
   `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
   chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without
   the warning.
+- `model="gpt"` reads a row without its columns that hold an unseen category, or a missing cell
+  where `fit` had none in that column. Until now they were read as empty ones, which no training
+  row had. Such rows get other predictions, also from saved models. All others keep theirs.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
   large on average. In the outer two bins the values near the end count one by one, so that a
