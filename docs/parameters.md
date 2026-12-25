@@ -73,11 +73,10 @@ enter the scaling of the inputs.
 leaves itself out during training, but `predict` does not know which rows it was trained on.
 For a training row it finds that row, label included, so the predictions look far better than
 they are: `modernnca` can score almost perfectly on labels that are pure noise. For scores,
-thresholds and blends, use **out-of-fold predictions**, for example from
-`sklearn.model_selection.cross_val_predict`. An `eval_set` that is the training table itself,
-in the same order, is recognized, and each row is scored without its own label; scores of
-`predict` on that table are higher. Parts of the table, or the table in another order, are not
-recognized. With `candidate_budget`, a row that is not kept can still meet a copy of itself.
+thresholds and blends, use the **out-of-fold predictions** of `cross_fit`. An `eval_set` that
+is the training table itself, in the same order, is recognized, and each row is scored without
+its own label; scores of `predict` on that table are higher. Parts of the table, or the table
+in another order, are not recognized. With `candidate_budget`, a row that is not kept can still meet a copy of itself.
 
 ### Model and objective
 
