@@ -21,7 +21,10 @@ changes, like the running mean of a batch norm, needs `ens_mode="loop"`: only th
 best epoch, or a fit that goes on from a checkpoint, get its own value back.
 `snapshots` puts the weights of each epoch into the network in turn, as `restore_best` does with
 those of the best one. So what the network makes of its weights has to follow
-`load_state_dict`. Other threads that predict with such a network wait meanwhile.
+`load_state_dict`. Meanwhile every other thread that predicts with a registered model and
+`snapshots` waits, and so does `os.fork()`. A hook should read weights from its argument
+`module`: one that remembers the network it was made for still reads that one in a
+`copy.deepcopy` of the estimator (save and load it instead).
 Name buffers that hold training rows in a class attribute `static_state_keys`: epochs and
 checkpoints are then kept without them. This is only for what the training
 never changes: all epochs, the best one too, would get the last value of a memory that it fills.

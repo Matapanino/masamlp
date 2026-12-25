@@ -71,24 +71,43 @@ def copy_network(model: nn.Module) -> nn.Module:
     return copy.deepcopy(model, done)
 
 
-class EpochWeights:
-    """What a registered ``model`` is after another epoch than its best one. Such a network can
-    hold what a copy of it does not get right: a view of a weight, or a hook that reads or writes
-    the network that it was made for. So there is no copy. ``loaded`` puts the weights into the
-    network itself, just as ``restore_best`` does with ``own``, those of the best epoch."""
+class Home:
+    """A registered ``model`` and its ``own`` weights, those of the best epoch or what somebody
+    made of them after the fit, for the time that others are in it."""
 
-    def __init__(
-        self, model: nn.Module, state: dict[str, Tensor], own: dict[str, Tensor]
-    ) -> None:
-        self.model, self.state, self.own = model, state, own
+    def __init__(self, model: nn.Module) -> None:
+        self.model, self.own, self.away = model, _learned(model), False
 
-    def state_dict(self) -> dict[str, Tensor]:
-        return self.state
+    def settle(self) -> None:
+        """The model has its own weights, and ``own`` is what they are now."""
+        if self.away:  # an interrupt kept ``loaded`` from doing it
+            _load(self.model, self.own)
+            self.away = False
+        else:
+            self.own = _learned(self.model)
 
     def __setstate__(self, state: dict) -> None:  # of a copy, maybe made during a prediction
         self.__dict__.update(state)
         with _SWAPS:
             _load(self.model, self.own)
+        self.away = False
+
+
+class EpochWeights:
+    """What a registered model is after another epoch than its best one. Such a network can
+    hold what a copy of it does not get right: a view of a weight, or a hook that reads or writes
+    the network that it was made for. So there is no copy. ``loaded`` puts the weights into the
+    network itself, just as ``restore_best`` does with those of the best epoch."""
+
+    def __init__(self, home: Home, state: dict[str, Tensor]) -> None:
+        self.home, self.state = home, state
+
+    @property
+    def model(self) -> nn.Module:
+        return self.home.model
+
+    def state_dict(self) -> dict[str, Tensor]:
+        return self.state
 
 
 _SWAPS = threading.RLock()
@@ -102,10 +121,10 @@ if hasattr(os, "register_at_fork"):  # a child would wait for a thread that it d
 def exclusive(networks: Iterable[nn.Module | EpochWeights]) -> Iterator[None]:
     """The networks have their own weights, until ``loaded`` gives them others, and no other
     thread can do that."""
-    swapped = {id(net.model): net for net in networks if isinstance(net, EpochWeights)}
-    with _SWAPS if swapped else contextlib.nullcontext():
-        for net in swapped.values():
-            _load(net.model, net.own)  # an interrupt may have kept ``loaded`` from doing it
+    homes = {id(net.home): net.home for net in networks if isinstance(net, EpochWeights)}
+    with _SWAPS if homes else contextlib.nullcontext():
+        for home in homes.values():
+            home.settle()
         yield
 
 
@@ -119,11 +138,14 @@ def loaded(network: nn.Module | EpochWeights) -> Iterator[nn.Module]:
     if not isinstance(network, EpochWeights):
         yield network
         return
+    home = network.home
+    home.away = True
     try:
-        _load(network.model, network.state)
-        yield network.model
+        _load(home.model, network.state)
+        yield home.model
     finally:
-        _load(network.model, network.own)
+        _load(home.model, home.own)
+        home.away = False
 
 
 def _load(model: nn.Module, state: dict[str, Tensor]) -> None:
@@ -135,18 +157,23 @@ def _learned(model: nn.Module) -> dict[str, Tensor]:
     return on_cpu({name: v for name, v in model.state_dict().items() if name not in static})
 
 
+def state_now(model: nn.Module) -> dict[str, Tensor]:
+    """The whole state, which no later change of the weights reaches. What the training never
+    changes, such as the rows of a retrieval model, is not copied."""
+    return {**model.state_dict(), **_learned(model)}
+
+
 def networks(
     model: nn.Module, states: dict[int, dict[str, Tensor]]
 ) -> dict[int, nn.Module | EpochWeights]:
     """``model`` with the weights of each epoch."""
     if not is_built_in(model):
-        own = _learned(model) if states else {}
-        return {epoch: EpochWeights(model, state, own) for epoch, state in states.items()}
+        home = Home(model) if states else None
+        return {epoch: EpochWeights(home, state) for epoch, state in states.items()}
     models: dict[int, nn.Module | EpochWeights] = {}
-    spare = copy_network(model) if states else model
     for epoch, state in states.items():
-        _load(spare, state)  # first: it empties the eval cache, which need not be copied
-        models[epoch] = copy_network(spare)
+        models[epoch] = copy_network(model)
+        _load(models[epoch], state)
     return models
 
 
