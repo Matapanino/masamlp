@@ -122,7 +122,7 @@ def test_predicts_on_the_scale_of_the_label(tmp_path):
     still = MasaRegressor(**{**_KW, "n_epochs": 0}, n_ens=2)
     still.fit(X[:300], y[:300], init_model=loaded)
     np.testing.assert_allclose(still.predict(test), p, rtol=1e-6)
-    with pytest.raises(ValueError, match="classifier"):
+    with pytest.raises(ValueError, match="needs a MasaClassifier .* got a MasaRegressor"):
         sample(model, 3)
 
 
