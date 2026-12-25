@@ -52,7 +52,7 @@ from masamlp.core.schedules import (
     resolve_snapshots,
 )
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
-from masamlp.core.snapshots import copy_network, on_cpu
+from masamlp.core.snapshots import copy_network, is_built_in, on_cpu
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
 from masamlp.utils.random import seed_everything
@@ -409,9 +409,7 @@ def forward_in_chunks(
 def eval_rows(model: nn.Module, batch_size: int, device: torch.device) -> int:
     """Rows per evaluation chunk. A registered model, or one with a registered part,
     may look at the other rows of its chunk, so it gets exactly what was asked for."""
-    if device.type == "cpu" and all(
-        type(m).__module__.startswith(("masamlp.", "torch.")) for m in model.modules()
-    ):
+    if device.type == "cpu" and is_built_in(model):
         return min(batch_size, CPU_EVAL_ROWS)
     return batch_size
 

@@ -513,10 +513,34 @@ def test_a_hook_that_keeps_what_does_not_depend_on_the_weights(data, registered)
     np.testing.assert_array_equal(est.predict_proba(x), alone.predict_proba(x))
 
 
-def test_copies_do_not_share_what_a_network_computes_from_its_weights(data, registered):
+def test_a_hook_that_keeps_the_mean_of_all_rows(data, registered):
+    """It is the same for the rows in the opposite order."""
+    @registered
+    class Centered(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.embedding.register_forward_hook(
+                lambda m, args, out: setattr(self, "center", out.mean(0)))
+
+        def forward(self, x_num, x_cat):
+            hidden = self.embedding(x_num, x_cat)
+            return self.output_layer(hidden - self.center)
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    alone = MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    with pytest.warns(UserWarning, match="snapshots .* best epoch alone"):
+        est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    np.testing.assert_array_equal(est.predict_proba(x), alone.predict_proba(x))
+
+
+@pytest.mark.parametrize("static", [(), ("rows",)])
+def test_copies_do_not_share_what_a_network_computes_from_its_weights(data, registered, static):
     """It is computed once after the weights were loaded, into a buffer that is not saved."""
     @registered
     class Lazy(_Registered):
+        static_state_keys = static
+
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.register_buffer("tied", self.output_layer.weight.detach().clone(), False)
@@ -552,10 +576,34 @@ def test_a_buffer_with_a_saved_and_an_unsaved_name_is_copied():
     net.register_buffer("saved", net.unsaved)
     net.static_state_keys = ("rows",)
     net.register_buffer("rows", torch.zeros(3))
-    net.register_buffer("order", torch.zeros(3), persistent=False)
     twin = copy_network(net)
     assert twin.saved is twin.unsaved is not net.saved
-    assert twin.rows is net.rows and twin.order is net.order  # read from the kept rows
+    assert twin.rows is net.rows
+
+
+def test_copies_share_the_rows_and_what_is_made_of_them(data):
+    x, y, _, _ = data
+    kw = {**_KW, "n_epochs": 1, "model": "gnn", "model_params": _RETRIEVAL["gnn"]}
+    net = MasaClassifier(**kw).fit(x, y).models_[0]
+    twin = dict(copy_network(net).named_buffers())
+    own = net.state_dict().keys() - set(net.static_state_keys)
+    buffers = dict(net.named_buffers())
+    assert {"nodes", "cand_y", "keys.0.values"} <= buffers.keys() - own
+    for name, buffer in buffers.items():
+        assert (twin[name] is buffer) == (name not in own)
+
+
+@pytest.mark.parametrize("model", ["realmlp", "modernnca"])
+def test_built_in_networks_need_no_check(data, model, monkeypatch):
+    """A row that is also in the table can move by more than the check allows: its distance
+    is the root of a rounding error."""
+    x, y, xv, yv = data
+    monkeypatch.setattr("masamlp.core.snapshots._check_copy", None)
+    est = MasaClassifier(**{**_KW, "model": model, "model_params": _RETRIEVAL.get(model)},
+                         snapshots=range(1, 25))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        est.fit(x, y, eval_set=[(xv, yv)])
 
 
 @pytest.mark.parametrize("off, rows, wrong", [
@@ -569,7 +617,7 @@ def test_how_far_a_copy_may_be_from_the_network(off, rows, wrong):
     want = 2000 + np.random.default_rng(0).normal(size=(1000, 1))
     want[7] = 9000.0
 
-    def predict(model, backwards=False):
+    def predict(model, other_rows=False):
         seen.append(model)
         pred = want.copy()
         if model is not net:

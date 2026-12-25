@@ -46,17 +46,24 @@ def on_cpu(state: dict[str, Tensor]) -> dict[str, Tensor]:
     return {name: value.detach().to("cpu", copy=True) for name, value in state.items()}
 
 
+def is_built_in(model: nn.Module) -> bool:
+    """Whether no part of ``model`` was registered, so that it is known what it does."""
+    return all(type(m).__module__.startswith(("masamlp.", "torch.")) for m in model.modules())
+
+
 def copy_network(model: nn.Module) -> nn.Module:
     """A network of its own for other weights, so that a prediction changes no other one and
-    its eval cache fits its weights. It has no graph of a tensor that ``model`` keeps. A
-    model with ``static_state_keys``, such as the rows of a retrieval model, shares these and
-    its buffers that are not saved, which it makes of them."""
+    its eval cache fits its weights. It has no graph of a tensor that ``model`` keeps. The two
+    share the ``static_state_keys``, such as the rows of a retrieval model, and what a built-in
+    model with these makes of them: its buffers that are not saved. What a registered model
+    has in such a buffer may come from its weights."""
     done: dict[int, Tensor] = {}
     if static := set(getattr(model, "static_state_keys", ())):
         own = model.state_dict().keys() - static
         buffers = dict(model.named_buffers(remove_duplicate=False))
-        saved = {id(buffer) for name, buffer in buffers.items() if name in own}
-        done = {id(b): b for name, b in buffers.items() if name not in own and id(b) not in saved}
+        shared = buffers.keys() - own if is_built_in(model) else static
+        others = {id(buffer) for name, buffer in buffers.items() if name not in shared}
+        done = {id(b): b for name, b in buffers.items() if name in shared and id(b) not in others}
     look, seen = [vars(module) for module in model.modules()], set()
     while look:
         value = look.pop()
@@ -93,15 +100,17 @@ def mix_epochs(
 ) -> tuple[dict[int, float], dict[int, nn.Module]]:
     """The weights of the finished epochs that count, and the networks after those other
     than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``, or with
-    ``backwards=True`` on its rows in the opposite order. The training is done, so nothing here
-    may lose it: what fails leaves the best epoch alone."""
+    ``other_rows=True`` on half of its rows in the opposite order. The training is done, so
+    nothing here may lose it: what fails leaves the best epoch alone."""
     states = {epoch: state for epoch, state in states.items() if epoch != best_epoch}
     try:
         preds = {best_epoch: predict(model)}  # first, so that it wins ties
         _forget_cache(model)  # or all members would hold their encoded rows at once
-        if states:
+        if states and is_built_in(model):
+            spare = copy_network(model)
+        elif states:
             # What a copy goes on reading of these rows is wrong for the others.
-            predict(model, backwards=True)
+            predict(model, other_rows=True)
             _forget_cache(model)
             spare = copy_network(model)
             # Most different from the best one, which a wrong copy may still be.
