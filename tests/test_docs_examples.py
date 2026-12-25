@@ -6,15 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from masamlp import MasaSurvival
+from masamlp import MasaClassifier, MasaRegressor, MasaSurvival
 
-DOCS = Path(__file__).parents[1] / "docs"
+ROOT = Path(__file__).parents[1]
 
 
-@pytest.mark.parametrize("guide", ["survival.md"])
-def test_the_examples_of_a_guide_run(guide, monkeypatch):
-    monkeypatch.setitem(MasaSurvival.__init__.__kwdefaults__, "n_epochs", 2)
-    text = (DOCS / guide).read_text(encoding="utf-8")
+@pytest.mark.parametrize("guide", ["README.md", "docs/survival.md", "docs/validation.md"])
+def test_the_examples_of_a_guide_run(guide, monkeypatch, tmp_path):
+    for kind in (MasaClassifier, MasaRegressor, MasaSurvival):  # also with the epochs of a preset
+        monkeypatch.setitem(kind.__init__.__kwdefaults__, "stop_epoch", 2)
+    monkeypatch.chdir(tmp_path)  # for the models and checkpoints that they save
+    text = (ROOT / guide).read_text(encoding="utf-8")
     blocks = [(text[: m.start(1)].count("\n"), m[1])
               for m in re.finditer(r"```python\n(.*?)```", text, re.S)]
     assert blocks

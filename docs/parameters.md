@@ -79,6 +79,9 @@ is the training table itself, in the same order, is recognized, and each row is 
 its own label; scores of `predict` on that table are higher. Parts of the table, or the table
 in another order, are not recognized. With `candidate_budget`, a row that is not kept can still meet a copy of itself.
 
+`fit` also takes `init_model`, `checkpoint_dir` and `callbacks`: [validation.md](validation.md)
+shows how to start from a fitted model, continue an interrupted fit and act on every epoch.
+
 ### Model and objective
 
 | Parameter | Default | Meaning |
@@ -478,7 +481,9 @@ Everything below goes in `model_params`. Defaults follow each paper's
 reference configuration (see [attribution.md](attribution.md)); ranges cited
 in the sizing notes come from the named papers or reference packages — where
 a model has no published tuning space, the note only says what each knob
-does.
+does. `realmlp` and `realm` have a width for every layer (`hidden_sizes`). Most others keep one
+width in all layers, as in their papers: size them with this width (`d`, `d_token`, `d_block`)
+and the number of layers (`n_blocks`, `n_layers`).
 
 ### `resnet` — TabularResNet
 
@@ -997,6 +1002,15 @@ from masamlp import MasaClassifier, realmlp_params
 
 clf = MasaClassifier(**{**realmlp_params("classification"), "n_epochs": 128})
 ```
+
+`realmlp_params` has robust scaling with a smooth clip, one-hot categories, the schedule
+`"coslog4"` and `optimizer_betas=(0.9, 0.95)`. `realmlp_td_params` adds parametric activations,
+dropout and weight decay on the schedule `"flat_cos"`, PBLD embeddings with a learning-rate factor
+of their own, hybrid categories (one-hot up to 9 of them, embeddings above) and, for regression,
+`clip_predictions`. Adding `"num_embedding": "pbld"` to the first recipe is a step towards the
+second. `realm_td_params(task, k=8)` is the second one with `k` members instead of one network.
+Scalers, encodings, embeddings of numbers and schedules are options of the estimator, so other
+models take them too.
 
 `model_params` is a dict of its own, and a new one would replace that of the recipe. To
 change one of its options, spread it too:
