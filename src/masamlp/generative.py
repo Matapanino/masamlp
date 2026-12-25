@@ -57,8 +57,8 @@ def sample(
 
     ``label`` fixes the class; otherwise labels follow the fitted class prior.
     ``temperature`` below 1 stays closer to typical rows. An ensemble's members
-    each draw an equal share, of which every epoch that ``snapshots`` mixes draws its
-    weight. Generated rows can repeat training rows.
+    each draw an equal share. With several epochs in the mixture of ``snapshots``, chance
+    picks the network of each row, by its weight. Generated rows can repeat training rows.
 
     ``given`` holds some of the columns for ``n`` rows. They stay as they are, and
     the other columns are drawn from ``p(others | given, label)``, without ``label``
@@ -89,11 +89,13 @@ def sample(
         y = rng.choice(len(prior), size=n, p=prior / prior.sum())
     else:
         y = np.zeros(n, dtype=np.int64)  # drawn below
-    shares = []
-    for nets, rows in zip(est._mixtures(), np.array_split(np.arange(n), len(members)), strict=True):
-        ends = np.round(np.cumsum([weight for _, weight in nets]) * len(rows)).astype(int)
-        shares += zip([net for net, _ in nets], np.split(rows, ends[:-1]), strict=True)
-    for model, share in shares:
+    nets, weights = zip(*(net for mixture in est._mixtures() for net in mixture), strict=True)
+    if len(nets) == len(members):
+        shares = np.array_split(np.arange(n), len(members))
+    else:
+        drawn = rng.choice(len(nets), size=n, p=np.divide(weights, len(members)))
+        shares = [np.flatnonzero(drawn == i) for i in range(len(nets))]
+    for model, share in zip(nets, shares, strict=True):
         model.eval()
         for start in range(0, len(share), batch_size):
             rows = share[start : start + batch_size]

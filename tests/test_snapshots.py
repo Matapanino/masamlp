@@ -548,7 +548,36 @@ def test_a_generative_model_samples_and_explains_with_its_mixture(data):
     np.testing.assert_allclose(
         field_log_likelihood(est, valid), np.average(alone, axis=0, weights=weights))
     assert len(sample(est, 1000, random_state=0)) == 1000
-    assert [drawn[i] for i in range(len(nets))] == [round(1000 * w) for w in weights]
+    assert sum(drawn.values()) == 1000
+    for i, weight in enumerate(weights):
+        assert drawn[i] == pytest.approx(1000 * weight, abs=60)
+    # One row per call follows the weights too, and a seed always draws the same network.
+    drawn.clear()
+    rows = [sample(est, 1, random_state=seed) for seed in range(300)]
+    for i, weight in enumerate(weights):
+        assert drawn[i] == pytest.approx(300 * weight, abs=35)
+    pd.testing.assert_frame_equal(rows[7], sample(est, 1, random_state=7))
+
+
+def test_members_and_epochs_share_the_drawn_rows(data):
+    x, y, _, _ = data
+    table = pd.DataFrame(np.round(x), columns=list("abcd"))
+    est = MasaClassifier(model="gpt", model_params={"d_model": 16, "n_layers": 1, "n_heads": 2},
+                         n_epochs=2, batch_size=32, n_ens=2, device="cpu", n_threads=1)
+    est.fit(table, y)
+    est.snapshot_weights_ = [{1: 0.25, 2: 0.75}, {2: 1.0}]
+    est._snapshot_models = [{1: copy.deepcopy(est.model_)}, {}]
+    drawn = [0, 0, 0]
+    for i, (net, _) in enumerate(net for nets in est._mixtures() for net in nets):
+
+        def count(labels, *args, i=i, draw=net.sample):
+            drawn[i] += len(labels)
+            return draw(labels, *args)
+
+        net.sample = count
+    for seed in range(300):
+        sample(est, 1, random_state=seed)
+    np.testing.assert_allclose(drawn, [37.5, 112.5, 150], atol=35)
 
 
 # --------------------------------------------------------------------- #
