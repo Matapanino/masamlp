@@ -1749,7 +1749,7 @@ def test_the_fit_names_a_time_at_which_nobody_was_watched():
     time = np.r_[np.minimum(first, 5), np.minimum(then, 20)]
     event = np.r_[first < 5, then < 20].astype(float)
     X = np.zeros((200, 1))
-    said = "^fewer than 10 training rows were under observation from 5 to 10: .* alive_at of 10 or"
+    said = "^fewer than 10 training rows were under observation from 5 to 10: .* their alive_at, or"
     with pytest.warns(UserWarning, match=said) as given:
         model = MasaSurvival(**UNTRAINED).fit(X, (start, time, event))
     assert len(given) == 1 and given[0].filename == __file__
@@ -1773,7 +1773,7 @@ def test_the_error_of_a_gap_does_not_fade():
     time = 3 + np.random.default_rng(0).exponential(300, 1000)
     X = np.zeros((1000, 1))
     for end in (250, 4000):  # however long the others are watched
-        with pytest.warns(UserWarning, match="from 0 to 3: .* at all later times, and too high if"):
+        with pytest.warns(UserWarning, match="from 0 to 3: .* flat .* at all later times"):
             model = MasaSurvival(**UNTRAINED).fit(
                 X, (np.full(1000, 3.0), np.minimum(time, end), time < end))
         assert model.predict_survival_function(X[:1], [3]) == 1
@@ -1800,10 +1800,22 @@ def test_what_happened_to_the_few_who_were_watched_counts():
     start = np.r_[np.zeros(9), np.ones(1000)]
     time = np.r_[np.ones(8), 100, np.arange(2.0, 100, 2), np.full(951, 100.0)]
     X, y = np.zeros((1009, 1)), (start, time, (time < 100).astype(float))
-    with pytest.warns(UserWarning, match="from 0 to 1: .* alive_at of 1 or later"):
+    with pytest.warns(UserWarning, match="from 0 to 1: "):
         model = MasaSurvival(**UNTRAINED).fit(X, y)
     assert model.predict_survival_function(X[:1], [1.0], alive_at=0.0) < 0.3
     assert model.predict_survival_function(X[:1], [50.0], alive_at=1.0) > 0.95
+
+
+def test_a_few_rows_without_an_event_do_not_fill_a_gap():
+    """Two rows from 0 and three hundred from day 40. In the next 40 days a third of them have
+    their event, so that two rows without one say little of the first 40. If only one in a hundred
+    has it, there is little to miss."""
+    start, r = np.r_[0.0, 0.0, np.full(300, 40.0)], np.random.default_rng(0)
+    for mean, gaps in ((100, [[0, 40]]), (4000, [])):
+        time = np.r_[100.0, 100.0, 40 + r.exponential(mean, 300)]
+        curve = curve_of((start, np.minimum(time, 200), time < 100))
+        assert curve.gaps.tolist() == gaps
+        assert curve.times[0] > 40  # up to then the curve is flat
 
 
 def test_the_gaps_of_a_table():
@@ -1829,6 +1841,12 @@ def test_the_gaps_of_a_table():
                 gap.append(t)
                 continue
             here = any(((time == i) & (event == 1)).any() for i in gap)
+            if gap:  # what happened in as long a time after it
+                a, b = max(gap[0] - 1, 0), gap[-1]
+                late = (curve.times > b) & (curve.times <= 2 * b - a)
+                rise = np.diff(np.r_[0.0, curve.total])[late]
+                at_risk = np.array([rows[int(t)] for t in curve.times[late]])
+                here |= rise.sum() - (rise / at_risk).sum() ** 0.5 >= 0.05
             for i in gap:  # nobody from i - j to i, and enough after the last of the gap
                 j = 0
                 while i - j >= max(gap[0], 1) and rows[i - j] == 0:
@@ -1846,7 +1864,7 @@ def test_the_fit_names_three_gaps_at_most():
     """Five groups of a hundred rows, and for ten days between two of them nobody."""
     group = np.repeat(np.arange(5.0), 100)
     y = 20 * group, 20 * group + 10, np.arange(500) % 2
-    said = "from 10 to 20, from 30 to 40, from 50 to 60 and 1 more: .* alive_at of 80 or later"
+    said = "from 10 to 20, from 30 to 40, from 50 to 60 and 1 more: "
     with pytest.warns(UserWarning, match=said):
         MasaSurvival(**UNTRAINED).fit(np.zeros((500, 1)), y)
 
@@ -2092,7 +2110,7 @@ def test_every_fit_of_a_table_with_a_gap_says_so_once(tmp_path):
     late = start > 0.3
     X, y = X[late], (start[late], time[late], event[late])
     model = MasaSurvival(**STILL, validation_fraction=0.3, restore_best=True)
-    said = r"^fewer than 10 training rows .* from 0 to 0\.\d+: .* alive_at of 0\.\d+ or later"
+    said = r"^fewer than 10 training rows .* from 0 to 0\.\d+: "
     with pytest.warns(UserWarning, match=said) as given:
         model.fit(X, y)
     assert len(given) == 1 and given[0].filename == __file__
@@ -2100,10 +2118,13 @@ def test_every_fit_of_a_table_with_a_gap_says_so_once(tmp_path):
         model.refit(X, y)
     assert len(given) == 1
     model.save_model(tmp_path / "m")
+    with pytest.warns(UserWarning, match=said) as given:  # for whoever has not seen the fit
+        loaded = MasaSurvival.load_model(tmp_path / "m")
+    assert len(given) == 1 and given[0].filename == __file__
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         MasaSurvival(**UNTRAINED).fit(X, y[1:])  # nobody enters late
-        for saved in (model, MasaSurvival.load_model(tmp_path / "m")):
+        for saved in (model, loaded):
             np.testing.assert_array_equal(saved._curve.gaps, model._curve.gaps)
             saved.predict(X), saved.score(X, y), saved.evaluate(X, y)
             for name in ("predict_survival_function", "predict_mean_time"):

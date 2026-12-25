@@ -35,6 +35,7 @@ from masamlp.core.survival import (
 )
 from masamlp.survival import (
     FEW_EVENTS,
+    GAPS,
     MasaSurvival,
     as_survival_target,
     brier_score,
@@ -496,9 +497,13 @@ class CompetingRisks(BaseEstimator):
         stored = json.loads((Path(path) / _MANIFEST).read_text())
         if (kind := stored.get("estimator")) != cls.__name__:
             raise ValueError(f"{path} holds a {kind}, not a {cls.__name__}")
-        estimators = [
-            MasaSurvival.load_model(Path(path) / _folder(cause)) for cause in stored["causes"]
-        ]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", GAPS)
+            estimators = [
+                MasaSurvival.load_model(Path(path) / _folder(cause)) for cause in stored["causes"]
+            ]
+        curves = [one._curve for one in estimators]  # with the same times and rows under watch
+        warn_of_gaps(np.unique(np.concatenate([c.gaps for c in curves]), axis=0), curves[0].few, 3)
         estimator = clone(estimators[0]).set_params(**stored["settings"])
         model = cls(estimator, stored["causes"])
         model.causes_, model.estimators_ = stored["causes"], estimators
@@ -521,7 +526,8 @@ def _read(
 def _warn_of_rows(y: np.ndarray, weight: np.ndarray | None, causes: list[int]) -> None:
     """What the training rows of all causes together cannot tell."""
     y = y if weight is None else y[weight > 0]
-    warn_of_gaps(PopulationCurve.fit(*y.T[:2], None, 1, entry=entries(y)), 4)
+    curve = PopulationCurve.fit(*y.T[:2], None, 1, entry=entries(y))
+    warn_of_gaps(curve.gaps, curve.few, 4)
     counts = {cause: int((y[:, 1] == cause).sum()) for cause in causes}
     if few := [f"{cause} ({n})" for cause, n in counts.items() if n < FEW_EVENTS]:
         warnings.warn(
@@ -554,7 +560,7 @@ def _one_of_several(cause: int, folder: Path | None, callbacks: bool = False) ->
     an error names the cause. ``callbacks``: whether the call takes any."""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", "valid_0 has (no|only) ")
-        warnings.filterwarnings("ignore", "fewer than .* training rows were under observation")
+        warnings.filterwarnings("ignore", GAPS)
         try:
             yield
         except NonFiniteError as err:

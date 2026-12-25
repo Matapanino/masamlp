@@ -170,7 +170,7 @@ def test_times_of_its_own_for_each_row(monkeypatch):
     assert len(given) == 1 and given[0].filename == __file__
 
 
-def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause():
+def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause(tmp_path):
     """One of five has the event 2 before a thousand others come, and the curve of the event 1
     alone has nothing in that time. It is said once for all causes."""
     rng = np.random.default_rng(0)
@@ -180,7 +180,7 @@ def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause():
     event[0] = 2
     X, y = np.zeros((1005, 1)), np.column_stack([start, time, event])
     model = CompetingRisks(MasaSurvival(**UNTRAINED, n_intervals=3), causes=[1, 2])
-    said = "^fewer than 10 .* from 0 to 1: .* alive_at of 1 or later"
+    said = "^fewer than 10 .* from 0 to 1: "
     with pytest.warns(UserWarning, match=said) as given:
         model.fit(X, y)
     assert [w.filename for w in given] == [__file__]
@@ -191,6 +191,10 @@ def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause():
         MasaSurvival(**UNTRAINED).fit(X, (start, time, event == 1))
         model.predict_cumulative_incidence(X[:5], [50])
         model.predict_cumulative_incidence(X[:5])
+    model.save_model(tmp_path / "m")
+    with pytest.warns(UserWarning, match=said) as given:
+        CompetingRisks.load_model(tmp_path / "m")
+    assert [w.filename for w in given] == [__file__]
     chooses = clone(model).set_params(estimator__n_epochs=1, estimator__restore_best=True)
     with pytest.warns(UserWarning, match=said) as given:
         chooses.fit(X, y, eval_set=[(X, y)]).refit(X, y)

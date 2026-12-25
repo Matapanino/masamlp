@@ -176,6 +176,15 @@ def test_rows_that_enter_late(table):
         assert fitted.fold_scores_[i] == one.evaluate(X[held], given[held])
 
 
+def test_times_at_which_few_rows_were_watched_are_named_once_for_all_folds(table):
+    X, y = table
+    given = np.column_stack([np.full(len(y), 0.2), y[:, 0] + 0.2, y[:, 1]])
+    said = r"^fold 0: fewer than 10 .* from 0 to 0\.2: .* \(3 of 3 folds have such times\)$"
+    with pytest.warns(UserWarning, match=said) as warned:
+        cross_fit(MasaSurvival(**{**KW, "n_epochs": 1}), X, given, cv=3)
+    assert [w.filename for w in warned] == [__file__]
+
+
 @pytest.mark.parametrize("metric", ["ibs", far_off])
 def test_only_training_rows_enter_late(table, metric):
     """The rows of such a fold have two columns then, as for a fit."""

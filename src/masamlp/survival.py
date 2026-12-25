@@ -302,7 +302,7 @@ class MasaSurvival(BaseMasaModel):
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
-        warn_of_gaps(self._curve, 5)
+        warn_of_gaps(self._curve.gaps, self._curve.few, 5)
         located = self._curve.locate(time, event, entry)
         if init_model is not None:
             self._warn_of_other_times(located[seen])
@@ -798,22 +798,25 @@ class MasaSurvival(BaseMasaModel):
             model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
+        warn_of_gaps(model._curve.gaps, model._curve.few, 3)  # who loads it may not know the fit
         return model
 
 
-def warn_of_gaps(curve: PopulationCurve, level: int) -> None:
+GAPS = "fewer than .* training rows were under observation from"
+
+
+def warn_of_gaps(gaps: np.ndarray, few: int, level: int) -> None:
     """Where so few training rows were watched that all that is said of later times is unsure."""
-    if not len(gaps := curve.gaps):
+    if not len(gaps):
         return
     where = [f"from {a:.6g} to {b:.6g}" for a, b in gaps[:3]]
     more = f" and {len(gaps) - 3} more" if len(gaps) > 3 else ""
     warnings.warn(
-        f"fewer than {curve.few} training rows were under observation {', '.join(where)}{more}: "
-        "the curves know only what happened to these few, and stay flat where there was nobody, "
-        "as if nothing could happen. So from there on every curve that begins at time 0 is "
-        "unsure, at all later times, and too high if nobody was there. A prediction with an "
-        f"alive_at of {gaps[-1, 1]:.6g} or later does not rest on this. n_at_risk(times) counts "
-        "the rows",
+        f"fewer than {few} training rows were under observation {', '.join(where)}{more}: the "
+        "curves know only what happened to these few, and are flat where that was nothing or "
+        "nobody was there, as if nothing could happen. This error stays in them at all later "
+        "times. Only predictions that begin after such a time, by their alive_at, or that ask "
+        "about times before it are free of it. n_at_risk(times) counts the rows",
         stacklevel=level,
     )
 

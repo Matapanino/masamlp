@@ -67,8 +67,8 @@ classification without label smoothing. They are a starting point, not a tuned s
   limits).
 - In every table few rows are left at the end. `watched_until_` is the last time that ten
   training rows reached (half of them, if there are less than 20). Predictions for later times
-  warn, and so do `predict` and `score` if the option `times` has one. In a table whose rows enter
-  late there may also be few of them early on: [there `fit` warns](#rows-that-enter-late).
+  warn, and so do `predict` and `score` if the option `times` has one. There may also be few of
+  them early on, if rows enter late: `fit` warns [if that can matter](#rows-that-enter-late).
 - Censoring must not tell anything about the event beyond what the columns do. The weights of
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
@@ -131,15 +131,16 @@ Fit again with the ages of today before you predict: an age that no training row
 an error.
 
 - Early on few rows may be watched, and the first part of the curve rests on these alone:
-  `late.n_at_risk([0, 0.01, 0.1])` counts them. An error there moves the whole curve after it,
-  but not one with a later `alive_at`. `fit` warns if fewer than ten rows were watched when one
-  of them had its event, and names the time. Predictions do not repeat it.
-- Where nobody was watched nothing is known: the curve stays flat, as if nothing happened, and is
-  too high from there on, at all later times. `fit` warns of that, too, but not if it then took
-  even longer until ten rows were there, as it does where rows come one by one, nor if a few
-  rows were there and had no event. Only you can know whether that matters: if one in ten
-  patients dies in the first day and all of yours joined after it, the curves from 0 on leave
-  that out.
+  `late.n_at_risk([0, 0.01, 0.1])` counts them. Where nobody was watched, or nothing happened to
+  the few, the curve is flat. An error there moves the whole curve after it, at all later times,
+  but not one with a later `alive_at`: `late.predict_survival_function(X, t, alive_at=a)` leaves
+  out all that is before `a`.
+- `fit` names the times at which fewer than ten rows were watched, in three cases: one of the few
+  had its event; the hazard right after it, if it was the same before, would take 5 % or more off
+  the curve; or nobody was there for longer than it then took until ten were. `cross_fit` and
+  `load_model` say it, too. Predictions do not repeat it.
+- What happened where nobody was watched only you can know: if one in ten patients dies in the
+  first day and all of yours joined after it, the curves from 0 on leave that out.
 - Early event times at which so few rows were watched share one size of step with their
   neighbors, so that a single event seldom takes much of the curve away.
 - If a validation set chooses the epoch, let `"survival_nll"` do it, the default. `"c_index"`

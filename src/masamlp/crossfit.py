@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 import warnings
 from collections.abc import Callable, Iterable
@@ -35,6 +36,7 @@ from masamlp.core.checkpoint import AnotherFit
 from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _stratified_draw
+from masamlp.survival import GAPS
 from masamlp.utils.validation import as_sample_weight, check_consistent_length
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
@@ -290,6 +292,7 @@ def cross_fit(
         try:
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", "valid_0 has (no|only) ")  # said above
+                warnings.filterwarnings("ignore", GAPS)
                 est.fit(
                     take[train], est._as_given(y[train]), None if weight is None else weight[train],
                     eval_set=[(take[chosen], est._as_given(y[chosen]))], **extra,
@@ -711,6 +714,7 @@ def _check_fits(
     if isinstance(metrics, list | tuple) and not metrics:
         raise ValueError("cross_fit needs an eval_metric to score the folds with, got none")
     known, few = np.asarray(getattr(start, "classes_", ())).tolist(), {}
+    gaps = []  # what the fits would say of times at which few of their rows were watched
     for i, (train, valid) in enumerate(fits):
         if weight is not None:
             train, valid = train[weight[train] > 0], valid[weight[valid] > 0]
@@ -723,8 +727,8 @@ def _check_fits(
                 "leave out classes with so few rows"
             )
         est, extra = clone(estimator), {} if start is None else {"init_model": start}
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # the fit warns again
+        with warnings.catch_warnings(record=True) as given:
+            warnings.simplefilter("always")  # the fit warns again
             try:
                 objective, target = est._setup_target(
                     _targets(est, y, train), None if weight is None else weight[train], **extra
@@ -735,6 +739,7 @@ def _check_fits(
             first = est._resolve_metrics(objective)[0]
             seen = est._encode_eval_target(_targets(est, y, valid))
             why = est._why_undefined(first, seen, out_dim=objective.out_dim(target))
+        gaps += [f"fold {i}: {w.message}" for w in given if re.match(GAPS, str(w.message))]
         if est._selects_epoch():
             if why is not None:
                 raise ValueError(
@@ -760,6 +765,9 @@ def _check_fits(
                 )
             if less:
                 few[i] = less
+    if gaps:
+        others = f" ({len(gaps)} of {len(fits)} folds have such times)" if len(gaps) > 1 else ""
+        warnings.warn(gaps[0] + others, stacklevel=3)
     if few:
         fold, less = next(iter(few.items()))
         others = f" ({len(few)} of {len(fits)} folds have too few)" if len(few) > 1 else ""
