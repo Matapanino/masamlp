@@ -18,7 +18,7 @@ from masamlp.core.objectives import (
     get_objective,
     make_objective,
 )
-from masamlp.crossfit import CrossFitted, cross_fit
+from masamlp.crossfit import CrossFitted, cross_fit, time_folds
 from masamlp.models import register_model
 from masamlp.presets import (
     gpt_params,
@@ -51,6 +51,7 @@ __all__ = [
     "MulticlassSoftmax",
     "cross_fit",
     "CrossFitted",
+    "time_folds",
     "register_model",
     "realmlp_params",
     "realmlp_td_params",
