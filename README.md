@@ -61,7 +61,7 @@ builds on.
 | `danet` | Chen et al. AAAI 2022 (arXiv:2112.02962) | Abstract Layers with learnable sparse feature groups (in-house entmax15) |
 | `tabr` | Gorishniy et al. 2023 (arXiv:2307.14338) | retrieval-augmented: nearest training rows are aggregated into each prediction |
 | `modernnca` | Ye et al. 2024 (arXiv:2407.03257) | soft-nearest-neighbor aggregation with stochastic candidate sampling; pairs well with `num_embedding="plr-lite"` |
-| `gnn` | masaMLP's own design (see [attribution](docs/attribution.md)) | graph over the rows, around another model: rows that share a value, or are near in a learned space, pass on their targets, less half of what the network predicts for them |
+| `gnn` | masaMLP's own design (see [attribution](docs/attribution.md)) | graph over the rows, around another model: rows that share a value (and, as an option, rows near in a learned space) pass on their targets, less half of what the network predicts for them |
 | `gandalf` | Joseph & Raj 2022 (arXiv:2207.08548) | GFLU stages: learnable sparse feature masks (t-softmax) with GRU-style gating; exposes `feature_importances()` |
 | `gpt` | order-agnostic autoregressive Transformer (see [attribution](docs/attribution.md)) | **generative classifier**: learns how rows of each class look, `p(x \| y)`, and predicts with Bayes' rule; a different kind of member for a blend. Can also `sample` rows. Preset `masamlp.gpt_params()`; see [docs/generative.md](docs/generative.md) |
 | `xrfm` | Beaglehole et al. 2025 (arXiv:2508.10053) | kernel regression that learns which directions of the input space matter (one dense leaf of xRFM); solved in closed form, without epochs. For small and medium tables. Preset `masamlp.xrfm_params()` |
@@ -142,6 +142,10 @@ length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 100-epoch schedule. With more rows, each epoch has more optimizer steps, unless
 all rows were one batch in the original fit: then they are in `refit` too.
 `batch_size="auto"` keeps the size it chose for the original fit.
+
+A plain `fit` on all rows has no rows left to choose an epoch with, and keeps the last one.
+For classification its probabilities can be much worse than those of the best epoch: a
+network that fits its training rows too closely grows too sure of itself.
 
 ### Start from a fitted model
 

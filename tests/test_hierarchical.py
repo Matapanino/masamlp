@@ -7,7 +7,7 @@ import torch
 
 from masamlp.core.objectives import SquaredError
 from masamlp.core.trainer import weighted_loss
-from masamlp.models import build_model
+from masamlp.models import _MODEL_REGISTRY, HierarchicalRealMLPNet, build_model
 
 HIERARCHIES = [{"feature": 0, "levels": [
     {"boundaries": [0.5], "counts": [4, 1]},
@@ -127,12 +127,60 @@ def test_directory_save_load_restores_learned_tables_and_backoff(tmp_path):
         torch.testing.assert_close(v, loaded.model_.state_dict()[k], rtol=0, atol=0)
 
 
-def test_the_factor_of_a_linear_skip_reaches_the_inner_network():
+@pytest.mark.parametrize("name", ["hierarchical_realmlp", "registered"])
+def test_the_factor_of_a_linear_skip_reaches_the_inner_network(monkeypatch, name):
     from masamlp import MasaRegressor
 
+    class Registered(HierarchicalRealMLPNet):
+        pass
+
+    monkeypatch.setitem(_MODEL_REGISTRY, "registered", Registered)
     x = np.tile([[0., 2.], [1., 3.]], (32, 1)).astype(np.float32)
-    est = MasaRegressor(model="hierarchical_realmlp", num_embedding="pbld", numeric_scaler="none",
+    est = MasaRegressor(model=name, num_embedding="pbld", numeric_scaler="none",
                         n_epochs=2, device="cpu", linear_skip_lr_factor=0.0,
                         model_params={"hierarchies": HIERARCHIES, "backbone_params": {
                             "hidden_sizes": [8], "linear_skip_idx": [1]}}).fit(x, x[:, 0])
     assert not torch.count_nonzero(est.model_.skip_weight)
+
+
+def test_a_factor_that_does_not_reach_the_linear_skip_is_an_error(monkeypatch):
+    from masamlp import MasaRegressor
+
+    monkeypatch.setitem(_MODEL_REGISTRY, "made", lambda embedding, out_dim, **own:
+                        HierarchicalRealMLPNet(embedding, out_dim, **own))
+    x = np.tile([[0., 2.], [1., 3.]], (32, 1)).astype(np.float32)
+
+    def fit(rate, **inner):
+        return MasaRegressor(
+            model="made", num_embedding="pbld", numeric_scaler="none", n_epochs=1, device="cpu",
+            linear_skip_lr_factor=rate, model_params={"hierarchies": HIERARCHIES,
+                "backbone_params": {"hidden_sizes": [8], "linear_skip_idx": [1], **inner}},
+        ).fit(x, x[:, 0]).model_
+
+    with pytest.raises(ValueError, match="linear_skip_lr_factor"):
+        fit(0.0)
+    assert not torch.count_nonzero(fit(0.0, linear_skip_lr_factor=0.0).skip_weight)
+    assert fit(1.0, linear_skip_lr_factor=0.5).linear_skip_lr_factor == 0.5
+    assert fit(0.0, linear_skip_lr_factor=0.5).linear_skip_lr_factor == 0.5  # the inner one wins
+
+
+def test_a_registered_subclass_gives_backbone_params_another_meaning(monkeypatch):
+    from masamlp import MasaRegressor
+
+    class Widths(HierarchicalRealMLPNet):
+        def __init__(self, embedding, out_dim, hierarchies, backbone_params):
+            super().__init__(embedding, out_dim, hierarchies,
+                             backbone_params={"hidden_sizes": backbone_params})
+
+    monkeypatch.setitem(_MODEL_REGISTRY, "widths", Widths)
+    x = np.tile([[0., 2.], [1., 3.]], (32, 1)).astype(np.float32)
+
+    def make_with(widths):
+        return MasaRegressor(model="widths", num_embedding="pbld", numeric_scaler="none",
+                             n_epochs=1, device="cpu", model_params={
+                                 "hierarchies": HIERARCHIES, "backbone_params": widths})
+
+    est = make_with([6, 5]).fit(x, x[:, 0])
+    make_with([6, 5]).fit(x, x[:, 0], init_model=est)
+    with pytest.raises(ValueError, match="backbone_params"):
+        make_with([6, 4]).fit(x, x[:, 0], init_model=est)

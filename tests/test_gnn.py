@@ -14,6 +14,8 @@ from masamlp.models import gnn
 from masamlp.models.gnn import TabularGNN
 
 SMALL = {"model": "gnn", "n_epochs": 3, "batch_size": 64, "device": "cpu", "random_state": 0}
+NEAR = {"neighbor_heads": 4}
+LEARNED = {**SMALL, "model_params": NEAR}  # with neighborhoods
 
 
 def id_table(n=400, n_ids=80, effect=2.0, seed=0):
@@ -38,13 +40,13 @@ def inputs(model, X):
 
 def test_binary_multiclass_and_regression_fit_and_predict():
     X, logit, y = id_table()
-    assert MasaClassifier(**SMALL).fit(X, y).predict_proba(X).shape == (400, 2)
+    assert MasaClassifier(**LEARNED).fit(X, y).predict_proba(X).shape == (400, 2)
     three = np.digitize(logit, [-1, 1])
-    proba = MasaClassifier(**SMALL).fit(X, three).predict_proba(X)
+    proba = MasaClassifier(**LEARNED).fit(X, three).predict_proba(X)
     np.testing.assert_allclose(proba.sum(1), 1, atol=1e-5)
-    assert MasaRegressor(**SMALL).fit(X, logit).predict(X).shape == (400,)
+    assert MasaRegressor(**LEARNED).fit(X, logit).predict(X).shape == (400,)
     two = np.column_stack([logit, -logit])
-    assert MasaRegressor(**SMALL).fit(X, two).predict(X).shape == (400, 2)
+    assert MasaRegressor(**LEARNED).fit(X, two).predict(X).shape == (400, 2)
 
 
 def message(net, x_num, x_cat, tables, row=None):
@@ -101,7 +103,7 @@ def twice(X, y):
 
 def test_the_copies_of_a_row_are_left_out_with_it():
     X, _, y = id_table(200, 40)
-    model = MasaClassifier(**SMALL).fit(*twice(X, y))
+    model = MasaClassifier(**LEARNED).fit(*twice(X, y))
     model.predict_proba(X)
     net = network(model)
     assert net.keys
@@ -138,7 +140,7 @@ def test_copies_do_not_make_a_number_repeat():
 def test_equal_rows_with_targets_of_their_own_inform_each_other():
     """An id and nothing else: its rows are equal, and are no copies."""
     X, _, y = id_table(600, 40)
-    net = network(MasaClassifier(**SMALL).fit(X[["id"]], y))
+    net = network(MasaClassifier(**LEARNED).fit(X[["id"]], y))
     assert net.key_columns == [(0,)] and not net.copies
 
 
@@ -152,8 +154,8 @@ def test_copies_are_told_from_rows_that_agree():
 
 def test_a_start_from_a_fitted_model_looks_for_copies_in_the_new_rows():
     X, _, y = id_table(200, 40)
-    first = MasaClassifier(**SMALL).fit(X, y)
-    second = MasaClassifier(**SMALL).fit(*twice(X, y), init_model=first)
+    first = MasaClassifier(**LEARNED).fit(X, y)
+    second = MasaClassifier(**LEARNED).fit(*twice(X, y), init_model=first)
     assert not network(first).copies and network(second).copies
     assert network(first).key_columns == network(second).key_columns
 
@@ -199,7 +201,7 @@ def test_zero_weight_rows_send_no_message():
     flipped = y.copy()
     flipped[200:] = 1 - flipped[200:]
     a, b = (
-        MasaClassifier(**SMALL).fit(X, t, sample_weight=weight).predict_proba(X)
+        MasaClassifier(**LEARNED).fit(X, t, sample_weight=weight).predict_proba(X)
         for t in (y, flipped)
     )
     np.testing.assert_allclose(a, b, atol=1e-6)
@@ -216,14 +218,14 @@ def test_switched_off_it_is_its_trunk():
 @pytest.mark.parametrize("columns", [["a", "b", "id"], ["id"]])
 def test_numeric_embeddings_leave_the_counts_alone(num_embedding, columns):
     X, _, y = id_table()
-    model = MasaClassifier(**SMALL, num_embedding=num_embedding).fit(X[columns], y)
+    model = MasaClassifier(**LEARNED, num_embedding=num_embedding).fit(X[columns], y)
     assert np.isfinite(model.predict_proba(X[columns])).all()
 
 
 def test_a_fitted_model_as_the_start():
     X, _, y = id_table()
-    first = MasaClassifier(**SMALL).fit(X, y)
-    second = MasaClassifier(**{**SMALL, "n_epochs": 0}).fit(X, y, init_model=first)
+    first = MasaClassifier(**LEARNED).fit(X, y)
+    second = MasaClassifier(**{**LEARNED, "n_epochs": 0}).fit(X, y, init_model=first)
     np.testing.assert_allclose(second.predict_proba(X), first.predict_proba(X), atol=1e-6)
 
 
@@ -251,7 +253,7 @@ def test_a_category_that_was_too_rare_starts_as_the_unknown_one(tmp_path, params
 @pytest.mark.parametrize("columns", [["a", "b"], ["id"]])
 def test_only_numeric_or_only_categorical_columns(columns):
     X, _, y = id_table()
-    assert np.isfinite(MasaClassifier(**SMALL).fit(X[columns], y).predict_proba(X[columns])).all()
+    assert np.isfinite(MasaClassifier(**LEARNED).fit(X[columns], y).predict_proba(X[columns])).all()
 
 
 def test_unseen_and_missing_values():
@@ -260,13 +262,13 @@ def test_unseen_and_missing_values():
     X.loc[10:30, "a"] = np.nan
     new = X.copy()
     new.loc[:50, "id"] = "never seen"
-    assert np.isfinite(MasaClassifier(**SMALL).fit(X, y).predict_proba(new)).all()
+    assert np.isfinite(MasaClassifier(**LEARNED).fit(X, y).predict_proba(new)).all()
 
 
 @pytest.mark.parametrize("n_ens", [1, 2])
 def test_save_and_load_give_the_same_predictions(tmp_path, n_ens):
     X, _, y = id_table()
-    model = MasaClassifier(**SMALL, n_ens=n_ens).fit(X, y)
+    model = MasaClassifier(**LEARNED, n_ens=n_ens).fit(X, y)
     model.save_model(tmp_path / "m")
     again = MasaClassifier.load_model(tmp_path / "m")
     np.testing.assert_allclose(again.predict_proba(X), model.predict_proba(X), atol=1e-6)
@@ -287,7 +289,7 @@ def test_a_resumed_fit_equals_an_uninterrupted_one(tmp_path, extra):
 @pytest.mark.parametrize("trunk", ["realmlp", "tabm", "resnet"])
 def test_other_trunks(trunk):
     X, _, y = id_table()
-    model = MasaClassifier(**SMALL, model_params={"trunk": trunk}).fit(X, y)
+    model = MasaClassifier(**SMALL, model_params={**NEAR, "trunk": trunk}).fit(X, y)
     assert model.predict_proba(X).shape == (400, 2)
 
 
@@ -404,9 +406,18 @@ def test_one_hot_ids_are_reported():
         MasaRegressor(**SMALL, cat_encoding="hybrid").fit(X, logit)
 
 
+def test_neighborhoods_are_an_option():
+    """They take several times the time and helped on some tables only."""
+    X, y, _ = id_table()
+    kinds = lambda **kw: [c["columns"] is None for c in network(  # noqa: E731
+        MasaRegressor(**SMALL, **kw).fit(X, y)).connections()]  # fmt: skip
+    assert kinds() and not any(kinds())
+    assert sum(kinds(model_params=NEAR)) == 4
+
+
 def test_a_key_that_was_found_starts_with_half_of_its_message():
     X, y, _ = id_table()
-    model = MasaRegressor(**{**SMALL, "learning_rate": 1e-9}).fit(X, y)
+    model = MasaRegressor(**{**LEARNED, "learning_rate": 1e-9}).fit(X, y)
     found = network(model).connections()
     start = {bool(c["columns"]): c["weight"] for c in found}
     assert start == {True: pytest.approx(0.5), False: pytest.approx(1 / len(found))}
@@ -431,7 +442,7 @@ def test_neighborhoods_start_where_two_numbers_interact(embedded):
     X = pd.DataFrame(rng.normal(size=(3000, 10))).add_prefix("x")
     y = 2 * np.sign(np.sin(2.2 * X["x3"] + 0.4) * np.sin(2.2 * X["x7"] + 0.4)) + X["x0"]
     routing = {} if embedded is None else {"num_embedding": "pbld", "num_embedding_cols": embedded}
-    model = MasaRegressor(**{**SMALL, "learning_rate": 1e-9}, **routing).fit(X, y)
+    model = MasaRegressor(**{**LEARNED, "learning_rate": 1e-9}, **routing).fit(X, y)
     net = network(model)
     assert ("x3", "x7") in [entry["columns"] for entry in net.connections()]
     x = torch.zeros(1, 10)

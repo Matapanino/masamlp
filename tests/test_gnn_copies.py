@@ -86,7 +86,8 @@ def test_the_target_of_a_copied_row_does_not_reach_its_message(zeros):
     x, y = measured_twice(300, 300)
     if zeros:
         y = np.where(np.tile(np.random.default_rng(1).random(600) < 0.3, 2), 0.0, y)
-    settings = {**SMALL, "learning_rate": 1e-9, "model_params": {"neighbor_rows": 1200}}
+    near = {"neighbor_heads": 4, "neighbor_rows": 1200}
+    settings = {**SMALL, "learning_rate": 1e-9, "model_params": near}
     net = MasaRegressor(**settings).fit(x, y).models_[0].train()
     net.current_batch_indices = rows = torch.arange(1200)
     inputs = net._corpus_inputs(rows)
