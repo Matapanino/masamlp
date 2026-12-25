@@ -25,9 +25,11 @@ from masamlp.core.survival import (
     censoring_curve,
     concordance_index,
     cox_baseline,
+    entries,
     hazard_from_probabilities,
 )
 from masamlp.presets import realm_td_params, realmlp_params, realmlp_td_params
+from masamlp.survival import as_survival_target
 
 OBJECTIVES = ("hazard", "cox")
 # No dropout, no batch normalization, all rows in one batch: rows are independent.
@@ -169,7 +171,7 @@ def test_weights_count_as_copies_in_the_curves():
     c = PopulationCurve.fit(time[1:], event[1:], np.full(119, 0.5), 8)
     np.testing.assert_allclose(c.total, PopulationCurve.fit(time[1:], event[1:], None, 8).total)
     seen = weight > 0
-    for x, y in zip(censoring_curve(time[seen], event[seen], weight[seen]),
+    for x, y in zip(censoring_curve(time[seen], event[seen], weight=weight[seen]),
                     censoring_curve(time[copies], event[copies]), strict=True):
         np.testing.assert_allclose(x, y)
 
@@ -864,7 +866,13 @@ def test_every_form_of_the_target_gives_the_same_model():
 
 @pytest.mark.parametrize("y, message", [
     (np.arange(1.0, 7), "a tuple .time, event."),
-    (np.ones((6, 3)), "a tuple .time, event."),
+    (np.ones((6, 4)), "a tuple .time, event."),
+    (np.ones((6, 3)), "first is the start: not negative, and before the time"),
+    ((np.r_[0.0, 0, 0, 0, 0, -1], np.arange(1.0, 7), np.ones(6)), "first is the start"),
+    ((np.r_[0.0, 0, 0, 0, 0, np.nan], np.arange(1.0, 7), np.ones(6)), "first is the start"),
+    ((np.zeros(5), np.arange(1.0, 7), np.ones(6)), "5 starts and 6 times"),
+    ((["a"] * 6, np.arange(1.0, 7), np.ones(6)), "starts must be numbers"),
+    ((np.arange(1.0, 7), np.zeros(6), np.arange(2.0, 8)), "events must be 0"),
     ((np.arange(1.0, 7), np.ones(5)), "6 times and 5 events"),
     ((np.arange(6.0) - 1, np.ones(6)), "times must be finite and not negative"),
     (([1, 2, 3, 4, 5, np.nan], np.ones(6)), "times must be finite and not negative"),
@@ -874,7 +882,7 @@ def test_every_form_of_the_target_gives_the_same_model():
     ((np.arange(1.0, 7), [0, 1, np.nan, 0, 1, 0]), "events must be 0 .censored. or 1"),
     ((np.arange(1.0, 7), np.zeros(6)), "no event"),
     (np.zeros(6, dtype=[("a", "<f8"), ("b", "<f8")]), "one boolean field .* one numeric"),
-    (np.ones(6, dtype=[("e", "?"), ("t", "<f8"), ("u", "<f8")]), "one boolean field"),
+    (np.ones(6, dtype=[("e", "?"), ("t", "<f8"), ("u", "?")]), "one boolean field"),
     ((np.arange(1.0, 6), np.ones(5)), "X has 6 rows but y has 5"),
 ])
 def test_a_wrong_target_says_what_is_wrong(y, message):
@@ -1278,3 +1286,309 @@ def test_evaluate_says_what_it_cannot_do():
             model.evaluate(X, (time, event), "ibs", times=times)
     with pytest.raises(ValueError, match="X has 50 rows and y has 80"):
         model.evaluate(X[:50], (time, event))
+
+
+# --------------------------------------------------------------------------- #
+# Rows that come under observation late
+# --------------------------------------------------------------------------- #
+FOUR = (np.r_[0.0, 1, 2, 0], np.r_[2.0, 3, 4, 4], np.r_[1.0, 1, 1, 0])
+
+
+def late_table(n=400, seed=0, grid=None):
+    """Rows that enter at a random time, those that had their event before left out."""
+    X, time, event, _ = table(4 * n, seed=seed, grid=grid)
+    start = np.random.default_rng(seed + 100).exponential(np.median(time), 4 * n)
+    start[::3] = 0.0
+    if grid is not None:
+        start = np.floor(start * grid) / grid
+    at = np.flatnonzero(start < time)[:n]
+    return X[at], (start[at], time[at], event[at])
+
+
+def curve_of(y, n_intervals=99, weight=None):
+    y = as_survival_target(y)
+    return PopulationCurve.fit(y[:, 0], y[:, 1], weight, n_intervals, entry=entries(y))
+
+
+def test_a_row_is_at_risk_after_its_start_only():
+    curve = curve_of(FOUR)  # at risk: A D B at 2 (not C, which enters then), B C D at 3, C D at 4
+    np.testing.assert_allclose(np.exp(-curve.total), [2 / 3, 4 / 9, 2 / 9])
+    X = np.zeros((4, 1))
+    model = MasaSurvival(**UNTRAINED).fit(X, FOUR)
+    np.testing.assert_allclose(
+        model.predict_survival_function(X, [1, 2, 3, 4, 9]), [[1, 2 / 3, 4 / 9, 2 / 9, 2 / 9]] * 4,
+        rtol=1e-6,
+    )
+    # A: 1 step; B: alive at 2, then a step; C: alive at 3, then a step; D: alive at 4.
+    size = np.log([1.5, 1.5, 2])
+    share = np.log(np.r_[1 / 3, 1 / 3, 1 / 2] / size)
+    want = [-share[0], size[0] - share[1], size[1] - share[2], size.sum()]
+    losses = [model.evaluate(X[[i]], tuple(part[[i]] for part in FOUR)) for i in range(4)]
+    np.testing.assert_allclose(losses, want, rtol=1e-6)
+    assert model.evaluate(X, FOUR) == pytest.approx(np.mean(want), rel=1e-6)
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_a_row_cut_in_two_says_the_same(weighted):
+    """The curve, the loss with its gradient, and the metric, for any output. Few rows are at
+    risk only when nobody enters any more."""
+    _, time, event, weight = table(60, grid=4)
+    weight = weight if weighted else np.ones(60)
+    at = np.random.default_rng(2).choice(np.r_[0.0, 0.25, 0.5, 0.75], 60)
+    at = np.where(at < time, at, 0.0)
+    cut = np.flatnonzero(at > 0)
+    parts = (np.r_[np.zeros(60), at[cut]], np.r_[time, time[cut]], np.r_[event, event[cut]])
+    parts[1][cut], parts[2][cut] = at[cut], 0.0
+    rows = np.r_[np.arange(60), cut]
+    whole = as_survival_target((time, event))
+    cutted = as_survival_target(parts)
+    a = PopulationCurve.fit(*whole.T, weight, 4)
+    b = PopulationCurve.fit(*cutted[:, :2].T, weight[rows], 4, a.cuts, entries(cutted))
+    np.testing.assert_allclose(a.total, b.total, rtol=1e-12)
+    raw = torch.from_numpy(np.random.default_rng(3).normal(size=(60, len(a.ends)))).requires_grad_()
+    loss, grads = GroupedHazard(a.hazard), []
+    for y, place in ((a.locate(*whole.T), np.arange(60)),
+                     (a.locate(*cutted[:, :2].T, entries(cutted)), rows)):
+        each = loss.per_sample_loss(torch.from_numpy(y), raw[place])
+        total = (each * torch.from_numpy(weight[place])).sum()
+        grads.append(torch.autograd.grad(total, raw)[0])
+        grads.append(total)
+    torch.testing.assert_close(grads[0], grads[2], rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(grads[1], grads[3], rtol=1e-6, atol=0)
+    hazard = np.cumsum(np.exp(raw.detach().numpy()) * a.hazard, axis=1)
+    metric = SurvivalNLL(a)
+    assert metric(cutted, hazard[rows]) * len(rows) == pytest.approx(metric(whole, hazard) * 60)
+
+
+@pytest.mark.parametrize("always", [0, 3])
+def test_the_curve_of_late_rows_equals_plain_loops(always):
+    """While rows still enter, steps go together until ten rows outlive them."""
+    _, (start, time, event) = late_table(300)
+    start = np.where(start == 0, 0.7 * time, start)  # few are there early
+    start[:always] = 0.0
+    curve = curve_of((start, time, event))
+    died = [np.sum((time == t) & (event == 1)) for t in curve.times]
+    outlived = [np.sum(((start < t) | (start == 0)) & ((time > t) | ((time == t) & (event == 0))))
+                for t in curve.times]
+    want, together = [], 0
+    while len(want) < len(died):
+        i = j = len(want)
+        while curve.times[i] <= start.max() and sum(outlived[i:j + 1]) < 10 and j < len(died) - 1:
+            j += 1
+        together += j > i
+        size = np.log1p(sum(died[i:j + 1]) / max(sum(outlived[i:j + 1]), 0.5))
+        want += [size] * (j + 1 - i)
+    assert together
+    np.testing.assert_allclose(np.diff(curve.total, prepend=0), want, rtol=1e-9)
+
+
+def test_a_step_that_few_rows_outlive_while_others_still_enter():
+    """One row has its event at 1, with nobody else there. A half that outlives it would take
+    two thirds of the curve of all later rows."""
+    start = np.r_[0.0, np.full(99, 1.0)]
+    time, event = np.r_[1.0, np.arange(2.0, 101)], np.ones(100)
+    curve = curve_of((start, time, event))
+    size = np.diff(curve.total, prepend=0)
+    np.testing.assert_allclose(size[:3], np.log1p([2 / 98, 2 / 98, 1 / 97]))  # 1 and 2 as one
+    assert size[-1] == pytest.approx(np.log(3))  # at the end nobody enters any more
+    twice = curve_of((start, time, event), weight=np.full(100, 2.0))
+    np.testing.assert_allclose(twice.total, curve.total)
+
+
+def test_starts_at_zero_change_nothing():
+    X, time, event, _ = table(200, grid=3)
+    time[:3] = 0.0  # they have no time before
+    one = MasaSurvival(**STILL).fit(X, (time, event))
+    for y in ((np.zeros(200), time, event), np.column_stack([np.zeros(200), time, event])):
+        other = MasaSurvival(**STILL).fit(X, y)
+        np.testing.assert_array_equal(one.predict(X), other.predict(X))
+        assert one.evaluate(X, y, "ibs") == other.evaluate(X, (time, event), "ibs")
+
+
+def test_every_form_of_a_start_fits_the_same():
+    X, (start, time, event) = late_table(60)
+    dead = event.astype(bool)
+    forms = [
+        (start, time, event), np.column_stack([start, time, event]),
+        pd.DataFrame({"from": start, "to": time, "dead": dead}),
+        np.array(list(zip(start, time, dead, strict=True)), dtype="f8,f8,?"),
+        np.array(list(zip(dead, start, time, strict=True)), dtype="?,f8,f8"),
+    ]
+    fits = [MasaSurvival(**{**STILL, "n_epochs": 2}).fit(X, y).predict(X) for y in forms]
+    for fit in fits[1:]:
+        np.testing.assert_array_equal(fit, fits[0])
+
+
+def test_late_rows_teach_the_hazard():
+    """Hazards 1 and 3, all rows followed from a random time on: without the starts, they would
+    look as if they had outlived the time before."""
+    rng = np.random.default_rng(0)
+    group, start = np.repeat([0.0, 1.0], 6000), rng.uniform(0, 0.8, 12000)
+    time = rng.exponential(1 / (1 + 2 * group))
+    end = start + rng.exponential(0.7, 12000)
+    at = np.flatnonzero(time > start)
+    y = start[at], np.minimum(time, end)[at], (time <= end)[at]
+    X = group[at, None]
+    kw = {**STILL, "n_epochs": 150, "learning_rate": 2e-2}
+    model = MasaSurvival(**kw).fit(X, y)
+    curve = model.predict_survival_function(np.array([[0.0], [1.0]]), [0.3, 0.6])
+    np.testing.assert_allclose(curve, np.exp(-np.array([[0.3, 0.6], [0.9, 1.8]])), atol=0.05)
+    wrong = MasaSurvival(**kw).fit(X, y[1:])
+    assert (wrong.predict_survival_function(X[:1], [0.3]) > curve[0, 0] + 0.05).all()
+
+
+@pytest.mark.parametrize("objective", OBJECTIVES)
+@pytest.mark.parametrize("n_ens", [1, 2])
+def test_predictions_for_a_row_that_is_alive_at_a_time(objective, n_ens):
+    X, time, event, _ = table(200)
+    model = MasaSurvival(objective=objective, **STILL, n_ens=n_ens).fit(X, (time, event))
+    v = np.quantile(time, np.random.default_rng(0).uniform(0, 0.8, 200))
+    grid = np.quantile(time, [0.1, 0.4, 0.7, 0.9])
+    alone = np.array([model.predict_survival_function(X[[i]], [v[i]])[0, 0] for i in range(200)])
+    want = np.minimum(model.predict_survival_function(X, grid) / alone[:, None], 1.0)
+    got = model.predict_survival_function(X, grid, alive_at=v)
+    np.testing.assert_allclose(got, want, rtol=1e-4)
+    assert (got[grid[None] <= v[:, None]] == 1.0).all()
+    np.testing.assert_allclose(
+        model.predict_cumulative_hazard(X, grid, alive_at=v), -np.log(got), atol=1e-9
+    )
+    one = model.predict_survival_function(X, grid, alive_at=grid[1])
+    np.testing.assert_array_equal(
+        one, model.predict_survival_function(X, grid, alive_at=np.full(200, grid[1]))
+    )
+    steps = np.unique(time[event == 1])
+    curves = model.predict_survival_function(X, steps, alive_at=v)
+    median = model.predict_quantile(X, alive_at=v)
+    first = np.array([steps[row <= 0.5][0] if (row <= 0.5).any() else np.inf for row in curves])
+    np.testing.assert_array_equal(median, first)
+    until = float(np.quantile(time, 0.9))
+    fine = np.linspace(0, until, 20001)
+    middle = (fine[1:] + fine[:-1]) / 2
+    area = model.predict_survival_function(X, middle, alive_at=v).mean(axis=1) * until
+    np.testing.assert_allclose(model.predict_mean_time(X, until, alive_at=v), area, rtol=1e-3)
+    np.testing.assert_array_equal(
+        model.predict_mean_time(X, until, alive_at=until), np.full(200, until)
+    )
+
+
+def test_alive_at_zero_is_before_the_events_there():
+    X = np.zeros((10, 1))
+    y = np.repeat([0.0, 1, 2], [5, 2, 3]), np.repeat([1, 0], [7, 3])
+    model = MasaSurvival(**UNTRAINED).fit(X, y)
+    np.testing.assert_allclose(model.predict_survival_function(X[:1], [0, 1]), [[0.5, 0.3]])
+    np.testing.assert_allclose(
+        model.predict_survival_function(X[:1], [0, 1], alive_at=0), [[0.5, 0.3]]
+    )
+    assert model.predict_quantile(X[:1])[0] == 0.0
+    assert model.predict_mean_time(X[:1])[0] == pytest.approx(0.5 + 0.3)
+
+
+@pytest.mark.parametrize("wrong", [-1.0, np.nan, 1e9, [1.0, 2.0], "a"])
+def test_a_wrong_alive_at(wrong):
+    X, time, event, _ = table(50)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    for name in ("predict_survival_function", "predict_quantile", "predict_mean_time"):
+        with pytest.raises(ValueError, match="alive_at|could not convert"):
+            getattr(model, name)(X, alive_at=wrong)
+
+
+def test_the_mean_of_several_curves_is_scored_where_the_row_was_watched():
+    """Of S(entry) = .9, .1 and S(end) = .8, .01 the row says .405 / .5. The mean of the two
+    conditional likelihoods would be .704 instead of .211."""
+    curve = PopulationCurve(np.r_[1.0, 2], np.r_[1.0, 2], np.r_[1.0, 2], np.r_[1, 2], 2.0)
+    mean = -np.log([[0.5, 0.405]])
+    assert SurvivalNLL(curve)(np.array([[2.0, 0, 1]]), mean) == pytest.approx(0.2107, abs=1e-4)
+
+
+def test_the_concordance_of_late_rows_equals_plain_loops():
+    risk = np.r_[3.0, 1, 2, 4]
+    y = as_survival_target((np.r_[0.0, 2, 0, 1], np.r_[2.0, 5, 4, 6], np.r_[1.0, 0, 1, 0]))
+    assert concordance_index(*y[:, :2].T, risk, entries(y)) == 0.5  # 0.6 with the pair A, B
+    rng = np.random.default_rng(0)
+    for grid in (None, 4):
+        X, (start, time, event) = late_table(120, grid=grid)
+        risk = np.round(rng.normal(size=120), 1)
+        right = pairs = 0.0
+        for i in np.flatnonzero(event):
+            for j in range(120):
+                later = time[j] > time[i] or (time[j] == time[i] and event[j] == 0)
+                if later and (start[j] < time[i] or start[j] == 0):
+                    pairs += 1
+                    right += (risk[i] > risk[j]) + 0.5 * (risk[i] == risk[j])
+        y = as_survival_target((start, time, event))
+        assert concordance_index(time, event, risk, entries(y)) == pytest.approx(right / pairs)
+        model = MasaSurvival(**{**STILL, "n_epochs": 2}).fit(X, (start, time, event))
+        own = concordance_index(time, event, model.predict(X), entries(y))
+        assert model.score(X, (start, time, event)) == pytest.approx(own)
+
+
+def test_a_fit_with_late_rows_end_to_end(tmp_path):
+    X, y = late_table(400)
+    y = np.column_stack(y)
+    model = MasaSurvival(**STILL, n_ens=2, eval_metric=["survival_nll", "c_index"],
+                         validation_fraction=0.3, restore_best=True)
+    model.fit(X, y, sample_weight=np.random.default_rng(0).uniform(0.5, 2, 400))
+    assert np.isfinite(model.evals_result_["valid_0"]["survival_nll"]).all()
+    model.save_model(str(tmp_path / "m"))
+    again = MasaSurvival.load_model(str(tmp_path / "m"))
+    for one in (again, pickle.loads(pickle.dumps(model))):
+        for name in ("survival_nll", "c_index"):
+            assert one.evaluate(X, y, name) == model.evaluate(X, y, name)
+    assert np.isfinite(again.refit(X, y).predict(X)).all()
+    assert np.isfinite(MasaSurvival(**STILL, n_ens=2).fit(X, y, init_model=model).predict(X)).all()
+    assert np.isfinite(cross_val_score(MasaSurvival(**{**STILL, "n_epochs": 2}), X, y)).all()
+
+
+def test_the_metric_of_a_fit_equals_evaluate_with_late_rows():
+    X, y = late_table(300)
+    new, new_y = late_table(200, seed=1)
+    for y_eval in (new_y, new_y[1:]):  # rows from the start can score a model of late ones
+        model = MasaSurvival(**STILL, n_ens=2).fit(X, y, eval_set=[(new, y_eval)])
+        last = [r["valid_0"]["survival_nll"][-1] for r in model.member_evals_results_]
+        one = MasaSurvival(**STILL).fit(X, y, eval_set=[(new, y_eval)])
+        assert one.evaluate(new, y_eval) == pytest.approx(last[0], rel=1e-5)
+        assert model.evaluate(new, y_eval) <= np.mean(last)
+
+
+def test_late_rows_in_intervals_without_an_event():
+    X, time, event, _ = table(400)
+    first = MasaSurvival(n_intervals=8, **STILL).fit(X, (time, event))
+    cuts = first.times_
+    some = (event == 0) | ((time > cuts[1]) & (time < cuts[3])) | (time > cuts[4])
+    rng = np.random.default_rng(1)
+    start = np.where(rng.random(400) < 0.6, rng.random(400) * time, 0.0)
+    assert np.sum(start[some] <= cuts[1]) > 50 and np.any(start[some] > cuts[3])
+    rows = X[some], (start[some], time[some], event[some])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model = MasaSurvival(**{**STILL, "n_epochs": 5}).fit(
+            *rows, eval_set=[rows], init_model=first
+        )
+        assert np.isfinite(model.evals_result_["valid_0"]["survival_nll"]).all()
+        assert np.isfinite(model.evaluate(*rows))
+
+
+def test_a_late_row_without_weight_says_nothing():
+    X, (start, time, event) = late_table(200)
+    weight = (start == 0).astype(float)
+    one, other = (
+        MasaSurvival(**STILL).fit(X, (s, time, event), sample_weight=weight).predict(X)
+        for s in (start, np.zeros(200))
+    )
+    np.testing.assert_allclose(one, other, rtol=1e-6)
+
+
+def test_what_late_rows_cannot_have():
+    X, y = late_table(100)
+    with pytest.raises(ValueError, match='start after 0 need objective="hazard"'):
+        MasaSurvival(objective="cox", **STILL).fit(X, y)
+    model = MasaSurvival(**STILL).fit(X, y)
+    for metric in ("ibs", "ipa"):
+        with pytest.raises(ValueError, match="observed from time 0"):
+            model.evaluate(X, y, metric)
+    with pytest.raises(ValueError, match="observed from time 0"):
+        MasaSurvival(**STILL, eval_metric="ibs", restore_best=True).fit(X, y, eval_set=[(X, y)])
+    seen = []
+    metric = make_metric(lambda y_true, pred: seen.append(y_true.shape[1]) or 0.0, "shape")
+    MasaSurvival(**{**STILL, "n_epochs": 1}, eval_metric=metric).fit(X, y, eval_set=[(X, y)])
+    assert seen == [3]

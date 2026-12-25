@@ -22,6 +22,7 @@ from masamlp.core.survival import (
     concordance_index,
     cox_baseline,
     cox_hazard,
+    entries,
     hazard_from_probabilities,
     mean_log_odds,
     read_steps,
@@ -227,9 +228,12 @@ class MasaSurvival(BaseMasaModel):
             if learned and n_intervals not in (None, init_model._n_intervals):
                 raise ValueError("init_model was fitted with other values of ['n_intervals']")
 
-        time, event = y.T
+        (time, event), entry = y.T[:2], entries(y)
+        if entry is not None and self.objective == "cox":
+            raise ValueError('rows with a start after 0 need objective="hazard"')
         seen = np.ones(len(y), dtype=bool) if weight is None else weight > 0
         rows = time[seen], event[seen], None if weight is None else weight[seen]
+        late = None if entry is None else entry[seen]
         events = int(rows[1].sum())
         if events == 0:
             raise ValueError("there is no event among the training rows, only censored times")
@@ -238,10 +242,10 @@ class MasaSurvival(BaseMasaModel):
             # rows at high risk leave first. "cox" has no factors to learn, only a grid.
             fewest = 5 if self.objective == "cox" else 2
             self._n_intervals = n_intervals or max(fewest, min(30, events // 10))
-            self._curve = PopulationCurve.fit(*rows, self._n_intervals)
+            self._curve = PopulationCurve.fit(*rows, self._n_intervals, entry=late)
         else:  # its outputs are factors in these intervals
             self._n_intervals = init_model._n_intervals
-            self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_)
+            self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_, late)
             if len(self.times_) > 1 and np.count_nonzero(self._curve.hazard) == 1:
                 warnings.warn(
                     f"all events are in one of the {len(self.times_)} time intervals of "
@@ -253,7 +257,7 @@ class MasaSurvival(BaseMasaModel):
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
-        return GroupedHazard(self._curve.hazard), self._curve.locate(time, event)
+        return GroupedHazard(self._curve.hazard), self._curve.locate(time, event, entry)
 
     def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         self._log_base = None
@@ -264,6 +268,12 @@ class MasaSurvival(BaseMasaModel):
             times = self._curve.times
             base = [cox_baseline(time, event, score, weight, times) for score in scores.T]
             self._log_base = np.insert(np.stack(base), 0, -np.inf, axis=1)
+
+    def _hold_out(self, *args: Any, **kwargs: Any) -> tuple[Any, ...]:
+        X, y, weight, ((X_held, held),) = super()._hold_out(*args, **kwargs)
+        if held.shape[1] == 3:  # fit reads the eval_set like one from outside: start first
+            held = held[:, [2, 0, 1]]
+        return X, y, weight, [(X_held, held)]
 
     def _strata(self, y: np.ndarray) -> np.ndarray:
         return y[:, 1]
@@ -318,32 +328,64 @@ class MasaSurvival(BaseMasaModel):
         gained = self._curve.within(np.r_[0.0, self._curve.total][steps])
         return output @ np.swapaxes(gained, -1, -2)
 
-    def predict_cumulative_hazard(self, X: Any, times: Any = None) -> np.ndarray:
+    def _steps(self, times: np.ndarray) -> np.ndarray:
+        """How many of the event times come up to each of ``times``."""
+        return np.searchsorted(self._curve.times, times, side="right")
+
+    def _read_alive_at(self, alive_at: Any, output: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The times, and the cumulative hazard of each row up to its own, both ``(n,)``."""
+        n_rows, alive_at = len(output), np.asarray(alive_at, dtype=np.float64)
+        if alive_at.shape not in ((), (n_rows,)):
+            raise ValueError(f"alive_at must be a number or {n_rows} of them, one for each row")
+        if not ((alive_at >= 0) & (alive_at <= self._curve.seen)).all():
+            raise ValueError(
+                f"alive_at must be between 0 and {self._curve.seen!r}, the longest time of the "
+                "training rows"
+            )
+        alive_at = np.broadcast_to(alive_at, n_rows)
+        # At 0 the row is alive before the events there.
+        steps = np.where(alive_at > 0, self._steps(alive_at), 0)
+        return alive_at, self._mean_hazard(output, steps[:, None])[:, 0]
+
+    def _mean_hazard(self, output: np.ndarray, steps: np.ndarray) -> np.ndarray:
+        """That of the mean of the members' survival curves, ``(n, t)``."""
+        hazard = self._hazard(output, steps)
+        return np.log(hazard.shape[1]) - np.logaddexp.reduce(-hazard, axis=1)
+
+    def predict_cumulative_hazard(
+        self, X: Any, times: Any = None, *, alive_at: Any = 0.0
+    ) -> np.ndarray:
         """``-log`` of :meth:`predict_survival_function`, ``(n, len(times))``."""
         output = self._predict_members_transformed(X).astype(np.float64)
         times = self.times_ if times is None else np.asarray(times, dtype=np.float64).reshape(-1)
         if np.isnan(times).any():
             raise ValueError("times must not contain NaN")
-        hazard = self._hazard(output, np.searchsorted(self._curve.times, times, side="right"))
-        log_survival = np.logaddexp.reduce(-hazard, axis=1) - np.log(hazard.shape[1])
-        return np.maximum(-log_survival, 0.0)
+        start, past = self._read_alive_at(alive_at, output)
+        hazard = self._mean_hazard(output, self._steps(times)) - past[:, None]
+        return np.where(times <= np.where(start > 0, start, -1.0)[:, None], 0.0, hazard.clip(0.0))
 
-    def predict_survival_function(self, X: Any, times: Any = None) -> np.ndarray:
+    def predict_survival_function(
+        self, X: Any, times: Any = None, *, alive_at: Any = 0.0
+    ) -> np.ndarray:
         """The probability of no event up to each of ``times``, ``(n, len(times))``; at
-        ``times_`` if ``None``. After the last of ``times_`` it no longer falls."""
-        return np.exp(-self.predict_cumulative_hazard(X, times))
+        ``times_`` if ``None``. After the last of ``times_`` it no longer falls.
 
-    def predict_quantile(self, X: Any, q: float = 0.5) -> np.ndarray:
+        ``alive_at``, a number or one for each row: how long the row is known to be without the
+        event already. The probability is 1 up to then."""
+        return np.exp(-self.predict_cumulative_hazard(X, times, alive_at=alive_at))
+
+    def predict_quantile(self, X: Any, q: float = 0.5, *, alive_at: Any = 0.0) -> np.ndarray:
         """The time by which the event has happened with probability ``q``, ``(n,)``: the
         median by default. It is one of the event times of the training rows, or ``inf`` where
-        the curve does not come that far by the last of them."""
+        the curve does not come that far by the last of them. ``alive_at`` as in
+        :meth:`predict_survival_function`; the time counts from 0 all the same."""
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")
         output = self._predict_members_transformed(X).astype(np.float64)
+        enough = self._read_alive_at(alive_at, output)[1] - np.log1p(-q)
 
         def reached(steps: np.ndarray) -> np.ndarray:
-            survival = np.exp(-self._hazard(output, steps[:, None])[:, :, 0])
-            return survival.mean(axis=1) <= 1.0 - q
+            return self._mean_hazard(output, steps[:, None])[:, 0] >= enough
 
         times = self._curve.times
         before, by = np.zeros(len(output), dtype=np.int64), np.full(len(output), len(times))
@@ -354,12 +396,15 @@ class MasaSurvival(BaseMasaModel):
             before, by = np.where(past, before, middle), np.where(past, middle, by)
         return np.where(found, times[by - 1], np.inf)
 
-    def predict_mean_time(self, X: Any, until: float | None = None) -> np.ndarray:
+    def predict_mean_time(
+        self, X: Any, until: float | None = None, *, alive_at: Any = 0.0
+    ) -> np.ndarray:
         """The mean time without the event up to ``until``, ``(n,)``, by default up to the
         longest time of the training rows, which differs between models: a row whose event
         comes later counts as ``until`` (the restricted mean survival time). It is the area
         under the survival curve. The mean without such an end is not known where rows are
-        censored."""
+        censored. ``alive_at`` as in :meth:`predict_survival_function`; the time counts from 0
+        all the same."""
         self._check_fitted()
         known = self._curve.seen
         if until is None:
@@ -370,14 +415,21 @@ class MasaSurvival(BaseMasaModel):
                 f"known, got {until!r}"
             )
         output = self._predict_members_transformed(X).astype(np.float64)
+        start, past = self._read_alive_at(alive_at, output)
+        start = np.minimum(start, until)
         times = self._curve.times
-        width = np.diff(np.r_[0.0, times[times < until], until])  # after 0, 1, ... event times
+        ends = np.r_[0.0, times[times < until], until]  # of what follows 0, 1, ... event times
         area = np.zeros(len(output))
         size = max(_VALUES_AT_ONCE // max(output.shape[0] * output.shape[1], 1), 1)
-        for start in range(0, len(width), size):
-            steps = np.arange(start, min(start + size, len(width)))
-            area += np.exp(-self._hazard(output, steps)).mean(axis=1) @ width[steps]
-        return area
+        for first in range(0, len(ends) - 1, size):
+            steps = np.arange(first, min(first + size, len(ends) - 1))
+            # The share of S(start) that is left. Before the start, where it may be anything, the
+            # width is 0.
+            log_share = past[:, None, None] - self._hazard(output, steps)
+            survival = np.exp(np.minimum(log_share, 50.0)).mean(axis=1)
+            width = ends[steps + 1] - np.clip(start[:, None], ends[steps], ends[steps + 1])
+            area += (survival * width).sum(axis=1)
+        return start + area
 
     def predict(self, X: Any) -> np.ndarray:
         """Risk, ``(n,)``: the probability that the event has happened by then, averaged over
@@ -388,9 +440,11 @@ class MasaSurvival(BaseMasaModel):
 
     def score(self, X: Any, y: Any) -> float:
         """Harrell's concordance index of :meth:`predict`."""
-        time, event = as_survival_target(y).T
+        return self._c_index(X, as_survival_target(y))
+
+    def _c_index(self, X: Any, y: np.ndarray) -> float:
         risk = mean_log_odds(self.predict_cumulative_hazard(X))
-        return concordance_index(time, event, risk)
+        return concordance_index(y[:, 0], y[:, 1], risk, entries(y))
 
     def evaluate(
         self, X: Any, y: Any, metric: str = "survival_nll", times: Any = None
@@ -422,7 +476,7 @@ class MasaSurvival(BaseMasaModel):
         if len(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
         if metric == "c_index":
-            return self.score(X, y)
+            return self._c_index(X, y)
         if metric in ("ibs", "ipa"):
             seen, grid = self._curve.seen, self.times_ if times is None else times
             if metric == "ipa" and grid[-1] > seen:
@@ -460,7 +514,7 @@ class MasaSurvival(BaseMasaModel):
                     "'ipa' is undefined: the curve of all training rows has no error at these times"
                 )
             return 1.0 - error / reference
-        time, event = y.T
+        (time, event), entry = y.T[:2], entries(y)
         output = self._predict_members_transformed(X).astype(np.float64)
         first = np.searchsorted(self._curve.times, time)
         died = (event > 0) & (first < len(self._curve.times))  # after the last, nothing is known
@@ -472,7 +526,10 @@ class MasaSurvival(BaseMasaModel):
         share = -np.expm1(hazard[:, :, 0] - hazard[:, :, 1]) / step[:, None]
         log_share = np.log(np.maximum(share, _TINY))
         log_likelihood = log_before + np.where(died[:, None], log_share, 0.0)
-        return float(np.log(output.shape[1]) - np.logaddexp.reduce(log_likelihood, axis=1).mean())
+        loss = np.log(output.shape[1]) - np.logaddexp.reduce(log_likelihood, axis=1)
+        if entry is not None:
+            loss -= self._mean_hazard(output, self._steps(entry)[:, None])[:, 0]
+        return float(loss.mean())
 
     # ------------------------------------------------------------------ #
     # Serialization
@@ -497,28 +554,29 @@ class MasaSurvival(BaseMasaModel):
 
 def as_survival_target(y: Any) -> np.ndarray:
     """Any accepted form of right-censored times as a float64 ``(n, 2)`` array of the time
-    and the event (0 or 1)."""
-    if isinstance(y, tuple) and len(y) == 2:
-        time, event = y
-    elif isinstance(y, pd.DataFrame) and y.shape[1] == 2:
-        time, event = y.iloc[:, 0], y.iloc[:, 1]
+    and the event (0 or 1). If a row came under observation after time 0, a third column holds
+    when each did: last, so that nothing takes it for the time."""
+    if isinstance(y, tuple) and len(y) in (2, 3):
+        *start, time, event = y
+    elif isinstance(y, pd.DataFrame) and y.shape[1] in (2, 3):
+        *start, time, event = (y.iloc[:, i] for i in range(y.shape[1]))
     else:
         y = np.asarray(y)
         if y.dtype.names is not None:
             flags = [name for name in y.dtype.names if y.dtype[name].kind == "b"]
-            if len(y.dtype.names) != 2 or len(flags) != 1:
+            if len(y.dtype.names) not in (2, 3) or len(flags) != 1:
                 raise ValueError(
                     "a structured y needs one boolean field (the event) and one numeric field "
-                    f"(the time), got {y.dtype}"
+                    f"(the time), or two (the start and the time), got {y.dtype}"
                 )
+            *start, time = (y[name] for name in y.dtype.names if name != flags[0])
             event = y[flags[0]]
-            time = y[next(name for name in y.dtype.names if name != flags[0])]
-        elif y.ndim == 2 and y.shape[1] == 2:
-            time, event = y.T
+        elif y.ndim == 2 and y.shape[1] in (2, 3):
+            *start, time, event = y.T
         else:
             raise ValueError(
-                "y must be a tuple (time, event), an array or DataFrame with these two columns, "
-                f"or a structured array, got shape {y.shape}"
+                "y must be a tuple (time, event) or (start, time, event), an array or DataFrame "
+                f"with these columns, or a structured array, got shape {y.shape}"
             )
     try:
         time = np.asarray(time, dtype=np.float64).reshape(-1)
@@ -534,4 +592,18 @@ def as_survival_target(y: Any) -> np.ndarray:
         raise ValueError("events must be 0 (censored) or 1, and the time comes first in y")
     if len(time) != len(event):
         raise ValueError(f"y has {len(time)} times and {len(event)} events")
-    return np.column_stack([time, event])
+    y = np.column_stack([time, event])
+    if not start:
+        return y
+    try:
+        start = np.asarray(start[0], dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"starts must be numbers: {err}") from err
+    if len(start) != len(y):
+        raise ValueError(f"y has {len(start)} starts and {len(y)} times")
+    if not ((start >= 0) & ((start < time) | (time == 0) & (start == 0))).all():
+        raise ValueError(
+            "of three columns of y, the first is the start: not negative, and before the time, "
+            "which comes second"
+        )
+    return np.column_stack([y, start]) if start.any() else y

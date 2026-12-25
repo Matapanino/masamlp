@@ -39,6 +39,8 @@ factors and time intervals, which apply to the curve of the new rows: leave `n_i
 `None` and give the times in the same unit. The last interval gets all later events. A curve of
 few events is coarse. If both tables describe the same kind of rows, train on both together.
 
+Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
+
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
 
@@ -97,6 +99,45 @@ Only the order of the times counts in the training. Another unit, or any increas
 transformation to times that are not negative, gives the same network, unless `"ibs"` selects
 the epoch or `init_model` brings intervals in the old unit.
 
+## Rows that enter late
+
+Often a row is not watched from time 0 on: patients join a registry some time after their
+diagnosis, machines are followed from the day the sensors were installed. A row that had its
+event before that is not in the table at all, so the rows that did join look as if early events
+were rare. Give the start of the observation as well, first, as in `Surv(start, stop, event)`
+of R:
+
+```python
+start = rng.uniform(0, 0.5, 1000)
+in_table = start < time
+X_late, y_late = X[in_table], np.column_stack([start, time, event])[in_table]
+
+late = MasaSurvival(model="realmlp").fit(X_late, y_late)
+late.predict_survival_function(X_late, [0.5, 1])              # from time 0 on
+late.predict_survival_function(X_late, [0.5, 1], alive_at=start[in_table])
+```
+
+A tuple, a DataFrame and a structured array with one boolean and two numeric fields work too.
+Time and start count from the same 0, and the start is before the time. A start of 0 means
+"watched from the beginning". A row then counts in the curve, the loss, `"survival_nll"` and
+`"c_index"` only after its start.
+
+`alive_at`, a number or one for each row, is for a row that is known to have had no event until
+then: its curve is 1 up to that time and `S(t) / S(alive_at)` after it. It works for every model
+and in `predict_quantile` and `predict_mean_time` too, whose times still count from 0.
+
+- Early on few rows may be watched, and the first part of the curve rests on these alone. An
+  error there moves the whole curve after it, but not one with a later `alive_at`. Before the
+  first start nothing is known, and the curve is 1.
+- While rows still enter, event times that few rows outlive share one size of step, so that a
+  single event does not take half of the curve away.
+- The start must not tell anything about the event beyond what the columns do.
+- If the columns of a subject change, cut its time into one row per stretch: `(0, 5, 0)` and
+  `(5, 9, 1)`, each with the columns as they were known at its start. Predictions take the
+  columns to stay as they are. Rows of one subject belong on the same side of every split, and
+  `validation_fraction` splits by row: make the `eval_set` yourself.
+- `"cox"`, `"ibs"` and `"ipa"` do not take such rows.
+
 ## Metrics
 
 | `eval_metric` | |
@@ -131,7 +172,8 @@ In a search, larger must be better:
 GridSearchCV(model, grid, scoring=lambda m, X, y: -m.evaluate(X, y, "ibs", times=[0.5, 1, 2]))
 ```
 
-A metric of your own gets the two columns time and event as `y_true`. `y_pred` is the
+A metric of your own gets the two columns time and event as `y_true`, and the start as a third
+one if any row has one after 0. `y_pred` is the
 cumulative hazard at `times_`, one column for each; with `"cox"` it is the log hazard ratio.
 With `"cox"` and several members that share an epoch (`tabm`, or
 `epoch_selection="ensemble"`), metrics see the mean of their log ratios, while predictions
@@ -148,6 +190,5 @@ other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises befo
   "no more events".
 - Censoring must not tell anything about the event beyond what the columns do.
 - Weights of `"ibs"` assume that censoring does not depend on the columns.
-- One kind of event, right-censored. No rows that enter late, no competing events, no
-  columns that change over time.
+- One kind of event, right-censored. No competing events.
 - `tabr`, `modernnca`, `gnn` and `gpt` are not supported, nor are the `RealPack` estimators.

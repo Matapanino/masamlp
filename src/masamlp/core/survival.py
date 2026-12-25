@@ -27,6 +27,12 @@ def read_steps(curve: Steps, at: np.ndarray, start: float, before: bool = False)
     return np.r_[start, values][np.searchsorted(times, at, side=side)]
 
 
+def entries(y: np.ndarray) -> np.ndarray | None:
+    """When each row of ``y`` came under observation, if any did after the start. A row that
+    was there from the start, at 0, is at risk at an event at time 0 too."""
+    return np.where(y[:, 2] > 0, y[:, 2], -np.inf) if y.shape[1] == 3 else None
+
+
 def _counts(
     time: np.ndarray, event: np.ndarray, weight: np.ndarray | None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -40,8 +46,25 @@ def _counts(
     return times, events, censored, later
 
 
+def _put_together(
+    events: np.ndarray, outlived: np.ndarray, early: int, enough: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Give each of the first ``early`` steps that fewer than ``enough`` rows outlive the sums
+    over it and the next ones, up to the first at which enough have, and these the same."""
+    total, stop = np.cumsum(outlived), 0
+    few = np.flatnonzero(outlived[:early] < enough)
+    events, outlived = events.copy(), outlived.copy()
+    for start in few:
+        if start >= stop:
+            before = total[start] - outlived[start]
+            stop = np.searchsorted(total, before + enough) + 1
+            events[start:stop] = events[start:stop].sum()
+            outlived[start:stop] = outlived[start:stop].sum()
+    return events, outlived
+
+
 def censoring_curve(
-    time: np.ndarray, event: np.ndarray, weight: np.ndarray | None = None
+    time: np.ndarray, event: np.ndarray, *, weight: np.ndarray | None = None
 ) -> Steps:
     """Kaplan-Meier curve of the censoring: the probability to be observed beyond a time."""
     times, _, censored, later = _counts(time, event, weight)
@@ -70,16 +93,34 @@ class PopulationCurve:
         weight: np.ndarray | None,
         n_intervals: int,
         cuts: np.ndarray | None = None,
+        entry: np.ndarray | None = None,
     ) -> PopulationCurve:
         """Every interval gets the same share of the events, as far as equal times allow,
         because an interval says as much about the hazard as it has events. Or the intervals
-        end at ``cuts``; some may have no step, and the last one gets all later steps."""
+        end at ``cuts``; some may have no step, and the last one gets all later steps.
+
+        A row counts at the events after its ``entry``. While rows still enter, few may be at
+        risk, and a step there would take most of the curve away for all later times. So events
+        are put together until the rows that outlive each add up to ten (or to a tenth of the
+        rows, if these are less than 100), and share one size of step."""
         times, events, censored, later = _counts(time, event, weight)
         seen = float(times[-1])
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
-        if outlived[-1] == 0:  # the curve would end at 0 and H0 at infinity
-            outlived[-1] = 0.5 if weight is None else 0.5 * np.mean(weight, dtype=np.float64)
+        one = 1.0 if weight is None else float(np.mean(weight, dtype=np.float64))  # row
+        died = events
+        if entry is not None:
+            order = np.argsort(entry)
+            size = np.ones(len(entry)) if weight is None else weight[order].astype(np.float64)
+            entered = np.r_[0.0, np.cumsum(size)]
+            first = np.searchsorted(entry[order], times)  # of the rows that enter then or later
+            outlived = outlived - (entered[-1] - entered[first])
+            died, outlived = _put_together(
+                events, outlived, np.searchsorted(times, entry.max(), side="right"),
+                min(10.0, 0.1 * len(time)) * one,
+            )  # fmt: skip
+        # Else the curve would end at 0 and H0 at infinity.
+        outlived = np.where(outlived < 1e-9 * one, 0.5 * one, outlived)
         if cuts is None:
             share = np.cumsum(events)
             wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
@@ -88,7 +129,7 @@ class PopulationCurve:
         else:
             cuts = np.r_[cuts[:-1], max(cuts[-1], times[-1])]
         ends = np.searchsorted(times, cuts, side="right")
-        return cls(times, np.cumsum(np.log1p(events / outlived)), cuts, ends, seen)
+        return cls(times, np.cumsum(np.log1p(died / outlived)), cuts, ends, seen)
 
     @property
     def _starts(self) -> np.ndarray:
@@ -105,12 +146,20 @@ class PopulationCurve:
         become a new last axis."""
         return np.clip(total[..., None] - self._starts[:-1], 0.0, self.hazard)
 
-    def locate(self, time: np.ndarray, event: np.ndarray) -> np.ndarray:
+    def locate(
+        self, time: np.ndarray, event: np.ndarray, entry: np.ndarray | None = None
+    ) -> np.ndarray:
         """Where each row was last seen, ``(n, 3)``: the interval, the size of the steps in it
         that the row outlived, and of the step at which it had its event, 0 if censored. It
         has outlived all earlier intervals. An event between two steps counts at the later
         one: the curve cannot tell when in between it was. After the last step nothing is
-        known, and a row that goes on counts as censored there."""
+        known, and a row that goes on counts as censored there.
+
+        With ``entry`` two more columns say the same of the time before it: the interval, and
+        the size of the steps in it that came before the row did."""
+        if entry is not None:
+            before = self.locate(entry, np.zeros(len(entry)))[:, :2]
+            return np.column_stack([self.locate(time, event), before])
         step = np.searchsorted(self.times, time)
         died = (event > 0) & (step < len(self.times))
         outlived = np.where(died, step, np.searchsorted(self.times, time, side="right"))
@@ -219,10 +268,28 @@ def _lower_after(rank: np.ndarray) -> np.ndarray:
     return count
 
 
-def concordance_index(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> float:
+def concordance_index(
+    time: np.ndarray, event: np.ndarray, risk: np.ndarray, entry: np.ndarray | None = None
+) -> float:
     """Harrell's C: among the pairs of which it is known who had the event first, the share
     in which that row has the higher risk. Equal risks count one half; two events at the same
-    time are no pair."""
+    time are no pair, nor is an event with a row that enters then or later."""
+    pairs, right = _ordered_pairs(time, event, risk)
+    if pairs and entry is not None:
+        died = event > 0
+        some, ones = (time[died], risk[died]), np.ones(died.sum())
+        both = np.r_[some[0], entry], np.r_[ones, np.zeros(len(entry))], np.r_[some[1], risk]
+        for sign, rows in ((-1, both), (1, (some[0], ones, some[1]))):
+            change = _ordered_pairs(*rows)
+            pairs, right = pairs + sign * change[0], right + sign * change[1]
+    if pairs == 0:
+        raise UndefinedMetricError("the concordance index is undefined: no event has a later row")
+    return float(right / pairs)
+
+
+def _ordered_pairs(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> tuple[int, float]:
+    """The number of pairs of an event and a row that goes on for longer, and of those in
+    which the event has the higher risk."""
     rank = np.unique(risk, return_inverse=True)[1]
     # Events before the rows censored at their time. Events at one time by rising risk, so
     # that no later one of them is lower.
@@ -230,15 +297,13 @@ def concordance_index(time: np.ndarray, event: np.ndarray, risk: np.ndarray) -> 
     time, event, rank = time[order], event[order] > 0, rank[order]
     died, events = np.unique(time[event], return_counts=True)
     pairs = np.sum(events * (len(time) - np.searchsorted(time, died) - events))
-    if pairs == 0:
-        raise UndefinedMetricError("the concordance index is undefined: no event has a later row")
     lower = _lower_after(rank)[event].sum()
     by_rank = np.argsort(rank, kind="stable")
     equal = np.empty(len(rank), dtype=np.int64)  # later rows of the same risk
     equal[by_rank] = np.searchsorted(rank[by_rank], rank[by_rank], "right") - np.arange(len(rank))
     same = np.unique(np.stack([time[event], rank[event]]), axis=1, return_counts=True)[1]
     tied = (equal[event] - 1).sum() - (same * (same - 1) // 2).sum()
-    return float((lower + 0.5 * tied) / pairs)
+    return int(pairs), lower + 0.5 * tied
 
 
 class SurvivalNLL(BaseMetric):
@@ -258,18 +323,29 @@ class SurvivalNLL(BaseMetric):
         self.curve = curve
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-        time, event = y_true.T
+        time, event = y_true.T[:2]
         if y_pred.ndim == 1:
             if not event.any():
                 raise UndefinedMetricError("the partial likelihood needs an event")
             return float(np.mean(event * (_log_at_risk(time, y_pred, None) - y_pred)))
         interval, lived, step = self.curve.locate(time, event).T
-        rows, interval = np.arange(len(time)), interval.astype(np.int64)
-        before = np.where(interval > 0, y_pred[rows, interval - 1], 0.0)
-        factor = (y_pred[rows, interval] - before) / self.curve.hazard[interval]
+        lived, factor = self._lived(y_pred, interval, lived)
         died = step > 0
         share = -np.expm1(-step * factor) / np.where(died, step, 1.0)
-        return float(np.mean(before + lived * factor - died * np.log(np.maximum(share, _TINY))))
+        loss = lived - died * np.log(np.maximum(share, _TINY))
+        if (entry := entries(y_true)) is not None:
+            loss -= self._lived(y_pred, *self.curve.locate(entry, np.zeros(len(entry))).T[:2])[0]
+        return float(np.mean(loss))
+
+    def _lived(
+        self, hazard: np.ndarray, interval: np.ndarray, lived: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The cumulative hazard of each row up to its place in the curve, and its factor
+        there, from its ``hazard`` at the cuts."""
+        rows, interval = np.arange(len(hazard)), interval.astype(np.int64)
+        before = np.where(interval > 0, hazard[rows, interval - 1], 0.0)
+        factor = (hazard[rows, interval] - before) / self.curve.hazard[interval]
+        return before + lived * factor, factor
 
 
 def mean_log_odds(hazard: np.ndarray) -> np.ndarray:
@@ -290,7 +366,7 @@ class ConcordanceIndex(BaseMetric):
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         risk = y_pred if y_pred.ndim == 1 else mean_log_odds(y_pred.astype(np.float64))
-        return concordance_index(y_true[:, 0], y_true[:, 1], risk)
+        return concordance_index(y_true[:, 0], y_true[:, 1], risk, entries(y_true))
 
 
 class IntegratedBrier(BaseMetric):
@@ -312,15 +388,17 @@ class IntegratedBrier(BaseMetric):
         """Which cuts count. It must not depend on who has the event. A cut that counts only
         if a row is seen alive there rewards curves that are too high, and where few rows are
         left, all of which may have their event, one that nobody could reach counts too."""
+        if entries(y_true) is not None:
+            raise UndefinedMetricError(f"{self.name!r} needs rows that were observed from time 0")
         reach = len(y_true) * read_steps(censoring_curve(*y_true.T), self.times, 1.0, before=True)
         return reach >= min(10.0, 0.1 * len(y_true))
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+        kept = self.reached(y_true)
         time, event = y_true.T
         # At a common time events come first: a row censored there has lived until then.
         alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > self.times
         censoring = censoring_curve(time, event)
-        kept = self.reached(y_true)
         if not kept.any():
             raise UndefinedMetricError(
                 "too few of the scored rows could be seen at the first of times_"
