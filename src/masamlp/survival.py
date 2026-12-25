@@ -803,7 +803,6 @@ class MasaSurvival(BaseMasaModel):
             model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
-        warn_of_gaps(model._curve.gaps, model._curve.few)  # who loads it may not know the fit
         return model
 
 

@@ -1781,8 +1781,8 @@ def test_the_error_of_a_gap_does_not_fade():
 
 
 def test_rows_that_come_one_by_one_are_no_gap():
-    """Somebody is always the first. A gap is longer than the time that it then takes until there
-    are enough: with ten rows that come at random, that is one table in five hundred."""
+    """Somebody is always the first. With ten rows that come at random, it seldom takes five
+    times as long until they are there as until the next ten are."""
     r, said = np.random.default_rng(0), 0
     for _ in range(500):
         start = r.uniform(0, 100, 30)
@@ -1790,9 +1790,11 @@ def test_rows_that_come_one_by_one_are_no_gap():
         said += len(curve.gaps)
         assert curve.n_at_risk(np.array([start.min()])) == 0  # nobody was there before
     assert said <= 5
-    for wait, gaps in ((4.0, []), (6.0, [[0, 11]])):
-        start = np.r_[wait, np.full(29, 11.0)]
+    for later, gaps in ((11.0, [[0, 11]]), (13.1, [[0, 11]]), (13.3, [])):
+        start = np.r_[4.0, np.full(9, 11.0), np.full(20, later)]
         assert curve_of((start, start + 1000, np.ones(30))).gaps.tolist() == gaps
+        # Without a second ten, the most that ever come.
+        assert curve_of(tuple(v[:15] for v in (start, start + 1000, np.ones(30)))).few == 8
 
 
 def test_what_happened_to_the_few_who_were_watched_counts():
@@ -1808,15 +1810,18 @@ def test_what_happened_to_the_few_who_were_watched_counts():
 
 
 def test_a_few_rows_without_an_event_do_not_fill_a_gap():
-    """Two rows from 0 and three hundred from day 40. In the next 40 days a third of them have
-    their event, so that two rows without one say little of the first 40. If only one in a hundred
-    has it, there is little to miss."""
-    start, r = np.r_[0.0, 0.0, np.full(300, 40.0)], np.random.default_rng(0)
-    for mean, gaps in ((100, [[0, 40]]), (4000, [])):
-        time = np.r_[100.0, 100.0, 40 + r.exponential(mean, 300)]
-        curve = curve_of((start, np.minimum(time, 200), time < 100))
-        assert curve.gaps.tolist() == gaps
-        assert curve.times[0] > 40  # up to then the curve is flat
+    """One or two rows from 0 and three hundred from day 40 on, all at once or one by one. In the
+    next 40 days a third of them have their event, or one in a hundred. What the first 40 days
+    are like is not known in either case."""
+    r = np.random.default_rng(0)
+    for first in (1, 2):
+        for joined in (np.full(300, 40.0), 40 + np.arange(300) / 3):
+            start = np.r_[np.zeros(first), joined]
+            for mean in (100, 4000):
+                time = np.r_[np.full(first, 400.0), joined + r.exponential(mean, 300)]
+                curve = curve_of((start, np.minimum(time, 400), time < 400))
+                assert curve.times[0] > 40  # up to then the curve is flat
+                assert len(curve.gaps) == 1 and curve.gaps[0, 0] == 0 and curve.gaps[0, 1] >= 40
 
 
 def test_the_gaps_of_a_table():
@@ -1848,11 +1853,10 @@ def test_the_gaps_of_a_table():
                 rise = np.diff(np.r_[0.0, curve.total])[late]
                 at_risk = np.array([rows[int(t)] for t in curve.times[late]])
                 here |= rise.sum() - (rise / at_risk).sum() ** 0.5 >= 0.05
-            for i in gap:  # nobody from i - j to i, and enough after the last of the gap
-                j = 0
-                while i - j >= max(gap[0], 1) and rows[i - j] == 0:
-                    j += 1
-                here |= j > gap[-1] - i
+            if gap:  # how long until twice as many are there, or the most that ever come
+                many = min(2 * curve.few, max(rows[t:]))
+                until = next(i for i in range(t, 32) if rows[i] >= many)
+                here |= b - a > 5 * (until - 1 - b)
             if here:
                 want.append([max(gap[0] - 1, 0), gap[-1]])
             gap = []
@@ -2119,11 +2123,9 @@ def test_every_fit_of_a_table_with_a_gap_says_so_once(tmp_path):
         model.refit(X, y)
     assert len(given) == 1
     model.save_model(tmp_path / "m")
-    with pytest.warns(UserWarning, match=said) as given:  # for whoever has not seen the fit
-        loaded = MasaSurvival.load_model(tmp_path / "m")
-    assert len(given) == 1 and given[0].filename == __file__
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        loaded = MasaSurvival.load_model(tmp_path / "m")
         MasaSurvival(**UNTRAINED).fit(X, y[1:])  # nobody enters late
         for saved in (model, loaded):
             np.testing.assert_array_equal(saved._curve.gaps, model._curve.gaps)

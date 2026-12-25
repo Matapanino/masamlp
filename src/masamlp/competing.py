@@ -496,13 +496,9 @@ class CompetingRisks(BaseEstimator):
         stored = json.loads((Path(path) / _MANIFEST).read_text())
         if (kind := stored.get("estimator")) != cls.__name__:
             raise ValueError(f"{path} holds a {kind}, not a {cls.__name__}")
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", GAPS)
-            estimators = [
-                MasaSurvival.load_model(Path(path) / _folder(cause)) for cause in stored["causes"]
-            ]
-        curves = [one._curve for one in estimators]  # with the same times and rows under watch
-        warn_of_gaps(np.unique(np.concatenate([c.gaps for c in curves]), axis=0), curves[0].few)
+        estimators = [
+            MasaSurvival.load_model(Path(path) / _folder(cause)) for cause in stored["causes"]
+        ]
         estimator = clone(estimators[0]).set_params(**stored["settings"])
         model = cls(estimator, stored["causes"])
         model.causes_, model.estimators_ = stored["causes"], estimators

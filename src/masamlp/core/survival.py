@@ -166,18 +166,21 @@ class PopulationCurve:
         """From when to when, before ``enough_until``, less than ``few`` rows were under
         observation, ``(k, 2)``, if one of them had its event then, if ``H0`` rises by 0.05 or
         more in as long a time right after it, less one standard error, which so few rows could
-        have failed to show, or if nobody was there for longer than it then took until ``few``
-        were. A large table whose rows come at random seldom has such a gap. All that is said of
-        later times rests on these."""
+        have failed to show, or if it was five times as long as it then took until twice as many
+        were there. A large table whose rows come at random seldom has such a gap. All that is
+        said of later times rests on these."""
         at, n_rows = np.maximum(self.watched[0], 0.0), self.watched[1]
         # Where less than few begin, and where they end. The last ones are the end of the curve.
         turns = np.flatnonzero(np.diff(n_rows < self.few, prepend=False))
-        enough = np.r_[at[turns], np.inf][np.searchsorted(turns, np.arange(len(at)), side="right")]
-        counts = (n_rows == 0) & (2 * np.diff(at, append=np.inf) > enough - at)
+        counts = np.zeros(len(at), dtype=bool)
         # n_rows were at risk at this event.
         counts[np.searchsorted(self.watched[0], self.times) - 1] = True
         found = np.logical_or.reduceat(counts, turns)[:-1:2]
         start, end = at[turns[:-1]].reshape(-1, 2).T
+        # If never twice as many, then the most that came.
+        most = n_rows == np.maximum.accumulate(n_rows[::-1])[::-1]
+        many = np.flatnonzero(most | (n_rows >= 2 * self.few))
+        found |= end - start > 5 * (at[many[np.searchsorted(many, turns[1::2])]] - end)
         steps = np.diff(self.total, prepend=0.0)
         sums = np.cumsum([steps, steps / self.n_at_risk(self.times)], axis=1)  # H0, its variance
         after = np.searchsorted(self.times, [end, 2 * end - start], side="right")

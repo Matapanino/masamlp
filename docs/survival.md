@@ -135,10 +135,8 @@ were gets NaN, and a warning counts such rows. A day after the fit, the oldest m
   the few, the curve is flat. An error there moves the whole curve after it, at all later times,
   but not one with a later `alive_at`: `late.predict_survival_function(X, t, alive_at=a)` leaves
   out all that is before `a`.
-- `fit` names the times at which fewer than ten rows were watched, in three cases: one of the few
-  had its event; the hazard right after it, if it was the same before, would take 5 % or more off
-  the curve; or nobody was there for longer than it then took until ten were. `cross_fit` and
-  `load_model` say it, too. Predictions do not repeat it.
+- `fit` warns of a long time with fewer than ten rows, and of one in which something happened, or
+  probably did, and names it. It cannot be sure, so look at `n_at_risk` even if it is silent.
 - What happened where nobody was watched only you can know: if one in ten patients dies in the
   first day and all of yours joined after it, the curves from 0 on leave that out.
 - Early event times at which so few rows were watched share one size of step with their
@@ -354,7 +352,7 @@ adds `H(t | x_i)`. One with its event at step `j` adds the `H` before that step,
 of `(1 - exp(-h_j * exp(r_ik))) / h_j`, the probability of the event there in units of the step.
 So a model that says the same as `S0` has a loss of about the share of rows with an event. Many
 rows may have their event at the same time, so times in whole days, months or years need no other
-treatment.
+treatment. A row whose watch ends at the time of an event counts as under observation there.
 
 An output of 0 is the curve of all training rows. If no row outlives the last event, that curve
 would end at 0; half a row is then taken to outlive it. The factors may differ between
@@ -365,8 +363,8 @@ likelihood, with Breslow's handling of ties, among the rows of each batch; small
 noisy, and a batch without an event teaches nothing. If events are rare, take a `batch_size` that
 holds several, or `"hazard"`, which learns from every row. Where many rows have their event at the
 same time it finds too small differences between rows: use `"hazard"` there. After the training,
-each member gets the baseline under which its hazard ratios make all training rows most likely. A
-network that fits these much better than new rows makes its curves too steep; compare `"ibs"` with
+each member gets the baseline under which its hazard ratios make all training rows most likely
+(Kalbfleisch and Prentice). A network that fits these much better than new rows makes its curves too steep; compare `"ibs"` with
 that of `"hazard"` if you need the curves and not only the order.
 
 Several members, also the inner ones of `tabm`, average `S`.

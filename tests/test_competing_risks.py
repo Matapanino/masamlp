@@ -171,20 +171,21 @@ def test_times_of_its_own_for_each_row(monkeypatch):
 
 
 def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause(tmp_path):
-    """One of five has the event 2 before a thousand others come, and the curve of the event 1
-    alone has nothing in that time. It is said once for all causes."""
+    """One of five has the event 2 before a thousand others come one by one, and the curve of
+    the event 1 alone has nothing in that time. It is said once for all causes."""
     rng = np.random.default_rng(0)
-    start = np.r_[np.zeros(5), np.ones(1000)]
-    time = np.r_[0.5, np.full(4, 200.0), np.minimum(1 + rng.exponential(300, 1000), 200)]
+    start = np.r_[np.zeros(5), np.linspace(1, 30, 1000)]
+    time = np.r_[0.5, np.full(4, 200.0), np.minimum(start[5:] + rng.exponential(300, 1000), 200)]
     event = np.where(time < 200, 1 + np.arange(1005) % 2, 0)
     event[0] = 2
     X, y = np.zeros((1005, 1)), np.column_stack([start, time, event])
     model = CompetingRisks(MasaSurvival(**UNTRAINED, n_intervals=3), causes=[1, 2])
-    said = "^fewer than 10 .* from 0 to 1: "
+    said = r"^fewer than 10 .* from 0 to 1\.\d+: "
     with pytest.warns(UserWarning, match=said) as given:
         model.fit(X, y)
     assert [w.filename for w in given] == [__file__]
-    assert model.n_at_risk([0, 0.5, 0.6, 1.1]).tolist() == [5, 5, 4, 1004]
+    seen = ((start < 40) & (time >= 40)).sum()
+    assert model.n_at_risk([0, 0.5, 0.6, 40]).tolist() == [5, 5, 4, seen]
     np.testing.assert_array_equal(model.n_at_risk(), model.n_at_risk(model.times_))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -192,9 +193,9 @@ def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause(tmp_p
         model.predict_cumulative_incidence(X[:5], [50])
         model.predict_cumulative_incidence(X[:5])
     model.save_model(tmp_path / "m")
-    with pytest.warns(UserWarning, match=said) as given:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         CompetingRisks.load_model(tmp_path / "m")
-    assert [w.filename for w in given] == [__file__]
     chooses = clone(model).set_params(estimator__n_epochs=1, estimator__restore_best=True)
     with pytest.warns(UserWarning, match=said) as given:
         chooses.fit(X, y, eval_set=[(X, y)]).refit(X, y)
@@ -953,15 +954,14 @@ def test_the_brier_score_of_each_cause():
         error = ((curve[:, k] - had) ** 2).mean(axis=0)
         want = np.sum(np.diff(at) * (error[1:] + error[:-1]) / 2) / (at[-1] - at[0])
         assert got[k] == pytest.approx(want, rel=1e-9)
-    # Censored rows hardly change it.
         for i, t in enumerate(at):
             assert model.evaluate(X, (time, event), times=t)[k] == pytest.approx(error[i], rel=1e-9)
+    # Censored rows hardly change it.
     end = rng.exponential(2.0, 20_000)
     seen = np.minimum(time, end), np.where(time <= end, event, 0)
     np.testing.assert_allclose(model.evaluate(X, seen, times=at), got, rtol=0.03)
 
 
-def test_auc_of_each_cause():
 def test_a_row_that_outlived_all_training_rows():
     X, time, event = table(300)
     model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, event))
@@ -973,6 +973,7 @@ def test_a_row_that_outlived_all_training_rows():
         assert [w.filename for w in given] == [__file__]
 
 
+def test_auc_of_each_cause():
     """A row that ended by the other cause will never have this one."""
     X, time, event = table(300)
     model = CompetingRisks(MasaSurvival(**TRAINED), causes=[1, 2]).fit(X, (time, event))
