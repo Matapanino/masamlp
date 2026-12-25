@@ -135,7 +135,7 @@ class TrainerConfig:
     optimizer_fused: bool = False
     # Optional executed-epoch count; n_epochs remains the schedule horizon.
     stop_epoch: int | None = None
-    # Epochs whose predictions are mixed with the best one's: "cycles" (of lr_scheduler), or
+    # Epochs whose predictions are mixed with the best one's: "cycle" (of lr_scheduler), or
     # numbers of finished epochs. Only with early_stopping_rounds, which finds the best one.
     snapshots: str | Sequence[int] | None = None
 

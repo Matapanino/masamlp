@@ -7,7 +7,7 @@ Every knob in masaMLP lives in one of three places:
 - **`model_params`** — a dict forwarded to the selected architecture's
   constructor. Depth, width, dropout, and every other architecture knob is
   free per model; the per-architecture tables below are the complete list.
-- **Shared embedding keys** — seven keys accepted *inside* `model_params` for
+- **Shared embedding keys** — keys accepted *inside* `model_params` for
   every model; they configure the feature embedding rather than the trunk.
 
 ```python
@@ -118,7 +118,7 @@ Built-in metrics (string values):
 |---|---|---|
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set` or `validation_fraction`. |
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
-| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycles"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set` or `validation_fraction`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
+| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set` or `validation_fraction`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
 | `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds`, `restore_best` or `snapshots` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. In `cross_fit`, each fold holds out this share of its training rows, or of their `groups`, to choose on, so that the rows it predicts choose nothing. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
 | `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. The epochs that `snapshots` keeps and, with `early_stopping_rounds="cycle"`, the ends of the cycles are always scored. |
@@ -232,7 +232,7 @@ without it, and `refit` asks for it again.
 
 ```python
 params = realmlp_td_params("classification")          # lr_scheduler="coslog4"
-model = MasaClassifier(**params, snapshots="cycles", early_stopping_rounds="cycle")
+model = MasaClassifier(**params, snapshots="cycle", early_stopping_rounds="cycle")
 model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
 model.snapshot_weights_                               # such as [{51: 0.3, 119: 0.7}]
 ```
@@ -242,7 +242,7 @@ epochs, with weights chosen on `valid_0`, therefore often predicts a little bett
 best epoch, at no cost in training. With equal weights it is often worse. It works with
 `n_ens`: every member gets a mixture of its own.
 
-- `snapshots="cycles"` keeps the weights where a cycle of `lr_scheduler` ends (after every
+- `snapshots="cycle"` keeps the weights where a cycle of `lr_scheduler` ends (after every
   epoch at which the learning rate is at a local minimum) and after the last epoch that
   runs. It needs a schedule with such an epoch before the end: `"coslog4"`, `"cos_log_15"`
   or `"sqrt_cos"`. With any other, name the epochs.

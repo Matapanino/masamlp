@@ -105,10 +105,10 @@ def resolve_snapshots(
     snapshots: str | Sequence[int] | None, lr_scheduler: str, n_epochs: int
 ) -> list[int]:
     """Validate ``snapshots`` and return the numbers of finished epochs that it names.
-    ``"cycles"`` also means the last epoch that runs, which only the fit knows."""
+    ``"cycle"`` also means the last epoch that runs, which only the fit knows."""
     if snapshots is None:
         return []
-    if isinstance(snapshots, str) and snapshots == "cycles":
+    if isinstance(snapshots, str) and snapshots == "cycle":
         return cycle_ends(lr_scheduler, n_epochs)
     try:
         epochs = list(snapshots)
@@ -121,7 +121,7 @@ def resolve_snapshots(
         or len(set(epochs)) < len(epochs)
     ):
         raise ValueError(
-            "snapshots must be None, 'cycles' or different integers in "
+            "snapshots must be None, 'cycle' or different integers in "
             f"[1, n_epochs={n_epochs}], got {snapshots!r}"
         )
     return [int(epoch) for epoch in epochs]
