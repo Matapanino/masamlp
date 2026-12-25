@@ -83,6 +83,8 @@ def check_vectorizable(model: nn.Module, model_name: str | None = None) -> None:
         raise ValueError("mixture_alpha > 0 cannot train vectorized; use ens_mode='loop'")
     if hasattr(model, "training_terms"):
         raise ValueError("training_terms cannot train vectorized; use ens_mode='loop'")
+    if getattr(model, "solved", False):
+        raise ValueError(f"model{where} is solved, not trained in steps; use ens_mode='loop'")
     if getattr(model, "computes_loss", False):
         raise ValueError(f"model{where} cannot train vectorized; use ens_mode='loop'")
     if getattr(model, "wants_batch_indices", False) or hasattr(model, "set_candidates"):

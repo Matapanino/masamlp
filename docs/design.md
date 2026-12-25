@@ -29,6 +29,11 @@ Name buffers that hold training rows in a class attribute `static_state_keys`: e
 checkpoints are then kept without them. This is only for what the training
 never changes: all epochs, the best one too, would get the last value of a memory that it fills.
 
+A model with a closed-form fit sets `solved = True` and implements
+`solve(train, generator)`. The trainer calls it once, on the training device, instead of
+running epochs; evaluation, checkpoints, callbacks and ensembles stay the same. The
+training loss for callbacks and `verbose` is estimated on at most 10,000 rows.
+
 Because objectives never reduce, the trainer's single weighted reduction
 `(loss * w).sum() / w.sum()` gives every objective — built-in or custom —
 correct `sample_weight` and `class_weight` semantics. This is the load-bearing

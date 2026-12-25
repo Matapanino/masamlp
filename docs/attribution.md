@@ -79,6 +79,15 @@ stopping on any metric), not the model designs.
   (arXiv:2302.02041); per-column discretization from Tiwald et al., *TabularARGN*
   (arXiv:2501.12012). Using the density for Bayes-rule classification, the
   coarse-to-fine tokenizer and the paired reverse orders are masaMLP's composition.
+- **xRFM (`xrfm`)** — Beaglehole, Holzmüller, Radhakrishnan, Belkin, *xRFM:
+  Accurate, scalable, and interpretable feature learning models for tabular data*, 2025
+  (arXiv:2508.10053), built on the recursive feature machine of Radhakrishnan,
+  Beaglehole, Pandit, Belkin, *Mechanism of feature learning in deep fully connected
+  networks and kernel machines that recursively learn features*, 2022 (arXiv:2212.13881).
+  Written for masaMLP, following the MIT-licensed `xrfm` package, whose metric updates
+  and predictions a test repeats. Only one dense leaf, without the tree. The choice of the
+  settings on held-out training rows, the median bandwidth, the landmarks and the map to
+  probabilities are masaMLP's.
 - **Ghost Batch Normalization** — Hoffer, Hubara, Soudry, *Train longer,
   generalize better*, NeurIPS 2017 (arXiv:1705.08741).
 - **sparsemax** — Martins, Astudillo (ICML 2016); **1.5-entmax** — Peters,

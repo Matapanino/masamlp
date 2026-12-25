@@ -779,7 +779,8 @@ class Trainer:
             # torch.manual_seed does not reach the XLA device generator
             # (dropout, rand_like); seed it under both seed scopes.
             xla_seed(config.random_state)
-        if device.type == "cpu":
+        # A solved model computes on the CPU for a device without float64.
+        if device.type == "cpu" or (getattr(model, "solved", False) and device.type != "cuda"):
             set_threads(config.n_threads)
 
         kept = {} if config.snapshots is not None else None
@@ -790,6 +791,11 @@ class Trainer:
         check_zero_weight = _may_have_zero_weight_batch(train.weight)
         train = train.to(device)
         eval_sets = [es.to(device) for es in eval_sets]
+        if getattr(model, "solved", False):
+            return _fit_solved(
+                model, objective, train, eval_sets, metrics, config, inverse_target, checkpoint,
+                on_epoch,
+            )
 
         run_model = maybe_compile(model, config.compile, device)
         groups = _build_param_groups(
@@ -1237,6 +1243,72 @@ class Trainer:
             # the pre-existing None convention when no stop count was given.
             result.best_iteration = epoch
         return result
+
+
+# Evenly spaced training rows that estimate the training loss of a solved model: its
+# prediction may compare every row with thousands of others.
+SOLVED_LOSS_ROWS = 10_000
+
+
+def _fit_solved(
+    model: nn.Module,
+    objective: BaseObjective,
+    train: TabularData,
+    eval_sets: list[EvalSet],
+    metrics: list[BaseMetric],
+    config: TrainerConfig,
+    inverse_target: Callable[[np.ndarray], np.ndarray] | None,
+    checkpoint: FitCheckpoint | None,
+    on_epoch: EpochHook | None,
+) -> TrainResult:
+    """A model with ``solved = True`` computes its fit in one call; the rest of the
+    contract is that of a training with a single epoch."""
+    result = TrainResult(evals_result={es.name: {} for es in eval_sets})
+    saved = checkpoint.load() if checkpoint is not None else None
+    if saved is None:
+        model.solve(train, batch_generator(config.random_state))
+        if checkpoint is not None:
+            checkpoint.save({"epochs": 1, "model": model.state_dict()})
+    else:
+        model.load_state_dict(saved["model"])
+    predict_dtype = resolve_predict_amp(config.amp_predict, train.x_num.device)
+
+    def predict(data: TabularData, transform: Callable[[Tensor], Tensor]) -> np.ndarray:
+        return predict_transformed(
+            model, data, transform, config.eval_batch_size, autocast_dtype=predict_dtype
+        )
+
+    for es in eval_sets:
+        pred = predict(es.data, objective.transform)
+        if inverse_target is not None:
+            pred = inverse_target(pred)
+        for name, metric in zip(history_names(metrics), metrics, strict=True):
+            result.evals_result[es.name][name] = [evaluate_metric(metric, es.y_metric, pred)]
+    if config.early_stopping_rounds is not None and eval_sets:
+        score = result.evals_result[eval_sets[0].name][metrics[0].name][0]
+        if not np.isfinite(score):
+            raise NonFiniteError(NEVER_FINITE.format(metrics[0].name))
+        result.best_iteration, result.best_score = 0, float(score)
+    elif config.stop_epoch is not None:
+        result.best_iteration = 0
+    # A fit that continues a checkpoint has no epoch left to report.
+    if saved is None and (on_epoch is not None or config.verbose > 0):
+        weight = torch.ones(len(train)) if train.weight is None else train.weight.cpu()
+        rows = weight.nonzero()[:, 0]
+        count = min(len(rows), SOLVED_LOSS_ROWS)
+        part = train.slice(rows[torch.arange(count) * len(rows) // count].to(train.y.device))
+        raw = torch.from_numpy(predict(part, lambda out: out)).to(part.y.device)
+        raw = raw.reshape(len(part), -1)
+        loss = float(weighted_loss(objective, part.y, raw, part.weight))
+        if config.verbose > 0:
+            parts = [f"[0] train_loss: {loss:.5f}"]
+            parts += [f"{es}-{name}: {values[0]:.5f}"
+                      for es, scores in result.evals_result.items()
+                      for name, values in scores.items()]
+            print("  ".join(parts))
+        if on_epoch is not None:
+            on_epoch(0, [loss], [result.evals_result], lambda _: model.state_dict())
+    return result
 
 
 def fit_member(

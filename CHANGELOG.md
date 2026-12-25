@@ -28,6 +28,12 @@ New:
   `cv=fitted.splits_`. `time_folds` makes folds for rows in time order, which learn only from
   targets that were complete before the days that they hold out. `fitted.out_of_fold(predict)`
   gives any other out-of-fold prediction, such as quantiles or survival curves.
+- `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
+  solved in closed form instead of trained, chooses its bandwidth, ridge and number of
+  rounds on held-out training rows, and turns its least squares fit of classes into
+  probabilities. `xrfm_params()` sets the preprocessing it needs.
+- A registered model may set `solved = True` and implement `solve(train, generator)`, which
+  then takes the place of gradient training.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.

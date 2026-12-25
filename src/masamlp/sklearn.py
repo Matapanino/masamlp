@@ -89,6 +89,9 @@ from masamlp.core.metrics import (
 )
 from masamlp.core.objectives import (
     BaseObjective,
+    BinaryLogistic,
+    MulticlassSoftmax,
+    SquaredError,
     apply_transform,
     make_objective,
     transform_members,
@@ -118,6 +121,7 @@ from masamlp.models import (
     embedding_kind,
     graph_key,
     inner_network,
+    is_solved,
     model_accepts,
     network_params,
     reads_tokens,
@@ -714,6 +718,14 @@ class BaseMasaModel(BaseEstimator):
                 "'embedding' keeps the columns with many categories whole",
                 stacklevel=3,
             )
+        levels = sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
+        if self.model == "xrfm" and levels > WIDE_INPUT:
+            warnings.warn(
+                f"model='xrfm' turns the categories into {levels} inputs, all held in memory "
+                "for every training row; leave out the columns with many categories, or "
+                "replace them by numbers",
+                stacklevel=2,
+            )
         x_num, x_cat = pre.transform(X)
         n_rows = x_num.shape[0]
         check_consistent_length(n_rows, y_arr)
@@ -734,6 +746,8 @@ class BaseMasaModel(BaseEstimator):
             )
         if reads_tokens(self.model):
             self._check_generative(objective)
+        if is_solved(self.model):
+            self._check_solved(objective, init_model)
         weight = self._adjust_weight(weight, y_enc)
         out_dim = objective.out_dim(y_enc)
         n_targets = 1 if y_enc.ndim == 1 else y_enc.shape[1]
@@ -852,7 +866,7 @@ class BaseMasaModel(BaseEstimator):
                     names[j] += " (missing)"
                 embedded = [pre.feature_names_in_[pre.categorical_idx_[j]] for j in pre.embed_pos_]
                 params["column_names"] = [*names, *map(str, embedded)]
-            if self.model in ("gnn", "modernnca"):
+            if self.model in ("gnn", "modernnca", "xrfm"):
                 params["transform_name"] = objective.transform_name
             if self.model == "gnn":
                 from masamlp.models.gnn import find_keys
@@ -1447,6 +1461,30 @@ class BaseMasaModel(BaseEstimator):
         if any(smoothing):
             raise ValueError(f"label_smoothing does not apply to model={self.model!r}")
 
+    def _check_solved(self, objective: BaseObjective, init_model: BaseMasaModel | None) -> None:
+        """Solved models have a fixed loss and no training that could be changed."""
+        if type(objective) not in (SquaredError, BinaryLogistic, MulticlassSoftmax):
+            raise ValueError(
+                f"model={self.model!r} is solved for least squares: it needs "
+                "objective='squared_error' or the default classification objective, "
+                f"got {objective.name!r}"
+            )
+        smoothing = [getattr(objective, "label_smoothing", 0.0)]
+        smoothing += [m.get("label_smoothing", 0.0) for m in self.member_params or []]
+        given = {
+            "label_smoothing": any(smoothing),
+            "batch_transform": self.batch_transform is not None,
+            "param_factors": bool(self.param_factors),
+            "ema_decay": self.ema_decay is not None,
+            "snapshots": self.snapshots is not None,
+            "init_model": init_model is not None,
+        }
+        unused = [name for name, value in given.items() if value]
+        if unused:
+            raise ValueError(
+                f"{unused} do not apply to model={self.model!r}, which is solved, not trained"
+            )
+
     def _member_overrides(self, objective: BaseObjective) -> list[dict[str, Any]]:
         """Validated ``member_params``, one (possibly empty) dict per member."""
         if self.member_params is None:
@@ -1681,7 +1719,9 @@ class BaseMasaModel(BaseEstimator):
         preds = []
         if any(module_device(model) != device for model in members):
             move_corpus(members, device)
-        with preserve_threads(self.n_threads if device.type == "cpu" else None):
+        # See Trainer.fit.
+        on_cpu = device.type == "cpu" or (is_solved(self.model) and device.type != "cuda")
+        with preserve_threads(self.n_threads if on_cpu else None):
             for network, member in zip(networks, members, strict=True):
                 if module_device(member) != device:
                     # Skipping the no-op move keeps the retrieval models'
