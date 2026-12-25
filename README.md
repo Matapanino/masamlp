@@ -330,6 +330,8 @@ surv = MasaSurvival(model="realmlp").fit(X, (time, event))  # event: 1, or 0 if 
 surv.predict_survival_function(X_test, times=[30, 90])      # (n, 2) probabilities
 ```
 
+If rows can end in one of several ways, `CompetingRisks` gives the probability of each.
+
 Save/load is a plain directory (`manifest.json` + tensors, loaded with
 `weights_only=True` — no pickle execution):
 

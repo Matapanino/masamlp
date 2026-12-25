@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
@@ -666,10 +666,10 @@ class MasaSurvival(BaseMasaModel):
         return model
 
 
-def as_survival_target(y: Any) -> np.ndarray:
+def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
     """Any accepted form of right-censored times as a float64 ``(n, 2)`` array of the time
-    and the event (0 or 1). If a row came under observation after time 0, a third column holds
-    when each did: last, so that nothing takes it for the time."""
+    and the event (0 or one of ``causes``). If a row came under observation after time 0, a
+    third column holds when each did: last, so that nothing takes it for the time."""
     if isinstance(y, tuple) and len(y) in (2, 3):
         *start, time, event = y
     elif isinstance(y, pd.DataFrame) and y.shape[1] in (2, 3):
@@ -699,12 +699,15 @@ def as_survival_target(y: Any) -> np.ndarray:
         raise ValueError(f"times must be numbers: {err}") from err
     if not (np.isfinite(time) & (time >= 0)).all():
         raise ValueError(f"times must be finite and not negative, and {order} in y")
+    known = "1" if tuple(causes) == (1,) else f"one of causes={list(causes)}"
     try:
         event = np.asarray(event, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as err:
-        raise ValueError(f"events must be 0 (censored) or 1: {err}") from err
-    if not np.isin(event, (0.0, 1.0)).all():
-        raise ValueError(f"events must be 0 (censored) or 1, and {order} in y")
+        raise ValueError(f"events must be 0 (censored) or {known}: {err}") from err
+    if len(others := np.setdiff1d(event, (0.0, *causes))):
+        raise ValueError(
+            f"events must be 0 (censored) or {known}, and {order} in y; got {others[0]:g}"
+        )
     if len(time) != len(event):
         raise ValueError(f"y has {len(time)} times and {len(event)} events")
     y = np.column_stack([time, event])

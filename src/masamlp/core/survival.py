@@ -495,7 +495,8 @@ class IntegratedBrier(BaseMetric):
         own = np.maximum(read_steps(censoring, time, 1.0, before=True), _TINY)
         observed = read_steps(censoring, times, 1.0, before=True)
         gone = (time[:, None] <= times) & (event[:, None] > 0)
-        error = gone * survival**2 / own[:, None]
+        # An event 2 is one of another cause: this one will never happen.
+        error = gone * np.where(event[:, None] > 1, 1.0 - survival, survival) ** 2 / own[:, None]
         error += alive[:, kept] * (1.0 - survival) ** 2 / observed
         brier = np.r_[0.0, error.mean(axis=0)]
         width = np.diff(times, prepend=0.0)

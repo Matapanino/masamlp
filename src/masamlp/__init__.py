@@ -7,6 +7,7 @@ library of repleafgbm.
 """
 
 from masamlp.classifier import MasaClassifier
+from masamlp.competing import CompetingRisks
 from masamlp.core.metrics import BaseMetric, get_metric, make_metric
 from masamlp.core.objectives import (
     BaseObjective,
@@ -37,6 +38,7 @@ __all__ = [
     "MasaRegressor",
     "MasaClassifier",
     "MasaSurvival",
+    "CompetingRisks",
     "RealPackClassifier",
     "RealPackRegressor",
     "BaseMetric",

@@ -41,8 +41,8 @@ how rows differ from each other. What the new rows have in common, such as a hig
 the old ones, is in their curve already, so it is taken out of the factors (a registered model
 needs an `output_layer` for this). Leave `n_intervals` at `None` and give the times in the same
 unit. The last interval gets all later events. If the new rows were observed for a shorter time,
-the curves are flat after it, whatever the old model knew. A curve of few events is coarse. If both tables describe the same kind of rows, train on
-both together.
+the curves are flat after it, whatever the old model knew. A curve of few events is coarse. If
+both tables describe the same kind of rows, train on both together.
 
 Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
 
@@ -159,6 +159,38 @@ and in `predict_quantile` and `predict_mean_time` too, whose times still count f
 - `"cox"`, `"ibs"` and `"ipa"` do not take such rows. To see how much the columns help, compare
   the `"survival_nll"` with that of a model whose only column is constant.
 
+## Competing events
+
+A patient dies of the disease or of something else, a customer cancels or moves to another
+product, a machine fails in part A or in part B: a row can end in one of several ways, and what
+it would have done later is never seen. `CompetingRisks` gives the probability of each:
+
+```python
+from masamlp import CompetingRisks
+
+cause = np.where(event, rng.integers(1, 3, 1000), 0)  # 0: censored, 1: relapse, 2: death
+both = CompetingRisks(MasaSurvival(model="realmlp"), causes=[1, 2]).fit(X, (time, cause))
+both.predict_cumulative_incidence(X, [0.5, 1])        # (rows, causes, times)
+both.predict_survival_function(X, [0.5, 1])           # neither until then
+both.evaluate(X, (time, cause), times=[0.5, 1, 2])    # Brier score of each cause
+```
+
+It trains one `MasaSurvival` per cause, on all rows, with those that ended by another cause as
+censored: up to then nothing had happened by this one. These models are in `estimators_`. The
+curve of one of them alone is not a forecast. It tells what would happen if the other causes did
+not exist, so `1 - S` is too high, and those of all causes can add up to more than 1. With two
+causes of equal and constant risk, half of the rows end by each, but `1 - S` goes to 1 for both.
+
+The cumulative incidences and the probability of no event add up to 1 at every time. Without
+effects of the columns they are the Aalen-Johansen estimates, also where several causes have
+events at the same time. Every cause has its own intervals and, with an `eval_set`, its own best
+epoch, so that a frequent one does not decide for a rare one; a cause with few events still
+learns little. Rows that enter late and `alive_at` work as above.
+
+To see what a column does to a cause, look at the model of this cause in `estimators_`. In the
+cumulative incidence the effects are mixed: what makes one cause more likely leaves fewer rows
+for the others.
+
 ## Metrics
 
 | `eval_metric` | |
@@ -211,5 +243,6 @@ other two with `"cox"`. Such a metric cannot select the epoch: `fit` raises befo
   "no more events".
 - Censoring must not tell anything about the event beyond what the columns do.
 - Weights of `"ibs"` assume that censoring does not depend on the columns.
-- One kind of event, right-censored. No competing events.
+- Events that a row can have several times are not supported, nor are times that are only
+  known to lie between two visits.
 - `tabr`, `modernnca`, `gnn` and `gpt` are not supported, nor are the `RealPack` estimators.
