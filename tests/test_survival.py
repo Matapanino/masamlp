@@ -153,7 +153,7 @@ def test_one_long_life_does_not_take_the_intervals():
     time = np.r_[np.arange(1.0, 101), 1000.0]
     event = np.r_[np.arange(100) % 2 == 0, True].astype(float)
     curve = PopulationCurve.fit(time, event, None, 10)
-    assert len(curve.ends) == 10 and curve.times[curve.ends[-2]] < 100
+    assert len(curve.ends) == 10 and curve.cuts[-2] < 100
 
 
 def test_weights_count_as_copies_in_the_curves():
@@ -187,7 +187,7 @@ def brute_loss(curve, time, event, raw):
     """-log of the probability of what was seen of one row, if its hazard is exp(raw) times
     that of the curve; an event at step j counts relative to the size of that step."""
     size = np.diff(curve.total, prepend=0.0)
-    own = size * np.exp(raw[np.searchsorted(curve.ends, np.arange(len(size)))])
+    own = size * np.exp(raw[np.searchsorted(curve.cuts, curve.times)])
     later = np.flatnonzero(curve.times >= time)
     if event and len(later):
         j = later[0]
@@ -325,7 +325,7 @@ def test_the_brier_score_equals_plain_loops(grid):
     _, new_time, new_event, _ = table(60, seed=1, grid=grid)
     new_time[0], new_event[0] = np.sort(time[event == 1])[-3], 0.0  # censored at a cut
     curve = PopulationCurve.fit(time, event, None, 99)
-    cuts = np.r_[curve.times[curve.ends], 99.0]  # nobody was seen at the last
+    cuts = np.r_[curve.cuts, 99.0]  # nobody was seen at the last
     metric = IntegratedBrier(cuts)
     rng = np.random.default_rng(0)
     hazard = np.cumsum(rng.exponential(0.2, (60, len(cuts))), axis=1)
@@ -683,9 +683,17 @@ def test_init_model_keeps_what_its_weights_mean(objective):
         assert second.times_[-1] == 3 * new_time[new_event == 1].max()
         order = np.argsort(first.predict(X))
         assert (np.diff(second.predict(X)[order]) >= 0).all()
-    else:
-        np.testing.assert_array_equal(second.times_, first.times_)
-        np.testing.assert_allclose(second.predict(X), first.predict(X), rtol=1e-5)
+    else:  # the same factors in the same intervals, on the curve of the new rows
+        cuts = np.r_[0, first.times_[:-1], np.inf]
+        factor = np.diff(first.predict_cumulative_hazard(X), axis=1, prepend=0) / np.diff(
+            [kaplan_meier(time, event, at) for at in np.r_[0, first.times_]]
+        )
+        at = np.sort(3 * new_time[new_event == 1])
+        steps = np.diff([kaplan_meier(3 * new_time, new_event, t) for t in at], prepend=0)
+        want = np.cumsum(steps * factor[:, np.searchsorted(cuts, at) - 1], axis=1)
+        np.testing.assert_allclose(second.predict_cumulative_hazard(X, at), want, rtol=1e-4)
+        np.testing.assert_array_equal(second.times_[:-1], first.times_[:-1])
+        assert second.times_[-1] == 3 * new_time[new_event == 1].max()
     other = MasaSurvival(objective=objective, n_intervals=7, **STILL)
     if objective == "cox":  # nothing that was learned belongs to an interval
         assert len(other.fit(X, (time, event), init_model=first).times_) == 7
@@ -1044,35 +1052,39 @@ def test_a_refitted_model_is_a_start_too(objective):
     MasaSurvival(objective=objective, **STILL).fit(X, (time, event), init_model=final)
 
 
-@pytest.mark.parametrize("factor", [1 / 365, 1 / 12, 12])
-def test_a_start_whose_curve_is_in_another_unit(factor):
+@pytest.mark.parametrize("factor", [1 / 365, 365])
+def test_a_start_whose_intervals_are_in_another_unit(factor):
+    """They do not fit, but the curve is right all the same."""
     X, time, event, _ = table(200)
-    start = MasaSurvival(**STILL).fit(X, (time, event))
-    with pytest.warns(UserWarning, match="cumulative hazard .* the same unit"):
-        MasaSurvival(**STILL).fit(X, (time * factor, event), init_model=start)
+    start = MasaSurvival(n_intervals=4, **STILL).fit(X, (time, event))
+    model = MasaSurvival(**{**STILL, "learning_rate": 0.0})
+    with pytest.warns(UserWarning, match="one of the 4 time intervals of init_model"):
+        model.fit(X, (factor * time + 100 * (factor > 1), event), init_model=start)
+    scale = factor * time + 100 * (factor > 1)
+    at = np.quantile(scale, [0.3, 0.5, 0.8])
+    hazard = model.predict_cumulative_hazard(X, at)
+    factor = hazard / [kaplan_meier(scale, event, t) for t in at]
+    np.testing.assert_allclose(factor, np.tile(factor[:, :1], 3), rtol=1e-5)
 
 
-def test_a_few_early_events_do_not_look_like_another_unit():
-    X, time, event, _ = table(200)
-    start = MasaSurvival(n_intervals=2, **STILL).fit(X, (time, event))
-    early = (event == 1) & (time <= start.times_[0])
-    rows = np.flatnonzero(early | (event == 0))  # among them rows seen for longer
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        MasaSurvival(**STILL).fit(X[rows], (time[rows], event[rows]), init_model=start)
-
-
-def test_a_start_whose_curve_ends_before_the_events():
-    X, time, event, _ = table(200)
-    start = MasaSurvival(**STILL).fit(X, (time, event))
-    model = MasaSurvival(**STILL)
-    with pytest.raises(ValueError, match="same unit"):
-        model.fit(X, (time * 365 + 100, event), init_model=start)
-    later = time.copy()
-    at = np.flatnonzero(event)[:10]
-    later[at] = time.max() + 1
-    with pytest.warns(UserWarning, match=f"10 of {int(event.sum())} events"):
-        model.fit(X, (later, event), init_model=start)
+def test_intervals_of_a_start_without_an_event_of_the_new_rows():
+    """Also the first and the last one: training, metrics and curves do without them."""
+    X, time, event, _ = table(400)
+    start = MasaSurvival(n_intervals=8, **STILL).fit(X, (time, event))
+    cuts = start.times_
+    some = (event == 0) | ((time > cuts[1]) & (time < cuts[3])) | (time > cuts[4])
+    some &= time < cuts[6]
+    rows = X[some], (time[some], event[some])
+    for metric in ("survival_nll", "c_index", "ibs"):
+        model = MasaSurvival(**{**STILL, "n_epochs": 5}, eval_metric=metric, restore_best=True)
+        model.fit(*rows, eval_set=[rows], init_model=start)
+        assert np.isfinite(model.evals_result_["valid_0"][metric]).all()
+    assert len(model.times_) == 8 and (np.diff(model.times_) > 0).all()
+    curve = model.predict_survival_function(X, np.r_[0.0, cuts])
+    assert (curve[:, :3] == 1.0).all() and (curve[:, 3] < 1.0).all()
+    np.testing.assert_array_equal(curve[:, 4], curve[:, 5])
+    np.testing.assert_array_equal(curve[:, 7], curve[:, 8])
+    assert np.isfinite([model.evaluate(*rows, name) for name in ("survival_nll", "ibs")]).all()
 
 
 # --------------------------------------------------------------------- #
@@ -1200,64 +1212,31 @@ def test_ipa_is_the_share_of_the_error_of_the_population_curve_that_is_gone(obje
         MasaSurvival(**{**UNTRAINED, "eval_metric": "ipa"}).fit(*new, eval_set=[new])
 
 
-def test_a_model_that_goes_on_from_another_is_measured_by_its_own_rows(tmp_path):
+@pytest.mark.parametrize("ends", [1.0, 40.0])
+def test_a_model_that_goes_on_from_another_knows_its_own_rows_only(tmp_path, ends):
+    """Whether they were observed for longer or shorter, with events at other times."""
     X, *_ = table(100)
-    few = np.r_[np.ones(10), np.full(90, 2.0)], np.repeat([1, 0], [10, 90])
-    half = np.r_[np.ones(50), np.full(50, 4.0)], np.repeat([1, 0], 50)
-    first = MasaSurvival(**UNTRAINED).fit(X, few)
-    model = MasaSurvival(**UNTRAINED).fit(X, half, init_model=first)  # still says 0.9 for all
-    # The error rises from 0 at time 0: half of it is the mean.
-    assert model.evaluate(X, half, "ibs", times=[1.0]) == pytest.approx(0.41 / 2, rel=1e-5)
-    assert model.evaluate(X, half, "ipa", times=[1.0]) == pytest.approx(1 - 0.41 / 0.25, rel=1e-5)
-    np.testing.assert_allclose(model.predict_mean_time(X), 1 + 3 * 0.9, rtol=1e-6)
-    model.save_model(str(tmp_path / "m"))
-    again = MasaSurvival.load_model(str(tmp_path / "m"))
-    for one in (again, pickle.loads(pickle.dumps(model))):
-        assert one.evaluate(X, half, "ipa", times=[1.0]) == model.evaluate(
-            X, half, "ipa", times=[1.0]
-        )
-        np.testing.assert_array_equal(one.predict_mean_time(X), model.predict_mean_time(X))
-
-    later = half[0].copy()
-    later[:2] = 3.0, 3.5  # events of which the curve of the first model knows nothing
-    with pytest.warns(UserWarning, match="2 of 50 events happened after 1"):
-        model = MasaSurvival(**UNTRAINED).fit(X, (later, half[1]), init_model=first)
-    with pytest.raises(ValueError, match="at most 3.0, "):
-        model.predict_mean_time(X, 3.1)
-
-
-def test_a_model_that_goes_on_from_another_knows_what_that_one_has_seen(tmp_path):
-    """The rows of the first model are observed for longer than its own."""
-    X, *_ = table(100)
-    before = np.r_[np.ones(20), np.full(80, 10.0)], np.repeat([1, 0], [60, 40])
-    own = np.r_[np.ones(20), np.full(80, 2.0)], np.repeat([1, 0], [20, 80])
+    before = np.r_[np.ones(10), np.full(50, ends), np.full(40, 50.0)], np.repeat([1, 0], [60, 40])
+    own = np.r_[np.ones(20), np.full(40, 2.0), np.full(40, 10.0)], np.repeat([1, 0], [60, 40])
     first = MasaSurvival(**UNTRAINED).fit(X, before)
-    model = MasaSurvival(**UNTRAINED).fit(X, own, init_model=first)  # 0.8 from 1, 0.4 from 10 on
-    new = X, (np.r_[np.ones(20), np.full(80, 12.0)], own[1])
-    # The curve of its own rows ends at 2: at 10 there is nothing to compare with.
-    with pytest.warns(UserWarning, match=r"without the times \[10\.0\].*own rows ends at 2\.0"):
-        assert model.evaluate(*new, "ipa") == pytest.approx(0, abs=1e-6)
-    with pytest.raises(UndefinedMetricError, match="'ipa' is undefined.* ends at 2.0"):
-        model.evaluate(*new, "ipa", times=[3.0, 10.0])
-    np.testing.assert_allclose(model.predict_mean_time(X), 1 + 9 * 0.8, rtol=1e-6)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        model.evaluate(*new, "ibs", times=[1.0, 10.0])
-    with pytest.warns(UserWarning, match=r"times \[11\.0\] are after 10\.0, the longest time"):
-        model.evaluate(*new, "ibs", times=[1.0, 11.0])
-
-    later = np.r_[np.ones(20), np.full(5, 14.0), np.full(75, 20.0)], np.repeat([1, 0], [25, 75])
-    with pytest.warns(UserWarning, match="5 of 25 events happened after 10"):
-        second = MasaSurvival(**UNTRAINED).fit(X, later, init_model=first)
+    second = MasaSurvival(**UNTRAINED).fit(X, own, init_model=first)
     third = MasaSurvival(**UNTRAINED).fit(X, own, init_model=second)
     second.save_model(str(tmp_path / "m"))
-    for one in (second, third, MasaSurvival.load_model(str(tmp_path / "m"))):
-        np.testing.assert_allclose(one.predict_mean_time(X), 1 + 9 * 0.8 + 4 * 0.4, rtol=1e-6)
-        with pytest.raises(ValueError, match="at most 14.0, "):
-            one.predict_mean_time(X, 15.0)
-        new = X, (np.r_[np.ones(20), np.full(80, 30.0)], own[1])
-        with pytest.warns(UserWarning, match=r"from 14\.0 on.*init_model.*\[15\.0\] are too high"):
-            one.evaluate(*new, "ibs", times=[1.0, 15.0])
+    alone = MasaSurvival(**UNTRAINED).fit(X, own)
+    grid = [1.0, 2.0, 10.0]
+    for one in (second, third, MasaSurvival.load_model(str(tmp_path / "m")),
+                pickle.loads(pickle.dumps(second))):
+        np.testing.assert_allclose(one.predict_survival_function(X, [0.9, 1, 2, 9]),
+                                   [[1.0, 0.8, 0.4, 0.4]] * 100, rtol=1e-6)
+        np.testing.assert_allclose(one.predict_mean_time(X), 1 + 0.8 + 8 * 0.4, rtol=1e-6)
+        assert (one.predict_quantile(X) == 2.0).all()
+        with pytest.raises(ValueError, match="at most 10.0, "):
+            one.predict_mean_time(X, 10.1)
+        for metric in ("survival_nll", "ibs"):
+            times = None if metric == "survival_nll" else grid
+            want = alone.evaluate(X, own, metric, times=times)
+            assert one.evaluate(X, own, metric, times=times) == pytest.approx(want, rel=1e-6)
+        assert one.evaluate(X, own, "ipa", times=grid) == pytest.approx(0, abs=1e-6)
 
 
 def test_evaluate_names_the_times_that_no_training_row_has_seen():

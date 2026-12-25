@@ -52,47 +52,58 @@ def censoring_curve(
 @dataclass(frozen=True)
 class PopulationCurve:
     """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
-    steps up to ``total`` at ``times``, the times of their events. ``ends`` are the places
-    among these of the last step of each time interval, ``seen`` is the longest time of all."""
+    steps up to ``total`` at ``times``, the times of their events. ``cuts`` are the ends of the
+    time intervals, ``ends`` the numbers of steps up to these, ``seen`` is the longest time of
+    all."""
 
     times: np.ndarray
     total: np.ndarray
+    cuts: np.ndarray
     ends: np.ndarray
     seen: float
 
     @classmethod
     def fit(
-        cls, time: np.ndarray, event: np.ndarray, weight: np.ndarray | None, n_intervals: int
+        cls,
+        time: np.ndarray,
+        event: np.ndarray,
+        weight: np.ndarray | None,
+        n_intervals: int,
+        cuts: np.ndarray | None = None,
     ) -> PopulationCurve:
         """Every interval gets the same share of the events, as far as equal times allow,
-        because an interval says as much about the hazard as it has events."""
+        because an interval says as much about the hazard as it has events. Or the intervals
+        end at ``cuts``; some may have no step, and the last one gets all later steps."""
         times, events, censored, later = _counts(time, event, weight)
         seen = float(times[-1])
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         if outlived[-1] == 0:  # the curve would end at 0 and H0 at infinity
             outlived[-1] = 0.5 if weight is None else 0.5 * np.mean(weight, dtype=np.float64)
-        share = np.cumsum(events)
-        wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
-        ends = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
-        ends = np.unique(np.r_[ends, len(times) - 1])
-        return cls(times, np.cumsum(np.log1p(events / outlived)), ends, seen)
+        if cuts is None:
+            share = np.cumsum(events)
+            wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
+            last = np.searchsorted(share, wanted * (1.0 - 1e-12))  # rounding must not skip a step
+            cuts = times[np.unique(np.r_[last, len(times) - 1])]
+        else:
+            cuts = np.r_[cuts[:-1], max(cuts[-1], times[-1])]
+        ends = np.searchsorted(times, cuts, side="right")
+        return cls(times, np.cumsum(np.log1p(events / outlived)), cuts, ends, seen)
 
     @property
-    def cuts(self) -> np.ndarray:
-        """The times at which the intervals end."""
-        return self.times[self.ends]
+    def _starts(self) -> np.ndarray:
+        """H0 where each interval begins, and at the end of the last one."""
+        return np.r_[0.0, self.total][np.r_[0, self.ends]]
 
     @property
     def hazard(self) -> np.ndarray:
         """The increase of H0 in each interval."""
-        return np.diff(self.total[self.ends], prepend=0.0)
+        return np.diff(self._starts)
 
     def within(self, total: np.ndarray) -> np.ndarray:
         """The parts of the values ``total`` of H0 that it gained in each interval, which
         become a new last axis."""
-        start = np.r_[0.0, self.total[self.ends[:-1]]]
-        return np.clip(total[..., None] - start, 0.0, self.hazard)
+        return np.clip(total[..., None] - self._starts[:-1], 0.0, self.hazard)
 
     def locate(self, time: np.ndarray, event: np.ndarray) -> np.ndarray:
         """Where each row was last seen, ``(n, 3)``: the interval, the size of the steps in it
@@ -104,9 +115,10 @@ class PopulationCurve:
         died = (event > 0) & (step < len(self.times))
         outlived = np.where(died, step, np.searchsorted(self.times, time, side="right"))
         # Of a censored row the interval of the last step that it outlived.
-        interval = np.searchsorted(self.ends, np.maximum(np.where(died, step, outlived - 1), 0))
+        last = np.maximum(np.where(died, step, outlived - 1), 0)
+        interval = np.searchsorted(self.ends, last, side="right")
         total = np.r_[0.0, self.total]
-        lived = total[outlived] - np.r_[0.0, self.total[self.ends]][interval]
+        lived = total[outlived] - self._starts[interval]
         size = np.where(died, np.diff(total, append=0.0)[step], 0.0)
         return np.column_stack([interval, lived, size])
 

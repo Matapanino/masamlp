@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import warnings
 from collections.abc import Callable
 from numbers import Integral, Real
@@ -57,8 +56,8 @@ class MasaSurvival(BaseMasaModel):
     and hold the same share of the events; ends that fall on the same time are one. The
     predicted cumulative hazard rises in steps at the event times of the training rows and
     stays flat after the last of them. Beyond the longest time of a training row nothing is
-    known. Where ``"hazard"`` goes on from an ``init_model``, the curve, its event times, the
-    intervals and ``times_`` are those of that model.
+    known. Where ``"hazard"`` goes on from an ``init_model``, its factors and intervals come
+    from that model, and the curve that they multiply from the new rows.
 
     ``eval_metric`` is ``"survival_nll"`` (default), ``"c_index"``, ``"ibs"`` or a function
     ``(y_true, y_pred)``. ``y_true`` has the columns time and event, and ``y_pred`` holds the
@@ -238,35 +237,16 @@ class MasaSurvival(BaseMasaModel):
             # One factor for all times would pull the hazard ratios of rows towards 1, because
             # rows at high risk leave first. "cox" has no factors to learn, only a grid.
             fewest = 5 if self.objective == "cox" else 2
-            n_intervals = n_intervals or max(fewest, min(30, events // 10))
-            self._n_intervals = n_intervals
-            self._curve = self._own_curve = PopulationCurve.fit(*rows, n_intervals)
-            self._longest, self._first_late = self._curve.seen, math.inf
-        else:  # its outputs are factors on this curve
-            self._curve, self._n_intervals = init_model._curve, init_model._n_intervals
-            self._own_curve = PopulationCurve.fit(*rows, 1)
-            self._longest = max(self._own_curve.seen, init_model._longest)
-            self._first_late = init_model._first_late
-            happened, last = np.sort(rows[0][rows[1] > 0]), self._curve.times[-1]
-            late = happened[happened > last]
-            if len(late):
-                self._first_late = min(self._first_late, float(late[0]))
-                message = (
-                    f"{len(late)} of {events} events happened after {last:g}, the last event of "
-                    "init_model, and count as censored there; times need the same unit"
-                )
-                if len(late) == events:
-                    raise ValueError(message)
-                warnings.warn(message, stacklevel=3)
-            middle = happened[events // 2]
-            own, before = (
-                float(read_steps((curve.times, curve.total), middle, 0.0))
-                for curve in (self._own_curve, self._curve)
-            )
-            if events >= 10 and not before / 5 < own < before * 5:  # not by chance
+            self._n_intervals = n_intervals or max(fewest, min(30, events // 10))
+            self._curve = PopulationCurve.fit(*rows, self._n_intervals)
+        else:  # its outputs are factors in these intervals
+            self._n_intervals = init_model._n_intervals
+            self._curve = PopulationCurve.fit(*rows, self._n_intervals, init_model.times_)
+            if len(self.times_) > 1 and np.count_nonzero(self._curve.hazard) == 1:
                 warnings.warn(
-                    f"up to {middle:g} the cumulative hazard of the training rows is {own:.3g}, "
-                    f"and that of init_model {before:.3g}; times need the same unit",
+                    f"all events are in one of the {len(self.times_)} time intervals of "
+                    "init_model, so one factor stands for all times; the times need the same "
+                    "unit",
                     stacklevel=3,
                 )
         if self.objective == "cox":
@@ -320,7 +300,7 @@ class MasaSurvival(BaseMasaModel):
     def _refit_params(self) -> dict[str, Any]:
         params = super()._refit_params()
         if self.objective == "cox" or not getattr(self, "used_init_model_", False):
-            # else the curve of init_model has them already
+            # else init_model brings them
             params["n_intervals"] = self._n_intervals
         return params
 
@@ -355,9 +335,8 @@ class MasaSurvival(BaseMasaModel):
 
     def predict_quantile(self, X: Any, q: float = 0.5) -> np.ndarray:
         """The time by which the event has happened with probability ``q``, ``(n,)``: the
-        median by default. It is one of the event times of the training rows (after a fit with
-        ``init_model``, of the curve that came with it), or ``inf`` where the curve does not
-        come that far by the last of them."""
+        median by default. It is one of the event times of the training rows, or ``inf`` where
+        the curve does not come that far by the last of them."""
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")
         output = self._predict_members_transformed(X).astype(np.float64)
@@ -380,10 +359,9 @@ class MasaSurvival(BaseMasaModel):
         longest time of the training rows, which differs between models: a row whose event
         comes later counts as ``until`` (the restricted mean survival time). It is the area
         under the survival curve. The mean without such an end is not known where rows are
-        censored. After a fit with ``init_model``, the rows of that model count too, but
-        ``until`` ends at the first event after the last one that its curve knows."""
+        censored."""
         self._check_fitted()
-        known = min(self._longest, self._first_late)
+        known = self._curve.seen
         if until is None:
             until = known
         elif isinstance(until, bool) or not isinstance(until, Real) or not 0 < until <= known:
@@ -421,12 +399,11 @@ class MasaSurvival(BaseMasaModel):
         with ``"cox"``. ``"survival_nll"`` and ``"ibs"``: smaller is better. ``"c_index"`` is
         :meth:`score`. ``"ipa"``: the share of the ``"ibs"`` of the Kaplan-Meier curve of all
         training rows that is gone, 1 for a perfect prediction and below 0 for one that is
-        worse than this curve. Rows of an ``init_model`` are not in it.
+        worse than this curve.
 
         ``times``: where ``"ibs"`` and ``"ipa"`` compare the curves, by default at ``times_``,
-        which differ between models. ``"survival_nll"`` counts in steps of the curve that the
-        model starts from, and compares models with the same one only: the same training rows
-        and weights without ``init_model``, or, for ``"hazard"``, the same ``init_model``."""
+        which differ between models. ``"survival_nll"`` counts in steps of the curve of the
+        training rows, and compares models with the same training rows and weights only."""
         self._check_fitted()
         if metric not in (*METRICS, "ipa"):
             raise ValueError(
@@ -447,17 +424,16 @@ class MasaSurvival(BaseMasaModel):
         if metric == "c_index":
             return self.score(X, y)
         if metric in ("ibs", "ipa"):
-            own, grid = self._own_curve, self.times_ if times is None else times
-            if metric == "ipa" and grid[-1] > own.seen:
-                message = f"the Kaplan-Meier curve of the model's own rows ends at {own.seen!r}"
-                if grid[0] > own.seen:
+            seen, grid = self._curve.seen, self.times_ if times is None else times
+            if metric == "ipa" and grid[-1] > seen:
+                message = f"the Kaplan-Meier curve of the training rows ends at {seen!r}"
+                if grid[0] > seen:
                     raise UndefinedMetricError(f"'ipa' is undefined at these times: {message}")
                 warnings.warn(
-                    f"ipa goes without the times {grid[grid > own.seen].tolist()}, because "
-                    + message,
+                    f"ipa goes without the times {grid[grid > seen].tolist()}, because {message}",
                     stacklevel=2,
                 )
-                grid = grid[grid <= own.seen]
+                grid = grid[grid <= seen]
             brier = IntegratedBrier(grid)
             if times is not None:
                 reached = brier.reached(y)
@@ -468,22 +444,16 @@ class MasaSurvival(BaseMasaModel):
                         stacklevel=2,
                     )
                 grid = grid[reached]
-                if (unknown := grid[grid > self._longest]).size:
+                if (unknown := grid[grid > seen]).size:
                     warnings.warn(
-                        f"the times {unknown.tolist()} are after {self._longest!r}, the longest "
+                        f"the times {unknown.tolist()} are after {seen!r}, the longest "
                         "time at which the training rows say anything: the curves are flat there",
-                        stacklevel=2,
-                    )
-                if (late := grid[(grid >= self._first_late) & (grid <= self._longest)]).size:
-                    warnings.warn(
-                        f"training rows had events from {self._first_late!r} on that the curve of "
-                        f"init_model does not know: the curves at {late.tolist()} are too high",
                         stacklevel=2,
                     )
             error = brier(y, self.predict_cumulative_hazard(X, brier.times))
             if metric == "ibs":
                 return error
-            everybody = read_steps((own.times, own.total), brier.times, 0.0)
+            everybody = read_steps((self._curve.times, self._curve.total), brier.times, 0.0)
             reference = brier(y, np.tile(everybody, (len(y), 1)))
             if reference == 0:
                 raise UndefinedMetricError(
@@ -510,8 +480,6 @@ class MasaSurvival(BaseMasaModel):
     def save_model(self, path: str) -> None:
         super().save_model(path)
         arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
-        arrays |= {f"own_{name}": value for name, value in vars(self._own_curve).items()}
-        arrays |= {"longest": self._longest, "first_late": self._first_late}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
         np.savez(Path(path) / _CURVES, **arrays)
@@ -520,15 +488,8 @@ class MasaSurvival(BaseMasaModel):
     def load_model(cls, path: str) -> MasaSurvival:
         model = super().load_model(path)
         with np.load(Path(path) / _CURVES) as stored:
-            model._curve, model._own_curve = (
-                PopulationCurve(
-                    *(stored[own + name] for name in ("times", "total", "ends")),
-                    float(stored[f"{own}seen"]),
-                )
-                for own in ("", "own_")
-            )
-            model._longest = float(stored["longest"])
-            model._first_late = float(stored["first_late"])
+            steps = (stored[name] for name in ("times", "total", "cuts", "ends"))
+            model._curve = PopulationCurve(*steps, float(stored["seen"]))
             model._log_base = stored["log_base"] if "log_base" in stored else None
             model._n_intervals = int(stored["n_intervals"])
         return model
