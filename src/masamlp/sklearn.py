@@ -91,7 +91,7 @@ from masamlp.core.objectives import (
     make_objective,
     transform_members,
 )
-from masamlp.core.schedules import resolve_epoch_count
+from masamlp.core.schedules import cycle_ends, resolve_epoch_count
 from masamlp.core.trainer import (
     EvalSet,
     TrainerConfig,
@@ -177,7 +177,7 @@ class BaseMasaModel(BaseEstimator):
         model_params: dict[str, Any] | None = None,
         objective: Any = None,
         eval_metric: Any = None,
-        early_stopping_rounds: int | None = None,
+        early_stopping_rounds: int | str | None = None,
         restore_best: bool = False,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
@@ -566,6 +566,13 @@ class BaseMasaModel(BaseEstimator):
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None,
     ) -> BaseMasaModel:
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
+        if isinstance(self.early_stopping_rounds, str):
+            if self.early_stopping_rounds != "cycle":
+                raise ValueError(
+                    "early_stopping_rounds must be a number of epochs, 'cycle' or None, got "
+                    f"{self.early_stopping_rounds!r}"
+                )
+            cycle_ends(self.lr_scheduler, self.n_epochs)
         fraction = self.validation_fraction
         if fraction is not None and (not isinstance(fraction, Real) or not 0 < fraction < 1):
             raise ValueError(

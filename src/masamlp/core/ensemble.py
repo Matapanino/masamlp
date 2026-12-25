@@ -44,7 +44,7 @@ from masamlp.core.optimizers import (
     optimizer_train,
     validate_optimizer_recipe,
 )
-from masamlp.core.schedules import resolve_epoch_count, resolve_schedule
+from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_schedule
 from masamlp.core.trainer import (
     NEVER_FINITE,
     NEVER_TRAINED,
@@ -441,8 +441,11 @@ def fit_vectorized(
         for _ in range(k)
     ]
     tracking = config.early_stopping_rounds is not None and bool(eval_sets)
+    cycles = []
+    if isinstance(config.early_stopping_rounds, str):
+        cycles = cycle_ends(config.lr_scheduler, config.n_epochs)
     stoppers = (
-        [EarlyStopper(config.early_stopping_rounds, metrics[0].minimize) for _ in range(k)]
+        [EarlyStopper(config.early_stopping_rounds, metrics[0].minimize, cycles) for _ in range(k)]
         if tracking
         else None
     )
@@ -658,7 +661,8 @@ def fit_vectorized(
             scheduler.step()
 
         optimizer_eval(optimizer)
-        due = [j for j in training if epoch % config.eval_every == 0 or epoch == stop_epochs[j] - 1]
+        all_due = epoch % config.eval_every == 0 or epoch + 1 in cycles
+        due = [j for j in training if all_due or epoch == stop_epochs[j] - 1]
         if eval_sets and due:
             evaluate(due, epoch)
 

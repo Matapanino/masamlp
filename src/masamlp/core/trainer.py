@@ -20,7 +20,7 @@ import copy
 import math
 import threading
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
@@ -44,7 +44,7 @@ from masamlp.core.device import (
 )
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
 from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, BinaryLogistic
-from masamlp.core.schedules import coslog4, resolve_epoch_count, resolve_schedule
+from masamlp.core.schedules import coslog4, cycle_ends, resolve_epoch_count, resolve_schedule
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
@@ -104,7 +104,8 @@ class TrainerConfig:
     # on TPU at tabular batch sizes. No effect on other devices.
     xla_fuse_steps: int = 1
     compile: bool = False
-    early_stopping_rounds: int | None = None
+    # Epochs, or "cycle": the first cycle of lr_scheduler that brought no better epoch.
+    early_stopping_rounds: int | str | None = None
     # Score the eval sets at epochs 0, k, 2k, ... and at the last one.
     eval_every: int = 1
     random_state: int | None = None
@@ -167,9 +168,13 @@ class StoppedFit(Exception):
 
 
 class EarlyStopper:
-    def __init__(self, patience: int, minimize: bool) -> None:
+    """Stops after ``patience`` epochs without a better one or, with ``cycles`` (numbers of
+    finished epochs), at the first of them since whose predecessor there was none."""
+
+    def __init__(self, patience: int | str, minimize: bool, cycles: Sequence[int] = ()) -> None:
         self.patience = patience
         self.minimize = minimize
+        self.cycles = cycles
         self.best_value = np.inf if minimize else -np.inf
         self.best_epoch = -1
         self._bad_epochs = 0
@@ -192,7 +197,12 @@ class EarlyStopper:
 
     @property
     def should_stop(self) -> bool:
-        return self._bad_epochs >= self.patience
+        if not self.cycles:
+            return self._bad_epochs >= self.patience
+        finished = self.best_epoch + self._bad_epochs + 1
+        if finished not in self.cycles[1:]:
+            return False
+        return self.best_epoch < self.cycles[self.cycles.index(finished) - 1]
 
     def state(self) -> list:
         return [float(self.best_value), self.best_epoch, self._bad_epochs]
@@ -854,8 +864,12 @@ class Trainer:
             evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets}
         )
         tracking = config.early_stopping_rounds is not None and bool(eval_sets)
+        cycles = []
+        if isinstance(config.early_stopping_rounds, str):
+            cycles = cycle_ends(config.lr_scheduler, config.n_epochs)
         stopper = (
-            EarlyStopper(config.early_stopping_rounds, metrics[0].minimize) if tracking else None
+            EarlyStopper(config.early_stopping_rounds, metrics[0].minimize, cycles)
+            if tracking else None
         )
         best_state: dict[str, Tensor] | None = None
 
@@ -1098,7 +1112,9 @@ class Trainer:
             # Evaluate (and pick the best checkpoint) on the EMA parameters
             # when enabled, then restore the live weights for the next epoch.
             last = epoch == executed_epochs - 1
-            due = bool(eval_sets) and (epoch % config.eval_every == 0 or last)
+            due = bool(eval_sets) and (
+                epoch % config.eval_every == 0 or last or epoch + 1 in cycles
+            )
             saved_params = None
             if ema_params is not None and (due or on_epoch is not None):
                 saved_params = _swap_in_params(model, ema_params)

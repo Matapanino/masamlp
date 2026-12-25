@@ -12,6 +12,8 @@ New:
   not. A model of yours registered as `"gnn"` needs another name now.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
+- `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
+  brought no better epoch.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
   and other augmentation).
 - Add `param_factors`, which scales the learning rate and weight decay of parameters

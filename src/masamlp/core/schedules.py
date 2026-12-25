@@ -79,6 +79,28 @@ def resolve_schedule(
     return _SCHEDULES[name]
 
 
+def cycle_ends(lr_scheduler: str, n_epochs: int) -> list[int]:
+    """The numbers of finished epochs, before the last one, after which the learning rate is
+    at a local minimum: where a cycle of the schedule ends."""
+    schedule = None  # "cosine", which torch computes, only falls
+    if lr_scheduler != "cosine":
+        schedule = resolve_schedule(lr_scheduler, parameter="lr_scheduler")
+    factors = [] if schedule is None else [
+        schedule(epoch / max(1, n_epochs)) for epoch in range(n_epochs + 1)
+    ]
+    ends = [
+        epoch for epoch in range(1, len(factors) - 1)
+        if factors[epoch - 1] > factors[epoch] <= factors[epoch + 1]
+    ]
+    if not ends:
+        raise ValueError(
+            f"lr_scheduler={lr_scheduler!r} has no cycle that ends before the last of "
+            f"{n_epochs} epochs; use one that has, such as 'coslog4', or give a number of "
+            "epochs: early_stopping_rounds=10"
+        )
+    return ends
+
+
 def resolve_epoch_count(n_epochs: int, stop_epoch: int | None) -> int:
     """Validate an optional executed-epoch count without changing the horizon."""
     if isinstance(n_epochs, bool) or not isinstance(n_epochs, Integral) or n_epochs < 0:

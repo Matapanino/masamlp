@@ -31,7 +31,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         model_params: dict[str, Any] | None = None,
         objective: Any = None,
         eval_metric: Any = None,
-        early_stopping_rounds: int | None = None,
+        early_stopping_rounds: int | str | None = None,
         restore_best: bool = False,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
