@@ -71,10 +71,11 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   targets of all rows, such as a mean per category. Make such a column for each fold, from its
   training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.
 - **Rare classes.** Where fewer than ten of the rows that choose the epoch are outside the largest
-  class, `cross_fit` warns: such a choice is mostly luck. A group whose rows all have the same
-  target counts as one row there. Take fewer folds, a larger `validation_fraction`, or a fixed
-  `n_epochs` without `restore_best`. The `"auc"` of three or more classes is the mean over the
-  classes, so that of a class with one or two rows counts as much as any other, without a warning.
+  class, `cross_fit` and `fit` warn: such a choice is mostly luck. For `cross_fit` a hundred equal
+  rows of one group say as much as one. Take fewer folds, or if there is one a larger
+  `validation_fraction`, or a fixed `n_epochs` without `restore_best`. The `"auc"` of three or
+  more classes is the mean over the classes, so that of a class with one or two rows counts as
+  much as any other, without a warning.
 - **Comparing settings.** The best of several `oof_score_` is too good, because it is the best one
   partly by luck: the more settings you try and the fewer rows you have, the more so. This holds
   for a fixed `n_epochs` that you chose by it, too. Score the setting that wins on rows that had
@@ -126,7 +127,7 @@ Describe how you will predict:
   only if the reason has nothing to do with the target, as for a shop that closed.
 - `as_of` is the day of the table, the last one that the targets have seen, also if you train
   later. Rows with a later `known` train no fold, and no fold holds out the days from the first
-  of them on. Leave them out of a later `refit` too.
+  of them on.
 - `gap` is the number of days between `as_of` and the first one that you predict: 0, the
   default, if that is the next, and -1 if it is `as_of` itself.
 - Features may use only what you know when you predict. The forecast that is made on Sunday for
@@ -136,10 +137,14 @@ Describe how you will predict:
 - Where a fold holds out few rows, such as one day of three shops, let them not choose the epoch:
   set `n_epochs`, and leave out `restore_best`. Or set a `validation_fraction`, as here. It draws
   its rows from all days that the fold learns from, not from the latest ones. If rows of
-  neighboring days are alike, such as those of one customer, they choose too late an epoch, and
-  a fixed `n_epochs` is better: the one that was best in the folds before.
-- For new rows, prefer `fitted.estimators_[-1].refit(X, y)` to the mean of all: the last fold
-  learned from the most rows. Without `restore_best` it is `clone(estimator).fit(X, y)`.
+  neighboring days are alike, such as those of one customer, they choose too late an epoch. Then
+  leave `n_epochs` as it is and set `stop_epoch` to one that was good for the folds before.
+- For new rows, prefer the last fold's model to the mean of all, because it learned from the most
+  rows. Its `refit` must not learn from rows that are not complete, as the folds did not: with
+  `done = known <= as_of` it is `fitted.estimators_[-1].refit(X[done], y[done])`, or without
+  `restore_best` `clone(estimator).fit(X[done], y[done])`.
+- If the targets of some rows come much later than the others', such as those of one shop, they
+  end the folds of all, and a warning names the first such day.
 - `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
   cut them off at the first day of each fold is in [survival.md](survival.md#one-fit-per-fold).
 
@@ -165,6 +170,14 @@ such as the learning rate, dropout or number of epochs may differ. Compare the r
 with a model trained on your own rows alone, and with one trained on both tables at once. Do so on
 rows that no part of the first fit has seen: `cross_fit(..., init_model=first)` on a table with rows
 that `first` was trained on gives scores that are too good.
+
+## If the training diverges
+
+A learning rate that is too high for the data can make the loss infinite after some good epochs.
+With `restore_best` or `early_stopping_rounds` the fit then ends at its best epoch before that and
+warns, and the other members of an ensemble go on. Without them, or if no epoch was good, it is a
+`NonFiniteError`: lower the `learning_rate`, or set `grad_clip`. In `refit` it is one as well.
+After a change, fit again before the `refit`, because its epochs were chosen with the old settings.
 
 ## Continue an interrupted fit
 
@@ -228,6 +241,9 @@ model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], callbacks=[log])
 
 `info.train_loss` and `info.evals_result` are keyed by ensemble member, and
 `info.state_dict(member)` copies a member's current weights. Read them during the
-call; what a callback returns is ignored. A fit that a callback stopped continues
-with the same call if it had a `checkpoint_dir`. That also holds when the call was
-interrupted later: members stopped before then train on until the callback stops them again.
+call; what a callback returns is ignored. With `n_ens > 1` in the default `ens_mode="loop"`, the
+members are trained one after the other and `info.stop()` ends only one of them: past a deadline
+each later one would stop after its first epoch and still count in the mean. There, raise an
+exception instead, and go on with the same call and `checkpoint_dir`. A fit that a callback
+stopped continues with the same call if it had a `checkpoint_dir`. That also holds when the call
+was interrupted later: members stopped before then train on until the callback stops them again.

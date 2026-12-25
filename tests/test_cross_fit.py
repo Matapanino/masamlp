@@ -30,7 +30,7 @@ from masamlp import (
     crossfit,
     time_folds,
 )
-from masamlp.core.metrics import get_metric
+from masamlp.core.metrics import NonFiniteError, get_metric
 
 KW = dict(model="realmlp", n_epochs=4, batch_size=32, device="cpu", random_state=3)
 
@@ -885,7 +885,9 @@ def test_what_folds_by_time_refuse():
         ("both be dates or both be numbers", dict(known=dates, as_of=dates[59])),
         ("both be dates or both be numbers", dict(known=time, as_of=dates[59])),
         ("no fold.*target of row 0, of day 0, was not complete", dict(known=time + 16, as_of=5)),
-        ("no fold.*day 4 .* 0 rows .* 40", dict(known=time + 16, as_of=59, test_days=40)),
+        ("no fold.*row 0, .* target an end, such as", dict(known=time + 16.0, as_of=5)),
+        ("no fold.*day 4 .* 0 rows .* 40.* more days",
+         dict(known=time + 16, as_of=59, test_days=40)),
     ):
         with pytest.raises(ValueError, match=match):
             time_folds(time, **{"test_days": 7, **kwargs})
@@ -943,7 +945,7 @@ def test_a_row_that_never_gets_its_target_is_named():
     known = np.where((shop == 2) & (day > 93), np.nan, day + 7.0)
     known[known > 399] = np.nan
     call = dict(known=known, as_of=399, test_days=7)
-    said = "row 284, of day 94, still has no target after 305 days, .* at most 7, .* day 392. "
+    said = "no fold holds out day 94 or .* row 284, .* on 399, and .* 20 others of the 619 rows"
     with pytest.warns(UserWarning, match=said) as given:
         time_folds(day, **call)
     assert len(given) == 1 and given[0].filename == __file__
@@ -952,18 +954,19 @@ def test_a_row_that_never_gets_its_target_is_named():
         warnings.simplefilter("error")
         folds = time_folds(day[stays], **{**call, "known": known[stays]})
         assert day[stays][folds[-1][1]].max() == 392
-        slow = np.random.default_rng(0).integers(0, 30, 400)  # days complete out of order
-        time_folds(np.arange(400), known=np.arange(400) + slow, as_of=399, test_days=7)
+        # A target with an end: the last 30 days have to wait, all of their rows.
+        folds = time_folds(np.arange(400), known=np.arange(400) + 30, as_of=399, test_days=7)
+        assert folds[-1][1].max() == 369
 
 
-def test_one_late_target_does_not_hide_another_that_never_comes():
-    """The target of day 10 took 200 days, all others one, and that of day 250 is missing."""
-    time = np.arange(400)
-    known = time + np.where(time == 10, 200.0, 1.0)
-    known[250], known[399] = np.nan, np.nan
-    with pytest.warns(UserWarning, match="row 250, .* after 149 days, .* at most 1, .* day 398"):
-        folds = time_folds(time, known=known, as_of=399, test_days=7)
-    assert time[folds[-1][1]].max() == 249
+def test_a_shop_whose_targets_are_late_ends_the_folds_of_the_others():
+    """Those of one shop take 7 days, those of the other one 37. Nobody waits longer."""
+    time, shop = np.repeat(np.arange(60), 2), np.tile([0, 1], 60)
+    known = time + np.where(shop == 1, 37, 7)
+    said = "no fold holds out day 23 .* row 47, .* 43 others of the 74 rows from that day on"
+    with pytest.warns(UserWarning, match=said):
+        folds = time_folds(time, known=known, as_of=59, test_days=3, n_splits=1)
+    assert time[folds[-1][1]].max() == 22
 
 
 def test_days_without_rows_are_lost_as_well():
@@ -972,7 +975,7 @@ def test_days_without_rows_are_lost_as_well():
     known = time + 6.0
     known[14] = np.nan
     call = dict(as_of=139, test_days=7)
-    with pytest.warns(UserWarning, match="row 14, of day 98, still has no target after 41 days"):
+    with pytest.warns(UserWarning, match="day 98 .* row 14, .* 0 others of the 6 rows"):
         folds = time_folds(time, known=known, **call)
     assert time[folds[-1][1]].max() == 91
     with warnings.catch_warnings():
@@ -988,7 +991,7 @@ def test_rows_that_wait_every_day_are_named():
     """An invoice of every day is never paid: no day is complete, but the others were."""
     time = np.repeat(np.arange(10), 3)
     known = np.where((np.arange(30) % 3 == 2) & (time >= 4), np.nan, time)
-    said = "row 14, of day 4, still has no target after 5 days, .* There are 5 such rows"
+    said = "day 4 .* row 14, .* 5 others of the 18 rows from that day on"
     with pytest.warns(UserWarning, match=said):
         [(train, held)] = time_folds(time, known=known, as_of=9, test_days=2, n_splits=1)
     assert np.unique(time[held]).tolist() == [2, 3]
@@ -1069,7 +1072,7 @@ def test_a_group_with_one_target_counts_once_for_the_choice_of_the_epoch():
     patient = np.repeat(np.arange(12), 100)
     ill = np.isin(patient, (3, 8)).astype(int)
     est = MasaClassifier(**{**KW, "n_epochs": 1}, restore_best=True, eval_metric="auc")
-    said = "only 1 rows outside its largest class, .* one target .* once: .* in each fold"
+    said = "only 1 rows outside its largest class, where a group counts once .* in each fold"
     with pytest.warns(UserWarning, match=said):
         cross_fit(est, X, ill, groups=patient, cv=2)
     with pytest.warns(UserWarning, match="only 6 rows, .* once: .* in each fold"):
@@ -1080,6 +1083,45 @@ def test_a_group_with_one_target_counts_once_for_the_choice_of_the_epoch():
         varies = np.where(patient < 6, X[:, 0] > 0, 0)  # within the patients, too
         cross_fit(est, X, varies, groups=patient, cv=2)
         cross_fit(est.set_params(restore_best=False), X, ill, groups=patient, cv=2)
+
+
+def test_an_ill_patient_with_most_of_the_rows_is_still_one():
+    """The patients that are ill have 300 rows each, the healthy ones 10."""
+    size = np.r_[300, 300, np.full(20, 10)]
+    patient = np.repeat(np.arange(22), size)
+    ill = (patient < 2).astype(int)
+    X = np.random.default_rng(0).normal(size=(800, 2)).astype(np.float32)
+    rows = np.arange(800)
+    folds = [(rows[patient % 2 != k], rows[patient % 2 == k]) for k in (0, 1)]
+    est = MasaClassifier(**{**KW, "n_epochs": 1}, restore_best=True, eval_metric="auc")
+    for odd, n in ((0, 1), (3, 4)):  # rows of an ill patient without a finding
+        labels = ill.copy()
+        labels[:odd] = labels[300:300 + odd] = 0
+        with pytest.warns(UserWarning, match=f"fold 0 validates on only {n} rows .*2 of 2 folds"):
+            cross_fit(est, X, labels, groups=patient, cv=folds)
+
+
+def test_a_fold_that_diverges_is_named(table, monkeypatch):
+    X, y = table
+    fit = MasaRegressor.fit
+
+    def diverges(self, X, y, *args, **kwargs):
+        if self.random_state == KW["random_state"] + 2:
+            raise NonFiniteError("Training loss became non-finite at epoch 12")
+        return fit(self, X, y, *args, **kwargs)
+
+    monkeypatch.setattr(MasaRegressor, "fit", diverges)
+    with pytest.raises(NonFiniteError, match="^fold 2: Training loss .* epoch 12$"):
+        cross_fit(MasaRegressor(**KW), X, y, cv=4)
+
+
+def test_what_every_fold_has_to_say_is_said_once(table):
+    X, y = table
+    est = MasaRegressor(**{**KW, "n_epochs": 1, "model": "realmlp", "model_params": None},
+                        ens_mode="vectorized", n_ens=2, compile=True)
+    with pytest.warns(UserWarning, match="compile") as given:
+        cross_fit(est, X, y, cv=3)
+    assert len(given) == 1 and given[0].filename == __file__
 
 
 def test_the_folds_by_time_of_the_readme(table):

@@ -212,8 +212,9 @@ these epochs and takes all other settings from `estimator` as they are then. Ano
 chosen with the old one. Another `learning_rate` or `batch_size` is not, but other epochs may be
 the best with it: fit again after a large change. The causes are trained one after the other: a
 callback that stops at a fixed time leaves less to the later ones, so give each its own list,
-`callbacks={1: [...], 2: [...]}`. `alive_at`, times for each row, `n_at_risk`, `save_model` and
-`load_model` work as above; there is no `predict`, quantile or mean time.
+`callbacks={1: [...], 2: [...]}`. Other `times` of the `estimator` count from the next `fit` or
+`refit` on; until then, give them to the prediction. `alive_at`, times for each row, `n_at_risk`,
+`save_model` and `load_model` work as above; there is no `predict`, quantile or mean time.
 
 The cumulative incidences and the probability of no event add up to 1 at every time. Without
 effects of the columns they are the Aalen-Johansen estimates, with two exceptions: half a row is
@@ -227,7 +228,7 @@ which only chose its epoch, of each cause until time 1:
 from sklearn.base import clone
 from sklearn.model_selection import StratifiedKFold
 
-chances = np.empty((len(X), 2))
+chances = np.empty((len(X), len(both.causes_)))
 for train, held in StratifiedKFold(5, shuffle=True, random_state=0).split(X, cause):
     fold = clone(both).fit(X[train], y[train], eval_set=[(X[held], y[held])])
     chances[held] = fold.predict_cumulative_incidence(X[held], [1])[:, :, 0]

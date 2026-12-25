@@ -44,7 +44,7 @@ from masamlp.survival import (
     time_of_auc,
     warn_of_gaps,
 )
-from masamlp.utils.notices import warn
+from masamlp.utils.notices import once, warn
 from masamlp.utils.validation import as_sample_weight
 
 _VALUES_AT_ONCE = 5_000_000  # of rows x causes (or members) x event times, as float64
@@ -126,7 +126,7 @@ class CompetingRisks(BaseEstimator):
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
         _warn_of_rows(y, weight, causes)
-        shared, estimators = not isinstance(callbacks, dict), []
+        shared, estimators, said = not isinstance(callbacks, dict), [], set()
         # The epochs of all members, the most of the causes before: of all of these causes, and
         # of those that no callback stopped.
         most = freely = 0
@@ -141,7 +141,7 @@ class CompetingRisks(BaseEstimator):
                 own = [note, *(_noting_stops(callback, stopped) for callback in own)]
             eval_set = [(X_other, _only(other, cause)) for X_other, other in sets] or None
             folders = _of_cause(k, cause, init_model, checkpoint_dir)
-            with _one_of_several(cause, folders["checkpoint_dir"], callbacks=True):
+            with _one_of_several(cause, folders["checkpoint_dir"], said):
                 estimators.append(clone(estimator).fit(
                     X, _only(y, cause), weight, eval_set=eval_set, callbacks=own,
                     **folders, **fit_params,
@@ -180,7 +180,7 @@ class CompetingRisks(BaseEstimator):
         causes = self.causes_
         self._check_init_model(init_model, causes)
         y, weight = _read(y, sample_weight, causes)
-        settings, estimators = self.estimator.get_params(deep=False), []
+        settings, estimators, said = self.estimator.get_params(deep=False), [], set()
         fitted, given = _what_chose(self.estimators_[0]), _what_chose(self.estimator)
         if "eval_metric" in self.estimators_[0]._missing_params():  # it could not be saved
             given["eval_metric"] = fitted["eval_metric"]
@@ -200,7 +200,7 @@ class CompetingRisks(BaseEstimator):
             if est.n_intervals != before[1]:
                 est._n_intervals = est.n_intervals
             folders = _of_cause(k, cause, init_model, checkpoint_dir)
-            with _one_of_several(cause, folders["checkpoint_dir"]):
+            with _one_of_several(cause, folders["checkpoint_dir"], said):
                 est = est.refit(X, _only(y, cause), weight, **folders, **refit_params)
             # So that the next refit can tell what was changed. The fit has noted what it used.
             noted = "batch_size", "n_intervals", "stop_epoch", "member_params"
@@ -550,10 +550,10 @@ def _what_chose(est: MasaSurvival) -> dict[str, Any]:
 
 
 @contextmanager
-def _one_of_several(cause: int, folder: Path | None, callbacks: bool = False) -> Iterator[None]:
-    """Around the fit of one cause: what was said of all causes together is not said again, and
-    an error names the cause. ``callbacks``: whether the call takes any."""
-    with warnings.catch_warnings():
+def _one_of_several(cause: int, folder: Path | None, said: set[str]) -> Iterator[None]:
+    """Around the fit of one cause: what was said of all causes together, or while another one
+    was trained, is not said again, and an error names the cause."""
+    with once(said), warnings.catch_warnings():
         warnings.filterwarnings("ignore", "valid_0 has (no|only) ")
         warnings.filterwarnings("ignore", GAPS)
         try:
@@ -564,12 +564,6 @@ def _one_of_several(cause: int, folder: Path | None, callbacks: bool = False) ->
                 text += (
                     ". The causes share their settings: another one, such as the learning_rate, "
                     "trains all of them anew and needs a new checkpoint_dir"
-                )
-            if folder is not None and callbacks:
-                text += (
-                    ". Or keep the settings, and with them the other causes: delete "
-                    f"{folder}, and let a callback end the training of this cause sooner, "
-                    f"callbacks={{{cause}: [...]}}"
                 )
             raise NonFiniteError(text) from err
 

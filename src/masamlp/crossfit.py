@@ -33,11 +33,12 @@ from sklearn.utils.metaestimators import available_if
 
 from masamlp.competing import CompetingRisks
 from masamlp.core.checkpoint import AnotherFit
+from masamlp.core.metrics import NonFiniteError
 from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _stratified_draw
 from masamlp.survival import GAPS
-from masamlp.utils.notices import warn
+from masamlp.utils.notices import once, warn
 from masamlp.utils.validation import as_sample_weight, check_consistent_length
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
@@ -270,7 +271,7 @@ def cross_fit(
     take = X.iloc if isinstance(X, pd.DataFrame) else X
     fitted = CrossFitted()
     estimators, preds, scores = [None] * len(splits), [None] * len(splits), np.empty(len(splits))
-    folders, order, done = None, range(len(splits)), []
+    folders, order, done, said = None, range(len(splits)), [], set()
     if checkpoint_dir is not None:
         folders = [Path(checkpoint_dir) / f"fold{i}" for i in order]
         # Without the file of folds, a fold that has a checkpoint finds out before anything is
@@ -290,13 +291,15 @@ def cross_fit(
         if folders is not None:
             extra["checkpoint_dir"] = folders[i]
         try:
-            with warnings.catch_warnings():
+            with once(said), warnings.catch_warnings():
                 warnings.filterwarnings("ignore", "valid_0 has (no|only) ")  # said above
                 warnings.filterwarnings("ignore", GAPS)
                 est.fit(
                     take[train], est._as_given(y[train]), None if weight is None else weight[train],
                     eval_set=[(take[chosen], est._as_given(y[chosen]))], **extra,
                 )
+        except NonFiniteError as err:
+            raise NonFiniteError(f"fold {i}: {err}") from err
         except AnotherFit as err:
             advice = "All folds have to be of one call: to"
             if done:  # it had the same rows and settings, as far as these can be compared
@@ -393,7 +396,6 @@ def time_folds(
             raise ValueError(f"known has {len(known)} values, but time has {len(time)}")
         if (early := known < time).any():
             raise ValueError(f"known of row {early.argmax()} is before its time")
-    gone = known == _NEVER
     days = time  # that a fold may hold out
 
     def name_of(day: int) -> str:
@@ -404,30 +406,26 @@ def time_folds(
         if same != dates:
             raise ValueError("time and as_of must both be dates or both be numbers")
         if (open_ := known > last).any():
-            days = time[time < time[open_].min()]
+            first = time[open_].min()  # the first day that no fold may hold out
+            row = np.flatnonzero(open_ & (time == first))[0]
+            reason = (
+                f"the target of row {row}, of day {name_of(first)}, was not complete on "
+                f"{name_of(last)}"
+            )
+            advice = (
+                "If few rows are late, give the target an end, such as whether it happens within "
+                "30 days, where known is 30 days after each row. Leave rows out only if the reason "
+                "has nothing to do with the target, like the closing of a shop"
+            )
+            days = time[time < first]
             if len(days) == 0:
-                row = np.flatnonzero(open_ & (time == time[open_].min()))[0]
-                raise ValueError(
-                    f"no fold: the target of row {row}, of day {name_of(time[row])}, was not "
-                    f"complete on {name_of(last)}, and no row is of a day before it"
-                )
-            took = np.sort((known - time)[~open_])
-            usual, most = (took[-(len(took) // 20 + 1)], took[-1]) if len(took) else (0, 0)
-            # A day that is still to come is as good as known.
-            waits = np.where(gone, last, known) - time > np.where(gone, usual, most)
-            waits &= open_
-            first = time[waits].min(initial=last + 1)
-            without = time[open_ & ~waits].min(initial=last + 1)  # the end if these had one
-            if without - first >= test_days and ((time >= first) & (time < without) & ~open_).any():
-                row = np.flatnonzero(waits & (time == first))[0]
+                raise ValueError(f"no fold: {reason}, and no row is of a day before it. {advice}")
+            late = open_[time >= first]
+            if not late.all() and time[~open_].max() - first >= test_days - 1:
                 warn(
-                    f"row {row}, of day {name_of(first)}, still has no target after "
-                    f"{last - first} days, although 95% of the others took at most {usual}, so no "
-                    f"fold holds out the days from there to day {name_of(without - 1)}. There are "
-                    f"{waits.sum()} such rows. A target with an end avoids this, such as whether "
-                    "it happens within 30 days, where known is 30 days after each row. Leave rows "
-                    "out only if the reason has nothing to do with the target, like the closing "
-                    "of a shop",
+                    f"no fold holds out day {name_of(first)} or a later one: {reason}, and neither "
+                    f"were those of {late.sum() - 1} others of the {len(late)} rows from that day "
+                    f"on. {advice}"
                 )
 
     folds: Splits = []
@@ -443,7 +441,9 @@ def time_folds(
                 f"complete, and a fold needs as many as it holds out, {len(held)}"
             )
             if not folds:
-                raise ValueError(f"no fold: {reason}. Take smaller test_days, or more rows")
+                raise ValueError(
+                    f"no fold: {reason}. Take smaller test_days, or a table of more days"
+                )
             warn(f"{len(folds)} of {n_splits} folds: {reason}")
             break
         folds.append((train, held))
@@ -745,23 +745,7 @@ def _check_fits(
                     f"on, {why[0]}, so it cannot select the best epoch; {why[1]}, or use other "
                     "folds"
                 )
-            less = est._too_few(seen)
-            counts, what = np.ones(len(seen), dtype=bool), "rows"
-            if classes is not None:
-                kinds, sizes = np.unique(seen, return_counts=True)
-                counts, what = seen != kinds[sizes.argmax()], "rows outside its largest class"
-            rows = counts.sum()
-            if groups is not None:  # a hundred equal rows of one patient say as much as one
-                own = pd.DataFrame(np.asarray(seen)).groupby(groups[valid], sort=False)
-                alike = (own.transform("nunique", dropna=False) == 1).all(axis=1).to_numpy()
-                rows = (counts & ~alike).sum() + len(np.unique(groups[valid][counts & alike]))
-                what += ", where a group with one target in all of its rows counts once"
-            if less is None and rows < 10:
-                less = (
-                    f"only {rows} {what}: too few to choose an epoch by; set n_epochs and leave "
-                    "out restore_best and early_stopping_rounds"
-                )
-            if less:
+            if less := est._too_few(seen, None if groups is None else groups[valid]):
                 few[i] = less
     if gaps:
         others = f" ({len(gaps)} of {len(fits)} folds have such times)" if len(gaps) > 1 else ""

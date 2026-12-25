@@ -588,22 +588,30 @@ def test_a_cause_whose_training_diverges(tmp_path, monkeypatch):
     with pytest.raises(NonFiniteError) as error:
         model.fit(X, y, callbacks=calls, checkpoint_dir=folder)
     said = str(error.value)
-    assert "for the cause 2: " in said and f"delete {folder / 'cause2'}, and" in said
-    assert "callbacks={2: [...]}" in said and "a new checkpoint_dir" in said
+    assert "for the cause 2: " in said and "a new checkpoint_dir" in said
     # Another learning rate does not go on in this folder.
     broken[0], slower = False, clone(model).set_params(estimator__learning_rate=1e-3)
     with pytest.raises(ValueError, match="cause1.* belongs to another fit.*learning_rate"):
         slower.fit(X, y, checkpoint_dir=folder)
     slower.fit(X, y, checkpoint_dir=tmp_path / "b")
-    # With the same settings the first cause is not trained again.
+    # With a best epoch before, a cause keeps that, and the others are not lost.
     broken[0] = True
-    for path in (folder / "cause2").iterdir():
-        path.unlink()
-    seen[1].clear(), seen[2].clear()
-    calls[2].append(lambda info: info.epoch == 2 and info.stop())
-    with pytest.warns(UserWarning, match="for the cause 2 after 3 of 8 epochs"):
-        model.fit(X, y, callbacks=calls, checkpoint_dir=folder)
-    assert seen == {1: [], 2: [0, 1, 2]}
+    seen[2].clear()
+    model.set_params(estimator__restore_best=True)
+    with pytest.warns(UserWarning, match="non-finite at epoch 3.* its best epoch before") as given:
+        model.fit(X, y, callbacks=calls, eval_set=[(X, y)])
+    assert given[0].filename == __file__
+    assert model.estimators_[1].best_iteration_ < 3 and seen[2] == [0, 1, 2]
+
+
+def test_what_all_causes_have_to_say_is_said_once():
+    X, time, event = table()
+    model = CompetingRisks(MasaSurvival(**{**TRAINED, "n_epochs": 1, "compile": True,
+                                           "ens_mode": "vectorized", "n_ens": 2,
+                                           "model": "realmlp"}), causes=[1, 2])
+    with pytest.warns(UserWarning, match="compile") as given:
+        model.fit(X, (time, event))
+    assert len(given) == 1
 
 
 def test_a_cause_whose_refit_diverges_is_named(tmp_path, monkeypatch):
@@ -622,6 +630,15 @@ def test_a_cause_whose_refit_diverges_is_named(tmp_path, monkeypatch):
         model.refit(X, (time, event))
     with pytest.raises(NonFiniteError, match="^for the cause 2: .*epoch 12.* new checkpoint_dir$"):
         model.refit(X, (time, event), checkpoint_dir=tmp_path)
+
+
+def test_a_refit_that_diverges_asks_for_another_fit():
+    X, time, event = table()
+    model = MasaSurvival(**TRAINED, restore_best=True)
+    model.fit(X, (time, event == 1), eval_set=[(X, (time, event == 1))])
+    model.set_params(learning_rate=1e30, optimizer="sgd")
+    with pytest.raises(NonFiniteError, match="non-finite at epoch .*fit again before the refit"):
+        model.refit(X, (time, event == 1))
 
 
 def test_causes_with_few_training_events_say_so_first():

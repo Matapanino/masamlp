@@ -56,10 +56,20 @@ New:
   warnings are errors, `fit` now stops.
 - A registered model may set `solved = True` and implement `solve(train, generator)`, which
   then takes the place of gradient training.
-- `refit` without a `sample_weight` warns if the fit had one: it does not repeat the weights.
+- `refit` without a `sample_weight` warns if the fit had one: it does not repeat the weights. The
+  same holds for `ple_bins`.
+- `fit` warns if fewer than ten validation rows, or for classes fewer than ten outside the
+  largest one, choose the epoch.
+- All warnings name the line of your code, also those that come from inside the training.
 
 Results that change without a new argument:
 
+- A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
+  `early_stopping_rounds`. It was an error that also lost the other members. `RealPack` still
+  drops such a member; if fewer than `top_k` are left it now warns and takes these.
+- A function of `sklearn.metrics` as `eval_metric` is maximized if its name ends in `_score`, like
+  `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
+  chosen.
 - `sample` draws a number inside its quantile bin as the values of `fit` are spread there,
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
   large on average. A model saved by an earlier version has to be fitted again for this.
