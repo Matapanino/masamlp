@@ -1,9 +1,11 @@
 import numpy as np
 import pytest
 import torch
+from torch.nn.attention import sdpa_kernel
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core import ensemble
+from masamlp.core.device import mps_functional
 from masamlp.models import build_model
 from masamlp.models.base import TokenEmbedding
 from masamlp.regressor import MasaRegressor
@@ -95,6 +97,49 @@ def test_attention_of_several_members_on_cuda():
     with ensemble.attention_inside_vmap(torch.device("cpu")):
         assert enabled()
     assert enabled()
+
+
+@pytest.mark.parametrize("model", ["ft_transformer", "reference", "tab_transformer"])
+def test_plain_attention_is_the_same_attention(model):
+    if model == "tab_transformer":
+        params = {**_TABT, "n_heads": 4, "dropout": 0.0}
+    else:
+        params = {"n_blocks": 2, "d_block": 16, "attention_n_heads": 4, "attention_dropout": 0.0,
+                  "ffn_dropout": 0.0, "official_attention": model == "reference"}
+        model = "ft_transformer"
+    torch.manual_seed(0)
+    net = build_model(model, params, 3, [4, 5], 2).double()
+    x_num, x_cat = torch.randn(6, 3).double(), torch.randint(1, 4, (6, 2))
+
+    def run():
+        net.zero_grad()
+        out = net(x_num, x_cat)
+        out.square().sum().backward()
+        return [out.detach(), *(p.grad.clone() for p in net.parameters() if p.grad is not None)]
+
+    usual = run()
+    blocks = [m for m in net.modules() if hasattr(m, "plain_attention")]
+    assert len(blocks) == 2
+    for block in blocks:
+        block.plain_attention = True
+    with sdpa_kernel([]):  # no kernel of PyTorch is allowed: only the formula is left
+        plain = run()
+    for one, other in zip(usual, plain, strict=True):
+        torch.testing.assert_close(one, other)
+
+
+@pytest.mark.skipif(not mps_functional(), reason="needs an Apple GPU")
+@pytest.mark.parametrize("model", ["ft_transformer", "tab_transformer"])
+def test_vectorized_transformers_train_on_mps(model, mixed_df):
+    X, y = mixed_df
+    scores = [
+        MasaRegressor(
+            model=model, model_params=dict(_FTT if model == "ft_transformer" else _TABT),
+            n_epochs=5, n_ens=2, ens_mode="vectorized", device=device, random_state=0,
+        ).fit(X, y).score(X, y)
+        for device in ("mps", "cpu")
+    ]
+    assert scores[0] == pytest.approx(scores[1], abs=0.1)
 
 
 def test_ft_transformer_num_embedding_idx_none_matches_main_pin():

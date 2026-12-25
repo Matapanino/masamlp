@@ -407,6 +407,11 @@ def fit_vectorized(
     tied = bool(shared_names)
     if not tied:  # moving to "meta" would separate what is shared
         base = base.to("meta")
+    if device.type in ("cuda", "mps"):
+        # The attention kernels of PyTorch for GPUs do not all have a backward pass inside vmap.
+        for module in base.modules():
+            if hasattr(module, "plain_attention"):
+                module.plain_attention = True
 
     def fmodel(p: dict, b: dict, x_num: Tensor, x_cat: Tensor) -> Tensor:
         return functional_call(base, (p, b), (x_num, x_cat), tie_weights=tied)

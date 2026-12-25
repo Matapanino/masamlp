@@ -275,9 +275,9 @@ Faster and leaner:
 
 Fixed:
 
-- `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a GPU without flash
-  attention, such as a T4. It ended in "LSE is not correctly aligned", an error of PyTorch's
-  memory-efficient attention for several members at once, which is no longer used there.
+- `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a T4 and on Apple GPUs.
+  It ended in "LSE is not correctly aligned" or in another error of PyTorch, whose attention
+  kernels cannot train several members at once on every GPU. The members now use the plain formula.
 - `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
   as it was, not as `False` in every row, and one of pandas' `boolean` type with that type
   instead of the words "True" and "False" or numbers.

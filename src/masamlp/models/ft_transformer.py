@@ -48,17 +48,25 @@ class _ReferenceAttention(nn.Module):
 
     def forward(self, query: Tensor, key: Tensor, value: Tensor,
                 need_weights: bool = False) -> tuple[Tensor, None]:
+        """``need_weights`` computes them one by one as ``nn.MultiheadAttention`` does."""
         def split(x: Tensor) -> Tensor:
             return x.reshape(x.shape[0], x.shape[1], self.n_heads, -1).transpose(1, 2)
 
-        result = F.scaled_dot_product_attention(
-            split(self.W_q(query)), split(self.W_k(key)), split(self.W_v(value)),
-            dropout_p=self.dropout if self.training else 0.0,
-        ).transpose(1, 2).reshape(query.shape)
+        q, k, v = split(self.W_q(query)), split(self.W_k(key)), split(self.W_v(value))
+        if need_weights:
+            weights = torch.softmax(q @ k.transpose(-2, -1) / math.sqrt(q.shape[-1]), -1)
+            result = F.dropout(weights, self.dropout, self.training) @ v
+        else:
+            result = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=self.dropout if self.training else 0.0
+            )
+        result = result.transpose(1, 2).reshape(query.shape)
         return (self.W_out(result) if self.W_out is not None else result), None
 
 
 class _FTBlock(nn.Module):
+    plain_attention = False  # True: without the kernels of PyTorch, see fit_vectorized
+
     def __init__(
         self,
         d_block: int,
@@ -90,7 +98,7 @@ class _FTBlock(nn.Module):
         identity = x
         z = x if self.attention_norm is None else self.attention_norm(x)
         query = z[:, :1] if query_only_cls else z
-        attn, _ = self.attention(query, z, z, need_weights=False)
+        attn, _ = self.attention(query, z, z, need_weights=self.plain_attention)
         if query_only_cls:
             # Only the [CLS] representation is needed downstream.
             x = identity[:, :1] + self.attention_residual_dropout(attn)
