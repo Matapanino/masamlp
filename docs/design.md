@@ -23,7 +23,8 @@ best epoch, or a fit that goes on from a checkpoint, get its own value back.
 hook write into the module that it gets, not into the network it was made for. If a copy
 predicts something else than the network, the fit warns and keeps its best epoch alone.
 Name buffers that hold training rows in a class attribute `static_state_keys`: the copies then
-share them, and epochs are kept without them.
+share them, and epochs and checkpoints are kept without them. This is only for what the training
+never changes: all epochs, the best one too, would get the last value of a memory that it fills.
 
 Because objectives never reduce, the trainer's single weighted reduction
 `(loss * w).sum() / w.sum()` gives every objective — built-in or custom —

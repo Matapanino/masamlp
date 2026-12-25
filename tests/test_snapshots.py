@@ -28,6 +28,7 @@ from masamlp.core.snapshots import _check_copy, choose_weights, copy_network
 from masamlp.data.dataset import TabularData
 from masamlp.generative import field_log_likelihood, sample
 from masamlp.models import _MODEL_REGISTRY, register_model
+from masamlp.models.grn import GRNNet
 
 # The rate of coslog4 is lowest after epochs 2, 5 and 11 of 24.
 _KW = dict(model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=24, batch_size=32,
@@ -591,6 +592,69 @@ def test_copies_share_the_rows_and_what_is_made_of_them(data):
     assert {"nodes", "cand_y", "keys.0.values"} <= buffers.keys() - own
     for name, buffer in buffers.items():
         assert (twin[name] is buffer) == (name not in own)
+
+
+def test_a_hook_that_keeps_the_largest_value(data, registered):
+    """The largest of all rows is often the largest of half of them."""
+    @registered
+    class Scaled(_Registered):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.embedding.register_forward_hook(
+                lambda m, args, out: setattr(self, "top", out.abs().max()))
+
+        def forward(self, x_num, x_cat):
+            return self.output_layer(self.embedding(x_num, x_cat) / self.top)
+
+    x, y, xv, yv = data
+    xv = np.r_[xv, 5 * np.abs(xv).max(keepdims=True).repeat(xv.shape[1], axis=1)]  # the last row
+    yv = np.r_[yv, 0]
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    alone = MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    with pytest.warns(UserWarning, match="snapshots .* best epoch alone"):
+        est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    np.testing.assert_array_equal(est.predict_proba(x), alone.predict_proba(x))
+
+
+@pytest.mark.parametrize("how", ["hook", "pre-hook", "forward"])
+def test_a_built_in_network_that_a_function_changes(data, registered, how):
+    """Its parts are built in, but the copies go on reading the scale of the first network."""
+    @registered
+    def scaled(embedding, out_dim):
+        net = GRNNet(embedding, out_dim)
+        net.scale = torch.nn.Parameter(torch.zeros(()))
+        if how == "hook":
+            net.register_forward_hook(lambda module, args, out: out * net.scale.exp())
+        elif how == "pre-hook":
+            net.output_layer.register_forward_pre_hook(lambda m, args: args[0] * net.scale.exp())
+        else:
+            whole = net.forward
+            net.forward = lambda x_num, x_cat: whole(x_num, x_cat) * net.scale.exp()
+        return net
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    alone = MasaClassifier(**kw, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    with pytest.warns(UserWarning, match="snapshots .* best epoch alone"):
+        est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    np.testing.assert_array_equal(est.predict_proba(x), alone.predict_proba(x))
+
+
+def test_a_network_that_needs_more_rows_than_the_trial_has(data, registered):
+    """The trial only shows what a network keeps of the rows that it sees."""
+    @registered
+    class Top(_Registered):
+        def forward(self, x_num, x_cat):
+            hidden = self.embedding(x_num, x_cat)
+            hidden.sum(1).topk(1 if self.training else len(yv) - 1)
+            return self.output_layer(hidden)
+
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
+    assert len(est.snapshot_weights_[0]) > 1
 
 
 @pytest.mark.parametrize("model", ["realmlp", "modernnca"])

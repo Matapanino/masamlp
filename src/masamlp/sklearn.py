@@ -51,6 +51,7 @@ stay linear, and two of them also feed the skip::
 from __future__ import annotations
 
 import copy
+import dataclasses
 import inspect
 import os
 import re
@@ -1185,9 +1186,10 @@ class BaseMasaModel(BaseEstimator):
 
         def predict(model: torch.nn.Module, other_rows: bool = False) -> np.ndarray:
             data, rows = valid.data, valid.rows
-            if other_rows:
+            if other_rows:  # with another mean, minimum and maximum
                 order = torch.arange(len(data) - 1, len(data) // 2 - 1, -1)
                 data = data.slice(order.to(data.x_num.device))
+                data = dataclasses.replace(data, x_num=-2 * data.x_num)
                 rows = None if rows is None else rows[order]
             return predict_transformed(
                 model,
