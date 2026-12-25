@@ -250,10 +250,11 @@ The cycles of `"coslog4"` end after 1/15, 1/5 and 7/15 of `n_epochs` (17, 51 and
 them: the last cycle, once begun, runs to its end.
 
 After the training, the kept epochs and the best one predict `valid_0` once more, as
-`predict` does, and get weights by greedy selection: ten times, the epoch that most improves
+`predict` does (a retrieval model leaves a row out of its own neighbors if `valid_0` is the
+training table), and get weights by greedy selection: ten times, the epoch that most improves
 the first metric of the mean joins it, and the best mean on the way is taken. An epoch that
-does not help gets no weight. This calls the metric up to ten times per kept epoch, which
-counts for a slow one. `snapshot_weights_` holds the result, one dict per member. Its keys
+does not help gets no weight. This calls the metric up to ten times for each of these
+epochs, which counts for a slow one. `snapshot_weights_` holds the result, one dict per member. Its keys
 count finished epochs, as `n_epochs` and `stop_epoch` do: the best epoch has the key
 `best_iteration_ + 1`. The scores of the fit, and so the best epoch and `best_score_`, can
 come from other predictions than these: `model="gpt"` takes fewer column orders during the
@@ -268,7 +269,7 @@ starts too.
 
 On `valid_0` no member's mixture is worse than its best epoch, but the mean of several
 members can be. The weights are fitted to these rows. With less than about a thousand of them
-do not expect a gain; with very few (some dozens, or a class with a handful of rows) the
+a gain can drown in their noise; with very few (some dozens, or a class with a handful of rows) the
 mixture can fit their noise and be worse than the best epoch on new rows. Predictions for `valid_0` know its labels, more so than with the best
 epoch alone: compare models on other rows, and for out-of-fold predictions that feed a stack
 or a blend, pass no `eval_set` and set `validation_fraction` in each fold.

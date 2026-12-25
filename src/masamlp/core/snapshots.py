@@ -7,6 +7,7 @@ on what each of them predicts for ``valid_0`` gives the epochs their weights.
 from __future__ import annotations
 
 import copy
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -48,8 +49,12 @@ def spare_copy(model: nn.Module) -> nn.Module:
     its eval cache fits its weights. It shares the buffers that no kept state holds, such as
     the rows of a retrieval model."""
     own = model.state_dict().keys() - set(getattr(model, "static_state_keys", ()))
-    shared = {id(buffer): buffer for name, buffer in model.named_buffers() if name not in own}
-    return copy.deepcopy(model, shared)
+    done = {id(buffer): buffer for name, buffer in model.named_buffers() if name not in own}
+    for module in model.modules():
+        for value in (*vars(module).values(), *module.buffers(recurse=False)):
+            if isinstance(value, Tensor) and not value.is_leaf:  # deepcopy refuses its graph
+                done[id(value)] = value.detach().clone()
+    return copy.deepcopy(model, done)
 
 
 @dataclass
@@ -95,7 +100,12 @@ def mix_epochs(
         model.invalidate_eval_cache()  # or all members would hold their encoded rows at once
     try:
         spare = spare_copy(model)  # with what it has learned outside its state
-    except Exception:  # such as a tensor of the last step, with its graph
+    except Exception as err:  # such as a list with a tensor of the last step and its graph
+        warnings.warn(
+            "snapshots cannot copy the trained network, so its other epochs predict without "
+            f"what it holds outside its state_dict(): {err}",
+            stacklevel=2,
+        )
         spare = kept.spare.to(module_device(model))
         if kept.schedule_t is not None:
             spare.set_schedule_t(kept.schedule_t)

@@ -9,6 +9,7 @@ import json
 import pickle
 import threading
 import weakref
+from contextlib import nullcontext
 
 import numpy as np
 import pandas as pd
@@ -404,19 +405,33 @@ def test_a_model_that_reads_its_schedule_when_it_predicts(tmp_path, data, regist
     np.testing.assert_array_equal(again.predict_proba(xv), est.predict_proba(xv))
 
 
-def test_a_model_that_keeps_a_tensor_of_its_last_step(data, registered):
+@pytest.mark.parametrize("how", ["attribute", "buffer", "list"])
+def test_a_model_that_keeps_a_tensor_of_its_last_step(data, registered, how):
+    """Its graph cannot be copied. The rest of what the model has learned is, and if the
+    tensor cannot be found, a warning says that the other epochs go without it."""
     @registered
     class Remembering(_Registered):
+        mean = 0.0
+
         def forward(self, x_num, x_cat):
-            out = super().forward(x_num, x_cat)
+            if self.training and how != "list":
+                self.mean = 3 + x_num.detach().mean(0)
+            out = super().forward(x_num - self.mean, x_cat)
             if self.training:
-                self.last = out
+                if how == "buffer":
+                    self.register_buffer("last", out, persistent=False)
+                else:
+                    self.last = [out] if how == "list" else out
             return out
 
     x, y, xv, yv = data
+    states = {}
     kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
-    est = MasaClassifier(**kw, snapshots=range(1, 25)).fit(x, y, eval_set=[(xv, yv)])
-    assert len(est.snapshot_weights_[0]) > 1
+    est = MasaClassifier(**kw, snapshots=range(1, 25))
+    with pytest.warns(UserWarning, match="state_dict") if how == "list" else nullcontext():
+        est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+    est.models_[0].last = None  # the check copies the network
+    assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
 
 
 @pytest.mark.parametrize("how", ["attribute", "buffer", "saved"])
@@ -775,6 +790,13 @@ def test_a_checkpoint_without_the_option_is_as_before(tmp_path, data, mode):
                        snapshots=snapshots).fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=folder)
         names.append(set(torch.load(folder / "member000.pt", weights_only=True)))
     assert names[1] ^ names[0] == {"snapshots"}
+    both = {"ema", "epochs", "fingerprint", "global_step", "optimizer", "overflows", "rng",
+            "scaler", "scheduler", "updates"}
+    assert names[0] == both | {
+        "loop": {"best_state", "evals_result", "extra_modules", "model", "should_stop", "stopper"},
+        "vectorized": {"evals_results", "kept", "kept_params", "lost", "params", "stoppers",
+                       "training"},
+    }[mode]
 
 
 FILES = {
@@ -793,17 +815,18 @@ def test_copies_and_saved_models_predict_alike(tmp_path, data, name):
     est = MasaClassifier(**kw, snapshots=np.array([3, 6, 9, 12])).fit(x, y, eval_set=[(xv, yv)])
     assert max(map(len, est.snapshot_weights_)) > 1
     want = est.predict_proba(xv)
+    near = _NEAR if name in ("retrieval", "gnn") else 1e-6
     est.save_model(str(tmp_path / "m"))
     loaded = MasaClassifier.load_model(str(tmp_path / "m"))
     for again in (pickle.loads(pickle.dumps(est)), copy.deepcopy(est), loaded):
-        np.testing.assert_allclose(again.predict_proba(xv), want, atol=_NEAR)
+        np.testing.assert_allclose(again.predict_proba(xv), want, atol=near)
         assert again.snapshot_weights_ == est.snapshot_weights_
         np.testing.assert_allclose(
-            again.predict_proba_members(xv), est.predict_proba_members(xv), atol=_NEAR)
+            again.predict_proba_members(xv), est.predict_proba_members(xv), atol=near)
     assert list(loaded.snapshots) == [3, 6, 9, 12]
     loaded.save_model(str(tmp_path / "again"))
     np.testing.assert_allclose(
-        MasaClassifier.load_model(str(tmp_path / "again")).predict_proba(xv), want, atol=1e-6)
+        MasaClassifier.load_model(str(tmp_path / "again")).predict_proba(xv), want, atol=near)
     assert not hasattr(clone(est), "snapshot_weights_")
     np.testing.assert_array_equal(
         clone(est).fit(x, y, eval_set=[(xv, yv)]).predict_proba(xv), want)
