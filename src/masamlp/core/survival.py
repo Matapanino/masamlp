@@ -7,7 +7,7 @@ row censored at the time of an event was still at risk of it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -47,14 +47,14 @@ def _counts(
 
 
 def _put_together(
-    events: np.ndarray, outlived: np.ndarray, enough: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """Steps that fewer than ``enough`` rows outlive, although a later one has enough, share
-    one size with their neighbors: that of the sums over them. If these do not come to
+    sizes: np.ndarray, events: np.ndarray, outlived: np.ndarray, enough: float
+) -> None:
+    """Give one size to the steps that fewer than ``enough`` rows outlive, although a later one
+    has enough, and to their neighbors: that of the sums over them. If these do not come to
     ``enough``, the next step lends the part of its events and rows that is missing. It keeps
     its own size, and so do the last steps, which few rows outlive because the others are
-    gone."""
-    died, lived = events.copy(), outlived.copy()
+    gone. Nothing changes where the sizes would come to more than before: then most rows had
+    their event at the next step, which says nothing about the time before it."""
     enough = min(enough, outlived.max())
     last, stop = np.flatnonzero(outlived >= enough)[-1], 0
     for start in np.flatnonzero(outlived[:last] < enough):
@@ -65,8 +65,22 @@ def _put_together(
             d, n, stop = d + events[stop], n + outlived[stop], stop + 1
         if n < enough:
             d, n = d + events[stop] * (enough - n) / outlived[stop], enough
-        died[start:stop], lived[start:stop] = d, n
-    return died, lived
+        if (stop - start) * np.log1p(d / n) < sizes[start:stop].sum():
+            sizes[start:stop] = np.log1p(d / n)
+
+
+def _unwatched(
+    time: np.ndarray, entry: np.ndarray, weight: np.ndarray | None, enough: float
+) -> np.ndarray:
+    """The stretches of time ``(k, 2)`` in which rows of less than the weight ``enough`` were
+    under observation, although later there were as many."""
+    entry = np.maximum(entry, 0.0)
+    at = np.unique(np.r_[0.0, entry, time])
+    come, gone = (np.bincount(np.searchsorted(at, x), weight, len(at)) for x in (entry, time))
+    watched = np.cumsum(come - gone)[:-1]  # from each of these times to the next
+    few = watched < min(enough, watched.max()) * (1.0 - 1e-9)
+    few[np.flatnonzero(~few)[-1] :] = False
+    return at[np.flatnonzero(np.diff(np.r_[False, few, False]))].reshape(-1, 2)
 
 
 def censoring_curve(
@@ -82,15 +96,17 @@ def censoring_curve(
 class PopulationCurve:
     """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
     steps up to ``total`` at ``times``, the times of their events. ``cuts`` are the ends of the
-    time intervals, ``ends`` the numbers of steps up to these, ``seen`` is the longest time of
-    all, and ``known`` the one from which on enough rows were under observation."""
+    time intervals, ``ends`` the numbers of steps up to these, and ``seen`` is the longest time
+    of all. In the stretches of time ``unwatched``, ``(k, 2)``, too few rows were under
+    observation; ``rate`` is the number of events per time and row."""
 
     times: np.ndarray
     total: np.ndarray
     cuts: np.ndarray
     ends: np.ndarray
     seen: float
-    known: float = 0.0
+    unwatched: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
+    rate: float = 0.0
 
     @classmethod
     def fit(
@@ -115,22 +131,23 @@ class PopulationCurve:
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         one = 1.0 if weight is None else float(np.mean(weight, dtype=np.float64))  # row
-        died, known = events, 0.0
+        late = {}
         if entry is not None:
             order = np.argsort(entry)
             size = np.ones(len(entry)) if weight is None else weight[order].astype(np.float64)
             entered = np.r_[0.0, np.cumsum(size)]
             first = np.searchsorted(entry[order], times)  # of the rows that enter then or later
             outlived = outlived - (entered[-1] - entered[first])
-            enough = min(10.0, 0.1 * len(time))
-            died, outlived = _put_together(events, outlived, enough * one)
-            known = max(float(entry[order[int(np.ceil(enough)) - 1]]), 0.0)
-            watched = time - np.maximum(entry, 0.0)
-            rate = events.sum() / (watched if weight is None else watched * weight).sum()
-            if known * rate <= 0.01:  # at that rate hardly anything happens before
-                known = 0.0
         # Else the curve would end at 0 and H0 at infinity.
-        outlived = np.where(outlived < 1e-9 * one, 0.5 * one, outlived)
+        sizes = np.log1p(events / np.where(outlived < 1e-9 * one, 0.5 * one, outlived))
+        if entry is not None:
+            enough = min(10.0, 0.1 * len(time)) * one
+            _put_together(sizes, events, outlived, enough)
+            watched = np.average(time - np.maximum(entry, 0.0), weights=weight)
+            late = dict(
+                unwatched=_unwatched(time, entry, weight, enough),
+                rate=float(events.sum() / (watched * one * len(time))),
+            )
         if cuts is None:
             share = np.cumsum(events)
             wanted = share[-1] * np.arange(1, n_intervals) / n_intervals
@@ -141,7 +158,14 @@ class PopulationCurve:
             if last > np.r_[-np.inf, cuts][-2]:  # else no row reaches the last interval
                 cuts = np.r_[cuts[:-1], last]
         ends = np.searchsorted(times, cuts, side="right")
-        return cls(times, np.cumsum(np.log1p(died / outlived)), cuts, ends, seen, known)
+        return cls(times, np.cumsum(sizes), cuts, ends, seen, **late)
+
+    def missed(self, start: np.ndarray, end: float) -> np.ndarray:
+        """About how many events a row would have between ``start`` and ``end`` in the times
+        ``unwatched``, if they were as frequent as in the others."""
+        first, last = self.unwatched.T
+        missing = np.minimum(last, end) - np.maximum(first, start[:, None])
+        return self.rate * missing.clip(0.0).sum(axis=1)
 
     @property
     def _starts(self) -> np.ndarray:
@@ -339,7 +363,7 @@ class SurvivalNLL(BaseMetric):
 
     Of a mean of several curves only the values at the cuts are known. In between it is taken
     to rise like the curve of all training rows. During a fit no cumulative hazard is above 87,
-    so of a row that entered when it should be higher the metric says nothing."""
+    so rows that entered when it should be higher are left out."""
 
     name = "survival_nll"
 
@@ -362,7 +386,10 @@ class SurvivalNLL(BaseMetric):
         share = -np.expm1(-step * factor) / np.where(died, step, 1.0)
         loss = lived - died * np.log(np.maximum(share, _TINY))
         if (entry := entries(y_true)) is not None:
-            loss -= self._lived(y_pred, *self.curve.locate(entry, np.zeros(len(entry))).T[:2])[0]
+            before = self._lived(y_pred, *self.curve.locate(entry, np.zeros(len(entry))).T[:2])[0]
+            loss = (loss - before)[before < 87.0]
+            if not len(loss):
+                raise UndefinedMetricError("all rows entered at a cumulative hazard above 87")
         return float(np.mean(loss))
 
     def _lived(

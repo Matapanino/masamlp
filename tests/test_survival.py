@@ -1489,29 +1489,67 @@ def test_many_later_rows_do_not_hide_what_happened_early():
     start = np.r_[np.zeros(10), np.ones(1000)]
     time = np.r_[1.0, np.full(9, 3.0), np.full(500, 2.0), np.full(500, 3.0)]
     ten = curve_of((start, time, (time < 3).astype(float)))
-    np.testing.assert_allclose(np.exp(-ten.total), [10 / 11.98232, 10 / 11.98232 * 509 / 1009],
-                               rtol=1e-6)
+    np.testing.assert_allclose(np.exp(-ten.total), [0.9, 0.9 * 509 / 1009])
 
 
-def test_predictions_from_a_time_that_nobody_was_watched_say_so():
+def test_a_step_at_which_most_rows_die_lends_nothing():
+    """Of ten rows, four leave at 2 and one has its event at 3. At 12 most of the thousand
+    that have come since die: ten of those would make the step at 3 thirteen times as large."""
+    start = np.r_[np.zeros(10), np.full(1000, 11.0)]
+    time = np.r_[np.full(4, 2.0), 3.0, np.full(5, 20.0), np.full(800, 12.0), np.full(200, 20.0)]
+    event = np.r_[np.zeros(4), 1.0, np.zeros(5), np.ones(800), np.zeros(200)]
+    curve = curve_of((start, time, event))
+    np.testing.assert_allclose(np.exp(-curve.total), [5 / 6, 5 / 6 * 205 / 1005])
+
+
+def test_the_times_at_which_hardly_anybody_was_watched():
+    """A hundred rows from 0 to 5, and a hundred others from 10 to 20."""
+    r = np.random.default_rng(0)
+    first, then = r.exponential(10, 100), 10 + r.exponential(10, 100)
+    start = np.repeat([0.0, 10.0], 100)
+    time = np.r_[np.minimum(first, 5), np.minimum(then, 20)]
+    event = np.r_[first < 5, then < 20].astype(float)
+    X = np.zeros((200, 1))
+    model = MasaSurvival(**UNTRAINED).fit(X, (start, time, event))
+    np.testing.assert_array_equal(model.unwatched_, [[5, 10]])
+    twice = MasaSurvival(**UNTRAINED).fit(X, (start, time, event), sample_weight=np.full(200, 0.1))
+    np.testing.assert_array_equal(twice.unwatched_, [[5, 10]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.predict_survival_function(X, [2, 5])
+        for name in _CURVES:
+            getattr(model, name)(X, alive_at=10)
+        model.predict_mean_time(X, until=5)
+    with pytest.warns(UserWarning, match="from 5.0 to 10.0.* 200 of the 200 rows"):
+        model.predict_survival_function(X, [2, 6])
+    for name in _CURVES:
+        with pytest.warns(UserWarning, match="from 5.0 to 10.0.* 3 of the 200 rows"):
+            getattr(model, name)(X, alive_at=np.r_[0, 5, 9, np.full(197, 10)])
+
+
+def test_predictions_from_a_time_that_nobody_was_watched_say_so(tmp_path):
     X, (start, time, event) = late_table(300)
     late = start > 0.1
     X, y = X[late], (start[late], time[late], event[late])
-    known = float(np.sort(y[0])[9])
+    tenth = float(np.sort(y[0])[9])
     model = MasaSurvival(**STILL, validation_fraction=0.3, restore_best=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model.fit(X, y, eval_set=[(X, y)])
         model.predict(X), model.score(X, y), model.evaluate(X, y)
-        assert model.first_time_ == known
-        assert MasaSurvival(**UNTRAINED).fit(X, y[1:]).first_time_ == 0
-        for at in (known, np.full(len(X), known)):
+        np.testing.assert_array_equal(model.unwatched_, [[0, tenth]])
+        assert MasaSurvival(**UNTRAINED).fit(X, y[1:]).unwatched_.shape == (0, 2)
+        for at in (tenth, np.full(len(X), tenth)):
             for name in _CURVES:
                 getattr(model, name)(X, alive_at=at)
-    for at in (0.0, np.r_[0.0, np.full(len(X) - 1, known)]):
-        for name in _CURVES:
-            with pytest.warns(UserWarning, match=f"before {known!r}, .* alive_at"):
-                getattr(model, name)(X, alive_at=at)
+    with pytest.raises(ValueError, match="alive_at must be a number or"):
+        model.predict_quantile(X, alive_at=[1.0, 2.0])
+    model.save_model(tmp_path / "m")
+    for saved in (model, MasaSurvival.load_model(tmp_path / "m")):
+        for at in (0.0, np.r_[0.0, np.full(len(X) - 1, tenth)]):
+            for name in _CURVES:
+                with pytest.warns(UserWarning, match=f"from 0.0 to {tenth!r}.* alive_at"):
+                    getattr(saved, name)(X, alive_at=at)
 
 
 def test_rows_that_enter_soon_after_the_start_say_enough_about_it():
@@ -1524,9 +1562,19 @@ def test_rows_that_enter_soon_after_the_start_say_enough_about_it():
         warnings.simplefilter("error")
         for unit in (1.0, 365.0):
             model.fit(X, (unit * start[at], unit * time[at], np.ones(at.sum())))
-            assert model.first_time_ == 0
+            np.testing.assert_allclose(model.unwatched_, [[0, unit * np.sort(start[at])[9]]])
             assert model.predict_survival_function(X[:1], [unit])[0, 0] == pytest.approx(
                 np.exp(-1), abs=0.04)
+
+
+def test_a_row_that_entered_beyond_the_reach_of_the_metric_is_left_out():
+    """During a fit no cumulative hazard is above 87. Of what comes later it cannot tell."""
+    curve = curve_of((np.zeros(4), np.arange(1.0, 5), np.ones(4)), n_intervals=4)
+    metric, y = SurvivalNLL(curve), np.array([[2.0, 1, 0], [4.0, 1, 3], [4.0, 0, 3]])
+    hazard = np.repeat([[0.1, 0.2, 87.3, 87.3]], 3, axis=0)
+    assert metric(y, hazard) == pytest.approx(metric(y[:1], hazard[:1]))
+    with pytest.raises(UndefinedMetricError, match="87"):
+        metric(y[1:], hazard[1:])
 
 
 def test_stretches_of_one_subject_need_an_eval_set():
@@ -1537,9 +1585,11 @@ def test_stretches_of_one_subject_need_an_eval_set():
     y = np.column_stack([np.r_[np.zeros(200), half], np.r_[half, time],
                          np.r_[np.zeros(200), event]])
     kw = {**STILL, "n_epochs": 2, "restore_best": True}
-    with pytest.warns(UserWarning, match="stretches of the same subjects"):
-        MasaSurvival(**kw, validation_fraction=0.3).fit(X, y)
     subject = np.tile(np.arange(200), 2)
+    fold = np.random.default_rng(0).random(400) < 0.8  # by row: some starts are without their end
+    for rows in (slice(None), fold):
+        with pytest.warns(UserWarning, match="stretches of the same subjects"):
+            MasaSurvival(**kw, validation_fraction=0.3).fit(X[rows], y[rows])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         MasaSurvival(**kw).fit(X, y, eval_set=[(X[:50], y[:50])])
