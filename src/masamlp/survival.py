@@ -25,6 +25,7 @@ from masamlp.core.survival import (
     IntegratedBrier,
     PopulationCurve,
     SurvivalNLL,
+    common_level,
     concordance_index,
     cox_baseline,
     cox_hazard,
@@ -41,7 +42,7 @@ OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
 _CURVES = "survival.npz"
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
-_ROWS_OF_A_MEAN = 20_000
+_ROWS_OF_A_MEAN = 10_000
 
 
 class MasaSurvival(BaseMasaModel):
@@ -261,50 +262,59 @@ class MasaSurvival(BaseMasaModel):
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
         located = self._curve.locate(time, event)
         if init_model is not None:
-            self._warn_of_other_times(located[seen])
+            self._warn_of_other_times(located[seen], init_model)
         return GroupedHazard(self._curve.hazard), located
 
-    def _warn_of_other_times(self, located: np.ndarray) -> None:
+    def _warn_of_other_times(self, located: np.ndarray, init_model: MasaSurvival) -> None:
         """Where the intervals of ``init_model`` do not suit the times of these rows."""
-        events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64))
-        share, n_intervals = events.max() / events.sum(), len(self.times_)
+        n_intervals = len(self.times_)
+        events = np.bincount(located[located[:, 2] > 0, 0].astype(np.int64), minlength=n_intervals)
+        several = np.diff(self._curve.ends, prepend=0) > 1  # one factor suits a single time
+        share = (events * several).max() / events.sum()
         if n_intervals > 1 and (share == 1 or (n_intervals > 2 and share > 0.5)):
             warnings.warn(
                 f"{share:.0%} of the events are in one of the {n_intervals} time intervals of "
                 "init_model, where one factor stands for all times; the times need the same unit",
-                stacklevel=4,
+                stacklevel=5,
             )
-        if self.times_[-1] > self.last_time_:
+        known = init_model._curve.times
+        if np.mean(known > self.last_time_) > 0.02:  # the last few do not matter
             warnings.warn(
                 f"the curves are flat after {self.last_time_!r}, the longest time of the training "
-                f"rows; init_model knew the hazard until {float(self.times_[-1])!r}",
-                stacklevel=4,
+                f"rows; init_model knew the hazard until {float(known[-1])!r}",
+                stacklevel=5,
             )
 
     def _adapt_start(self, model: torch.nn.Module, train: TabularData) -> None:
         """The factors that ``model`` learned say how rows differ from the curve of the rows
         that it learned from. The curve of these rows already holds what they have in common,
-        so take the mean factor among the rows at risk out of each interval."""
+        so take that out of the factors in each interval."""
         bias = getattr(getattr(model, "output_layer", None), "bias", None)
         size = len(self.times_)
-        if self.objective == "cox" or bias is None or bias.shape[-1:] != (size,):
+        if self.objective == "cox":
+            return
+        if bias is None or bias.shape[-1:] != (size,):
+            warnings.warn(
+                f"model={self.model!r} has no output_layer with one bias per time interval: what "
+                "the training rows have in common, such as a higher risk than those of init_model, "
+                "counts twice at the start",
+                stacklevel=4,
+            )
             return
         rows = np.arange(len(train))
         if train.weight is not None:
             rows = np.flatnonzero(train.weight.numpy() > 0)
-        # Some are enough for a mean.
-        rows = rows[np.linspace(0, len(rows) - 1, min(len(rows), _ROWS_OF_A_MEAN)).astype(int)]
+        if len(rows) > _ROWS_OF_A_MEAN:  # these are enough
+            rows = np.random.default_rng(0).choice(rows, _ROWS_OF_A_MEAN, replace=False)
         some = train.slice(torch.from_numpy(rows))
         raw = predict_transformed(model, some, lambda out: out, self.eval_batch_size)
-        raw = np.minimum(raw, _MAX_LOG).reshape(len(rows), -1, size)
+        raw = np.minimum(raw, _MAX_LOG).reshape(len(rows), -1, size).astype(np.float64)
         at_risk = self._curve.at_risk(some.y.numpy().astype(np.float64))
-        if some.weight is not None:
-            at_risk *= some.weight.numpy()[:, None]
-        everyone = at_risk.sum(axis=0)
-        factor = np.stack([(at_risk * np.exp(raw[:, m])).sum(axis=0) for m in range(raw.shape[1])])
-        overall = factor.sum(axis=1, keepdims=True) / everyone.sum()
-        mean = np.where(everyone > 0, factor / np.where(everyone > 0, everyone, 1.0), overall)
-        shift = np.log(mean) if bias.ndim > 1 else np.log(mean).mean(axis=0)
+        weight = None if some.weight is None else some.weight.numpy().astype(np.float64)
+        level = common_level(raw, at_risk, weight)
+        if not (known := at_risk.any(axis=0)).all():  # intervals without an event of these rows
+            level[:, ~known] = level[:, known].mean(axis=1, keepdims=True)
+        shift = level if bias.ndim > 1 else level.mean(axis=0)
         with torch.no_grad():
             bias.sub_(torch.from_numpy(shift).to(bias))
 

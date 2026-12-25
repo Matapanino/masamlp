@@ -132,6 +132,28 @@ class PopulationCurve:
         return np.where(interval < last, self.hazard, (interval == last) * (lived + size))
 
 
+def common_level(
+    log_factor: np.ndarray, at_risk: np.ndarray, weight: np.ndarray | None = None
+) -> np.ndarray:
+    """What to subtract from ``log_factor`` ``(n, members, intervals)`` so that the hazards
+    ``at_risk * exp(log_factor)`` lead to as many events in each interval as the hazards
+    ``at_risk`` ``(n, intervals)`` themselves: ``(members, intervals)``.
+
+    A row has at most one event. With the mean factor, one row with an absurd factor would
+    make the others immortal, and where a step takes most rows the curves would be too high."""
+    at_risk, share = at_risk[:, None], np.ones((len(at_risk), 1, 1))
+    if weight is not None:
+        share = share * weight[:, None, None]
+    share = np.where(at_risk > 0, share, 0.0)
+    wanted = (share * np.exp(-at_risk)).sum(axis=0)
+    low, high = log_factor.min(axis=0), log_factor.max(axis=0)
+    while (high - low).max() > 1e-6:
+        middle = (low + high) / 2
+        left = (share * np.exp(-at_risk * np.exp(log_factor - middle))).sum(axis=0)
+        low, high = np.where(left < wanted, middle, low), np.where(left < wanted, high, middle)
+    return (low + high) / 2
+
+
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:
     """The cumulative hazard at the end of each interval, from the probability of the event
     in each and, in the last column, after them all. Sums of positive numbers only, so small

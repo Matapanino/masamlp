@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from scipy.optimize import brentq
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV, cross_val_score
@@ -27,6 +28,7 @@ from masamlp.core.survival import (
     cox_baseline,
     hazard_from_probabilities,
 )
+from masamlp.models import _MODEL_REGISTRY, register_model
 from masamlp.presets import realm_td_params, realmlp_params, realmlp_td_params
 
 OBJECTIVES = ("hazard", "cox")
@@ -684,7 +686,7 @@ def test_init_model_keeps_what_its_weights_mean(objective):
         order = np.argsort(first.predict(X))
         assert (np.diff(second.predict(X)[order]) >= 0).all()
     else:  # the same factors in the same intervals, on the curve of the new rows
-        # but for one number per interval: the rows at risk there have the mean factor 1.
+        # but for one number per interval: the rows have as many events as on the curve alone.
         base = np.diff([kaplan_meier(time, event, at) for at in np.r_[0, first.times_]])
         factor, own = (np.diff(first.predict_cumulative_hazard(rows), axis=1, prepend=0) / base
                        for rows in (X, new_X))
@@ -692,8 +694,11 @@ def test_init_model_keeps_what_its_weights_mean(objective):
         steps = np.diff([kaplan_meier(3 * new_time, new_event, t) for t in at], prepend=0)
         place = np.searchsorted(np.r_[0, first.times_[:-1], np.inf], at) - 1
         at_risk = steps * (3 * new_time[:, None] >= at) @ np.eye(len(base))[place]
-        some = np.unique(place)
-        factor[:, some] /= ((at_risk * own).sum(axis=0)[some] / at_risk.sum(axis=0)[some])
+        for i in np.unique(place):
+            wanted = np.exp(-at_risk[:, i]).sum()
+            factor[:, i] /= brentq(
+                lambda c, i=i, wanted=wanted: np.exp(-at_risk[:, i] * own[:, i] / c).sum() - wanted,
+                1e-2, 1e2)
         want = np.cumsum(steps * factor[:, place], axis=1)
         np.testing.assert_allclose(second.predict_cumulative_hazard(X, at), want, rtol=1e-4)
         np.testing.assert_array_equal(second.times_[:-1], first.times_[:-1])
@@ -1079,6 +1084,86 @@ def test_a_start_for_rows_whose_risk_a_column_explains(extra):
         np.testing.assert_allclose(curve.mean(axis=0), want, atol=0.02)
         # The rows still differ as they did.
         assert np.corrcoef(second.predict(own[0]), first.predict(own[0]))[0, 1] > 0.95
+
+
+def test_a_start_for_rows_most_of_which_die_at_one_time():
+    """The mean curve is that of the rows, although the mean factor is not 1 there."""
+    group = np.repeat([0.0, 1.0], 100)
+    X = np.column_stack([group, np.zeros(200)]).astype(np.float32)
+    event = np.repeat([1, 0, 1, 0], [10, 90, 90, 10])
+    y = np.where(event, 1.0, 2.0), event
+    kw = {**STILL, "n_epochs": 400}
+    first = MasaSurvival(**kw).fit(X, y)
+    second = MasaSurvival(**{**kw, "learning_rate": 0.0}).fit(X, y, init_model=first)
+    for model in (first, second):
+        np.testing.assert_allclose(model.predict_survival_function(X[::100], [1.0]),
+                                   [[0.9], [0.1]], atol=0.02)
+
+
+def test_one_strange_row_does_not_move_the_start_of_the_others():
+    X, time, event, _ = table(400)
+    kw = {**UNTRAINED, "numeric_scaler": "none", "n_epochs": 20, "n_intervals": 3}
+    first = MasaSurvival(**kw).fit(X, (time, event))
+    odd = X.copy()
+    odd[-1, 0], time[-1], event[-1] = 999.0, time.max(), 0  # high risk, and yet no event
+    curves = [
+        MasaSurvival(**{**kw, "learning_rate": 0.0}).fit(table, (time, event), init_model=first)
+        .predict_survival_function(X[:-1], [0.2, 1.0, 2.0]) for table in (X, odd)
+    ]
+    assert first.predict(odd[-1:]) > 0.999 and first.predict(X[:-1]).max() < 0.99
+    np.testing.assert_allclose(*curves, atol=0.01)
+
+
+def test_the_rows_that_the_start_is_computed_on_have_no_pattern(monkeypatch):
+    monkeypatch.setattr("masamlp.survival._ROWS_OF_A_MEAN", 1000)
+    rng = np.random.default_rng(0)
+    group = np.tile([0.0, 1.0], 1000)  # every second row
+    X = np.column_stack([group, rng.normal(size=2000)]).astype(np.float32)
+    y = np.minimum(rng.exponential(np.where(group > 0, 0.25, 1.0)), 1.0), np.ones(2000)
+    y[1][y[0] == 1] = 0
+    kw = {**STILL, "n_epochs": 60, "n_intervals": 3}
+    first = MasaSurvival(**kw).fit(X, y)
+    second = MasaSurvival(**{**kw, "learning_rate": 0.0}).fit(X, y, init_model=first)
+    want = np.exp(-kaplan_meier(*y, 0.3))
+    assert second.predict_survival_function(X, [0.3]).mean() == pytest.approx(want, abs=0.03)
+
+
+def test_a_start_whose_common_risk_cannot_be_taken_out():
+    class NoOutputLayer(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.last = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+
+        def forward(self, x_num, x_cat):
+            return self.last(self.embedding(x_num, x_cat))
+
+    X, time, event, _ = table()
+    register_model("no_output_layer")(NoOutputLayer)
+    model = MasaSurvival(model="no_output_layer", n_epochs=1, device="cpu")
+    try:
+        first = clone(model).fit(X, (time, event))
+        with pytest.warns(UserWarning, match="output_layer .* counts twice"):
+            clone(model).fit(X, (time, event), init_model=first)
+    finally:
+        del _MODEL_REGISTRY["no_output_layer"]
+
+
+def test_a_start_that_knew_the_hazard_for_longer():
+    rng = np.random.default_rng(0)
+    X, time = table(1000)[0], rng.exponential(1 / 0.3, 1000)
+    first = MasaSurvival(n_intervals=4, **UNTRAINED).fit(X, (np.minimum(time, 10), time <= 10))
+    with pytest.warns(UserWarning, match="flat after 5.0, .* init_model knew the hazard until 9"):
+        second = MasaSurvival(**UNTRAINED).fit(X, (np.minimum(time, 5), time <= 5),
+                                               init_model=first)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # What the second model knew ends at 5. A few later times do not matter.
+        MasaSurvival(**UNTRAINED).fit(X, (np.minimum(time, 5), time <= 5), init_model=second)
+        MasaSurvival(**UNTRAINED).fit(X, (np.minimum(time, 9.8), time <= 9.8), init_model=first)
+        # Each interval has one time, so one factor per interval loses nothing.
+        years = np.repeat([1.0, 2.0, 3.0], [600, 250, 150]), np.ones(1000)
+        first = MasaSurvival(**UNTRAINED).fit(X, years)
+        assert len(MasaSurvival(**UNTRAINED).fit(X, years, init_model=first).times_) == 3
 
 
 def test_a_start_that_knows_later_times_than_the_new_rows():
