@@ -117,7 +117,8 @@ def test_the_curves_step_at_the_events_of_the_training_rows_only(objective):
     assert (before[:, 0] == 0).all() and (at > before).all()
     np.testing.assert_allclose(before[:, 1:], at[:, :-1], rtol=1e-12)
     late = model.predict_cumulative_hazard(X[:3], [-1.0, 0.0, steps[-1], 10 * steps[-1], np.inf])
-    assert (late[:, :2] == 0).all() and (late[:, 2:] == at[:, -1:]).all()
+    assert (late[:, :2] == 0).all()
+    np.testing.assert_allclose(late[:, 2:], np.tile(at[:, -1:], 3), rtol=1e-12)
 
 
 def test_everybody_dies_at_the_same_time():
