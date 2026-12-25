@@ -113,10 +113,8 @@ lr, flat_cos weight decay, scheduled dropout, EMA) reproduce RealMLP bit for
 bit. Left trainable — the normal case — the rank-1 adapters move, so a `k=1`
 `realm` is a mild overparametrization of RealMLP rather than a copy of it.
 
-Two `realmlp` behaviours deliberately do **not** carry over:
+One `realmlp` behaviour deliberately does **not** carry over:
 
-- `linear_skip_idx` / `linear_skip_cols` (the additive linear skip) is not
-  implemented for `realm`; the estimator says so by name.
 - `ens_mode="vectorized"` is rejected. `realm` already vectorizes its inner
   ensemble; stacking whole models on top of it with `torch.func` is the wrong
   axis (k × `n_ens` member-forwards in one vmap). The outer `n_ens` axis
