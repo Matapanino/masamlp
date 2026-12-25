@@ -6,12 +6,20 @@ import os
 import uuid
 import warnings
 from collections.abc import Callable, Iterable
+from datetime import date
 from functools import partial
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from pandas.api.types import (
+    is_bool_dtype,
+    is_datetime64_any_dtype,
+    is_numeric_dtype,
+    is_object_dtype,
+)
 from sklearn.base import clone, is_classifier
 from sklearn.model_selection import (
     GroupKFold,
@@ -89,8 +97,9 @@ def cross_fit(
     ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, which
     makes them slightly optimistic; without them they are clean. Two things make them far too
     good: rows in time order with a number for ``cv``, because the folds then learn from later
-    rows (the README has a split for these), and a column of ``X`` made from the targets of all
-    rows, such as a mean per category, which has to be made within each fold.
+    rows (take :func:`time_folds` for these), and a column of ``X`` made from the targets of all
+    rows, such as a mean per category. Make it for each fold, from its training rows alone, and
+    fit the folds one by one, with ``cv=[(train, held_out)]``.
 
     Args:
         estimator: ``MasaClassifier``, ``MasaRegressor`` or a subclass of them, such as
@@ -243,6 +252,106 @@ def cross_fit(
         fitted.estimators_[0], y[scored], fitted.oof_prediction_[scored].astype(pred.dtype)
     )
     return fitted
+
+
+def time_folds(
+    time: Any,
+    *,
+    horizon: int,
+    known: Any = None,
+    today: Any = None,
+    skip: int = 0,
+    n_splits: int = 5,
+) -> Splits:
+    """Folds for the ``cv`` of :func:`cross_fit` that learn only from what was known before.
+
+    Each fold does what you will do today: it holds out ``horizon`` days, one after the other,
+    and learns from all rows whose target was complete ``skip`` days before the first of them.
+    The last fold holds out the last days, those before it the days before.
+
+    Args:
+        time: The day of every row, in any order: dates, whose time of day does not count, or
+            whole numbers, which may just as well count weeks. Several rows may have the same.
+        horizon: How many days you predict at once, counted by ``time``.
+        known: The day on which the target of a row is complete. For the sales of the next 7
+            days, the last of these. For whether something happens within 30 days, the end of
+            the 30, also where it happened sooner. By default the day of the row itself.
+        today: The last day that the targets have seen, which is not the date of the calendar
+            if the table was made before. Needed with ``known``. Rows with a later ``known``
+            are in no fold, as their targets can still change.
+        skip: How many days lie between today and the first day that you predict, 0 if that is
+            tomorrow.
+        n_splits: The number of folds. There are fewer, with a warning, if the first ones would
+            have nothing to learn from.
+
+    Returns:
+        A list of ``(train, held_out)`` row numbers, the earliest fold first.
+    """
+    whole = ("horizon", horizon, 1), ("skip", skip, 0), ("n_splits", n_splits, 1)
+    for name, value, least in whole:
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < least:
+            raise ValueError(f"{name} must be a whole number, at least {least}, got {value!r}")
+    time, dates = _as_days(time, "time")
+    if known is None:
+        known = time
+    else:
+        if today is None:
+            raise ValueError(
+                "known needs today, the last day that the targets have seen: a row that was not "
+                "complete by then must not count"
+            )
+        known, same = _as_days(known, "known")
+        if same != dates:
+            raise ValueError("time and known must both be dates or both be numbers")
+        if len(known) != len(time):
+            raise ValueError(f"known has {len(known)} values, but time has {len(time)}")
+        if (early := known < time).any():
+            raise ValueError(f"known of row {early.argmax()} is before its time")
+    done = np.ones(len(time), dtype=bool)
+    if today is not None:
+        [last], same = _as_days([today], "today")
+        if same != dates:
+            raise ValueError("time and today must both be dates or both be numbers")
+        done = known <= last
+    if not done.any():
+        raise ValueError(f"no row is complete until {today!r}")
+
+    folds: Splits = []
+    end = time[done].max() + 1  # the day after a window
+    while len(folds) < n_splits:
+        begin = end - horizon
+        train = np.flatnonzero(known < begin - skip)
+        if len(train) == 0:  # and those before have still less
+            day = np.datetime64(int(begin - skip), "D") if dates else begin - skip
+            reason = f"before day {day} no row was complete, so there are no rows to train on"
+            if not folds:
+                raise ValueError(f"no fold: {reason}. Take a smaller horizon, or more rows")
+            warnings.warn(f"{len(folds)} of {n_splits} folds: {reason}", stacklevel=2)
+            break
+        folds.append((train, np.flatnonzero(done & (time >= begin) & (time < end))))
+        before = time[done & (time < begin)]
+        if len(before) == 0:  # rows that were complete before their day: there are none
+            break
+        end = begin - (begin - 1 - before.max()) // horizon * horizon  # past windows without rows
+    return folds[::-1]
+
+
+def _as_days(values: Any, name: str) -> tuple[np.ndarray, bool]:
+    """Whole numbers that count days, and whether the values were dates."""
+    if not isinstance(values, pd.Series | pd.Index):
+        values = pd.Series(values)
+    days = pd.Series(values).reset_index(drop=True)
+    if is_object_dtype(days) and all(isinstance(day, date) for day in days):
+        days = pd.to_datetime(days)
+    if is_datetime64_any_dtype(days) and not days.isna().any():
+        if days.dt.tz is not None:
+            days = days.dt.tz_localize(None)
+        return days.to_numpy().astype("datetime64[D]").astype(np.int64), True
+    if is_numeric_dtype(days) and not is_bool_dtype(days):
+        numbers = days.to_numpy(dtype=np.float64, na_value=np.nan)
+        if (numbers == np.floor(numbers)).all() and np.isfinite(numbers).all():
+            return numbers.astype(np.int64), False
+    raise ValueError(f"{name} must hold dates or whole numbers, and no missing values")
 
 
 def _seeds(estimator: BaseMasaModel, n_folds: int) -> list[int] | None:

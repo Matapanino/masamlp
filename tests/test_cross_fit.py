@@ -2,6 +2,7 @@
 
 import os
 import pickle
+import warnings
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -20,7 +21,13 @@ from sklearn.model_selection import (
     TimeSeriesSplit,
 )
 
-from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, cross_fit
+from masamlp import (
+    MasaClassifier,
+    MasaRegressor,
+    RealPackClassifier,
+    cross_fit,
+    time_folds,
+)
 from masamlp.core.metrics import get_metric
 
 KW = dict(model="realmlp", n_epochs=4, batch_size=32, device="cpu", random_state=3)
@@ -710,39 +717,119 @@ def test_index_labels_that_are_row_numbers_are_taken(table):
     assert np.isnan(fitted.oof_prediction_[:100]).all()
 
 
-def folds_of_the_readme(X, y, time, known, today, size="5, test_size=7"):
-    text = (Path(__file__).parents[1] / "README.md").read_text()
-    code = text.split("# time: of each row")[1].split("```")[0].split("fitted =")[0]
-    names = {"np": np, "TimeSeriesSplit": TimeSeriesSplit,
-             "X": X, "y": y, "time": time, "known": known, "today": today}
-    exec("\n" + code.split("\n", 2)[2].replace("5, test_size=7", size), names)
-    return [names[name] for name in ("X", "y", "time", "known", "cv")]
+@pytest.mark.parametrize("seed", range(30))
+def test_folds_by_time(seed):
+    """Against the rule row by row: what was complete ``skip`` days before the first held-out
+    day trains, and the held-out windows follow each other up to the last complete day."""
+    r = np.random.default_rng(seed)
+    n, horizon, skip, n_splits = r.integers(20, 200), r.integers(1, 9), r.integers(0, 4), 4
+    time = r.integers(0, 60, n) + 100
+    time[(time > 120) & (time < 120 + r.integers(1, 30))] = 120  # maybe a time without rows
+    known = time + (r.integers(0, 9, n) if seed % 2 else 5)
+    today = int(np.quantile(known, 0.9))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        folds = time_folds(time, known=known, today=today, horizon=horizon, skip=skip,
+                           n_splits=n_splits)
+    last = max(t for t, k in zip(time, known, strict=True) if k <= today)
+    windows = []
+    for train, held in folds:
+        ago = (last - time[held].max()) // horizon  # windows since then
+        end = last - ago * horizon
+        windows.append(ago)
+        begin = end - horizon + 1
+        rows = list(zip(range(n), time, known, strict=True))
+        assert held.tolist() == [i for i, t, k in rows if begin <= t <= end and k <= today]
+        assert train.tolist() == [i for i, _, k in rows if k <= begin - 1 - skip]
+        assert len(train) and len(held)
+    assert windows == sorted(set(windows), reverse=True) and windows[-1] == 0
+    skipped = set(range(windows[0])) - set(windows)  # had no rows
+    assert not any(last - (a + 1) * horizon < t <= last - a * horizon and k <= today
+                   for a in skipped for t, k in zip(time, known, strict=True))
+
+
+def test_folds_by_time_are_like_the_prediction_to_come():
+    """Three years of days, and today the first prediction is for the day after 15 more."""
+    time = np.arange(1096)
+    folds = time_folds(time, horizon=7, skip=15)
+    assert [int(time[held].min()) for _, held in folds] == [1061, 1068, 1075, 1082, 1089]
+    assert [time[held].min() - time[train].max() for train, held in folds] == [16] * 5
+
+
+def test_folds_by_dates_are_those_of_the_day_numbers():
+    hours = pd.Series(pd.date_range("2024-01-01", periods=24 * 40, freq="h"))[::-1]
+    day = (hours.dt.dayofyear - 1).to_numpy()
+    want = time_folds(day, known=day + 2, today=36, horizon=7, n_splits=3)
+    assert [len(held) for _, held in want] == [7 * 24] * 3
+    local = hours.dt.tz_localize("Asia/Tokyo")
+    dates = [stamp.date() for stamp in hours]
+    late = pd.Timedelta("53h")  # two days later, whatever the hour
+    end = pd.Timestamp("2024-02-06 13:00")
+    for time, known, today in (
+        (hours, hours.dt.floor("D") + late, end),
+        (hours.to_numpy(), (hours.dt.floor("D") + late).to_numpy(), np.datetime64(end)),
+        (local, local.dt.floor("D") + late, end.tz_localize("Asia/Tokyo")),
+        (dates, [day + pd.Timedelta("2D") for day in dates], end.date()),
+        (pd.Index(day), pd.Series(day + 2.0), 36.0),
+    ):
+        got = time_folds(time, known=known, today=today, horizon=7, n_splits=3)
+        for fold, other in zip(got, want, strict=True):
+            for rows, others in zip(fold, other, strict=True):
+                np.testing.assert_array_equal(np.sort(rows), np.sort(others))
+
+
+def test_what_folds_by_time_refuse():
+    time = np.arange(60)
+    dates = pd.Series(pd.date_range("2024-01-01", periods=60))
+    for match, kwargs in (
+        ("today", dict(known=time + 1)),
+        ("before its time", dict(known=time - 1, today=59)),
+        ("59 values, but time has 60", dict(known=time[1:], today=59)),
+        ("horizon", dict(horizon=0)),
+        ("horizon", dict(horizon=1.5)),
+        ("skip", dict(skip=-1)),
+        ("n_splits", dict(n_splits=0)),
+        ("both be dates or both be numbers", dict(known=dates, today=dates[59])),
+        ("both be dates or both be numbers", dict(known=time, today=dates[59])),
+        ("complete until 5", dict(known=time + 16, today=5)),
+        ("rows to train on", dict(known=time + 16, today=59, horizon=40)),
+    ):
+        with pytest.raises(ValueError, match=match):
+            time_folds(time, **{"horizon": 7, **kwargs})
+    for wrong in (["2024-01-01"] * 60, time + 0.5, np.r_[time[1:], np.nan], time > 3):
+        with pytest.raises(ValueError, match="time must hold dates or whole numbers"):
+            time_folds(wrong, horizon=7)
+    with pytest.warns(UserWarning, match="3 of 5 folds: before day 16 no row") as given:
+        folds = time_folds(time, known=time + 16, today=59, horizon=7)
+    assert given[0].filename == __file__ and len(folds) == 3
 
 
 def test_the_folds_by_time_of_the_readme(table):
-    """Several series, with rows in any order: every fold learns from times before its own."""
+    """Several series, with rows in any order."""
     X, y = table
     time = pd.Series(np.random.default_rng(1).permutation(np.repeat(np.arange(50), 3)))
-    time.index = known_at = np.arange(150)[::-1]  # labels that are not positions
-    known = pd.Series(time.to_numpy() + 2, index=known_at)
-    X, y, time, known, cv = folds_of_the_readme(X, y, time, known, today=49)
-    assert len(cv) == 5 and len(X) == len(y) == len(time) == 144
-    assert known.max() == 49 and time[cv[-1][1]].max() == 47
-    for train, held in cv:
-        assert time[train].max() == time[held].min() - 3
-    last = cross_fit(MasaRegressor(**KW), X, y, cv=cv)
-    assert np.isfinite(last.oof_prediction_[cv[-1][1]]).all()
+    time.index = np.arange(150)[::-1]  # labels that are not positions
+    text = (Path(__file__).parents[1] / "README.md").read_text()
+    code = "from masamlp import time_folds" + text.split("from masamlp import time_folds")[1]
+    names = {"cross_fit": cross_fit, "estimator": MasaRegressor(**KW), "X": X, "y": y,
+             "time": time, "known": time + 2, "today": 49}
+    exec(code.split("```")[0], names)
+    fitted = names["fitted"]
+    held = np.concatenate([rows for _, rows in fitted.splits_])
+    assert len(fitted.splits_) == 5 and time.iloc[held].max() == 47
+    np.testing.assert_array_equal(
+        np.sort(np.flatnonzero(np.isfinite(fitted.oof_prediction_))), np.sort(held))
 
 
-def test_the_folds_by_time_of_a_short_table(table):
-    """Targets that take 16 days: nothing was known before the first fold, so it is left out."""
+def test_a_column_made_from_targets_needs_folds_one_by_one(table):
+    """As the README says: each fold gets the column that its own training rows give."""
     X, y = table
-    time = np.repeat(np.arange(60), 3)[:150] + 10  # days 10 to 59
-    X, y, time, _, cv = folds_of_the_readme(X, y, time, time + 16, 59, "2, test_size=12")
-    assert time.max() == 43 and len(cv) == 1
-    train, held = cv[0]
-    assert time[held].min() == 32 and time[train].max() == 15
-    assert np.isfinite(cross_fit(MasaRegressor(**KW), X, y, cv=cv).oof_prediction_[held]).all()
+    fitted = []
+    for train, held in time_folds(np.arange(150) // 3, horizon=5, n_splits=2):
+        mean = pd.Series(y[train]).groupby(X["kind"].to_numpy()[train]).mean()
+        X_i = X.assign(mean=X["kind"].map(mean).astype(float))
+        fitted.append(cross_fit(MasaRegressor(**KW), X_i, y, cv=[(train, held)]))
+        assert np.isfinite(fitted[-1].oof_prediction_).sum() == len(held)
 
 
 def test_the_error_says_how_to_go_on_with_the_folds_of_a_generator(table, tmp_path):
