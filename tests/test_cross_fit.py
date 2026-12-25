@@ -255,13 +255,58 @@ def test_an_auc_that_cannot_choose_the_epoch_is_found_before_the_first_fit(
         cross_fit(est, X, y, cv=TimeSeriesSplit(3))
 
 
-def test_a_validation_fraction_is_not_used(table):
+@pytest.mark.parametrize("option", [dict(restore_best=True), dict(snapshots=[1, 2, 3])])
+def test_with_a_validation_fraction_no_prediction_has_seen_its_row(table, option):
+    """The rows that are predicted choose nothing: each fold sets some of its own aside."""
+    X, y = table
+    est = MasaRegressor(**KW, **option, validation_fraction=0.2)
+    fitted = cross_fit(est, X, y, cv=3)
+    for i, (train, held) in enumerate(fitted.splits_):
+        alone = clone(est).set_params(random_state=fitted.estimators_[i].random_state)
+        alone.fit(X.iloc[train], y[train])
+        np.testing.assert_array_equal(fitted.oof_prediction_[held], alone.predict(X.iloc[held]))
+        other = y.copy()
+        other[held] = other[held][::-1]
+        again = cross_fit(est, X, other, cv=[(train, held)])
+        want = cross_fit(est, X, y, cv=[(train, held)])
+        np.testing.assert_array_equal(again.oof_prediction_, want.oof_prediction_)
+    assert np.isfinite(fitted.oof_score_)
+
+
+def test_a_validation_fraction_keeps_groups_together(table, monkeypatch):
+    X, y = table
+    group = np.array(list("abcdefghij"))[np.arange(150) // 15]
+    seen, fit = [], MasaRegressor.fit
+
+    def look(self, X_train, y_train, *args, eval_set, **kwargs):
+        seen.append((X_train.index, eval_set[0][0].index))
+        return fit(self, X_train, y_train, *args, eval_set=eval_set, **kwargs)
+
+    monkeypatch.setattr(MasaRegressor, "fit", look)
+    X = X.reset_index(drop=True)
+    est = MasaRegressor(**KW, restore_best=True, validation_fraction=0.25)
+    fitted = cross_fit(est, X, y, cv=5, groups=group)
+    for (train, valid), (fold, held) in zip(seen, fitted.splits_, strict=True):
+        assert len(np.unique(group[valid])) == 2 and len(np.unique(group[train])) == 6
+        assert not set(group[valid]) & set(group[train])
+        assert sorted([*train, *valid]) == sorted(fold) and not set(valid) & set(held)
+
+
+def test_what_a_validation_fraction_in_cross_fit_refuses(table, tmp_path, no_fit):
     X, y = table
     est = MasaRegressor(**KW, restore_best=True, validation_fraction=0.2)
-    with pytest.warns(UserWarning, match="validation_fraction"):
-        fitted = cross_fit(est, X, y, cv=3)
-    plain = cross_fit(MasaRegressor(**KW, restore_best=True), X, y, cv=3)
-    np.testing.assert_array_equal(fitted.oof_prediction_, plain.oof_prediction_)
+    with pytest.raises(ValueError, match="needs a random_state"):
+        cross_fit(clone(est).set_params(random_state=None), X, y, cv=3, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        cross_fit(clone(est).set_params(validation_fraction=1.5), X, y, cv=3)
+    one = np.arange(150) // 75
+    with pytest.raises(ValueError, match="fold 0 trains on no rows"):
+        cross_fit(est, X, y, cv=2, groups=one)
+    labels = np.r_[np.zeros(146), np.ones(4)].astype(int)  # two of them train each fold
+    est = MasaClassifier(**KW, restore_best=True, validation_fraction=0.02, eval_metric="auc")
+    with pytest.raises(ValueError, match="fold 0 validates on"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        cross_fit(est, X, labels, cv=[(np.r_[:70, 146:147], np.r_[70:146, 147:150])])
 
 
 def test_a_class_that_a_fold_cannot_train_on(table):
@@ -909,7 +954,7 @@ def test_rows_without_a_target_yet(table):
 def test_few_rows_do_not_choose_an_epoch_unnoticed(table):
     X, y = table
     folds = time_folds(np.arange(150) // 3, test_days=1, n_splits=3)
-    with pytest.warns(UserWarning, match="fold 0 holds out only 3 rows.*3 of 3 folds"):
+    with pytest.warns(UserWarning, match="fold 0 validates on only 3 rows.*3 of 3 folds"):
         cross_fit(MasaRegressor(**KW, restore_best=True), X, y, cv=folds)
     with warnings.catch_warnings():
         warnings.simplefilter("error")

@@ -192,7 +192,7 @@ def test_only_training_rows_enter_late(table, metric):
 def test_every_fold_has_its_share_of_the_events(table):
     X, y = table
     y[:, 1] = np.arange(len(y)) % 12 == 0  # 20 events
-    with pytest.warns(UserWarning, match=r"fold 0 holds out only 4 events, .*fewer folds \(5 of 5"
+    with pytest.warns(UserWarning, match=r"fold 0 validates on only 4 events.*fewer folds \(5 of 5"
                       ) as given:
         fitted = cross_fit(MasaSurvival(**KW), X, y, cv=5)
     assert len(given) == 1  # not once more for every fit

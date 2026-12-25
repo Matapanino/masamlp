@@ -130,17 +130,19 @@ def cross_fit(
     The out-of-fold predictions are for blending, calibration, thresholds and scores. With
     ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, and with
     ``snapshots`` the weights of several epochs, which makes them slightly optimistic, more so
-    the fewer rows a fold holds out; without these they are clean. Two things make them far too
-    good: rows in time order with a number for ``cv``, because the folds then learn from later
-    rows (take :func:`time_folds` for these; what a ``MasaSurvival`` needs besides is in
-    docs/survival.md), and a column of ``X`` made from the targets of all rows, such as a mean
-    per category. Make it for each fold, from its training rows alone, and fit the folds one by
-    one, with ``cv=[(train, held_out)]``.
+    the fewer rows a fold holds out. They are clean without these, or if the estimator has a
+    ``validation_fraction``: every fold then sets this share of its training rows aside to choose
+    on, which do not train it. Two things make the predictions far too good: rows in time order
+    with a number for ``cv``, because the folds then learn from later rows (take
+    :func:`time_folds` for these; what a ``MasaSurvival`` needs besides is in docs/survival.md),
+    and a column of ``X`` made from the targets of all rows, such as a mean per category. Make it
+    for each fold, from its training rows alone, and fit the folds one by one, with
+    ``cv=[(train, held_out)]``.
 
     Args:
         estimator: ``MasaClassifier``, ``MasaRegressor``, ``MasaSurvival`` or a subclass of
             them, such as ``MasaClassifier(**realmlp_td_params(...), restore_best=True)``. It is
-            not changed. Its ``validation_fraction`` is not used.
+            not changed.
         X: All rows, as for ``fit``.
         y: Their targets. A classifier needs hard labels in a vector. They may be missing for
             rows that no fold uses.
@@ -156,7 +158,8 @@ def cross_fit(
             ``splits_`` of an earlier call: a blend of a classifier with a regressor, or of
             other targets, needs those.
         groups: Optional group of every row. No group may be on both sides of a fold. A number
-            of folds keeps them together; for a regression, those folds are not shuffled.
+            of folds keeps them together; for a regression, those folds are not shuffled. A
+            ``validation_fraction`` is then one of the groups.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
             call continues where it was interrupted. A splitter without a seed then goes on
             with the folds of the first call, and a warning says so; an iterable has to give
@@ -222,23 +225,30 @@ def cross_fit(
     folds = None if checkpoint_dir is None else Path(checkpoint_dir) / "folds.npz"
     if folds is not None:
         splits = _first_splits(folds, splits, split, len(y))
-    for i, fold in enumerate(splits):
-        if len(rows := np.intersect1d(np.concatenate(fold), missing)):
+    seeds, own = _seeds(estimator, len(splits)), None
+    aside = estimator.validation_fraction is not None and estimator._selects_epoch()
+    if aside:
+        estimator._check_validation_fraction()
+        if folds is not None and seeds is None:
             raise ValueError(
-                f"row {rows[0]} has no target, but fold {i} uses it. The folds of time_folds do "
-                "not, if known is missing there, too; for other folds leave such rows out"
+                "checkpoint_dir with validation_fraction needs a random_state: without one, every "
+                "call sets other rows aside"
             )
-    _check_splits(splits, estimator, y, weight, groups, classes, start)
-    times = estimator._common_times(y, weight, splits)
-    if folds is not None:
-        _keep_splits(folds, splits, len(y))
-        splits = _first_splits(folds, splits, split, len(y))  # maybe of another process
-    if estimator.validation_fraction is not None:
-        warnings.warn(
-            "cross_fit does not use validation_fraction: every fold validates on the rows "
-            "that it holds out",
-            stacklevel=2,
-        )
+    while splits is not own:  # again if another process was first to begin, with other folds
+        own = splits
+        _check_splits(own, weight, groups, len(y), missing)
+        fits = own
+        if aside:
+            fits = [
+                _set_aside(estimator, y, weight, groups, train, None if seeds is None else seeds[i])
+                for i, (train, _) in enumerate(own)
+            ]
+        _check_fits(fits, estimator, y, weight, classes, start)
+        learned = [(train, held) for (train, _), (_, held) in zip(fits, own, strict=True)]
+        times = estimator._common_times(y, weight, learned)
+        if folds is not None:
+            _keep_splits(folds, own, len(y))
+            splits = _first_splits(folds, own, split, len(y))
     if groups is None and (
         parts := estimator._apart((y[train], y[held]) for train, held in splits)
     ):
@@ -251,8 +261,7 @@ def cross_fit(
     take = X.iloc if isinstance(X, pd.DataFrame) else X
     fitted = CrossFitted()
     estimators, preds, scores = [None] * len(splits), [None] * len(splits), np.empty(len(splits))
-    seeds, folders, order = _seeds(estimator, len(splits)), None, range(len(splits))
-    done = []
+    folders, order, done = None, range(len(splits)), []
     if checkpoint_dir is not None:
         folders = [Path(checkpoint_dir) / f"fold{i}" for i in order]
         # Without the file of folds, a fold that has a checkpoint finds out before anything is
@@ -260,13 +269,14 @@ def cross_fit(
         begun = [any(folder.glob("member*.pt")) for folder in folders]
         order = sorted(order, key=lambda i: not begun[i])
     for i in order:
-        train, held = splits[i]
+        (train, chosen), (_, held) = fits[i], splits[i]
         est = estimators[i] = clone(estimator)
         if seeds is not None:
             est.set_params(random_state=seeds[i])
         if times is not None:
             est.set_params(times=times.tolist())
-        chosen = held if weight is None else held[weight[held] > 0]
+        if weight is not None:
+            chosen = chosen[weight[chosen] > 0]
         extra = dict(fit_params)
         if folders is not None:
             extra["checkpoint_dir"] = folders[i]
@@ -606,26 +616,24 @@ def _same(ones: Splits, others: Splits) -> bool:
 
 def _check_splits(
     splits: Splits,
-    estimator: BaseMasaModel,
-    y: np.ndarray,
     weight: np.ndarray | None,
     groups: np.ndarray | None,
-    classes: np.ndarray | None,
-    start: BaseMasaModel | None,
+    n_rows: int,
+    missing: np.ndarray,
 ) -> None:
-    """Find what would stop a later fold, or spoil its predictions, before the first fit."""
     if not splits:
         raise ValueError("cv gives no folds")
-    metrics = estimator.eval_metric
-    if isinstance(metrics, list | tuple) and not metrics:
-        raise ValueError("cross_fit needs an eval_metric to score the folds with, got none")
-    known, few = np.asarray(getattr(start, "classes_", ())).tolist(), {}
     for i, (train, held) in enumerate(splits):
         for rows in (train, held):
             if len(rows) and (
-                rows.dtype.kind not in "iu" or rows.min() < 0 or rows.max() >= len(y)
+                rows.dtype.kind not in "iu" or rows.min() < 0 or rows.max() >= n_rows
             ):
-                raise ValueError(f"fold {i} needs row numbers from 0 to {len(y) - 1}")
+                raise ValueError(f"fold {i} needs row numbers from 0 to {n_rows - 1}")
+        if len(rows := np.intersect1d(np.concatenate((train, held)), missing)):
+            raise ValueError(
+                f"row {rows[0]} has no target, but fold {i} uses it. The folds of time_folds do "
+                "not, if known is missing there, too; for other folds leave such rows out"
+            )
         if len(both := np.intersect1d(train, held)):
             raise ValueError(f"fold {i} has {len(both)} rows on both sides")
         if groups is not None and len(both := np.intersect1d(groups[train], groups[held])):
@@ -633,13 +641,57 @@ def _check_splits(
                 f"fold {i} has rows of the same group on both sides, such as {both[0]!r}; "
                 "use a splitter that reads groups"
             )
-        if weight is not None:
-            train, held = train[weight[train] > 0], held[weight[held] > 0]
         for rows, what in ((train, "trains on"), (held, "holds out")):
-            if not len(rows):
+            if not (len(rows) if weight is None else (weight[rows] > 0).any()):
                 raise ValueError(
                     f"fold {i} {what} no rows" + (" with a weight" if weight is not None else "")
                 )
+
+
+def _set_aside(
+    estimator: BaseMasaModel,
+    y: np.ndarray,
+    weight: np.ndarray | None,
+    groups: np.ndarray | None,
+    train: np.ndarray,
+    seed: int | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The rows that a fold trains on without ``validation_fraction`` of them, and these."""
+    if groups is not None:
+        there = groups[train] if weight is None else groups[train[weight[train] > 0]]
+        names = np.unique(there)
+        size = int(np.ceil(estimator.validation_fraction * len(names)))
+        some = np.random.default_rng(seed).choice(len(names), size, replace=False)
+        aside = np.isin(groups[train], names[some])
+        return train[~aside], train[aside]
+    own = clone(estimator).set_params(random_state=seed)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # cross_fit warns of rows that belong together
+        rest, _, _, [(aside, _)] = own._hold_out(
+            train[:, None], _targets(own, y, train), None if weight is None else weight[train]
+        )
+    return rest[:, 0], aside[:, 0]
+
+
+def _check_fits(
+    fits: Splits,
+    estimator: BaseMasaModel,
+    y: np.ndarray,
+    weight: np.ndarray | None,
+    classes: np.ndarray | None,
+    start: BaseMasaModel | None,
+) -> None:
+    """Find what would stop a later fold, or spoil its predictions, before the first fit. Each
+    has the rows to train on and those to choose the epoch on."""
+    metrics = estimator.eval_metric
+    if isinstance(metrics, list | tuple) and not metrics:
+        raise ValueError("cross_fit needs an eval_metric to score the folds with, got none")
+    known, few = np.asarray(getattr(start, "classes_", ())).tolist(), {}
+    for i, (train, valid) in enumerate(fits):
+        if weight is not None:
+            train, valid = train[weight[train] > 0], valid[weight[valid] > 0]
+        if not len(train):
+            raise ValueError(f"fold {i} trains on no rows: validation_fraction takes all groups")
         absent = [] if classes is None else np.setdiff1d(classes, y[train]).tolist()
         if missing := [label for label in absent if label not in known]:
             raise ValueError(
@@ -657,13 +709,13 @@ def _check_splits(
             except ValueError as err:
                 raise ValueError(f"fold {i}: {err}") from err
             first = est._resolve_metrics(objective)[0]
-            seen = est._encode_eval_target(_targets(est, y, held))
+            seen = est._encode_eval_target(_targets(est, y, valid))
             why = est._why_undefined(first, seen, out_dim=objective.out_dim(target))
         if est._selects_epoch():
             if why is not None:
                 raise ValueError(
-                    f"eval_metric {first.name!r} is undefined on the rows that fold {i} holds "
-                    f"out, {why[0]}, so it cannot select the best epoch; {why[1]}, or use other "
+                    f"eval_metric {first.name!r} is undefined on the rows that fold {i} validates "
+                    f"on, {why[0]}, so it cannot select the best epoch; {why[1]}, or use other "
                     "folds"
                 )
             less = est._too_few(seen)
@@ -676,8 +728,8 @@ def _check_splits(
                 few[i] = less
     if few:
         fold, less = next(iter(few.items()))
-        others = f" ({len(few)} of {len(splits)} folds have too few)" if len(few) > 1 else ""
-        warnings.warn(f"fold {fold} holds out {less}, or use fewer folds{others}", stacklevel=3)
+        others = f" ({len(few)} of {len(fits)} folds have too few)" if len(few) > 1 else ""
+        warnings.warn(f"fold {fold} validates on {less}, or use fewer folds{others}", stacklevel=3)
 
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:

@@ -170,10 +170,12 @@ here with a `MasaSurvival` (see [docs/survival.md](docs/survival.md)).
   same folds, and all regressors do. For any other blend, such as a classifier with a
   regressor, another target or another library, give the others `cv=fitted.splits_`.
 - **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
-  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. Without
-  these it is clean, unless a column of `X` was made from the targets of all rows, such as a mean
-  per category. Make such a column for each fold, from its training rows alone, and fit the folds
-  one by one with `cv=[(train, held_out)]`.
+  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. It is
+  clean without these, or if the estimator has a `validation_fraction`: every fold then chooses
+  on this share of its own training rows, which costs it these rows. In both cases a column of
+  `X` must not be made from the targets of all rows, such as a mean per category. Make such a
+  column for each fold, from its training rows alone, and fit the folds one by one with
+  `cv=[(train, held_out)]`.
   `sample_weight` counts in the training only, but rows of weight 0 are not scored.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.

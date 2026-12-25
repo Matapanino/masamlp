@@ -659,11 +659,7 @@ class BaseMasaModel(BaseEstimator):
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
                              "epoch_selection='member'")
-        fraction = self.validation_fraction
-        if fraction is not None and (not isinstance(fraction, Real) or not 0 < fraction < 1):
-            raise ValueError(
-                f"validation_fraction must be a number between 0 and 1, got {fraction!r}"
-            )
+        self._check_validation_fraction()
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
         if init_model is not None:
@@ -1574,6 +1570,13 @@ class BaseMasaModel(BaseEstimator):
                     f"eval_metric entries must be str/BaseMetric/callable, got {item!r}"
                 )
         return metrics
+
+    def _check_validation_fraction(self) -> None:
+        fraction = self.validation_fraction
+        if fraction is not None and (not isinstance(fraction, Real) or not 0 < fraction < 1):
+            raise ValueError(
+                f"validation_fraction must be a number between 0 and 1, got {fraction!r}"
+            )
 
     def _hold_out(
         self, X: Any, y: np.ndarray, sample_weight: Any, init_model: BaseMasaModel | None = None
