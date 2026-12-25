@@ -1275,8 +1275,8 @@ class BaseMasaModel(BaseEstimator):
             warn(
                 f"the training{who} diverged at epoch {at}: the loss or the predictions were not "
                 f"finite. The best epoch before, {best}, is kept and takes part in the "
-                "predictions, also if it is a bad one: see best_scores_ of the fitted estimator. Try a lower "
-                "learning_rate or grad_clip",
+                "predictions, also if it is a bad one: see best_scores_ of the fitted estimator. "
+                "Try a lower learning_rate or grad_clip",
                 each=True,
             )
 
