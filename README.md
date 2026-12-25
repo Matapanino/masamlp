@@ -170,16 +170,19 @@ The estimators are in `estimators_`, their rows in `splits_`.
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. For
-  one series, sort the rows by time and give `cv=TimeSeriesSplit(5, gap=gap)`. If the target
-  tells what happens up to `h` rows later, such as the sales of the next `h` days, `gap` has to
-  be at least `h - 1`: else the last training rows know a part of the first held-out targets.
-  It counts rows, not days. With several rows per time, split the times instead, as below. The
-  last fold learns from the most rows: for new ones, prefer `fitted.estimators_[-1].refit(X, y)`
-  to the mean of all.
+  one series, sort the rows by time and give `cv=TimeSeriesSplit(5, gap=gap)`. With several
+  series or rows per time, split the times instead, as below. If the target tells what happens
+  later, such as the sales of the next 7 rows, the last training rows know a part of the first
+  held-out targets. So let `gap` be the number of rows that the target looks ahead, or below the
+  number of different times: as many as in the series that needs the most for its next 7 rows.
+  No `gap` helps against a feature made of past targets, such as the last known sales of the
+  next 7 rows: it has to be old enough that all of it was known at the time of its row. The last
+  fold learns from the most rows: for new ones, prefer `fitted.estimators_[-1].refit(X, y)` to
+  the mean of all.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
-  `clone(estimator).fit(X, y)`. Give either one all that `cross_fit` got for the fit, such as
-  `sample_weight`, `ple_bins` and `init_model`.
+  `clone(estimator).fit(X, y)`. Give either one what `cross_fit` got for the fit, such as
+  `sample_weight`, `ple_bins` and `init_model`; `refit` takes no `callbacks`.
 
 ```python
 from sklearn.model_selection import TimeSeriesSplit

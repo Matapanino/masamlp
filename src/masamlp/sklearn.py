@@ -1020,6 +1020,8 @@ class BaseMasaModel(BaseEstimator):
                 FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)
                 for i in range(self.n_ens)
             ]
+            for checkpoint in checkpoints[1:]:
+                checkpoint.load()  # one of another fit is an error before any member trains
         results: list[Any] = [None] * self.n_ens
         groups = [[member] for member in range(self.n_ens)]
         if vectorized:

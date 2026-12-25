@@ -135,6 +135,16 @@ def test_another_device_keeps_its_own_kernel(tmp_path, data, monkeypatch, ens):
     assert steps == {3 * _KW["n_epochs"]}  # it continued
 
 
+def test_the_files_of_all_members_are_checked_before_one_is_trained(tmp_path, data):
+    x, y, xv, yv = data
+    kw = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, n_ens=2).fit(x, y, **kw)
+    (tmp_path / "member000.pt").unlink()
+    with pytest.raises(ValueError, match="member001.pt belongs to another fit"):
+        MasaClassifier(**_KW, n_ens=2).fit(x[1:], y[1:], **kw,
+                                          callbacks=[lambda _: pytest.fail("trained")])
+
+
 def test_another_fit_does_not_reuse_the_folder(tmp_path, data):
     x, y, xv, yv = data
     est = MasaRegressor(**_KW).fit(x, x[:, 0], checkpoint_dir=tmp_path)

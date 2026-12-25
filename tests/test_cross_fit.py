@@ -607,19 +607,22 @@ def test_checkpoints_whose_random_folds_are_lost(table, tmp_path):
         cross_fit(MasaRegressor(**KW), X, y, **call, callbacks=[lambda _: pytest.fail("trained")])
 
 
-@pytest.mark.parametrize("gone", ["member000.pt", "*.pt"])
+@pytest.mark.parametrize("gone, last", [
+    ("member000.pt", True), ("*.pt", True), ("member000.pt", False)])
 @pytest.mark.parametrize("listed", [False, True])
 def test_lost_random_folds_are_missed_before_the_first_one_is_trained_again(
-    table, tmp_path, gone, listed
+    table, tmp_path, gone, last, listed
 ):
     """Its checkpoint is gone too, as after a call that said to delete it."""
     X, y = table
     est, call = MasaRegressor(**KW, n_ens=2), dict(checkpoint_dir=tmp_path)
     cross_fit(est, X, y, cv=KFold(3, shuffle=True), **call)
-    for path in (tmp_path / "folds.npz", *(tmp_path / "fold0").glob(gone)):
+    folder = "fold0" if last else "fold*"
+    for path in (tmp_path / "folds.npz", *tmp_path.glob(f"{folder}/{gone}")):
         path.unlink()
     cv = KFold(3, shuffle=True)
-    with pytest.raises(ValueError, match=f"fold 1.* another fit.* delete all of {tmp_path}"):
+    with pytest.raises(ValueError, match="fold [01].* another fit.* delete folds.npz and fold0, "
+                                         f"fold1 .* in {tmp_path}"):
         cross_fit(est, X, y, cv=cv.split(X) if listed else cv, **call,
                   callbacks=[lambda _: pytest.fail("trained")])
 

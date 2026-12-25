@@ -112,8 +112,10 @@ def cross_fit(
             the same folds again. For one run at a time: two in one folder overwrite each
             other's checkpoints, or stop each other.
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
-            that has seen the rows makes the out-of-fold predictions too good, and a callback
-            that remembers something has to start afresh at epoch 0.
+            that has seen the rows makes the out-of-fold predictions too good. A callback that
+            remembers something has to start afresh at epoch 0. Its ``info.stop()`` ends the
+            training of one network, not of the folds after it, and a call that goes on from
+            ``checkpoint_dir`` trains that network further; ``early_stopping_rounds`` does not.
 
     The members of fold ``i`` get the seeds that follow those of fold ``i - 1``, without those
     that ``member_params`` gives to members of its own.
@@ -185,7 +187,7 @@ def cross_fit(
         folders = [Path(checkpoint_dir) / f"fold{i}" for i in order]
         # Without the file of folds, a fold that has a checkpoint finds out before anything is
         # trained whether its rows are the same.
-        begun = [(folder / "member000.pt").exists() for folder in folders]
+        begun = [any(folder.glob("member*.pt")) for folder in folders]
         order = sorted(order, key=lambda i: not begun[i])
     for i in order:
         train, held = splits[i]
@@ -203,8 +205,8 @@ def cross_fit(
             )
         except AnotherFit as err:
             raise ValueError(
-                f"fold {i}: {err}. All folds have to be of one call: to begin anew, delete all of "
-                f"{checkpoint_dir}"
+                f"fold {i}: {err}. All folds have to be of one call: to begin anew, delete "
+                f"folds.npz and fold0, fold1 and so on in {checkpoint_dir}"
             ) from err
         pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         if total is None:
