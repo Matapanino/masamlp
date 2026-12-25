@@ -544,7 +544,7 @@ class BaseMasaModel(BaseEstimator):
             seeded = self.random_state is not None
             members = any(o and "random_state" in o for o in self.member_params or ())
             with preserve_rng(seeded or members, move_on=not seeded), preserve_threads():
-                return self._fit(
+                return self._fit_checked(
                     X, y, sample_weight, eval_set, ple_bins, init_model,
                     checkpoint_dir, checkpoint_ignore, callbacks,
                 )
@@ -553,7 +553,7 @@ class BaseMasaModel(BaseEstimator):
             vars(self).update(before)
             raise
 
-    def _fit(
+    def _fit_checked(
         self,
         X: Any,
         y: Any,
@@ -1192,9 +1192,10 @@ class BaseMasaModel(BaseEstimator):
                     for member, epoch in zip(members, best, strict=True)
                 ],
             )
+        start = {} if init_model is None else {"init_model": init_model}
         return copied.fit(
-            X, y, sample_weight, ple_bins=ple_bins, init_model=init_model,
-            checkpoint_dir=checkpoint_dir, checkpoint_ignore=checkpoint_ignore,
+            X, y, sample_weight, ple_bins=ple_bins, checkpoint_dir=checkpoint_dir,
+            checkpoint_ignore=checkpoint_ignore, **start,
         )
 
     def _check_init_model(self, init_model: Any) -> None:
