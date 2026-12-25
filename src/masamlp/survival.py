@@ -297,19 +297,25 @@ class MasaSurvival(BaseMasaModel):
             )
 
     def _warn_of_later_times(self, time: np.ndarray, init_model: MasaSurvival) -> None:
-        """Where many events come after the curve of these rows ends, by that of ``init_model``."""
-        last, enough = float(self._curve.times[-1]), max(10, len(time) // 50)
+        """Where many events come after the curve of these rows ends, by that of ``init_model``
+        with as many events until then as these rows have."""
+        time, mine, known = np.sort(time), self._curve, init_model._curve
+        # One event of the last few rows says little about the time before it.
+        many = len(time) - np.searchsorted(time, mine.times) >= 10
+        end = len(many) - int(many[::-1].argmax()) if many.any() else len(many)
+        last, had = float(mine.times[end - 1]), mine.total[end - 1]
         # Until then enough of these rows were watched to say that nothing happens.
-        watched = max(last, np.sort(time)[-min(enough, len(time))])
-        known, total = init_model._curve.times, np.r_[0.0, init_model._curve.total]
-        rest = total[-1] - total[np.searchsorted(known, watched, side="right")]
-        left = np.exp(-self._curve.total[-1])
+        watched = max(last, time[-min(max(10, len(time) // 50), len(time))])
+        by, until = read_steps((known.times, known.total), np.array([last, watched]), 0.0)
+        rest = (known.total[-1] - until) * (had / by if by > 0 else 1.0)
+        left = np.exp(-had)
         later = left * -np.expm1(-rest) / (1 - left * np.exp(-rest))
         if later > 0.15:  # by chance it is often a tenth where few rows are watched to the end
             warnings.warn(
-                f"the curves are flat after {last!r}, the last event of the training rows. "
-                f"init_model knew the hazard until {float(known[-1])!r}, and by it {later:.0%} of "
-                "all events until then come later",
+                f"the curves say little after {last!r}: the training rows had no event later, or "
+                "fewer than ten of them were left. init_model knew the hazard until "
+                f"{float(known.times[-1])!r}, and by it {later:.0%} of all events until then come "
+                "later, unless the times have another unit",
                 stacklevel=5,
             )
 

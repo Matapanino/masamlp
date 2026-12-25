@@ -269,8 +269,7 @@ def common_level(
     Each row counts until its hazard in the interval comes to ``_MOST_OUTLIVED``, as if it was
     censored then. By its own factor a row hardly gets that far. So one without an event and
     with an absurd factor does not make all others immortal."""
-    lived, step = lived[:, None], step[:, None]
-    size = 1.0 if weight is None else weight[:, None, None]
+    size = 1.0 if weight is None else weight[:, None]
 
     def slope(factor: np.ndarray) -> np.ndarray:  # of the loss by the log factor
         outlived, own = lived * factor, step * factor
@@ -280,12 +279,15 @@ def common_level(
     # The curve suits all rows, so this is 0 for them. For a part of them it is not, by chance,
     # and most of the same chance is in the slopes at the other factors.
     wanted = slope(np.ones(()))
-    low, high = log_factor.min(axis=0), log_factor.max(axis=0)
-    while (high - low).max() > 1e-6:
-        middle = (low + high) / 2
-        more = slope(np.exp(log_factor - middle)) > wanted
-        low, high = np.where(more, middle, low), np.where(more, high, middle)
-    return (low + high) / 2
+    level = np.empty(log_factor.shape[1:])
+    for member, factors in enumerate(np.moveaxis(log_factor, 1, 0)):  # one at a time: they are big
+        low, high = factors.min(axis=0), factors.max(axis=0)
+        while (high - low).max() > 1e-6:
+            middle = (low + high) / 2
+            more = slope(np.exp(factors - middle)) > wanted
+            low, high = np.where(more, middle, low), np.where(more, high, middle)
+        level[member] = (low + high) / 2
+    return level
 
 
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:
