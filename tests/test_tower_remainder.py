@@ -11,6 +11,7 @@ import torch
 
 from masamlp import MasaClassifier
 from masamlp.core.optimizers import muon_param_groups
+from masamlp.models import _MODEL_REGISTRY
 from masamlp.models.base import FeatureEmbedding
 from masamlp.models.realmlp import RealMLPNet
 
@@ -148,14 +149,16 @@ def test_the_start_value_is_the_prior_alone(init_mode):
     assert net.remainder_layer.bias.tolist() == [0.0]
 
 
-@pytest.mark.parametrize("model", ["realmlp", "hierarchical_realmlp"])
-def test_one_group_of_all_columns_takes_the_tower_widths(tmp_path, model):
+@pytest.mark.parametrize("model", ["realmlp", "hierarchical_realmlp", "registered"])
+def test_one_group_of_all_columns_takes_the_tower_widths(tmp_path, monkeypatch, model):
+    monkeypatch.setitem(_MODEL_REGISTRY, "registered",
+                        lambda embedding, out_dim, **own: RealMLPNet(embedding, out_dim, **own))
     df = pd.DataFrame(np.random.default_rng(0).normal(size=(90, 3)), columns=list("abc"))
     levels = [{"values": [0.0, 1.0], "counts": [2, 3]}]
 
     def fit(**towers):
         params = {"hidden_sizes": [8, 7], "tower_groups": [[2, 0, 1]], **towers}
-        if model != "realmlp":
+        if model == "hierarchical_realmlp":
             params = {"backbone_params": params, "hierarchies": [{"feature": 0, "levels": levels}]}
         return MasaClassifier(model=model, model_params=params, num_embedding="pbld",
                               n_epochs=1, device="cpu").fit(df, np.arange(90) % 2)

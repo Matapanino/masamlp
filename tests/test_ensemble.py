@@ -286,6 +286,41 @@ def test_vectorized_drop_last_drops_the_short_batch(clf_data):
     assert steps(True) == 2 * 2 * 2
 
 
+def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
+    """Of a buffer outside the state, members that train together have one for all."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Counting(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("steps", torch.zeros(()), persistent=False)
+            self.register_buffer("cooled", torch.ones(()), persistent=False)
+            self.register_buffer("ones", torch.ones(1).expand(8), persistent=False)
+            self.register_buffer("replaced", torch.zeros(()), persistent=False)
+
+        def set_schedule_t(self, t):
+            self.cooled.mul_(0.5)
+            self.replaced = torch.tensor(float(t))  # not what the training reads
+
+        def forward(self, x_num, x_cat):
+            if self.training:
+                self.steps.add_(1)
+            return self.out(self.embedding(x_num, x_cat)) * (1 + self.steps) * self.ones.mean()
+
+    X, y, _, _ = clf_data
+    register_model("counting")(Counting)
+    try:
+        est = MasaClassifier(model="counting", n_ens=2, ens_mode="vectorized", n_epochs=3,
+                             batch_size=None, device="cpu", random_state=0)
+        nets = est.fit(X, y).models_
+        assert [int(net.steps) for net in nets] == [3, 3]
+        assert [float(net.cooled) for net in nets] == [0.125, 0.125]
+        assert [round(float(net.replaced), 6) for net in nets] == [0.666667, 0.666667]
+    finally:
+        del _MODEL_REGISTRY["counting"]
+
+
 def test_a_model_with_shared_weights_trains_the_same_in_both_modes(clf_data):
     from masamlp.models import _MODEL_REGISTRY, register_model
 

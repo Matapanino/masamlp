@@ -37,6 +37,12 @@ def test_a_nullable_boolean_column_comes_back(features):
     again = sample(est, 40, given=pd.DataFrame({"b": back[:40]}))["b"]
     known = back[:40].notna()
     assert (again[known] == back[:40][known]).all()
+    # Gaps in given need this type, also where the column had none in fit.
+    whole, gaps = x["b"].fillna(True), pd.DataFrame({"b": pd.array([True, False, None], "boolean")})
+    for values in (whole, whole.astype(bool), np.arange(60) % 2):
+        filled = sample(est.fit(x.assign(b=values), np.arange(60) % 2), 3, given=gaps)["b"]
+        assert filled.notna().all() and list(filled[:2]) == [True, False]
+        assert filled.dtype == ("boolean" if values.dtype != int else object)
 
 
 def test_a_boolean_column_read_as_a_number_comes_back():

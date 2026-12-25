@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
+from pandas.api.types import is_bool_dtype
 from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
@@ -113,7 +114,10 @@ def sample(
             known = column.notna().to_numpy()
             if not known.all():
                 filled = np.where(known, column.to_numpy(object), out[name].to_numpy(object))
-                column = pd.Series(filled, given.index).infer_objects()
+                filled = pd.Series(filled, given.index).infer_objects()
+                if isinstance(column.dtype, pd.BooleanDtype) and is_bool_dtype(out[name]):
+                    filled = filled.astype("boolean")
+                column = filled
             out[name] = column
     return (out, est.classes_[y]) if return_labels else out
 

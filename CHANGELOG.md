@@ -18,11 +18,11 @@ New:
   no longer evenly. In a skewed column, evenly drawn values of the last bin are far too
   large on average. A model saved by 0.16 has to be fitted again for this.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
-  a pair of columns) or are near each other in a learned space. They pass on their
-  targets, less half of what the inner network predicts for them. Any model that reads one
-  vector per row and has no loss of its own can be that network. The training rows decide
-  which columns connect rows; `key_columns` names some that must or must not. A model of
-  yours registered as `"gnn"` needs another name now.
+  a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
+  space. They pass on their targets, less half of what the inner network predicts for them.
+  Any model that reads one vector per row and has no loss of its own can be that network. The
+  training rows decide which columns connect rows; `key_columns` names some that must or must
+  not. A model of yours registered as `"gnn"` needs another name now.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
@@ -187,6 +187,8 @@ Fixed:
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device. A checkpoint of another version of masamlp names the two versions in the error, not
   the options that one of them lacks: finish an interrupted fit before you upgrade.
+- With `ens_mode="vectorized"`, every member of a registered model keeps what the training
+  wrote in place into a buffer with `persistent=False`, not only the first one.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
   train silently, and `optimizer_fused=True`, which has no effect there, now warns.
@@ -239,6 +241,8 @@ Fixed:
   `n_blocks=2` keeps them), and there and with `official_adapter_init` the first adapters
   start at random signs. Such fits give other results than before. Saved models load
   unchanged.
+- `linear_skip_cols` works with a registered model that takes `linear_skip_idx` but no
+  `linear_skip_lr_factor`. The default factor 1.0 was passed on and rejected.
 - A `tabm` with `first_layer_groups` can be pickled and saved with joblib. Models saved by
   earlier versions load unchanged. With `optimizer="muon"` its first layer is now updated
   by Muon, like that of a `tabm` without groups; AdamW updated it before.
