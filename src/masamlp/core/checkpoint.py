@@ -61,6 +61,8 @@ class FitCheckpoint:
         try:
             state = torch.load(self.path, map_location="cpu", weights_only=True)
         except (EOFError, OSError, RuntimeError, pickle.UnpicklingError) as err:
+            if isinstance(err, OSError) and err.errno is not None:
+                raise  # such as a missing permission: the file may be good
             raise ValueError(f"{self.path} is unreadable; delete it to train anew") from err
         self._check_same_fit(state["fingerprint"])
         return state
