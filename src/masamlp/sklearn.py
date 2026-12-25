@@ -723,8 +723,11 @@ class BaseMasaModel(BaseEstimator):
             )
         x_num, x_cat = pre.transform(X)
         width = x_num.shape[1] + sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
-        metrics = [{**(self.model_params or {}), **(member.get("model_params") or {})}.get("metric")
-                   for member in self.member_params or [{}]]
+        # The members' settings are checked later on.
+        nets = [member.get("model_params") for member in self.member_params or []
+                if isinstance(member, dict)]
+        metrics = [{**(self.model_params or {}), **(own if isinstance(own, dict) else {})}
+                   .get("metric") for own in nets or [None]]
         if self.model == "xrfm" and "full" in metrics and width > WIDE_INPUT:
             warnings.warn(
                 f"metric='full' of model='xrfm' holds a matrix of {width} x {width} inputs, one "
