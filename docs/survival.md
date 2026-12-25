@@ -25,17 +25,16 @@ model.score(X[800:], (time[800:], event[800:]))      # Harrell's concordance ind
 
 The target is a tuple `(time, event)`, an array or DataFrame with these two columns, or a
 structured array with one boolean and one numeric field, as in scikit-survival. The time comes
-first, whatever the columns are called. Times are positive, and the event is 1 if it happened
+first, whatever the columns are called. Times are not negative, and the event is 1 if it happened
 at that time, 0 if the row was censored then. `cross_val_score` and `GridSearchCV` cannot
 split a tuple, so give them another form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `init_model`, `refit` and saving work
 as for the other estimators. Weights also count in the curves of the training rows.
 `validation_fraction` keeps the share of events. A row of weight 0 still needs a valid time and
-event. An `init_model` needs the same `objective`, and the intervals of the new model are
-those of `init_model`: leave `n_intervals` at `None`. Except with `"cox"`, its `times_` and
-curve are kept, so the times must be in the same unit, and events after its last one count as
-censored there (with a warning).
+event. An `init_model` needs the same `objective`. With `"hazard"` the new model keeps its
+intervals, `times_` and curve: leave `n_intervals` at `None`, give the times in the same unit,
+and know that events after its last one count as censored there (with a warning).
 
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
@@ -60,7 +59,8 @@ intervals, so the curves of two rows may cross.
 
 **`"cox"`** has one output per row, a factor for all times. Its loss is the Cox partial
 likelihood, with Breslow's handling of ties, among the rows of each batch; small batches make
-it noisy. Where many rows have their event at the same time it finds too small differences
+it noisy, and a batch without an event teaches nothing. If events are rare, take a `batch_size`
+that holds several, or `"hazard"`, which learns from every row. Where many rows have their event at the same time it finds too small differences
 between rows: use `"hazard"` there. After the training, each member gets the baseline under
 which its hazard ratios make all training rows most likely. A network that fits these much
 better than new rows makes its curves too steep; compare `"ibs"` with that of `"hazard"` if
@@ -88,7 +88,8 @@ Curves rise only at the event times of the training rows, and `predict_quantile`
 of these.
 
 Only the order of the times counts in the training. Another unit, or any increasing
-transformation to positive times, gives the same network, unless `"ibs"` selects the epoch.
+transformation to times that are not negative, gives the same network, unless `"ibs"` selects
+the epoch.
 
 ## Metrics
 
@@ -96,7 +97,7 @@ transformation to positive times, gives the same network, unless `"ibs"` selects
 |---|---|
 | `"survival_nll"` | Default. The training loss of `"hazard"`. With `"cox"`, the partial likelihood of the rows of the `eval_set`: there is no baseline before the training has ended, and unlike the concordance index it also sees whether the hazard ratios have the right size. |
 | `"c_index"` | Harrell's concordance index of `predict`; larger is better. Only risks that are exactly equal count as ties. It sees the order of the rows and nothing else, and where the true curves cross and many rows are censored, a wrong order can score higher than the right one. So look at it, but select epochs by one of the other two. |
-| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the scored rows, from 0 to the last of `times_` that one of them could reach. With `"cox"`, the baseline is that of the scored rows; if these are few, that favors hazard ratios that are too large. |
+| `"ibs"` | Integrated Brier score, weighted by the censoring distribution of the scored rows, from 0 to the last of `times_` at which ten of them could have been seen (a tenth of them, if they are less than 100). With `"cox"`, the baseline is that of the scored rows; if these are few, that favors hazard ratios that are too large. |
 
 `"ibs"` differs from `integrated_brier_score` of scikit-survival. The time from 0 to the first
 of `times_` counts. The censoring distribution is that of the scored rows, so they may have

@@ -218,7 +218,8 @@ class MasaSurvival(BaseMasaModel):
         if init_model is not None:
             if init_model.objective != self.objective:
                 raise ValueError("init_model was fitted with other values of ['objective']")
-            if n_intervals not in (None, init_model._n_intervals):
+            learned = self.objective != "cox"  # one output per interval
+            if learned and n_intervals not in (None, init_model._n_intervals):
                 raise ValueError("init_model was fitted with other values of ['n_intervals']")
 
         time, event = y.T
@@ -246,17 +247,17 @@ class MasaSurvival(BaseMasaModel):
                     raise ValueError(message)
                 warnings.warn(message, stacklevel=3)
             cuts = self._curve.cuts
-            if len(cuts) > 1 and (rows[0][rows[1] > 0] <= cuts[0]).all():
+            if len(cuts) > 1 and (rows[0] <= cuts[0]).all():
                 warnings.warn(
-                    f"all {events} events happened in the first interval of init_model, up to "
-                    f"{cuts[0]:g}; times need the same unit",
+                    f"all times are in the first interval of init_model, up to {cuts[0]:g}; they "
+                    "need the same unit",
                     stacklevel=3,
                 )
         if self.objective == "cox":
             rank = np.unique(time, return_inverse=True)[1]
             scale = np.ones(len(y)) if weight is None else weight / weight.mean()
             return CoxPartialLikelihood(), np.stack([rank, event * seen, scale], axis=1)
-        return GroupedHazard(self._curve.hazard), np.hstack(self._curve.observe(time, event))
+        return GroupedHazard(self._curve.hazard), self._curve.locate(time, event)
 
     def _after_fit(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
         self._log_base = None
@@ -302,7 +303,8 @@ class MasaSurvival(BaseMasaModel):
 
     def _refit_params(self) -> dict[str, Any]:
         params = super()._refit_params()
-        if not getattr(self, "used_init_model_", False):  # its curve has them already
+        if self.objective == "cox" or not getattr(self, "used_init_model_", False):
+            # else the curve of init_model has them already
             params["n_intervals"] = self._n_intervals
         return params
 
@@ -418,8 +420,8 @@ def as_survival_target(y: Any) -> np.ndarray:
         time = np.asarray(time, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as err:
         raise ValueError(f"times must be numbers: {err}") from err
-    if not (np.isfinite(time) & (time > 0)).all():
-        raise ValueError("times must be positive and finite, and the time comes first in y")
+    if not (np.isfinite(time) & (time >= 0)).all():
+        raise ValueError("times must be finite and not negative, and the time comes first in y")
     try:
         event = np.asarray(event, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as err:

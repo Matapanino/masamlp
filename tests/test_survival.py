@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import pickle
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -176,7 +178,7 @@ def test_weights_count_as_copies_in_the_curves():
 # --------------------------------------------------------------------------- #
 def grouped_loss(curve, time, event, raw):
     objective = GroupedHazard(curve.hazard)
-    y = objective.prepare_target(np.hstack(curve.observe(time, event)))
+    y = objective.prepare_target(curve.locate(time, event))
     return objective.per_sample_loss(y, raw)
 
 
@@ -271,7 +273,7 @@ def test_extreme_outputs_keep_losses_and_gradients_finite():
     curve = PopulationCurve.fit(time, event, None, 5)
     cox = np.stack([np.unique(time, return_inverse=True)[1], event, np.ones(50)], axis=1)
     for objective, target, outputs in [
-        (GroupedHazard(curve.hazard), np.hstack(curve.observe(time, event)), len(curve.ends)),
+        (GroupedHazard(curve.hazard), curve.locate(time, event), len(curve.ends)),
         (CoxPartialLikelihood(), cox, 1),
     ]:
         for size in (1e2, 1e4):
@@ -286,7 +288,7 @@ def test_extreme_outputs_keep_losses_and_gradients_finite():
 def test_the_loss_has_the_right_slope_for_steps_of_any_size():
     for size in (1e-7, 1e-3, 0.0999, 0.1001, 1.0, 5.0):
         raw = torch.linspace(-20, 20, 41, dtype=torch.float32)[:, None].requires_grad_(True)
-        y = torch.tensor([[0.0, size]]).expand(41, 2)
+        y = torch.tensor([[0.0, 0.0, size]]).expand(41, 3)
         GroupedHazard([size]).per_sample_loss(y, raw).sum().backward()
         x = size * np.exp(raw.detach().numpy().astype(np.float64))
         np.testing.assert_allclose(raw.grad.numpy(), -x / np.expm1(np.minimum(x, 700)),
@@ -322,12 +324,13 @@ def test_the_brier_score_equals_plain_loops(grid):
     _, new_time, new_event, _ = table(60, seed=1, grid=grid)
     new_time[0], new_event[0] = np.sort(time[event == 1])[-3], 0.0  # censored at a cut
     curve = PopulationCurve.fit(time, event, None, 99)
-    cuts = curve.times[curve.ends]
+    cuts = np.r_[curve.times[curve.ends], 99.0]  # nobody was seen at the last
     metric = IntegratedBrier(cuts)
     rng = np.random.default_rng(0)
     hazard = np.cumsum(rng.exponential(0.2, (60, len(cuts))), axis=1)
-    scores, kept = [0.0], cuts[cuts < new_time.max()]
-    assert new_time[0] in kept
+    reach = [60 * kaplan_meier_of_censoring(new_time, new_event, t, before=True) for t in cuts]
+    scores, kept = [0.0], cuts[np.array(reach) >= 6]
+    assert new_time[0] in kept and len(kept) < len(cuts)
     for k, t in enumerate(kept):
         total = 0.0
         for i in range(60):
@@ -350,29 +353,57 @@ def test_the_brier_score_ends_where_no_scored_row_can_be_observed():
     y = pair([1.0, 2.0, 2.0], [1.0, 1.0, 0.0])
     a, b = np.array([[0.4, 0.9, 1.0]] * 3), np.array([[0.4, 0.9, 60.0]] * 3)
     assert metric(y, a) == metric(y, b)
-    with pytest.raises(UndefinedMetricError, match="censored before the first"):
+    with pytest.raises(UndefinedMetricError, match="could be seen at the first"):
         metric(pair([0.5, 0.9], [1.0, 0.0]), a[:2])
     for time, event in ([1.5, 2.5], [0.0, 0.0]), ([3.5, 4.0], [1.0, 0.0]):
         with pytest.raises(UndefinedMetricError, match="needs an event"):
             metric(pair(time, event), np.zeros(2))
 
 
-def test_no_curve_beats_the_true_one_in_expectation():
-    """99 rows have left before 7, when the last one dies in half of all samples."""
+@pytest.mark.parametrize("last", ["lives on", "leaves"])
+def test_no_curve_beats_the_true_one_in_expectation(last):
+    """Of 1000 rows, 480 leave at 4 and 20 are left: each dies at 7 in half of all samples and
+    else is seen until 11, or leaves at 9, so that nobody can be seen at the last cut."""
     metric = IntegratedBrier(np.array([1.0, 10.0]))
-    first, left = np.r_[np.ones(50), np.full(49, 4.0)], np.r_[np.ones(50), np.zeros(49)]
-    samples = pair(np.r_[first, 7.0], np.r_[left, 1.0]), pair(np.r_[first, 11.0], np.r_[left, 0.0])
-    def expected(last):
-        curve = np.tile(-np.log([0.5, last]), (100, 1))
-        return np.mean([metric(y, curve) for y in samples])
-    assert min((expected(last), last) for last in (0.05, 0.15, 0.25, 0.35, 0.45))[1] == 0.25
+    first, died = np.r_[np.ones(500), np.full(480, 4.0)], np.r_[np.ones(500), np.zeros(480)]
+    def expected(value):
+        curve, total = np.tile(-np.log([0.5, value]), (1000, 1)), 0.0
+        for dead in range(21):
+            gone = np.arange(20) < dead
+            time = np.r_[first, np.where(gone, 7.0, 11.0 if last == "lives on" else 9.0)]
+            total += math.comb(20, dead) / 2**20 * metric(pair(time, np.r_[died, gone]), curve)
+        return total
+    values = {value: expected(value) for value in (0.05, 0.15, 0.25, 0.35, 0.45)}
+    if last == "lives on":
+        assert min(values, key=values.get) == 0.25
+    else:  # the cut does not count, but in the one sample of 2**20 in which all 20 die
+        assert max(values.values()) - min(values.values()) < 1e-6
+
+
+def test_a_cut_needs_ten_rows_that_could_reach_it():
+    """The last row dies at 7 or leaves at 9. It must not matter which."""
+    metric = IntegratedBrier(np.array([1.0, 10.0]))
+    for time, event in ((7.0, 1.0), (9.0, 0.0), (11.0, 0.0)):
+        y = pair(np.r_[np.ones(50), np.full(49, 4.0), time],
+                 np.r_[np.ones(50), np.zeros(49), event])
+        curves = [np.tile(-np.log([0.5, value]), (100, 1)) for value in (1e-9, 0.25)]
+        assert metric(y, curves[0]) == metric(y, curves[1]) == pytest.approx(0.125)
 
 
 def test_a_shorter_follow_up_does_not_reward_a_curve_that_falls_too_low():
-    """99 rows left at 4, one lives on: by its own censoring nobody died after time 1."""
-    y = pair(np.r_[np.ones(50), np.full(49, 4.0), 11.0], np.r_[np.ones(50), np.zeros(50)])
-    metric, half = IntegratedBrier(np.array([1.0, 10.0])), np.full(100, np.log(2))
+    """490 rows left at 4, ten live on: by their own censoring nobody died after time 1."""
+    y = pair(np.r_[np.ones(500), np.full(490, 4.0), np.full(10, 11.0)],
+             np.r_[np.ones(500), np.zeros(500)])
+    metric, half = IntegratedBrier(np.array([1.0, 10.0])), np.full(1000, np.log(2))
     assert metric(y, np.stack([half, half], 1)) < metric(y, np.stack([half, half + 5], 1))
+
+
+def test_the_brier_score_starts_at_time_zero():
+    y = pair([0.0, 0.0, 2.0, 3.0], [1.0, 0.0, 1.0, 0.0])
+    hazard = np.tile([0.3, 0.9], (4, 1))
+    assert np.isfinite(IntegratedBrier(np.array([0.0, 2.0]))(y, hazard))
+    with pytest.raises(UndefinedMetricError, match="after time 0"):
+        IntegratedBrier(np.array([0.0]))(y, hazard[:, :1])
 
 
 def test_rows_censored_at_the_last_cut_have_lived_until_then():
@@ -478,7 +509,7 @@ def test_the_likelihood_metric_is_the_training_loss():
     curve = PopulationCurve.fit(time, event, None, 6)
     raw = torch.randn(200, 6, generator=torch.Generator().manual_seed(0))
     objective = GroupedHazard(curve.hazard)
-    y = objective.prepare_target(np.hstack(curve.observe(time, event)))
+    y = objective.prepare_target(curve.locate(time, event))
     hazard = hazard_from_probabilities(objective.transform(raw).numpy())
     np.testing.assert_allclose(hazard, np.cumsum(curve.hazard * np.exp(raw.numpy()), axis=1),
                                rtol=1e-5)
@@ -654,9 +685,12 @@ def test_init_model_keeps_what_its_weights_mean(objective):
     else:
         np.testing.assert_array_equal(second.times_, first.times_)
         np.testing.assert_allclose(second.predict(X), first.predict(X), rtol=1e-5)
-    with pytest.raises(ValueError, match="other values of .*n_intervals"):
-        MasaSurvival(objective=objective, n_intervals=7, **STILL).fit(
-            X, (time, event), init_model=first)
+    other = MasaSurvival(objective=objective, n_intervals=7, **STILL)
+    if objective == "cox":  # nothing that was learned belongs to an interval
+        assert len(other.fit(X, (time, event), init_model=first).times_) == 7
+    else:
+        with pytest.raises(ValueError, match="other values of .*n_intervals"):
+            other.fit(X, (time, event), init_model=first)
     other = "cox" if objective == "hazard" else "hazard"
     with pytest.raises(ValueError, match="other values of .*objective"):
         MasaSurvival(objective=other, **STILL).fit(X, (time, event), init_model=first)
@@ -823,9 +857,9 @@ def test_every_form_of_the_target_gives_the_same_model():
     (np.arange(1.0, 7), "a tuple .time, event."),
     (np.ones((6, 3)), "a tuple .time, event."),
     ((np.arange(1.0, 7), np.ones(5)), "6 times and 5 events"),
-    ((np.arange(6.0), np.ones(6)), "times must be positive and finite"),
-    (([1, 2, 3, 4, 5, np.nan], np.ones(6)), "times must be positive and finite"),
-    (([1, 2, 3, 4, 5, np.inf], np.ones(6)), "times must be positive and finite"),
+    ((np.arange(6.0) - 1, np.ones(6)), "times must be finite and not negative"),
+    (([1, 2, 3, 4, 5, np.nan], np.ones(6)), "times must be finite and not negative"),
+    (([1, 2, 3, 4, 5, np.inf], np.ones(6)), "times must be finite and not negative"),
     ((["a", "b", "c", "d", "e", "f"], np.ones(6)), "times must be numbers"),
     ((np.arange(1.0, 7), [0, 1, 2, 0, 1, 0]), "events must be 0 .censored. or 1"),
     ((np.arange(1.0, 7), [0, 1, np.nan, 0, 1, 0]), "events must be 0 .censored. or 1"),
@@ -978,7 +1012,9 @@ def test_refit_keeps_the_number_of_intervals(objective):
     assert len(again.times_) == len(model.times_) < int(event.sum()) // 10
     start = MasaSurvival(objective=objective, **STILL).fit(X, (time, event))
     model.fit(X, (time, event), init_model=start)
-    assert len(model.refit(X, (time, event), init_model=start).times_) == len(start.times_)
+    kept = start if objective == "hazard" else model
+    assert len(model.times_) == len(kept.times_)
+    assert len(model.refit(X, (time, event), init_model=start).times_) == len(kept.times_)
 
 
 def test_refit_does_not_lose_intervals_to_equal_times():
@@ -1005,9 +1041,6 @@ def test_a_refitted_model_is_a_start_too(objective):
     model = MasaSurvival(objective=objective, validation_fraction=0.4, restore_best=True, **STILL)
     final = model.fit(X, (time, event)).refit(X, (time, event))
     MasaSurvival(objective=objective, **STILL).fit(X, (time, event), init_model=final)
-    with pytest.raises(ValueError, match="n_intervals"):
-        MasaSurvival(objective=objective, n_intervals=3, **STILL).fit(
-            X, (time, event), init_model=final)
 
 
 def test_a_start_whose_curve_is_in_a_longer_unit():
@@ -1015,6 +1048,16 @@ def test_a_start_whose_curve_is_in_a_longer_unit():
     start = MasaSurvival(**STILL).fit(X, (time, event))
     with pytest.warns(UserWarning, match="first interval"):
         MasaSurvival(**STILL).fit(X, (time / 365, event), init_model=start)
+
+
+def test_a_few_early_events_do_not_look_like_another_unit():
+    X, time, event, _ = table(200)
+    start = MasaSurvival(n_intervals=2, **STILL).fit(X, (time, event))
+    early = (event == 1) & (time <= start.times_[0])
+    rows = np.flatnonzero(early | (event == 0))  # among them rows seen for longer
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaSurvival(**STILL).fit(X[rows], (time[rows], event[rows]), init_model=start)
 
 
 def test_a_start_whose_curve_ends_before_the_events():

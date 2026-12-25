@@ -278,8 +278,9 @@ class GroupedHazard(BaseObjective):
         ``loss_i = sum_k e_ik * exp(r_ik) - log((1 - exp(-h_i * exp(r_ij))) / h_i)``
 
     and a censored row only the sum. That is the negative log-likelihood, up to a constant.
-    ``y`` holds the columns of ``e``, then as many with ``h_i`` at ``j`` and 0 elsewhere.
-    ``base_hazard`` is the ``e`` of a row that lives through the interval."""
+    ``base_hazard`` is the ``e`` of a row that lives through the interval. ``y`` holds the
+    interval in which the row was last seen, its ``e`` there, and ``h_i``, 0 if censored: it
+    outlived all intervals before, and saw none of those after."""
 
     name = "hazard"
     transform_name = "exp"
@@ -291,7 +292,11 @@ class GroupedHazard(BaseObjective):
         return len(self.base_hazard)
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
-        exposure, step = y_true.chunk(2, dim=1)
+        last, lived, size = y_true.split(1, dim=1)
+        base = torch.from_numpy(self.base_hazard).to(raw_pred.device)
+        interval = torch.arange(len(base), device=raw_pred.device)
+        exposure = torch.where(interval < last, base, (interval == last) * lived)
+        step = (interval == last) * size
         # In a straight line above the limit, as in PoissonRegression.
         above = F.relu(raw_pred - _MAX_LOG)
         raw = torch.where(above > 0, _MAX_LOG, raw_pred)

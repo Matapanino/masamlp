@@ -92,20 +92,21 @@ class PopulationCurve:
         start = np.r_[0.0, self.total[self.ends[:-1]]]
         return np.clip(total[..., None] - start, 0.0, self.hazard)
 
-    def observe(self, time: np.ndarray, event: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """For each row and interval, the size of the steps that the row outlived, and of the
-        step at which it had its event. An event between two steps counts at the later one:
-        the curve cannot tell when in between it was. After the last step nothing is known,
-        and a row that goes on counts as censored there."""
+    def locate(self, time: np.ndarray, event: np.ndarray) -> np.ndarray:
+        """Where each row was last seen, ``(n, 3)``: the interval, the size of the steps in it
+        that the row outlived, and of the step at which it had its event, 0 if censored. It
+        has outlived all earlier intervals. An event between two steps counts at the later
+        one: the curve cannot tell when in between it was. After the last step nothing is
+        known, and a row that goes on counts as censored there."""
         step = np.searchsorted(self.times, time)
         died = (event > 0) & (step < len(self.times))
         outlived = np.where(died, step, np.searchsorted(self.times, time, side="right"))
-        exposure = self.within(np.r_[0.0, self.total][outlived])
-        size = np.zeros_like(exposure)
-        rows = np.flatnonzero(died)
-        step = step[rows]
-        size[rows, np.searchsorted(self.ends, step)] = np.diff(self.total, prepend=0.0)[step]
-        return exposure, size
+        # Of a censored row the interval of the last step that it outlived.
+        interval = np.searchsorted(self.ends, np.maximum(np.where(died, step, outlived - 1), 0))
+        total = np.r_[0.0, self.total]
+        lived = total[outlived] - np.r_[0.0, self.total[self.ends]][interval]
+        size = np.where(died, np.diff(total, append=0.0)[step], 0.0)
+        return np.column_stack([interval, lived, size])
 
 
 def hazard_from_probabilities(probability: np.ndarray) -> np.ndarray:
@@ -248,12 +249,13 @@ class SurvivalNLL(BaseMetric):
             if not event.any():
                 raise UndefinedMetricError("the partial likelihood needs an event")
             return float(np.mean(event * (_log_at_risk(time, y_pred, None) - y_pred)))
-        exposure, step = self.curve.observe(time, event)
-        factor = np.diff(y_pred, axis=1, prepend=0.0) / self.curve.hazard
+        interval, lived, step = self.curve.locate(time, event).T
+        rows, interval = np.arange(len(time)), interval.astype(np.int64)
+        before = np.where(interval > 0, y_pred[rows, interval - 1], 0.0)
+        factor = (y_pred[rows, interval] - before) / self.curve.hazard[interval]
         died = step > 0
         share = -np.expm1(-step * factor) / np.where(died, step, 1.0)
-        loss = exposure * factor - died * np.log(np.maximum(share, _TINY))
-        return float(loss.sum(axis=1).mean())
+        return float(np.mean(before + lived * factor - died * np.log(np.maximum(share, _TINY))))
 
 
 def mean_log_odds(hazard: np.ndarray) -> np.ndarray:
@@ -282,7 +284,8 @@ class IntegratedBrier(BaseMetric):
     without the event) or 0, averaged over the time from 0 to the last cut by the trapezoidal
     rule on the cuts. A row censored before a time does not count there; the censoring curve
     of the scored rows gives its weight to the others (Graf et al. 1999). It ends before the
-    first cut that no scored row could reach, because the last one was censored earlier.
+    first cut at which, by this curve, fewer than ten scored rows could have been seen, or
+    fewer than a tenth of them if they are less than 100.
 
     With ``objective="cox"``, the baseline is that of the scored rows."""
 
@@ -296,13 +299,17 @@ class IntegratedBrier(BaseMetric):
         # At a common time events come first: a row censored there has lived until then.
         alive = np.where(event > 0, time, np.nextafter(time, np.inf))[:, None] > self.times
         censoring = censoring_curve(time, event)
-        # Which cuts are kept must not depend on who has the event: a cut that only counts if
-        # somebody is seen alive there rewards curves that are too high.
-        kept = read_steps(censoring, self.times, 1.0, before=True) > 0
+        # Which cuts count must not depend on who has the event. A cut that counts only if a
+        # row is seen alive there rewards curves that are too high, and where few rows are
+        # left, all of which may have their event, one that nobody could reach counts too.
+        reach = len(time) * read_steps(censoring, self.times, 1.0, before=True)
+        kept = reach >= min(10.0, 0.1 * len(time))
         if not kept.any():
             raise UndefinedMetricError(
-                "the last of the scored rows is censored before the first of times_"
+                "too few of the scored rows could be seen at the first of times_"
             )
+        if self.times[kept][-1] <= 0:
+            raise UndefinedMetricError("none of times_ that the scored rows reach is after time 0")
         if y_pred.ndim == 1:
             if not (event * (time <= self.times[kept][-1])).any():
                 raise UndefinedMetricError(
