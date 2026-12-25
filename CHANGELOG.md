@@ -186,9 +186,9 @@ Fixed:
   device. A checkpoint of another version of masamlp names the two versions in the error, not
   the options that one of them lacks: finish an interrupted fit before you upgrade.
 - With `ens_mode="vectorized"`, every member of a registered model keeps what the training
-  wrote into a buffer with `persistent=False`, not only the first one. A `set_schedule_t` that
+  wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t` that
   puts a new tensor there now has its effect: the training went on with the old one.
-  If it fills an empty buffer, or separates two names of one tensor, the fit says to use
+  If it fills or empties a buffer, or separates two names of one tensor, the fit says to use
   `ens_mode="loop"`.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to

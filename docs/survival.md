@@ -38,10 +38,10 @@ the share of events. A row of weight 0 still needs a valid time and event.
 `init_model` needs the same `objective`. With `"hazard"` the new model gets the network and the
 time intervals of the old one, but not its curve, which comes from the new rows. The start keeps
 how rows differ from each other. What the new rows have in common, such as a higher risk than
-the old ones, is in their curve already, so it is taken out of the factors. Leave `n_intervals`
-at `None` and give the times in the same unit. The last interval gets all later events. If the
-new rows were observed for a shorter time, the curves are flat after it, whatever the old model
-knew. A curve of few events is coarse. If both tables describe the same kind of rows, train on
+the old ones, is in their curve already, so it is taken out of the factors (a registered model
+needs an `output_layer` for this). Leave `n_intervals` at `None` and give the times in the same
+unit. The last interval gets all later events. If the new rows were observed for a shorter time,
+the curves are flat after it, whatever the old model knew. A curve of few events is coarse. If both tables describe the same kind of rows, train on
 both together.
 
 Rows that were not watched from time 0 on need [a start as well](#rows-that-enter-late).
