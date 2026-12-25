@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from sklearn.model_selection import (
 )
 from sklearn.utils.metaestimators import available_if
 
-from masamlp.core.metrics import evaluate_metric
+from masamlp.core.metrics import AUC, evaluate_metric, get_metric
 from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel
@@ -37,6 +38,8 @@ class CrossFitted:
             ``(n, n_classes)`` for a classifier.
         oof_score_: Their score by the first metric of the estimator, over all rows that were
             held out and have a weight.
+        fold_scores_: The score of every estimator on the rows that it held out, by the same
+            metric; NaN where it is undefined, as an AUC of rows of a single class.
         classes_: The classes, for a classifier.
     """
 
@@ -44,6 +47,7 @@ class CrossFitted:
     splits_: list[tuple[np.ndarray, np.ndarray]]
     oof_prediction_: np.ndarray
     oof_score_: float
+    fold_scores_: np.ndarray
 
     @available_if(lambda self: hasattr(self, "classes_"))
     def predict_proba(self, X: Any) -> np.ndarray:
@@ -62,8 +66,8 @@ def cross_fit(
     estimator: Any,
     X: Any,
     y: Any,
-    sample_weight: Any = None,
     *,
+    sample_weight: Any = None,
     cv: int | Any = 5,
     groups: Any = None,
     checkpoint_dir: str | os.PathLike[str] | None = None,
@@ -76,29 +80,39 @@ def cross_fit(
     trains most of the estimators. Preprocessing, target scale and, for the models that
     answer from training rows, the rows they keep all belong to the fold.
 
-    The out-of-fold predictions are for blending, calibration, thresholds and scores. The
-    epoch was chosen on the same rows, which makes them slightly optimistic.
+    The out-of-fold predictions are for blending, calibration, thresholds and scores. With
+    ``restore_best`` or ``early_stopping_rounds`` the epoch was chosen on the same rows, which
+    makes them slightly optimistic; without them they are clean.
 
     Args:
-        estimator: A masamlp estimator, such as ``MasaClassifier(**realmlp_td_params(...))``.
-            It is not changed.
+        estimator: ``MasaClassifier``, ``MasaRegressor`` or a subclass of them, such as
+            ``MasaClassifier(**realmlp_td_params(...))``. It is not changed. Its
+            ``validation_fraction`` is not used.
         X: All rows, as for ``fit``.
         y: Their targets. A classifier needs hard labels in a vector.
         sample_weight: Optional weights. A row without weight is predicted, but has no say in
-            the choice of the epoch or the score.
-        cv: The number of folds, shuffled with the ``random_state`` of the estimator and
-            stratified by class for a classifier; or a splitter of scikit-learn, or an
-            iterable of ``(train, held_out)`` row numbers.
-        groups: Optional group of every row. Rows of a group stay together, if ``cv`` is a
-            number or a splitter that reads groups.
+            the choice of the epoch or the scores.
+        cv: The number of folds: shuffled, stratified by class for a classifier, and the same
+            for every estimator, whatever its ``random_state``. Or a splitter of scikit-learn,
+            or an iterable of ``(train, held_out)`` row numbers, such as the ``splits_`` of an
+            earlier call.
+        groups: Optional group of every row. No group may be on both sides of a fold. A number
+            of folds keeps them together; for a regression, those folds are not shuffled.
         checkpoint_dir: Optional folder, in which every fold gets one of its own. The same
             call continues where it was interrupted.
         **fit_params: Further arguments of ``fit``, the same for all folds. An ``init_model``
-            that has seen the rows makes the out-of-fold predictions too good.
+            that has seen the rows makes the out-of-fold predictions too good, and a callback
+            that remembers something has to start afresh at epoch 0.
 
-    The members of fold ``i`` get the seeds that follow those of fold ``i - 1``.
+    The members of fold ``i`` get the seeds that follow those of fold ``i - 1``, unless
+    ``member_params`` sets them.
     """
-    if not isinstance(estimator, BaseMasaModel | _RealPack):
+    if isinstance(estimator, _RealPack):
+        raise TypeError(
+            "cross_fit does not take a RealPack, whose members would be chosen on the rows "
+            "that are predicted; search on one split, then cross_fit the settings it found"
+        )
+    if not isinstance(estimator, BaseMasaModel):
         raise TypeError(f"cross_fit needs a masamlp estimator, got {type(estimator).__name__}")
     if "eval_set" in fit_params:
         raise TypeError("cross_fit makes the eval_set of every fold itself")
@@ -111,24 +125,27 @@ def cross_fit(
         if y.ndim != 1 or (np.issubdtype(y.dtype, np.floating) and np.any(y != np.floor(y))):
             raise ValueError("cross_fit needs a vector of hard class labels")
         classes = np.unique(y)
-    splits = _splits(cv, estimator.random_state, y, groups, classes is not None)
-    for i, (train, _) in enumerate(splits):
-        rows = train if weight is None else train[weight[train] > 0]
-        if classes is not None and len(missing := np.setdiff1d(classes, y[rows])):
-            raise ValueError(
-                f"fold {i} has no training rows of the classes {missing.tolist()}; use fewer "
-                "folds, or leave out classes with so few rows"
-            )
+    if groups is not None:
+        groups = np.asarray(groups)
+        if len(groups) != len(y):
+            raise ValueError(f"groups has {len(groups)} entries for {len(y)} rows")
+    splits = _splits(cv, X, y, groups, classes is not None)
+    _check_splits(splits, estimator, y, weight, groups, classes)
+    if estimator.validation_fraction is not None:
+        warnings.warn(
+            "cross_fit does not use validation_fraction: every fold validates on the rows "
+            "that it holds out",
+            stacklevel=2,
+        )
 
     take = X.iloc if isinstance(X, pd.DataFrame) else X
-    members = estimator.n_members if isinstance(estimator, _RealPack) else estimator.n_ens
     fitted = CrossFitted()
     fitted.estimators_, fitted.splits_ = [], splits
-    total, count = None, np.zeros(len(y))
+    total, count, scores = None, np.zeros(len(y)), []
     for i, (train, held) in enumerate(splits):
         est = clone(estimator)
         if est.random_state is not None:
-            est.set_params(random_state=est.random_state + i * members)
+            est.set_params(random_state=est.random_state + i * est.n_ens)
         chosen = held if weight is None else held[weight[held] > 0]
         extra = dict(fit_params)
         if checkpoint_dir is not None:
@@ -143,45 +160,90 @@ def cross_fit(
         total[held] += pred
         count[held] += 1
         fitted.estimators_.append(est)
+        scored = slice(None) if weight is None else weight[held] > 0
+        scores.append(_score(est, y[held][scored], pred[scored]))
 
     each = count.reshape(-1, *[1] * (total.ndim - 1))
     with np.errstate(invalid="ignore"):
         fitted.oof_prediction_ = total / each  # 0 / 0: held out by no fold
     if classes is not None:
         fitted.classes_ = fitted.estimators_[0].classes_
-    fitted.oof_score_ = _score(
-        fitted, y, count > 0 if weight is None else (count > 0) & (weight > 0)
-    )
+    scored = count > 0 if weight is None else (count > 0) & (weight > 0)
+    fitted.oof_score_ = _score(fitted.estimators_[0], y[scored], fitted.oof_prediction_[scored])
+    fitted.fold_scores_ = np.array(scores)
     return fitted
 
 
 def _splits(
-    cv: Any, seed: int | None, y: np.ndarray, groups: Any, stratify: bool
+    cv: Any, X: Any, y: np.ndarray, groups: Any, stratify: bool
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    if groups is not None:
-        groups = np.asarray(groups)
-        if len(groups) != len(y):
-            raise ValueError(f"groups has {len(groups)} entries for {len(y)} rows")
     if isinstance(cv, int | np.integer):
+        # One seed for all, so that the predictions of several estimators can be blended and
+        # their scores compared fold by fold.
         if groups is None:
             kind = StratifiedKFold if stratify else KFold
-            cv = kind(cv, shuffle=True, random_state=seed)
+            cv = kind(cv, shuffle=True, random_state=0)
         elif stratify:
-            cv = StratifiedGroupKFold(cv, shuffle=True, random_state=seed)
+            cv = StratifiedGroupKFold(cv, shuffle=True, random_state=0)
         else:
             cv = GroupKFold(cv)
     elif isinstance(cv, Iterable):
         cv = check_cv(cv)
-    pairs = cv.split(np.zeros((len(y), 1)), y, groups)
-    return [(np.asarray(train), np.asarray(held)) for train, held in pairs]
+    return [(np.asarray(train), np.asarray(held)) for train, held in cv.split(X, y, groups)]
 
 
-def _score(fitted: CrossFitted, y: np.ndarray, rows: np.ndarray) -> float:
+def _check_splits(
+    splits: list[tuple[np.ndarray, np.ndarray]],
+    estimator: BaseMasaModel,
+    y: np.ndarray,
+    weight: np.ndarray | None,
+    groups: np.ndarray | None,
+    classes: np.ndarray | None,
+) -> None:
+    """Find what would stop a later fold, or spoil its predictions, before the first fit."""
+    if not splits:
+        raise ValueError("cv gives no folds")
+    metrics = estimator.eval_metric
+    first = metrics[0] if isinstance(metrics, list | tuple) and metrics else metrics
+    if isinstance(first, str):
+        first = get_metric(first)
+    selects = estimator.restore_best or estimator.early_stopping_rounds is not None
+    by_auc = classes is not None and selects and type(first) is AUC
+    for i, (train, held) in enumerate(splits):
+        for rows in (train, held):
+            if len(rows) and (
+                rows.dtype.kind not in "iu" or rows.min() < 0 or rows.max() >= len(y)
+            ):
+                raise ValueError(f"fold {i} needs row numbers from 0 to {len(y) - 1}")
+        if len(both := np.intersect1d(train, held)):
+            raise ValueError(f"fold {i} has {len(both)} rows on both sides")
+        if groups is not None and len(both := np.intersect1d(groups[train], groups[held])):
+            raise ValueError(
+                f"fold {i} has rows of the same group on both sides, such as {both[0]!r}; "
+                "use a splitter that reads groups"
+            )
+        if weight is not None:
+            train, held = train[weight[train] > 0], held[weight[held] > 0]
+        for rows, what in ((train, "trains on"), (held, "holds out")):
+            if not len(rows):
+                raise ValueError(
+                    f"fold {i} {what} no rows" + (" with a weight" if weight is not None else "")
+                )
+        if classes is not None and len(missing := np.setdiff1d(classes, y[train])):
+            raise ValueError(
+                f"fold {i} has no training rows of the classes {missing.tolist()}; use fewer "
+                "folds, or leave out classes with so few rows"
+            )
+        if by_auc and len(np.unique(y[held])) < 2:
+            raise ValueError(
+                f"fold {i} holds out rows of a single class, on which an AUC cannot select the "
+                "epoch; put another metric such as 'logloss' first, or use other folds"
+            )
+
+
+def _score(est: BaseMasaModel, y: np.ndarray, pred: np.ndarray) -> float:
     """The first metric of the estimator, given what it gets during the fit."""
-    est = fitted.estimators_[0]
-    est = getattr(est, "estimator_", est)  # the ensemble inside a RealPack
-    pred = fitted.oof_prediction_[rows]
-    if hasattr(fitted, "classes_") and est.out_dim_ == 1:
+    if hasattr(est, "classes_") and est.out_dim_ == 1:
         pred = pred[:, 1]
     metric = est._resolve_metrics(est.objective_)[0]
-    return evaluate_metric(metric, est._encode_eval_target(y[rows]), pred)
+    return evaluate_metric(metric, est._encode_eval_target(y), pred.astype(np.float32))

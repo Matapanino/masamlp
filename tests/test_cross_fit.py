@@ -70,7 +70,7 @@ def test_classes_and_probabilities(table, binary):
     assert np.ptp(held, axis=0).max() <= 1  # an integer cv is stratified
 
 
-def test_an_integer_cv_shuffles_with_the_seed_of_the_estimator(table):
+def test_an_integer_cv_gives_every_estimator_the_same_shuffled_folds(table):
     X, y = table
     order = np.argsort(y)
     est = MasaRegressor(**KW)
@@ -79,10 +79,13 @@ def test_an_integer_cv_shuffles_with_the_seed_of_the_estimator(table):
     np.testing.assert_array_equal(first.oof_prediction_, again.oof_prediction_)
     assert all(np.ptp(held) > 100 for _, held in first.splits_)  # not a block of the sorted rows
     assert sorted(np.concatenate([held for _, held in first.splits_])) == list(range(150))
-    other = cross_fit(clone(est).set_params(random_state=4), X.iloc[order], y[order], cv=3)
-    assert other.splits_[0][1].tolist() != first.splits_[0][1].tolist()
-    free = cross_fit(clone(est).set_params(random_state=None), X, y, cv=2)
-    assert np.isfinite(free.oof_prediction_).all()
+    for seed in (4, None):
+        other = cross_fit(clone(est).set_params(random_state=seed), X.iloc[order], y[order], cv=3)
+        for mine, theirs in zip(first.splits_, other.splits_, strict=True):
+            np.testing.assert_array_equal(mine[1], theirs[1])
+        assert not np.array_equal(other.oof_prediction_, first.oof_prediction_)
+    same = cross_fit(est, X.iloc[order], y[order], cv=first.splits_)
+    np.testing.assert_array_equal(same.oof_prediction_, first.oof_prediction_)
 
 
 @pytest.mark.parametrize("kind", ["regression", "classification", "splitter"])
@@ -146,6 +149,102 @@ def test_several_targets_and_plain_arrays(table):
     assert fitted.oof_prediction_.shape == (150, 2) and fitted.predict(numbers).shape == (150, 2)
 
 
+@pytest.mark.parametrize("metric", ["logloss", "auc", "accuracy"])
+def test_the_scores_are_those_that_the_fits_report(table, metric):
+    X, y = table
+    X = X.assign(a=X["a"].where(y < 2, 300.0))  # some probabilities are 0 or 1
+    est = MasaClassifier(**{**KW, "learning_rate": 0.3}, eval_metric=metric, restore_best=True)
+    fitted = cross_fit(est, X, y > 0.5, cv=3)
+    assert fitted.fold_scores_.shape == (3,)
+    reported = [e.best_score_ for e in fitted.estimators_]
+    np.testing.assert_allclose(fitted.fold_scores_, reported, rtol=1e-5)
+    if metric != "auc":
+        sizes = [len(held) for _, held in fitted.splits_]
+        assert fitted.oof_score_ == pytest.approx(np.average(reported, weights=sizes), rel=1e-5)
+
+
+def test_a_probability_of_one_for_the_wrong_class_costs_what_the_fit_says():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(120, 1))
+    y = (X[:, 0] > 0).astype(int)
+    X *= 1e3
+    y[:3] = 1 - y[:3]
+    est = MasaClassifier(**{**KW, "learning_rate": 1.0, "n_epochs": 30, "numeric_scaler": "none"})
+    fitted = cross_fit(est, X, y, cv=KFold(2))
+    assert np.isin(fitted.oof_prediction_[:3, 1].astype(np.float32), (0, 1)).any()
+    last = [e.evals_result_["valid_0"]["logloss"][-1] for e in fitted.estimators_]
+    np.testing.assert_allclose(fitted.fold_scores_, last, rtol=1e-5)
+
+
+def test_the_splitter_sees_the_table(table):
+    X, y = table
+
+    class ByKind:
+        def get_n_splits(self, X=None, y=None, groups=None):
+            return 3
+
+        def split(self, X, y=None, groups=None):
+            for kind in "uvw":
+                held = (X["kind"] == kind).to_numpy()
+                yield np.flatnonzero(~held), np.flatnonzero(held)
+
+    fitted = cross_fit(MasaRegressor(**KW), X, y, cv=ByKind())
+    for kind, (_, held) in zip("uvw", fitted.splits_, strict=True):
+        assert (X["kind"].iloc[held] == kind).all()
+
+
+@pytest.fixture
+def no_fit(monkeypatch):
+    def fit(*args, **kwargs):
+        raise AssertionError("a fold was fitted before the mistake was found")
+
+    monkeypatch.setattr(MasaRegressor, "fit", fit)
+    monkeypatch.setattr(MasaClassifier, "fit", fit)
+
+
+half = np.arange(75), np.arange(75, 150)
+
+
+@pytest.mark.parametrize(
+    ("splits", "extra", "match"),
+    [
+        ([half, (np.arange(80), np.arange(75, 150))], {}, "fold 1 .*5 .*both"),
+        ([half, (np.arange(75), np.arange(75, 151))], {}, "fold 1 .*row numbers"),
+        ([half, (np.arange(-3, 75), np.arange(75, 100))], {}, "fold 1 .*row numbers"),
+        ([half, (np.arange(150) < 75, np.arange(150) >= 75)], {}, "fold 1 .*row numbers"),
+        ([half, (np.arange(75), np.arange(0))], {}, "fold 1 .*holds out no rows"),
+        ([half], {"groups": np.arange(150) // 2}, "fold 0 .*group"),
+        ([half], {"sample_weight": np.arange(150) < 75.0}, "fold 0 .*holds out no rows"),
+        ([half], {"sample_weight": np.arange(150) >= 75.0}, "fold 0 .*trains on no rows"),
+        ([], {}, "no folds"),
+    ],
+)
+def test_folds_are_checked_before_the_first_fit(table, no_fit, splits, extra, match):
+    X, y = table
+    with pytest.raises(ValueError, match=match):
+        cross_fit(MasaRegressor(**KW), X, y, cv=splits, **extra)
+
+
+@pytest.mark.parametrize("metric", ["auc", ["auc", "logloss"], get_metric("auc")])
+def test_an_auc_that_cannot_choose_the_epoch_is_found_before_the_first_fit(
+    table, no_fit, metric
+):
+    X, _ = table
+    y = np.where(np.arange(150) < 75, np.arange(150) % 2, 1)
+    est = MasaClassifier(**KW, eval_metric=metric, restore_best=True)
+    with pytest.raises(ValueError, match="fold 1 .*single class"):
+        cross_fit(est, X, y, cv=TimeSeriesSplit(3))
+
+
+def test_a_validation_fraction_is_not_used(table):
+    X, y = table
+    est = MasaRegressor(**KW, restore_best=True, validation_fraction=0.2)
+    with pytest.warns(UserWarning, match="validation_fraction"):
+        fitted = cross_fit(est, X, y, cv=3)
+    plain = cross_fit(MasaRegressor(**KW, restore_best=True), X, y, cv=3)
+    np.testing.assert_array_equal(fitted.oof_prediction_, plain.oof_prediction_)
+
+
 def test_a_class_that_a_fold_cannot_train_on(table):
     X, y = table
     labels = np.where(y > 0.5, "yes", "no").astype(object)
@@ -170,6 +269,11 @@ def test_other_mistakes(table):
         cross_fit(MasaRegressor(**KW), X, y[:-1])
     with pytest.raises(ValueError, match="groups"):
         cross_fit(MasaRegressor(**KW), X, y, cv=3, groups=np.zeros(5))
+    with pytest.raises(TypeError, match="positional"):
+        cross_fit(MasaRegressor(**KW), X, y, np.ones(150))
+    pack = RealPackClassifier(MasaClassifier(**KW))
+    with pytest.raises(TypeError, match="RealPack.*one split"):
+        cross_fit(pack, X, y > 0.5)
 
 
 def test_every_fold_has_its_own_checkpoints(table, tmp_path):
@@ -185,23 +289,20 @@ def test_every_fold_has_its_own_checkpoints(table, tmp_path):
     np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
 
 
+def test_a_run_without_a_seed_can_be_continued(table, tmp_path):
+    X, y = table
+    est = MasaRegressor(**{**KW, "random_state": None})
+    whole = cross_fit(est, X, y, cv=2, checkpoint_dir=tmp_path)
+    again = cross_fit(est, X, y, cv=2, checkpoint_dir=tmp_path)
+    np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
+
+
 def test_it_can_be_pickled_and_its_estimators_refit(table):
     X, y = table
     fitted = cross_fit(MasaRegressor(**KW, restore_best=True), X, y, cv=2)
     copy = pickle.loads(pickle.dumps(fitted))
     np.testing.assert_array_equal(copy.predict(X), fitted.predict(X))
     assert np.isfinite(fitted.estimators_[0].refit(X, y).predict(X)).all()
-
-
-def test_realpack_searches_in_every_fold(table):
-    X, y = table
-    pack = RealPackClassifier(
-        MasaClassifier(**KW), search_space={"learning_rate": [0.01, 0.02, 0.04]},
-        n_members=3, top_k=2, random_state=1,
-    )
-    fitted = cross_fit(pack, X, y > 0.5, cv=2)
-    assert [e.random_state for e in fitted.estimators_] == [1, 4]
-    assert fitted.oof_prediction_.shape == (150, 2) and np.isfinite(fitted.oof_score_)
 
 
 def test_retrieval_models_do_not_read_the_label_of_a_held_out_row():
