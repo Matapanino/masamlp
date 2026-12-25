@@ -320,6 +320,37 @@ def test_a_schedule_value_in_a_new_tensor_reaches_the_training(clf_data):
         np.testing.assert_allclose(one["valid_0"]["logloss"], other["valid_0"]["logloss"], 1e-4)
 
 
+@pytest.mark.parametrize("kind", ["none", "shared"])
+def test_a_schedule_that_members_together_cannot_follow_is_an_error(clf_data, kind):
+    """They would train without the value, or with that of the start."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Late(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.out = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("scale", None if kind == "none" else torch.ones(()), False)
+            self.register_buffer("again", self.scale, False)
+
+        def set_schedule_t(self, t):
+            self.again = torch.tensor(1.0 + t)
+
+        def forward(self, x_num, x_cat):
+            return self.out(self.embedding(x_num, x_cat)) * (1.0 if self.again is None
+                                                             else self.again)
+
+    X, y, _, _ = clf_data
+    register_model("late")(Late)
+    est = MasaClassifier(model="late", n_ens=2, ens_mode="vectorized", n_epochs=2,
+                         batch_size=None, device="cpu", random_state=0)
+    try:
+        with pytest.raises(ValueError, match='set_schedule_t .*again.* ens_mode="loop"'):
+            est.fit(X, y)
+        est.set_params(ens_mode="loop").fit(X, y)
+    finally:
+        del _MODEL_REGISTRY["late"]
+
+
 def test_every_member_keeps_what_the_training_wrote_into_a_buffer(clf_data):
     """Of a buffer outside the state, members that train together have one for all."""
     from masamlp.models import _MODEL_REGISTRY, register_model
