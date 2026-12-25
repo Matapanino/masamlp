@@ -55,9 +55,8 @@ def spare_copy(model: nn.Module) -> nn.Module:
 @dataclass
 class KeptEpochs:
     """What a trainer keeps of one member. ``spare``: a copy of the network from before the
-    first step, because after it a model may hold what cannot be copied, and a model that
-    can never be copied fails before the training. ``schedule_t``: the last value that
-    ``set_schedule_t`` got."""
+    first step, for one that afterwards holds what cannot be copied; one that never can be
+    fails before the training. ``schedule_t``: the last value that ``set_schedule_t`` got."""
 
     spare: nn.Module
     states: dict[int, dict[str, Tensor]] = field(default_factory=dict)  # by finished epochs
@@ -91,13 +90,17 @@ def mix_epochs(
 ) -> tuple[dict[int, float], dict[int, nn.Module]]:
     """The weights of the finished epochs that count, and the networks after those other
     than the best one, which ``model`` is. ``predict`` runs a network on ``valid_0``."""
-    spare = kept.spare.to(module_device(model))
     if kept.schedule_t is not None:
-        for net in (model, spare):
-            net.set_schedule_t(kept.schedule_t)
+        model.set_schedule_t(kept.schedule_t)
     preds = {best_epoch: predict(model)}  # first, so that it wins ties
     if hasattr(model, "invalidate_eval_cache"):
         model.invalidate_eval_cache()  # or all members would hold their encoded rows at once
+    try:
+        spare = spare_copy(model)  # with what it has learned outside its state
+    except Exception:  # such as a tensor of the last step, with its graph
+        spare = kept.spare.to(module_device(model))
+        if kept.schedule_t is not None:
+            spare.set_schedule_t(kept.schedule_t)
     for epoch, state in kept.states.items():
         if epoch != best_epoch:
             _load(spare, state)

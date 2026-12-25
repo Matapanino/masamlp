@@ -32,6 +32,9 @@ from masamlp.models import _MODEL_REGISTRY, register_model
 _KW = dict(model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=24, batch_size=32,
            learning_rate=0.1, lr_scheduler="coslog4", device="cpu", amp=False, n_threads=1)
 _CYCLES = (2, 5, 11, 24)
+# cdist takes the root of a difference of squares: next to a training row, the last bit of a
+# matrix product, which depends on where a tensor lies in memory, moves a prediction by 1e-5.
+_NEAR = 1e-4
 _RETRIEVAL = {
     "tabr": {"d_main": 8, "context_size": 4},
     "modernnca": {"dim": 8, "d_block": 8, "n_blocks": 1},
@@ -407,6 +410,28 @@ def test_a_model_that_keeps_a_tensor_of_its_last_step(data, registered):
     assert len(est.snapshot_weights_[0]) > 1
 
 
+@pytest.mark.parametrize("how", ["attribute", "buffer", "saved"])
+def test_a_model_that_learns_something_else_while_it_trains(tmp_path, data, registered, how):
+    """A mean of the rows it has seen: only in the last case do the kept weights hold it."""
+    @registered
+    class Centered(_Registered):
+        def forward(self, x_num, x_cat):
+            if self.training and not hasattr(self, "mean"):
+                mean = 3 + x_num.detach().mean(0)
+                if how == "attribute":
+                    self.mean = mean
+                else:
+                    self.register_buffer("mean", mean, persistent=how == "saved")
+            return super().forward(x_num - self.mean, x_cat)
+
+    x, y, xv, yv = data
+    states = {}
+    kw = {**_KW, "model": "registered", "model_params": None, "learning_rate": 1.0}
+    est = MasaClassifier(**kw, snapshots=range(1, 25))
+    est.fit(x, y, eval_set=[(xv, yv)], callbacks=[_record(states)])
+    assert _check_by_hand(est, states, range(1, 25), xv, yv)[0] > 1
+
+
 def test_a_model_that_cannot_be_copied_fails_before_training(data, registered):
     @registered
     class Locked(_Registered):
@@ -497,7 +522,7 @@ def test_retrieval_models_predict_the_same_every_time(data, model):
         vars(alone).update({**vars(est), "snapshot_weights_": None, "models_": [net]})
         best_epoch = states[member][est.best_iterations_[member] + 1]
         np.testing.assert_allclose(
-            alone.predict_proba(xv)[:, 1], _outputs(est, member, best_epoch, xv), atol=1e-6)
+            alone.predict_proba(xv)[:, 1], _outputs(est, member, best_epoch, xv), atol=_NEAR)
     corpus = est.models_[0].cand_x_num
     nets = [net for nets in est._snapshot_models for net in nets.values()]
     assert nets and all(net.cand_x_num is corpus for net in nets)
@@ -727,7 +752,7 @@ def test_a_checkpoint_without_the_option_is_as_before(tmp_path, data, mode):
         MasaClassifier(**{**_KW, "n_epochs": 8}, n_ens=2, ens_mode=mode, restore_best=True,
                        snapshots=snapshots).fit(x, y, eval_set=[(xv, yv)], checkpoint_dir=folder)
         names.append(set(torch.load(folder / "member000.pt", weights_only=True)))
-    assert names[1] - names[0] == {"snapshots"}
+    assert names[1] ^ names[0] == {"snapshots"}
 
 
 FILES = {
@@ -749,10 +774,10 @@ def test_copies_and_saved_models_predict_alike(tmp_path, data, name):
     est.save_model(str(tmp_path / "m"))
     loaded = MasaClassifier.load_model(str(tmp_path / "m"))
     for again in (pickle.loads(pickle.dumps(est)), copy.deepcopy(est), loaded):
-        np.testing.assert_allclose(again.predict_proba(xv), want, atol=1e-6)
+        np.testing.assert_allclose(again.predict_proba(xv), want, atol=_NEAR)
         assert again.snapshot_weights_ == est.snapshot_weights_
         np.testing.assert_allclose(
-            again.predict_proba_members(xv), est.predict_proba_members(xv), atol=1e-6)
+            again.predict_proba_members(xv), est.predict_proba_members(xv), atol=_NEAR)
     assert list(loaded.snapshots) == [3, 6, 9, 12]
     loaded.save_model(str(tmp_path / "again"))
     np.testing.assert_allclose(
