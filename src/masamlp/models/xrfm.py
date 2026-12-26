@@ -28,6 +28,9 @@ BLOCK = 2**24
 _COLUMNS = 1024  # of the normal equations that are computed at once
 # Rows that suffice for the median distance and for scoring a setting.
 _DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
+# Held-out rows with which classes choose their settings by the log loss: with fewer, the
+# map to probabilities, fitted to the same rows, would fit them too closely.
+_LOG_LOSS_ROWS = 1000
 
 
 def distances(x: Tensor, z: Tensor, metric: Tensor, sizes: Sequence[int] = ()) -> Tensor:
@@ -268,6 +271,14 @@ def soft_logits(share: Tensor, theta: Tensor) -> Tensor:
     return theta[0].exp() * logs + theta[2:]
 
 
+def log_losses(share: Tensor, y: Tensor, theta: Tensor) -> Tensor:
+    """The log loss of every row for the classes or class shares ``y``."""
+    out = soft_logits(share, theta)
+    if out.shape[1] == 1:
+        return F.binary_cross_entropy_with_logits(out, y, reduction="none")[:, 0]
+    return -(y * out.log_softmax(1)).sum(1)
+
+
 def calibrate(share: Tensor, y: Tensor, weight: Tensor) -> Tensor:
     """The ``theta`` of :func:`soft_logits` with the least log loss; one row's worth of
     pull towards unchanged shares decides where the rows do not."""
@@ -278,11 +289,7 @@ def calibrate(share: Tensor, y: Tensor, weight: Tensor) -> Tensor:
 
     def loss() -> Tensor:
         optimizer.zero_grad()
-        out = soft_logits(share, theta)
-        if out.shape[1] == 1:
-            rows = F.binary_cross_entropy_with_logits(out, y, reduction="none")[:, 0]
-        else:
-            rows = -(y * out.log_softmax(1)).sum(1)
+        rows = log_losses(share, y, theta)
         value = (weight @ rows + (theta - start).square().sum() / 2) / len(rows)
         value.backward()
         return value
@@ -373,7 +380,7 @@ class TabularXRFM(nn.Module):
         # See soft_logits.
         self.register_buffer("calibration", torch.zeros(2 + max(2, out_dim)))
         # What was tried: bandwidth factor, whether the metric is a full one, round, ridge,
-        # held-out squared error.
+        # held-out squared error or log loss.
         self.register_buffer("search", torch.zeros(0, 5))
 
     def _load_from_state_dict(self, state_dict, prefix, *args) -> None:
@@ -528,8 +535,9 @@ class TabularXRFM(nn.Module):
         self, x: Tensor, y: Tensor, weight: Tensor, generator: torch.Generator
     ) -> tuple[float, list[float], float, Tensor, Tensor, Tensor]:
         """Bandwidth factor, the ridge of each metric update and the final ridge with the
-        least squared error on held-out rows, the metric that was reached there, these
-        rows, and what was predicted for them."""
+        least squared error on held-out rows (for classes and enough of these rows, the least
+        log loss after :func:`calibrate`), the metric that was reached there, these rows, and
+        what was predicted for them."""
         order = self._spread(y, generator)
         held = torch.arange(len(order)) % 5 == 2
         test = _thin(order[held], _SCORED_ROWS).to(x.device)
@@ -539,6 +547,7 @@ class TabularXRFM(nn.Module):
         x_test, y_test, w_test = x[test].double(), y[test] - level, weight[test]
         y_z = y[rows] - level
         some = self._some(z, generator)
+        by_log_loss = self.transform_name != "identity" and len(test) >= _LOG_LOSS_ROWS
 
         tried, best, best_guess = [], (math.inf,), None
         for factor in self.bandwidths:
@@ -554,7 +563,12 @@ class TabularXRFM(nn.Module):
                 for ridge in self.ridges:
                     coef = solve(lambda k=gram, r=ridge / w_z: _with_ridge(k, r), y_z)
                     guess = cross @ coef
-                    error = squared_error(guess, y_test, w_test)
+                    if by_log_loss:
+                        share, truth = guess + level, y[test]
+                        losses = log_losses(share, truth, calibrate(share, truth, w_test))
+                        error = float(w_test @ losses / w_test.sum())
+                    else:
+                        error = squared_error(guess, y_test, w_test)
                     tried.append([factor, metric.ndim == 2, len(path), ridge, error])
                     if error < least:  # the gradients of this fit make the next metric
                         least, leader, path_ridge = error, coef, ridge
@@ -571,6 +585,7 @@ class TabularXRFM(nn.Module):
                 todo.append((found, [*path, path_ridge]))
             if self.verbose:
                 least = min(row[-1] for row in tried if row[0] == factor)
-                print(f"bandwidth {factor:g}: held-out error {least:.5f}", flush=True)
+                name = "log loss" if by_log_loss else "error"
+                print(f"bandwidth {factor:g}: held-out {name} {least:.5f}", flush=True)
         self.search = torch.tensor(tried).to(self.search)
         return *best[1:], test, best_guess + level

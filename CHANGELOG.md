@@ -77,8 +77,8 @@ New:
 - `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
   solved in closed form instead of trained. Held-out training rows choose its bandwidth,
   ridge, number of rounds and, up to 256 inputs, between a full and a diagonal metric. Its
-  least squares fit of classes is turned into probabilities. `xrfm_params()` sets the
-  preprocessing it needs.
+  least squares fit of classes is turned into probabilities, whose log loss makes the choice
+  where 1,000 rows or more are held out. `xrfm_params()` sets the preprocessing it needs.
 - A registered model may set `solved = True` and implement `solve(train, generator)`, which
   then takes the place of gradient training.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,

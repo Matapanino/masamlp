@@ -499,6 +499,48 @@ def test_the_final_size_calibrates_the_probabilities(monkeypatch, max_centers, s
     torch.testing.assert_close(_raw(model, new).double(), logits, atol=1e-4, rtol=0)
 
 
+@pytest.mark.parametrize("n_classes", [2, 3])
+def test_with_enough_held_out_rows_classes_choose_by_log_loss(monkeypatch, n_classes):
+    """Every setting gets its own map to probabilities, and what they say decides."""
+    rng = np.random.default_rng(3)
+    x = _normal(400, 3, seed=5)
+    codes = np.digitize(x[:, 0] * x[:, 1] + 0.7 * _normal(400, seed=105),
+                        [0, 0.8][:n_classes - 1])
+    y = torch.from_numpy(codes)
+    truth = F.one_hot(y).double() if n_classes > 2 else y.double()[:, None]
+    seen, calibrate = [], xrfm.calibrate
+
+    def record(*args):
+        seen.append((*args, calibrate(*args)))
+        return seen[-1][-1]
+
+    monkeypatch.setattr(xrfm, "calibrate", record)
+    fit = {"weight": torch.from_numpy(rng.uniform(0.5, 2, 400)), "out_dim": truth.shape[1],
+           "transform": "softmax" if n_classes > 2 else "sigmoid", **SMALL}
+    monkeypatch.setattr(xrfm, "_LOG_LOSS_ROWS", 80)  # a fifth of the rows
+    model = _module(x, truth, **fit)
+    errors, squares = model.search[:, 4], []
+    assert len(seen) == len(errors) + 1  # and once more for the solution
+    for (share, target, weight, theta), error in zip(seen, errors, strict=False):
+        logits = xrfm.soft_logits(share, theta)
+        p = logits.softmax(1) if n_classes > 2 else torch.cat([-logits, logits], 1).sigmoid()
+        labels = target.argmax(1) if n_classes > 2 else target[:, 0]
+        expected = log_loss(labels, p, sample_weight=weight)
+        assert float(error) == pytest.approx(expected, rel=1e-5)
+        squares.append(xrfm.squared_error(share, target, weight))
+    best = int(errors.argmin())
+    torch.testing.assert_close(seen[-1][0], seen[best][0])
+    assert best != int(np.argmin(squares))  # otherwise the test shows nothing
+
+    seen.clear()  # one row less: the map would fit them too closely
+    monkeypatch.setattr(xrfm, "_LOG_LOSS_ROWS", 81)
+    model = _module(x, truth, **fit)
+    assert len(seen) == 1
+    first = model.search[:, 2] == 0  # later rounds follow the ridges that were chosen
+    expected = torch.tensor(squares, dtype=torch.float64)[first]
+    torch.testing.assert_close(model.search[first, 4].double(), expected, atol=0, rtol=1e-5)
+
+
 @pytest.mark.parametrize("change", ["order", "level"])
 @pytest.mark.parametrize("max_centers", [1000, 330, 80])
 def test_what_calibrates_has_not_seen_the_held_out_rows(monkeypatch, max_centers, change):
@@ -757,7 +799,7 @@ def test_no_gradient_step_and_one_evaluation(monkeypatch, table, capsys):
     assert np.isfinite(est.refit(x, y).predict(x_new)).all()
 
 
-def test_verbose_reports_the_search_while_it_runs(table, capsys):
+def test_verbose_reports_the_search_while_it_runs(monkeypatch, table, capsys):
     x, y, *_ = table
     _est(verbose=1).fit(x, y)
     lines = capsys.readouterr().out.splitlines()
@@ -766,6 +808,11 @@ def test_verbose_reports_the_search_while_it_runs(table, capsys):
     assert "held-out error" in lines[0]
     _est().fit(x, y)
     assert not capsys.readouterr().out
+    monkeypatch.setattr(xrfm, "_LOG_LOSS_ROWS", 100)
+    _est(verbose=1).fit(x, y)  # numbers have none
+    assert "held-out error" in capsys.readouterr().out
+    _est(MasaClassifier, verbose=1).fit(x, y > 0)
+    assert "held-out log loss" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("weighted", [False, True])

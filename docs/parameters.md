@@ -976,9 +976,11 @@ The loss is squared error, also for classes. Other objectives, `label_smoothing`
 **How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,
 balanced over the target. The bandwidth, the kind of metric, the number of rounds and the
 ridge with the least squared error on them are used for a fit to all rows; `eval_set` has no
-part in it. `est.model_.search` lists what was tried: bandwidth, 1 for a full metric, round,
-ridge, held-out error (in units of the scaled target). The rows are drawn one by one, so if
-several rows belong to one person or device, the choice favors settings that recognize them.
+part in it. With classes and 1,000 held-out rows or more (5,000 training rows), the least log
+loss decides instead, after the map to probabilities that is described below.
+`est.model_.search` lists what was tried: bandwidth, 1 for a full metric, round, ridge, held-out
+error (in units of the scaled target) or log loss. The rows are drawn one by one, so if several
+rows belong to one person or device, the choice favors settings that recognize them.
 
 **Probabilities.** The least squares fit of 0/1 classes leaves the range from 0 to 1. The
 held-out rows also fit the scale, the floor and the class shifts that turn it into
