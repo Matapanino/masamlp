@@ -21,6 +21,7 @@ number would give away the next slot.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from contextlib import suppress
 from typing import Any
 
@@ -155,6 +156,9 @@ class FieldTokenizer(TabularPreprocessor):
     # ------------------------------------------------------------------ #
     # Encoding and decoding
     # ------------------------------------------------------------------ #
+    def _categories(self) -> Iterator[tuple[int, list[str]]]:
+        return ((i, c["keys"]) for i, c in enumerate(self.columns_) if c["kind"] == "category")
+
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
         self._check_columns(X, df)

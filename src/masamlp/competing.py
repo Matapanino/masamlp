@@ -24,7 +24,12 @@ from masamlp.core.metrics import (
     UndefinedMetricError,
     evaluate_metric,
 )
-from masamlp.core.serialization import _MANIFEST, _json_default, _json_safe_params
+from masamlp.core.serialization import (
+    _MANIFEST,
+    _json_default,
+    _json_safe_params,
+    replacing,
+)
 from masamlp.core.survival import (
     ConcordanceIndex,
     IntegratedBrier,
@@ -463,28 +468,28 @@ class CompetingRisks(BaseEstimator):
         from masamlp import __version__
 
         check_is_fitted(self, "estimators_")
-        path = Path(path)
-        path.mkdir(parents=True, exist_ok=True)
-        for cause, est in zip(self.causes_, self.estimators_, strict=True):
-            est.save_model(path / _folder(cause))
-        # What the models of the causes do not have: a refit gave each its own number of epochs.
-        settings = self.estimator.get_params(deep=False)
-        settings.pop("categorical_features")
-        settings, dropped = _json_safe_params(settings)
-        theirs = _json_safe_params(self.estimators_[0].get_params(deep=False))[1]
-        if changed := [name for name in dropped if name not in theirs]:  # else they warned
-            warn(
-                f"{changed} of the estimator cannot be saved; set them again before another fit",
-            )
-        (path / _MANIFEST).write_text(json.dumps({
-            "library": "masamlp",
-            "version": __version__,
-            "estimator": type(self).__name__,
-            "causes": np.asarray(self.causes_).tolist(),
-            "settings": settings,
-            "ties": self._ties.tolist(),
-            "least": self._least.tolist(),
-        }, default=_json_default))  # fmt: skip
+        with replacing(path) as folder:
+            for cause, est in zip(self.causes_, self.estimators_, strict=True):
+                est.save_model(folder / _folder(cause))
+            # What the models of the causes do not have: a refit gave each its own number of epochs.
+            settings = self.estimator.get_params(deep=False)
+            settings.pop("categorical_features")
+            settings, dropped = _json_safe_params(settings)
+            theirs = _json_safe_params(self.estimators_[0].get_params(deep=False))[1]
+            if changed := [name for name in dropped if name not in theirs]:  # else they warned
+                warn(
+                    f"{changed} of the estimator cannot be saved; set them again before another "
+                    "fit",
+                )
+            (folder / _MANIFEST).write_text(json.dumps({
+                "library": "masamlp",
+                "version": __version__,
+                "estimator": type(self).__name__,
+                "causes": np.asarray(self.causes_).tolist(),
+                "settings": settings,
+                "ties": self._ties.tolist(),
+                "least": self._least.tolist(),
+            }, default=_json_default))  # fmt: skip
 
     @classmethod
     def load_model(cls, path: str | os.PathLike[str]) -> CompetingRisks:

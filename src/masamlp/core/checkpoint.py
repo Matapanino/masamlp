@@ -109,7 +109,8 @@ class FitCheckpoint:
         """Write a new file, then swap it in: a crash leaves the old one intact."""
         start = time.monotonic()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.path.with_suffix(".tmp")
+        # A name of its own: another process may be writing here by mistake.
+        partial = self.path.with_suffix(f".{os.getpid()}.tmp")
         torch.save(_to_cpu({**state, "fingerprint": self.fingerprint}), partial)
         with open(partial, "rb+") as file:
             os.fsync(file.fileno())  # on disk before it replaces the old one

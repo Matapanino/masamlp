@@ -11,7 +11,11 @@ loaded estimator requires re-setting them.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -55,11 +59,22 @@ def _json_safe_params(params: dict[str, Any]) -> tuple[dict[str, Any], list[str]
     return safe, dropped
 
 
-def save_model_dir(est: Any, path: str) -> None:
-    from masamlp import __version__
-
+@contextmanager
+def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
+    """A folder to write files to, which move to ``path`` once all are complete: a save that is
+    interrupted leaves the model that was there."""
     out = Path(path)
     out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".saving-", dir=out) as folder:
+        yield Path(folder)
+        for file in [p for p in Path(folder).rglob("*") if p.is_file()]:
+            target = out / file.relative_to(folder)
+            target.parent.mkdir(exist_ok=True)
+            os.replace(file, target)
+
+
+def save_model_dir(est: Any, out: Path) -> None:
+    from masamlp import __version__
 
     params = est.get_params()
     if isinstance(params.get("class_weight"), dict):

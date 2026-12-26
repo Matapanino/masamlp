@@ -1900,7 +1900,13 @@ class BaseMasaModel(BaseEstimator):
         from masamlp.core import serialization
 
         self._check_fitted()
-        serialization.save_model_dir(self, path)
+        with serialization.replacing(path) as folder:
+            self._save_files(folder)
+
+    def _save_files(self, folder: Path) -> None:
+        from masamlp.core import serialization
+
+        serialization.save_model_dir(self, folder)
 
     @classmethod
     def load_model(cls, path: str) -> BaseMasaModel:

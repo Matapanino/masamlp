@@ -795,12 +795,12 @@ class MasaSurvival(BaseMasaModel):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def save_model(self, path: str) -> None:
-        super().save_model(path)
+    def _save_files(self, folder: Path) -> None:
+        super()._save_files(folder)
         arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
-        np.savez(Path(path) / _CURVES, **arrays)
+        np.savez(folder / _CURVES, **arrays)
 
     @classmethod
     def load_model(cls, path: str) -> MasaSurvival:

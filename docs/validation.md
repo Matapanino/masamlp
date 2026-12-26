@@ -209,8 +209,9 @@ model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1"
 If the machine goes away, run the same lines again. The fit continues after the
 last saved epoch and ends at the same model as a fit that was never interrupted;
 members that had finished are loaded. This needs the same data, settings and
-masamlp version, and the same kind of device for identical dropout masks.
-Otherwise you get an error that names what differs, instead of the old model.
+masamlp version. Otherwise you get an error that names what differs, instead of the
+old model. On another kind of device the fit goes on without an error, but with other
+dropout masks and rounding.
 
 A custom objective, metric or `batch_transform` is compared too: its code, the
 variables it uses and the values it holds. Some of those may change without changing

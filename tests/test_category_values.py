@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from decimal import Decimal
 
 import numpy as np
@@ -132,3 +133,21 @@ def test_a_list_of_rows_keeps_its_numbers():
     pre = TabularPreprocessor("none").fit([[1.5, "a"], [2.5, "b"], [3.5, "a"]])
     x_num, x_cat = pre.transform([[2.0, "b"]])
     assert x_num.tolist() == [[2.0]] and x_cat.tolist() == [[2]]
+
+
+@pytest.mark.parametrize("pre", [
+    lambda: TabularPreprocessor(categorical_features=["c"]),
+    lambda: TabularPreprocessor(categorical_features=["c"], cat_encoding="onehot"),
+    lambda: FieldTokenizer(["c"]),
+], ids=["embedding", "onehot", "tokens"])
+def test_a_column_of_unknown_categories_only_is_named(pre):
+    frame = pd.DataFrame({"c": [True, False, True] * 10, "x": np.arange(30.0)})
+    fitted = pre().fit(frame)
+    with pytest.warns(UserWarning, match=r"no row of column 'c' has a category that `fit` saw.*'1"):
+        fitted.transform(frame.assign(c=frame["c"].astype(int)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fitted.transform(frame)
+        fitted.transform(frame.assign(c=np.nan))  # missing is not unknown
+        fitted.transform(frame.assign(c=[1] * 29 + [True]).astype({"c": object}))
+        fitted.transform(frame.assign(c=1)[:19])  # may be chance

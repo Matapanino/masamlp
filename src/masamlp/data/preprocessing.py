@@ -41,6 +41,7 @@ _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
+_ENOUGH_ROWS = 20  # with fewer, unknown categories only may be chance
 _CAT_MISSING = ("unknown", "category")
 #: Bound on common-scale values, in standard deviations.
 _COMMON_LIMIT = 1e4
@@ -450,6 +451,28 @@ class TabularPreprocessor:
         if df.shape[1] != self.n_features_in_:
             raise ValueError(
                 f"X has {df.shape[1]} features, expected {self.n_features_in_}"
+            )
+        if len(df) >= _ENOUGH_ROWS:
+            for i, keys in self._categories():
+                self._check_categories(df.iloc[:, i], self.feature_names_in_[i], keys)
+
+    def _categories(self) -> Iterator[tuple[int, list[str]]]:
+        """The position and the categories of each categorical column."""
+        return zip(self.categorical_idx_, self.categories_, strict=True)
+
+    @staticmethod
+    def _check_categories(col: pd.Series, name: Any, keys: list[str]) -> None:
+        """A column can arrive in a form that has none of its categories, such as 1 for True."""
+        mapping = dict.fromkeys(keys, 1)
+        for part in (col.iloc[:1000], col):  # the first rows decide almost always
+            part = part[part.notna()]
+            if _lookup_codes(part, mapping, default=0).any():
+                return
+        if len(part) >= _ENOUGH_ROWS:
+            new, old = _cat_key(part.iloc[0]), next((k for k in keys if k != _MISSING), None)
+            warn(
+                f"no row of column {name!r} has a category that `fit` saw, so it tells the model "
+                f"nothing: here it holds, for example, {new!r}, in `fit` {old!r}"
             )
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:
