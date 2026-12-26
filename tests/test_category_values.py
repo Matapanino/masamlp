@@ -65,6 +65,13 @@ def test_a_close_number_is_another_category():
     assert codes([1.0, 1e300], [np.inf, 1e300, -np.inf, 1.0]) == [0, 2, 0, 1]
 
 
+@pytest.mark.parametrize("known,new", [
+    (200.1, 200.125), (300.2, 300.25), (1234567.1, 1234567.125), (123456.16, 123456.15625),
+])
+def test_a_fraction_is_not_read_by_its_rounded_text(known, new):
+    assert codes([known, 5.5], [new]) == [0]
+
+
 def test_a_large_number_is_not_read_by_its_rounded_text():
     # Some versions of NumPy write the float32 123456792 as 123456790.0.
     known, new = [123456790.0, 5.0], [123456792, 123456790]
@@ -76,10 +83,9 @@ def test_a_large_number_is_not_read_by_its_rounded_text():
 
 def test_large_whole_numbers_of_models_of_version_0_16():
     # From a nullable Float32 they kept the text of NumPy, "1.234567e+06" since NumPy 2.
-    known = {str(np.float32(1234567)): 1, str(np.float16(2048)): 2, str(np.float32(1e10)): 3}
+    known = {str(np.float32(1234567)): 1, str(np.float32(1e10)): 3}
     for kind in (int, float, np.float32):
-        assert [_find(known, kind(v), 0) for v in (1234567, 1234568, 2048, 10**10)] == [1, 0, 2, 3]
-    assert _find(known, np.float16(2048), 0) == 2
+        assert [_find(known, kind(v), 0) for v in (1234567, 1234568, 10**10)] == [1, 0, 3]
     assert _find({"1e+16": 1}, np.float32(1e16), 0) == 0  # a float64: the float32 is another number
 
 

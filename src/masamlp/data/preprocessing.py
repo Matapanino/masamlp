@@ -74,7 +74,11 @@ def _same_number(value: Any) -> Iterator[str]:
         yield from ("0", "0.0", "-0.0")
         return
     whole = value % 1 == 0
-    for kind in (int, float, np.float32, np.float16) if whole else (float, np.float32, np.float16):
+    for kind in (int, float, np.float32) if whole else (float, np.float32):
+        # A long fraction may be a float32 widened to a Python float. Keep short ones
+        # as written: the float32 text of 123456.15625 can also mean 123456.16.
+        if kind is np.float32 and not whole and len(str(value)) <= 12:
+            continue
         try:
             with np.errstate(over="ignore"):
                 same = kind(value)
