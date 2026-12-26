@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19 (unreleased)
+
+- `validation_folds` gives each classifier or regressor in an ensemble its own hold-out
+  for choosing epochs, also with `ens_mode="vectorized"`. After `fit`, `validation_folds_`
+  shows which rows each member held out and `oof_prediction_` gives their predictions.
+
 ## 0.18 (unreleased)
 
 There was no release of 0.17: everything since 0.16.1 is here.

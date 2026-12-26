@@ -128,12 +128,14 @@ def fit_members_sharded(
     tolerate_divergence: bool = False,
     checkpoints: list[FitCheckpoint] | None = None,
     hooks: list[EpochHook | None] | None = None,
+    train_rows: list[Tensor] | None = None,
 ) -> list[TrainResult]:
     """Train ensemble members concurrently, one worker thread per device.
 
     ``configs[i]``/``devices[i]`` (and ``objective[i]``, when it is a list)
     belong to ``members[i]``; ``train`` and
-    ``eval_sets`` may live on any device (each worker copies them once).
+    ``eval_sets`` may live on any device. With ``train_rows``, each member
+    gets only its rows and the corresponding entry of ``eval_sets``.
     On any member failure and on Ctrl-C, every device stops after its current
     epoch and saves its checkpoint; the lowest-index exception is re-raised.
     """
@@ -149,7 +151,7 @@ def fit_members_sharded(
     def worker(device: torch.device, member_ids: list[int], stop: threading.Event) -> None:
         try:
             train_d = train.to(device)
-            eval_d = [es.to(device) for es in eval_sets]
+            eval_d = [] if train_rows else [es.to(device) for es in eval_sets]
             first = members[member_ids[0]]
             candidates = None
             if getattr(first, "has_candidates", False):
@@ -171,8 +173,8 @@ def fit_members_sharded(
                 results[i] = fit_member(
                     members[i],
                     objectives[i],
-                    train_d,
-                    eval_d,
+                    train_d.slice(train_rows[i].to(device)) if train_rows else train_d,
+                    [eval_sets[i]] if train_rows else eval_d,
                     metrics,
                     configs[i],
                     inverse_target,

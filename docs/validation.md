@@ -92,6 +92,9 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   with the usual 256 units and one `eval_set` as well, by 0.9% on average and on 25 tables, in 0.6
   times the time on one thread of a CPU. That gain was on tables with up to 4,000 training rows;
   on the 20 larger ones both were level. On a GPU they may save no time.
+  To train the four together in one fit, set `n_ens=4, validation_folds=4, restore_best=True,
+  ens_mode="vectorized"`. They [share preprocessing](parameters.md#a-validation-fold-per-member)
+  and choose their epochs on the rows they predict in `oof_prediction_`.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
   [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people

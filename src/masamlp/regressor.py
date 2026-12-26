@@ -35,6 +35,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         restore_best: bool = False,
         snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
+        validation_folds: int | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
         n_epochs: int = 256,
@@ -143,6 +144,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             verbose=verbose,
             random_state=random_state,
         )
+        self.validation_folds = validation_folds
         self.objective_params = objective_params
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions

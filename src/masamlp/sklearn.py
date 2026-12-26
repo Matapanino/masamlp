@@ -591,7 +591,8 @@ class BaseMasaModel(BaseEstimator):
                 ``tabr``, ``modernnca`` and ``gnn`` find a training row among their
                 training rows, label included. Only the whole training table, in its
                 order, is recognized and scored without that; pass other rows.
-                Without it, ``validation_fraction`` can hold out training rows.
+                Without it, ``validation_fraction`` holds out a common set of rows,
+                or ``validation_folds`` gives each member its own.
             ple_bins: Optional mapping from every embedded numeric column name
                 to finite, strictly increasing bin edges in raw input coordinates.
                 Requires num_embedding="ple". Converted through the train-fitted
@@ -677,6 +678,7 @@ class BaseMasaModel(BaseEstimator):
             cycle_ends(self.lr_scheduler, self.n_epochs)
         if not is_solved(self.model):  # which has no epochs, as the error below says
             resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        k = self._fold_count(eval_set, checkpoint_dir)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
                              "epoch_selection='member'")
@@ -794,13 +796,14 @@ class BaseMasaModel(BaseEstimator):
             )
         metrics = self._resolve_metrics(objective)
 
-        if selects_epoch and not eval_set:
+        if selects_epoch and not eval_set and k is None:
             option = "restore_best" if self.restore_best else "snapshots"
             if self.early_stopping_rounds is not None:
                 option = "early_stopping_rounds"
             raise ValueError(
                 f"{option} requires eval_set; pass eval_set=[(X_val, y_val)], or set "
-                "validation_fraction to hold out a share of the training rows"
+                "validation_fraction to hold out a share of the training rows, or validation_folds "
+                "for other rows in every member"
             )
         patience = self.early_stopping_rounds
         if patience is None and selects_epoch:
@@ -829,11 +832,36 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
-        _check_metrics_are_defined(
-            metrics, eval_sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
-        )
-        if selects_epoch and (few := self._too_few(eval_sets[0].y_metric)):
-            warn(f"{eval_sets[0].name} has {few}, or hold out more rows")
+        splits = []
+        if k is not None:
+            if getattr(self, "_uses_soft_targets_", False):
+                raise ValueError("validation_folds needs hard class labels; pass an eval_set")
+            if objective.torch_modules():
+                raise ValueError("objective modules share state across members; use cross_fit "
+                                 "instead of validation_folds")
+            labels = y_enc if is_classifier(self) else self._strata(y_arr)
+            counts = np.ones(n_rows, dtype=bool) if row_weight is None else row_weight.numpy() > 0
+            folds = _validation_folds(labels, counts, k, self.n_ens, self.random_state)
+            # Keep zero-weight placeholders out of transforms that combine rows.
+            positive = counts if weight is None else weight > 0
+            target = y_enc if is_classifier(self) else self._encode_eval_target(y_arr)
+            for draw in folds:
+                for j in range(k):
+                    held = np.flatnonzero(draw == j)
+                    splits.append((np.flatnonzero(positive & (draw != j)), held))
+                    data = TabularData(train.x_num[held], train.x_cat[held])
+                    eval_sets.append(EvalSet("valid_0", data, target[held]))
+        for sets in ([[es] for es in eval_sets] if splits else [eval_sets]):
+            _check_metrics_are_defined(
+                metrics, sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
+            )
+        for i, es in enumerate(eval_sets if splits else eval_sets[:1]):
+            if selects_epoch and (few := self._too_few(es.y_metric)):
+                if splits:
+                    warn(f"the fold of member {i} has {few}, or use fewer validation_folds")
+                else:
+                    warn(f"{es.name} has {few}, or hold out more rows")
+                break  # the folds are of one size
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
             raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
@@ -872,16 +900,19 @@ class BaseMasaModel(BaseEstimator):
         )
         quantile_bins: dict[Any, Any] = {}
         found_keys: dict[Any, Any] = {}
-        label_bins = None
+        label_bins = []
         if reads_tokens(self.model) and not hasattr(self, "classes_"):
             from masamlp.models.gpt import find_label_bins
 
             if out_dim > 1:
                 raise ValueError(f"model={self.model!r} takes one target, got {out_dim}")
-            start = None
-            if init_model is not None:  # the bins belong to its network
-                start = init_model.resolved_model_params_["label_bins"]
-            label_bins = find_label_bins(train.y, train.weight, start)
+            # A continued network keeps its own bins, including after a fit with folds.
+            before = None if init_model is None else init_model.resolved_member_model_params_
+            for i in range(self.n_ens if splits or before else 1):
+                start = None if not before else before[i % len(before)]["label_bins"]
+                rows = splits[i][0] if splits else slice(None)
+                w = None if train.weight is None else train.weight[rows]
+                label_bins.append(find_label_bins(train.y[rows], w, start))
 
         def corpus_target(y: np.ndarray) -> torch.Tensor:
             """Targets for a model that keeps training rows: class indices for the
@@ -978,14 +1009,14 @@ class BaseMasaModel(BaseEstimator):
                     )
                 if pre.exact_numbers:
                     params["slot_centers"] = pre.slot_centers_
-                if label_bins is not None:
-                    params["label_bins"] = label_bins
+                if label_bins:
+                    params["label_bins"] = label_bins[member % len(label_bins)]
             return params
 
         resolved_params = resolve_params({})
         member_model_params = [
             resolve_params(o.get("model_params", {}), i)
-            if o.get("model_params") or init_model is not None
+            if o.get("model_params") or init_model is not None or len(label_bins) > 1
             else resolved_params
             for i, o in enumerate(overrides)
         ]
@@ -999,10 +1030,7 @@ class BaseMasaModel(BaseEstimator):
                 member_objective.label_smoothing = override["label_smoothing"]
             objectives.append(member_objective)
 
-        # Ensemble members differ by their seed (init + shuffling; in
-        # vectorized mode batches are shared), as in pytabkit's RealMLP
-        # ensembling; predictions are averaged on the transformed scale
-        # (probabilities for classification).
+        # Vectorized members share the batch order unless they hold out different rows.
         members: list[torch.nn.Module] = []
         seeds = [
             o.get("random_state", None if self.random_state is None else self.random_state + i)
@@ -1023,6 +1051,10 @@ class BaseMasaModel(BaseEstimator):
                 out_dim=out_dim,
                 num_embedding=self.num_embedding,
             )
+            # A registered factory may declare the corpus only on the instance.
+            if splits and (hasattr(model, "set_candidates") or getattr(model, "solved", False)):
+                raise ValueError(f"model={self.model!r} cannot use validation_folds; use cross_fit")
+            rows = splits[member][0] if splits else slice(None)
             self._check_skip_rate(model, member_model_params[member])
             if self.snapshots is not None and not is_built_in(model):
                 # A copy may be wrong: it reads a view of a weight of the network it was made
@@ -1039,31 +1071,37 @@ class BaseMasaModel(BaseEstimator):
                 # pre-0.9.0. A capped random subsample keeps the extra
                 # forward pass cheap: it only feeds per-unit std estimates
                 # and the he+5 row draws. Rows without weight do not count.
-                used = np.arange(n_rows) if weight is None else np.flatnonzero(weight > 0)
+                used = rows
+                if not splits:
+                    used = np.arange(n_rows) if weight is None else np.flatnonzero(weight > 0)
                 if len(used) > DATA_INIT_ROWS:
-                    rows = used[torch.randperm(len(used))[:DATA_INIT_ROWS].numpy()]
+                    sample = used[torch.randperm(len(used))[:DATA_INIT_ROWS].numpy()]
                 else:
-                    rows = used if 0 < len(used) < n_rows else slice(None)
-                model.data_init(torch.from_numpy(x_num[rows]), torch.from_numpy(x_cat[rows]))
+                    sample = used if 0 < len(used) < n_rows else slice(None)
+                model.data_init(torch.from_numpy(x_num[sample]), torch.from_numpy(x_cat[sample]))
             if (
                 hasattr(model, "output_layer")
                 and not getattr(model, "preserve_output_bias_init", False)
             ):
-                bias = np.asarray(objectives[member].init_bias(y_enc, weight), dtype=np.float32)
+                w = None if weight is None else weight[rows]
+                bias = np.asarray(objectives[member].init_bias(y_enc[rows], w), dtype=np.float32)
                 if bias.shape == (out_dim,):
                     with torch.no_grad():
                         model.output_layer.bias.copy_(torch.from_numpy(bias))
+            needs_rows = (hasattr(model, "fit_init") or hasattr(model, "set_class_shares")
+                          or init_model is not None)
+            own = train.slice(torch.from_numpy(rows)) if splits and needs_rows else train
             if hasattr(model, "fit_init"):
                 shares = "first" in inspect.signature(model.fit_init).parameters
-                model.fit_init(train, *(members[:1] if shares else ()))
+                model.fit_init(own, *(members[:1] if shares and not splits else ()))
             if hasattr(model, "set_class_shares"):
-                model.set_class_shares(train.y, row_weight)
+                model.set_class_shares(own.y, None if row_weight is None else row_weight[rows])
             if init_model is not None:
                 start = init_model.models_[member % len(init_model.models_)]
                 _copy_weights(start, model)
                 if hasattr(model, "continue_from"):
                     model.continue_from(start)
-                self._adapt_start(model, train)
+                self._adapt_start(model, own)
             members.append(model)
         if fresh is not None:
             seed_everything(fresh)
@@ -1113,6 +1151,12 @@ class BaseMasaModel(BaseEstimator):
             for model in members:
                 model.set_candidates(train.x_num, train.x_cat, cand_y, train.weight)
 
+        batch_size = self.batch_size
+        if splits and batch_size == "auto":  # one answer for sides that differ by a row
+            smallest = min(len(rows) for rows, _ in splits)
+            full = smallest <= TrainerConfig.full_batch_threshold
+            batch_size = None if full else TrainerConfig.default_batch_size
+
         def member_config(
             member: int,
             seed: int | None,
@@ -1123,7 +1167,7 @@ class BaseMasaModel(BaseEstimator):
             return TrainerConfig(
                 n_epochs=self.n_epochs,
                 stop_epoch=override.get("stop_epoch", self.stop_epoch),
-                batch_size=self.batch_size,
+                batch_size=batch_size,
                 eval_batch_size=self.eval_batch_size,
                 learning_rate=override.get("learning_rate", self.learning_rate),
                 weight_decay=override.get("weight_decay", self.weight_decay),
@@ -1172,6 +1216,10 @@ class BaseMasaModel(BaseEstimator):
             if self.param_factors:  # the first match wins, so the order counts
                 settings["param_factors"] = list(self.param_factors.items())
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
+            if splits:
+                arrays.append(folds)
+            else:
+                settings.pop("validation_folds", None)  # existing checkpoints
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
             begins = None if init_model is None else [
@@ -1195,6 +1243,7 @@ class BaseMasaModel(BaseEstimator):
             ]
         results: list[Any] = [None] * self.n_ens
         groups = [[member] for member in range(self.n_ens)]
+        train_rows = [torch.from_numpy(rows) for rows, _ in splits]
         if vectorized:
             groups = self._vectorized_groups(member_model_params)
         if checkpoint_dir is not None and len(groups) > 1:
@@ -1215,7 +1264,7 @@ class BaseMasaModel(BaseEstimator):
                     [members[i] for i in group],
                     [objectives[i] for i in group],
                     train,
-                    eval_sets,
+                    [eval_sets[i] for i in group] if splits else eval_sets,
                     metrics,
                     # Every group shuffles alike, but draws its own dropout masks.
                     [member_config(i, None if seed is None else seed + group[0]) for i in group],
@@ -1225,6 +1274,7 @@ class BaseMasaModel(BaseEstimator):
                     on_epoch=epoch_hook(callbacks, group),
                     shared_epoch=shared_epoch,
                     batch_seed=batch_seed,
+                    train_rows=[train_rows[i] for i in group] if splits else None,
                 )
                 for i, result in zip(group, fitted, strict=True):
                     results[i] = result
@@ -1249,14 +1299,15 @@ class BaseMasaModel(BaseEstimator):
                 tolerate_divergence=tolerate,
                 checkpoints=checkpoints,
                 hooks=[epoch_hook(callbacks, [i]) for i in range(self.n_ens)],
+                train_rows=train_rows or None,
             )
         else:
             for i, (model, seed) in enumerate(zip(members, seeds, strict=True)):
                 results[i] = fit_member(
                     model,
                     objectives[i],
-                    train,
-                    eval_sets,
+                    train.slice(train_rows[i]) if splits else train,
+                    [eval_sets[i]] if splits else eval_sets,
                     metrics,
                     member_config(i, seed),
                     inverse,
@@ -1301,7 +1352,8 @@ class BaseMasaModel(BaseEstimator):
         weights = networks = None
         if self.snapshots is not None:
             weights, networks = self._mix_epochs(
-                members, results, objective, eval_sets[0], metrics[0], inverse
+                members, results, objective, eval_sets if splits else [eval_sets[0]] * self.n_ens,
+                metrics[0], inverse
             )
 
         self.snapshot_weights_, self._snapshot_models = weights, networks
@@ -1335,15 +1387,42 @@ class BaseMasaModel(BaseEstimator):
         self.evals_result_ = self.member_evals_results_[0]
         self.best_iteration_ = self.best_iterations_[0]
         self.best_score_ = self.best_scores_[0]
+        if splits:
+            from masamlp.crossfit import _mean_of_folds
+
+            parts = []
+            for nets, valid in zip(self._mixtures(), eval_sets, strict=True):
+                pred = sum(
+                    w * self._predict_valid(net, valid, objective).astype(np.float64)
+                    for net, w in nets
+                ).astype(np.float32)
+                if is_classifier(self) and pred.ndim == 1:
+                    pred = np.stack([1 - pred, pred], axis=1)
+                parts.append(inverse(pred) if inverse else pred)
+            self.oof_prediction_ = _mean_of_folds(parts, splits, n_rows)
+            self.validation_folds_ = folds
+        else:
+            vars(self).pop("validation_folds_", None)
+            vars(self).pop("oof_prediction_", None)
         self._learn_from_training_rows(X, y_arr, weight)
         return self
+
+    def _predict_valid(
+        self, model: torch.nn.Module, valid: EvalSet, objective: BaseObjective
+    ) -> np.ndarray:
+        return predict_transformed(
+            model, valid.data, lambda raw: apply_transform(raw, objective.transform_name),
+            self.eval_batch_size,
+            autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
+            rows=valid.rows,
+        )
 
     def _mix_epochs(
         self,
         members: list[torch.nn.Module],
         results: list[TrainResult],
         objective: BaseObjective,
-        valid: EvalSet,
+        validation: list[EvalSet],
         metric: BaseMetric,
         inverse: Callable[[np.ndarray], np.ndarray] | None,
     ) -> tuple[list[dict[int, float]], list[dict[int, torch.nn.Module]]]:
@@ -1351,21 +1430,13 @@ class BaseMasaModel(BaseEstimator):
         returns for ``valid``. The fit can have scored other predictions: model="gpt" with
         fewer column orders, a vectorized one without ``amp_predict``."""
 
-        def predict(model: torch.nn.Module) -> np.ndarray:
-            return predict_transformed(
-                model,
-                valid.data,
-                lambda raw: apply_transform(raw, objective.transform_name),
-                self.eval_batch_size,
-                autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
-                rows=valid.rows,
-            )
-
-        def score(pred: np.ndarray) -> float:
-            return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
-
         mixtures = []
-        for model, result in zip(members, results, strict=True):
+        for model, result, valid in zip(members, results, validation, strict=True):
+            predict = partial(self._predict_valid, valid=valid, objective=objective)
+
+            def score(pred: np.ndarray, valid=valid) -> float:
+                return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
+
             mixture = {}, {}  # of a member that diverged at once
             if result.kept is not None and result.best_iteration is not None:
                 mixture = mix_epochs(
@@ -1454,6 +1525,8 @@ class BaseMasaModel(BaseEstimator):
         )
         # A subclass need not list these among its arguments.
         copied.validation_fraction = copied.snapshots = None
+        if hasattr(copied, "validation_folds"):
+            copied.validation_folds = None
         if self.n_ens == 1 and self.member_params is None:
             copied.set_params(stop_epoch=best[0] + 1)
         else:
@@ -1655,6 +1728,30 @@ class BaseMasaModel(BaseEstimator):
                     f"eval_metric entries must be str/BaseMetric/callable, got {item!r}"
                 )
         return metrics
+
+    def _fold_count(self, eval_set: Any, checkpoint_dir: str | os.PathLike | None) -> int | None:
+        k = getattr(self, "validation_folds", None)
+        if k is None:
+            return None
+        if not isinstance(k, int) or k < 2:
+            raise ValueError("validation_folds must be an integer of at least 2 or None")
+        if not isinstance(self.n_ens, int) or self.n_ens < k or self.n_ens % k:
+            raise ValueError("set n_ens to a positive multiple of validation_folds")
+        if self.validation_fraction is not None:
+            raise ValueError("choose either validation_fraction or validation_folds")
+        if eval_set:
+            return None
+        if not self._selects_epoch():
+            warn("validation_folds holds out nothing: only early_stopping_rounds, "
+                 "restore_best and snapshots use validation rows")
+            return None
+        if self.epoch_selection == "ensemble":
+            raise ValueError("validation_folds needs epoch_selection='member'")
+        if is_solved(self.model):
+            raise ValueError(f"model={self.model!r} cannot use validation_folds; use cross_fit")
+        if checkpoint_dir is not None and self.random_state is None:
+            raise ValueError("checkpoint_dir with validation_folds needs a random_state")
+        return k
 
     def _check_validation_fraction(self) -> None:
         fraction = self.validation_fraction
@@ -1960,6 +2057,30 @@ def _defines_auc(metric: AUC, y: np.ndarray, out_dim: int) -> bool:
         return True
 
 
+def _shuffled_classes(
+    labels: np.ndarray, rng: np.random.RandomState,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    order = rng.permutation(len(labels))
+    _, codes, counts = np.unique(labels[order], return_inverse=True, return_counts=True)
+    return order, np.argsort(codes, kind="stable"), counts
+
+
+def _validation_folds(
+    labels: np.ndarray, positive: np.ndarray, k: int, n_ens: int, random_state: int | None,
+) -> np.ndarray:
+    rows = np.flatnonzero(positive)
+    rng = check_random_state(random_state)
+    folds = np.full((n_ens // k, len(labels)), -1, dtype=np.int64)
+    for draw in folds:
+        order, by_class, counts = _shuffled_classes(labels[rows], rng)
+        # Deal across class boundaries so both classes and total sizes balance.
+        eligible = rows[order[by_class[np.repeat(counts > 1, counts)]]]
+        if len(eligible) < k:
+            raise ValueError("too few rows for validation_folds; use fewer folds or an eval_set")
+        draw[eligible] = np.arange(len(eligible)) % k
+    return folds
+
+
 def _stratified_draw(
     rows: np.ndarray,
     labels: np.ndarray,
@@ -1970,9 +2091,7 @@ def _stratified_draw(
     """``size`` of ``rows``, sorted: the classes in proportion, at least one row of each.
     With ``spare_one``, at least one row of each class with several is left out too, if
     that many rows are left out."""
-    order = check_random_state(random_state).permutation(len(rows))
-    _, codes, counts = np.unique(labels[order], return_inverse=True, return_counts=True)
-    by_class = np.argsort(codes, kind="stable")
+    order, by_class, counts = _shuffled_classes(labels, check_random_state(random_state))
     place = np.empty(len(rows))  # of a row among those of its class, from 0 to below 1
     place[by_class] = np.concatenate([np.arange(count) / count for count in counts])
     several = counts > 1

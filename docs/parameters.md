@@ -116,10 +116,11 @@ Built-in metrics (string values):
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set` or `validation_fraction`. |
-| `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
-| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set` or `validation_fraction`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
+| `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set`, `validation_fraction` or `validation_folds`. |
+| `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set`, `validation_fraction` or `validation_folds`. `early_stopping_rounds` alone already restores the best epoch. |
+| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set`, `validation_fraction` or `validation_folds`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
 | `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds`, `restore_best` or `snapshots` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. In `cross_fit`, each fold holds out this share of its training rows, or of their `groups`, to choose on, so that the rows it predicts choose nothing. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
+| `validation_folds` | `None` | Give each ensemble member [its own validation fold](#a-validation-fold-per-member) for classification or regression. Use an integer of at least 2 that divides `n_ens`. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
 | `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. The epochs that `snapshots` keeps and, with `early_stopping_rounds="cycle"`, the ends of the cycles are always scored. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
@@ -142,6 +143,35 @@ Built-in metrics (string values):
 | `grad_clip` | `None` | Global gradient-norm clip; `None` disables. |
 | `ema_decay` | `None` | Exponential moving average (Polyak averaging) of the weights, e.g. `0.999`; evaluation, early stopping, and the final model use the averaged parameters. |
 | `ema_debias` | `False` | Leave the initial weights out of that average. Without it they keep a share of `ema_decay ** steps`: 37% after 1000 steps with `0.999`, so the first epochs of a short fit score too low. |
+
+### A validation fold per member
+
+With `n_ens=4, validation_folds=4, restore_best=True`, each network trains on three folds
+and chooses its epoch and any snapshot weights on the fourth. `random_state` shuffles the
+rows, keeping class proportions, and draws a fresh split for each group of four members.
+An `eval_set` takes precedence. Without epoch selection, all rows train and `fit` warns.
+Choose either `validation_folds` or `validation_fraction`. `refit` turns both off.
+After a fit with snapshots, set `snapshots=None` before refitting to the best epochs.
+
+For `validation_folds=K`, member `i` holds out fold `i % K` of split `i // K`.
+Each row of `validation_folds_` gives the fold numbers of one split in input order.
+`oof_prediction_` averages `predict_proba` or `predict` over members that held each row out.
+Rows with a `sample_weight` of 0 train nowhere, and the only row of a class trains everywhere.
+Both get fold `-1` and prediction `NaN`, so score with
+`held = (model.validation_folds_ >= 0).any(axis=0)`, `y[held]` and `oof_prediction_[held]`.
+Neither array is saved. `best_score_` and `evals_result_` describe the first member only.
+An `init_model` that has seen the rows makes these predictions, and the choice of epochs, far too
+good: fit it on other rows.
+
+Preprocessing sees all inputs once, and members share the target mean and deviation,
+class weights and clipping range. The held-out targets choose the epochs, so scores on
+these predictions can be optimistic. Use `cross_fit` for separate preprocessing, groups,
+`tabr`, `modernnca`, `gnn` or `xrfm`. Turn off `validation_folds` for `cross_fit` and RealPack.
+Use hard class labels, `epoch_selection="member"` and a seed with `checkpoint_dir`.
+Keep custom losses and transforms stateless. A loss with parameters of its own (`torch_modules`)
+needs `cross_fit`, too. A registered model has to predict every row by itself: in vectorized mode
+the shorter folds are filled up with rows of zeros.
+In vectorized training, a member with an extra training row skips a random row each epoch.
 
 ### Factors for chosen parameters
 
@@ -223,7 +253,8 @@ The number of rows may change, except for `tabr`, `modernnca` and `gnn`.
 These three exclude a row from what it retrieves by its position in the batch, so the
 rows must also keep their order: re-drawing or shuffling them inside the batch leaks
 targets. With `gnn`, do not mix the targets of different rows (mixup) either.
-With `ens_mode="vectorized"` all members share the changed batch. With
+With `ens_mode="vectorized"` members share the changed batch unless `validation_folds`
+gives each its own. In that case return the same batch size and weight layout for all members. With
 `share_training_batches=False` the tensors have an extra member dimension after
 the rows. The function is not stored by `save_model`; a loaded model predicts
 without it, and `refit` asks for it again.
@@ -378,9 +409,9 @@ which embeds the listed columns inside that vector.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `n_ens` | `1` | Seed-ensemble size: members train with seeds `random_state + i` and predictions are averaged on the probability/value scale. |
-| `ens_mode` | `"loop"` | `"loop"` trains members sequentially (sharded across GPUs when several are visible). `"vectorized"` trains all members in one vmapped forward/backward (`torch.func`) — BatchNorm-free models only (`grn`, `realmlp`, `ft_transformer`, `gandalf`, `lnn`). All members of a vectorized fit see the same batches (shuffled by `random_state`). `ema_decay`, `grad_clip` (per member), every `optimizer` and an explicit `amp=True` work in both modes; `amp="auto"` trains vectorized ensembles in float32. In fp16 (GPUs without bf16) the members share one loss scale, so an overflow in one skips that step for all. |
+| `ens_mode` | `"loop"` | `"loop"` trains members sequentially (sharded across GPUs when several are visible). `"vectorized"` trains all members in one vmapped forward/backward (`torch.func`) — BatchNorm-free models only (`grn`, `realmlp`, `ft_transformer`, `gandalf`, `lnn`). Members share batches (shuffled by `random_state`) unless they have separate validation folds. `ema_decay`, `grad_clip` (per member), every `optimizer` and an explicit `amp=True` work in both modes; `amp="auto"` trains vectorized ensembles in float32. In fp16 (GPUs without bf16) the members share one loss scale, so an overflow in one skips that step for all. |
 | `member_params` | `None` | One dict per member (length `n_ens`) of settings that replace the estimator's for that member: `learning_rate`, `weight_decay`, `label_smoothing` (classifier), `stop_epoch`, `random_state` and `model_params` (merged over the shared ones, and so are the `trunk_params` in it unless the member has another `trunk`). In vectorized mode, members whose networks compute the same graph train together and the rest in their own group (`ens_groups_`); learning rate, decay, smoothing and stop epoch never split a group, and neither do `realmlp`'s initialization, optimizer factors and scheduled dropout rate. `best_iterations_`, `best_scores_` and `member_evals_results_` report every member. |
-| `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. The parts see the same batches but draw their own dropout masks, so with dropout the split changes the result. |
+| `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. The parts draw their own dropout masks, and with `validation_folds` their own batches, so the split changes the result with either. |
 | `candidate_budget` | `None` | For `tabr` / `modernnca` / `gnn`: bounds the retrieval corpus with a seeded, class-stratified subsample of at most this many training rows (memory/compute control on large data). This also removes those rows from training, for every epoch, to keep self-exclusion indices aligned. No-op for other models. |
 
 `model="tabm"` adds a second, **inner** ensemble axis: `k` weight-shared
