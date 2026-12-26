@@ -62,7 +62,8 @@ Fit a Cox regression with a ridge penalty as well, for example with scikit-survi
 rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
 such a regression, whose penalty was chosen within the training rows. The networks were those of
 `realmlp_td_params("survival")` with 48 epochs or more, each with another quarter of the rows to
-choose its epoch.
+choose its epoch. One that no epoch made better on them than the curve of all rows was replaced by
+that curve.
 
 | Events in the table | Tables | Network against regression | Mean of both curves against regression |
 |---|---|---|---|
