@@ -75,7 +75,7 @@ def test_a_large_number_is_not_read_by_its_rounded_text():
 
 
 def test_large_whole_numbers_of_models_of_version_0_16():
-    # They kept the text of NumPy, "1.234567e+06" for a float32 since NumPy 2.
+    # From a nullable Float32 they kept the text of NumPy, "1.234567e+06" since NumPy 2.
     known = {str(np.float32(1234567)): 1, str(np.float16(2048)): 2, str(np.float32(1e10)): 3}
     for kind in (int, float, np.float32):
         assert [_find(known, kind(v), 0) for v in (1234567, 1234568, 2048, 10**10)] == [1, 0, 2, 3]

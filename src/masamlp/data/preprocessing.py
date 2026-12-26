@@ -83,8 +83,9 @@ def _same_number(value: Any) -> Iterator[str]:
         # As Python numbers: NumPy rounds a Python number to the type of what it is compared with.
         if (same.item() if isinstance(same, np.generic) else same) != value:
             continue
-        # Models of 0.16 hold the text of NumPy, for a float32 "123456790.0" or "1.2345679e+08",
-        # by its version. Only the second is no other number: a float writes 1e16 and more so.
+        # Models of 0.16 hold the text of NumPy for the values of a nullable Float32: by its version
+        # "123456790.0" or "1.2345679e+08". Only the second cannot be another number of a float
+        # column, which writes numbers from 1e16 on in this way.
         if not whole or kind in (int, float) or ("e" in str(same) and abs(value) < 1e16):
             yield str(same)
 
