@@ -70,9 +70,10 @@ that curve.
 | fewer than 1,000 | 39 | level: better on 17, worse on 20 | 0.5% lower: better on 26, worse on 10 |
 | 1,000 and more | 13 | 3.6% lower: better on 10, worse on 1 | 2.7% lower: better on 11, worse on none |
 
-In the second row one table, the only one about machines, makes about half of the difference. Boosted
-trees with the Cox loss and a random survival forest were not told apart from the regression over
-all tables.
+In the second row one table, check times of software packages, makes about half of the difference.
+Over all 52 tables neither the network nor boosted trees with the Cox loss nor a random survival
+forest could be told apart from the regression. With fewer than 1,000 events the trees and the
+forest were about 1% worse than it.
 
 ## Limits
 
@@ -223,7 +224,8 @@ one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a guess
 cause that no row has by then. It does not take rows that enter late. What the columns add shows a
 fit on one constant column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its
 own. For a rare cause that may be nothing: in made-up tables with about 28 events of it, its
-curves were no better than one curve for all rows, and with about 140 events 12 % better.
+curves were no better than one curve for all rows, and with about 140 events (and 14 intervals)
+12 % better.
 
 **Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
 these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
@@ -333,7 +335,8 @@ model predicts.
 - `"ibs"`, the integrated Brier score, is the squared error of the curves against what happened,
   averaged over the time from the first to the last of `times`, without those that too few of the
   scored rows could reach. With one time it is the Brier score there. Give all models the same
-  `times`: by default they are `times_`, which depend on the training rows and on `n_intervals`.
+  `times`: by default they are `times_`, which depend on the training rows, on `n_intervals` and on
+  `objective` (up to 6 with `"hazard"` and 30 with `"cox"`). That alone can change it by a tenth.
   As `eval_metric` it compares at the ends of all intervals, also those after `watched_until_`,
   and takes the baseline of `"cox"` from the rows of the `eval_set`: `evaluate` gives another
   number than `best_score_`.
@@ -392,7 +395,8 @@ holds several, or `"hazard"`, which learns from every row. Where many rows have 
 same time it finds too small differences between rows: use `"hazard"` there. After the training,
 each member gets the baseline under which its hazard ratios make all training rows most likely
 (Kalbfleisch and Prentice). A network that fits these much better than new rows makes its curves
-too steep; compare `"ibs"` with that of `"hazard"` if you need the curves and not only the order.
+too steep; compare `"ibs"` with that of `"hazard"`, at the same `times`, if you need the curves and
+not only the order.
 
 Several members, also the inner ones of `tabm`, average `S`.
 

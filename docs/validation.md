@@ -86,12 +86,14 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
 - **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
 - **Folds instead of seeds.** Four networks that each hold out other rows predict better than four
   that share one `eval_set`. On 35 public tables with up to 10,000 training rows, the mean of the
-  four folds had a test loss 1.1% lower on average, and was better on 26. The networks were the
-  same on both sides, RealMLPs with 48 epochs, and each learned from about as many rows.
-  They can be narrow: four folds with `hidden_sizes` of about `(120, 120, 120)` beat four networks
-  with the usual 256 units and one `eval_set` as well, by 0.9% on average and on 25 tables, in 0.6
-  times the time on one thread of a CPU. That gain was on tables with up to 4,000 training rows;
-  on the 20 larger ones both were level. On a GPU they may save no time.
+  four folds had a test loss 1.1% lower on average, and was better on 26: on 18 of 21 with classes
+  and on 8 of 14 with numbers to predict. The networks were the same on both sides, RealMLPs with
+  48 epochs and `hidden_sizes` of about `(120, 120, 120)`, and each learned from about as many
+  rows. With the usual 256 units it was 1.2%, and 25 tables.
+  Narrow networks are enough: four folds of them beat four networks with 256 units and one
+  `eval_set` as well, by 0.9% on average and on 25 tables, in 0.6 times the time on one thread of a
+  CPU. That gain was on tables with up to 4,000 training rows; on the 20 larger ones both were
+  level. On a GPU they may save no time.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
   [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
