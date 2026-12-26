@@ -73,14 +73,19 @@ def _same_number(value: Any) -> Iterator[str]:
     if value == 0:
         yield from ("0", "0.0", "-0.0")
         return
-    for kind in (int, float) if value % 1 == 0 else (float, np.float32, np.float16):
+    whole = value % 1 == 0
+    for kind in (int, float, np.float32, np.float16) if whole else (float, np.float32, np.float16):
         try:
             with np.errstate(over="ignore"):
                 same = kind(value)
         except OverflowError:  # no int is infinite, no float holds 10**400
             continue
         # As Python numbers: NumPy rounds a Python number to the type of what it is compared with.
-        if (same.item() if isinstance(same, np.generic) else same) == value:
+        if (same.item() if isinstance(same, np.generic) else same) != value:
+            continue
+        # Models of 0.16 hold the text of NumPy, for a float32 "123456790.0" or "1.2345679e+08",
+        # by its version. Only the second is no other number: a float writes 1e16 and more so.
+        if not whole or kind in (int, float) or ("e" in str(same) and abs(value) < 1e16):
             yield str(same)
 
 

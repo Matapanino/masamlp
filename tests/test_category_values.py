@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from masamlp import MasaClassifier
-from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.preprocessing import TabularPreprocessor, _find
 from masamlp.data.tokenizer import FieldTokenizer
 
 DTYPES = ["int64", "int8", "uint64", "Int64", "float64", "float32", "float16", "Float64", "object",
@@ -72,6 +72,15 @@ def test_a_large_number_is_not_read_by_its_rounded_text():
         assert codes(known, pd.Series(new[:1], dtype=dtype)) == [0]
     assert codes(pd.Series([123456792, 5], dtype="Float32"), new) == [1, 0]
     assert codes([10010.0, 1.0], pd.Series([10008, 1], dtype="float16")) == [0, 1]
+
+
+def test_large_whole_numbers_of_models_of_version_0_16():
+    # They kept the text of NumPy, "1.234567e+06" for a float32 since NumPy 2.
+    known = {str(np.float32(1234567)): 1, str(np.float16(2048)): 2, str(np.float32(1e10)): 3}
+    for kind in (int, float, np.float32):
+        assert [_find(known, kind(v), 0) for v in (1234567, 1234568, 2048, 10**10)] == [1, 0, 2, 3]
+    assert _find(known, np.float16(2048), 0) == 2
+    assert _find({"1e+16": 1}, np.float32(1e16), 0) == 0  # a float64: the float32 is another number
 
 
 def test_one_and_zero_are_true_and_false_where_these_were_fitted():
