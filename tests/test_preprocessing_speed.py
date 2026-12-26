@@ -32,9 +32,10 @@ def _reference_categories(name: str) -> list[str]:
 def _reference_code(value: object, categories: list[str]) -> int:
     if _cat_key(value) in categories:
         return categories.index(_cat_key(value)) + 1
-    if isinstance(value, Real) and not isinstance(value, bool):
+    if isinstance(value, Real):  # True and False are the numbers 1 and 0
         for k, key in enumerate(categories):
-            if key[-1].isdigit() and float(key) == value:
+            number = {"False": 0.0, "True": 1.0}.get(key)
+            if (float(key) if key[-1].isdigit() else number) == value:
                 return k + 1
     return 0
 

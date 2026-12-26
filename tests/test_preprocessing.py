@@ -172,7 +172,7 @@ def test_midrank_gives_equal_values_the_middle_of_their_ranks():
     np.testing.assert_allclose(z[inner, 3], default[inner, 3], atol=1e-6)
     assert np.abs(z).max() < 3.3
     assert (z[:, 4] == 0).all()
-    assert z[0, 5] == pytest.approx(ppf(0.95), abs=0.01)  # one-hot columns too
+    assert z[0, 5:].tolist() == [1.0, 0.0, 0.0]  # one-hot columns are not ranked
 
     outside = df.iloc[:2].assign(smooth=[-1e9, 1e9], binary=[-1.0, 0.5])
     z = pre.transform(outside)[0]
