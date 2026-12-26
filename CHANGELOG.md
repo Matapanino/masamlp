@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18 (unreleased)
+## 0.18.0 (2026-12-27)
 
 There was no release of 0.17: everything since 0.16.1 is here.
 
