@@ -29,6 +29,7 @@ contain device logic.
 - An explicit `amp=True` forces it on, in fp16 where there is no bf16, and is worth a try with
   wide layers: 0.7 to 0.8 of the time with a `realmlp` of 1,024 units on the same T4.
   `amp=False` disables it.
+- If `fit` warns that repeated overflows in fp16 caused it to skip steps, try `amp=False`.
 - **The auto policy is per-model.** A model class may set `amp_auto = "fp16"` to take fp16 on
   GPUs without bf16, or `amp_auto = False` to opt out entirely. The retrieval models
   (`tabr`/`modernnca`) do that on CUDA, because autocast around their cdist/topk search is

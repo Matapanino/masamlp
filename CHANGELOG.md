@@ -125,6 +125,8 @@ New:
 
 New warnings:
 
+- If training overflows repeatedly in float16, `fit` warns how many steps were skipped and
+  continues. Try `amp=False`.
 - A column of dates as text, such as 2024-01-31, 31.1.2024 or 1/31/24, brings a warning: each
   date is a category there, and the later ones are unknown. The results are the same. Where
   warnings are errors, `fit` now stops.

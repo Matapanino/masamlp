@@ -1266,7 +1266,8 @@ class BaseMasaModel(BaseEstimator):
                 )
         if all(result.diverged for result in results):
             raise NonFiniteError(
-                "Training loss became non-finite for every member; try a lower learning_rate"
+                "Training loss became non-finite for every member; try a lower learning_rate. "
+                "If training used float16, try amp=False"
             )
 
         ended = [i for i, r in enumerate(results) if r.diverged_at is not None and not r.diverged]
@@ -1280,7 +1281,8 @@ class BaseMasaModel(BaseEstimator):
                 f"the training{who} diverged at epoch {at}: the loss or the predictions were not "
                 f"finite. The best epoch before, {best}, is kept and takes part in the "
                 "predictions, also if it is a bad one: see best_scores_ of the fitted estimator. "
-                "Try a lower learning_rate or grad_clip",
+                "Try a lower learning_rate or grad_clip. "
+                "If training used float16, try amp=False",
                 each=True,
             )
 
@@ -1441,7 +1443,8 @@ class BaseMasaModel(BaseEstimator):
                 f"the training{who} diverged at epoch {', '.join(map(str, ended.values()))} of "
                 "the fit. The refit trains until the best epoch before, with more steps if there "
                 "are more rows, so it may diverge as well, or end just before. Better fit again "
-                "with a lower learning_rate or grad_clip",
+                "with a lower learning_rate or grad_clip. "
+                "If training used float16, try amp=False",
                 each=True,
             )
         copied = clone(self).set_params(

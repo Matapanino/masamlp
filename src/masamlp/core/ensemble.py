@@ -73,6 +73,7 @@ from masamlp.core.trainer import (
     _may_have_zero_weight_batch,
     _prediction_inputs,
     _resolve_batch_size,
+    _warn_overflows,
     batch_generator,
     ema_decay_at,
     eval_rows,
@@ -488,6 +489,7 @@ def fit_vectorized(
     )
     total_steps = max(1, config.n_epochs * steps_per_epoch)
     global_step = updates = overflows = 0
+    warned_overflows = False
     told_t = None  # the last value that member 0's ``set_schedule_t`` got
 
     metric_names = history_names(metrics)
@@ -744,6 +746,7 @@ def fit_vectorized(
             _check_same_buffers(held_at_first, _buffer_names(models[0]))
         # One host sync per epoch keeps the GPU pipeline full.
         used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
+        warned_overflows = warned_overflows or _warn_overflows(updates, overflows)
         epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
         if tried:
             diverged = [j for j in training if not np.isfinite(epoch_values[j])]

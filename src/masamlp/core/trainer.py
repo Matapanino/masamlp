@@ -176,12 +176,13 @@ class TrainResult:
 CPU_EVAL_ROWS = 1024
 
 NON_FINITE = (
-    "Training loss became non-finite at epoch {}; try a lower learning_rate or grad_clip"
+    "Training loss became non-finite at epoch {}; try a lower learning_rate or grad_clip. "
+    "If training used float16, try amp=False"
 )
 NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
 NEVER_TRAINED = (
     "every optimizer step was skipped because its gradients overflowed in float16; try more "
-    "epochs, a lower learning_rate or amp=False"
+    "epochs, a higher early_stopping_rounds, a lower learning_rate or amp=False"
 )
 
 
@@ -363,6 +364,18 @@ def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor
         data.x_num[start:stop].clone(memory_format=torch.contiguous_format),
         data.x_cat[start:stop].clone(memory_format=torch.contiguous_format),
     )
+
+
+def _warn_overflows(updates: int, overflows: int) -> bool:
+    steps = updates + overflows
+    # Allow for the initial scale adjustment and for scale growth every 2,000 good steps.
+    if overflows < 32 + steps / 1000:
+        return False
+    warn(
+        f"Training overflowed repeatedly in float16. {overflows} of {steps} steps were skipped "
+        "and left the weights unchanged. Try amp=False"
+    )
+    return True
 
 
 def scaled_step(
@@ -1009,6 +1022,7 @@ class Trainer:
         result.full_batch = steps_per_epoch == 1 and not drop_last
         total_steps = max(1, config.n_epochs * steps_per_epoch)
         global_step = updates = overflows = 0
+        warned_overflows = False
         told_t = None  # the last value that the model's ``set_schedule_t`` got
         # Retrieval models (TabR) need to know which candidate rows are in the
         # current training batch to exclude themselves from their context.
@@ -1149,6 +1163,7 @@ class Trainer:
                 step_barrier()
             # One host sync per epoch keeps the GPU pipeline full.
             used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
+            warned_overflows = warned_overflows or _warn_overflows(updates, overflows)
             epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
             if tried and not np.isfinite(epoch_loss_val):
                 diverge(epoch, NON_FINITE.format(epoch))
