@@ -196,14 +196,15 @@ def test_members_on_several_devices_leave_a_training_row_out_of_its_prediction()
 
 def test_amp_auto_model_flags():
     from masamlp.models import FTTransformer, ModernNCA, TabR, build_model
+    from masamlp.models.gpt import TabularGPT
 
     # KI-010 is CUDA-scoped since 0.4.0: bf16 measured exact-and-faster on TPU.
     assert TabR.amp_auto == {"cuda": False}
     assert ModernNCA.amp_auto == {"cuda": False}
-    # On a T4 the epoch took .36 to .61 of the time of float32, with the same losses.
+    # On a T4 the epoch took .36 to .61 of the time of float32, and no loss was measurably worse.
     for name in ("tabm", "ft_transformer", "tab_transformer"):
         assert build_model(name, None, 3, [4], 1, None).amp_auto == "fp16"
-    assert FTTransformer.amp_auto == "fp16"
+    assert FTTransformer.amp_auto == TabularGPT.amp_auto == "fp16"
     assert not hasattr(build_model("realmlp", None, 3, [4], 1, None), "amp_auto")
     # With messages between rows, fp16 was not measured.
     assert build_model("gnn", {"trunk": "tabm"}, 3, [4], 1, None).amp_auto is True

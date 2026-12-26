@@ -22,10 +22,10 @@ contain device logic.
 
 - `amp="auto"` enables bf16 autocast on GPUs that compute in bf16 (Ampere and later, such as
   A100, L4 and RTX 30, and AMD's). A T4, P100 or V100 only emulates it; there, `tabm`,
-  `ft_transformer` and `tab_transformer` train in fp16 with a GradScaler, and all others in
-  float32. On a T4 (30,000 rows, batches of 1,024), fp16 took 0.36 to 0.61 of the time of
-  float32 with these three, with the same loss, but 1.1 to 1.4 times as long with `resnet`,
-  `grn`, `danet`, `gandalf` and a `realmlp` of 256 units.
+  `ft_transformer`, `tab_transformer` and `gpt` train in fp16 with a GradScaler, and all others
+  in float32. On a T4 (30,000 rows, batches of 1,024), fp16 took 0.36 to 0.61 of the time of
+  float32 with these four, and in five runs each no loss was measurably worse. With `resnet`,
+  `grn`, `danet`, `gandalf` and a `realmlp` of 256 units it took 1.1 to 1.4 times as long.
 - An explicit `amp=True` forces it on, in fp16 where there is no bf16, and is worth a try with
   wide layers: 0.7 to 0.8 of the time with a `realmlp` of 1,024 units on the same T4.
   `amp=False` disables it.

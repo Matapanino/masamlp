@@ -114,7 +114,8 @@ class FTTransformer(nn.Module):
 
     embedding_kind = "tokens"
     # amp="auto" takes fp16 on GPUs without bf16. On a T4 (30k rows, five seeds) an epoch took
-    # .48 of the time of float32 in regression and .49 in classification, with the same loss.
+    # .48 of the time of float32 in regression and .49 in classification, and no loss was
+    # measurably worse.
     amp_auto = "fp16"
 
     def __init__(

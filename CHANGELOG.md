@@ -12,8 +12,8 @@ Before you upgrade:
   but for four cases. Categories that arrive in another type than in `fit` are now known: 1 for 1.0,
   or 1 for True, and the reverse. A `gpt` reads rows with a category that `fit` did not see, or a
   missing cell in a column that had none, in another way. An ensemble whose members have different
-  `k` gives them the same weight. And `amp_predict=True` rounds probabilities less. For the
-  corrected numbers of `sample`, a `gpt` has to be fitted again.
+  `k` gives them the same weight. And `amp_predict=True` rounds predictions less, and on a T4,
+  P100 or V100 not at all. For the corrected numbers of `sample`, a `gpt` has to be fitted again.
 - Models of yours registered as `"gnn"` or `"xrfm"` need another name now, also as `"model"` in the
   `manifest.json` of saved estimators.
 - An estimator class of yours must not use the names of new arguments for something else:
@@ -133,8 +133,9 @@ New warnings:
 - `fit` warns if fewer than ten validation rows, or for classes fewer than ten outside the
   largest one, choose the epoch.
 - All warnings name the line of your code, also those that come from inside the training.
-- `predict`, and `fit` for its `eval_set`, warn if a column of categories holds none that `fit` saw,
-  for example `"YES"` for `"yes"`, or only new weeks in rows that were split by time.
+- `predict`, and `fit` for its `eval_set`, warn if 20 or more rows have a value in a column of
+  categories and `fit` saw none of these, for example `"YES"` for `"yes"`, or only new weeks in
+  rows that were split by time.
 - `optimizer_fused=True` warns for vectorized members with different learning rates or weight
   decays, where it has no effect.
 
@@ -149,8 +150,9 @@ Results that change without a new argument:
 - Rows given as lists keep their booleans, which are categories as in a DataFrame. They were the
   numbers 0 and 1, unknown to a model that was fitted on a DataFrame.
 - `amp="auto"` takes bf16 only on GPUs that compute in it. A T4, P100 or V100 emulates it, and most
-  models trained more slowly than in float32 that way. There, `tabm`, `ft_transformer` and
-  `tab_transformer` now train in fp16, in 0.4 to 0.6 of the time on a T4, and the others in float32.
+  models trained more slowly than in float32 that way. There, `tabm`, `ft_transformer`,
+  `tab_transformer` and `gpt` now train in fp16, in 0.4 to 0.6 of the time on a T4, and the others
+  in float32.
   An explicit `amp=True` took the emulated bf16 there and now takes fp16, and `amp_predict=True`
   predicts in float32 there, with a warning.
 - A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
@@ -303,7 +305,8 @@ Fixed:
 
 - A save that is interrupted leaves the old model or the new one. It left a mixture, which could
   load without an error. `save_model` writes its files into a new folder next to `manifest.json`,
-  which then names it.
+  which then names it. A save that was killed, or whose last step failed, can leave its folder
+  `files-...` behind: delete those that `manifest.json` does not name, while nothing saves or loads.
 - A name that two columns share raises an error where it is meant to choose one of them, for
   example in `categorical_features`. Text in a column of numbers raises one that names the column.
 - `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a T4 and on Apple GPUs.

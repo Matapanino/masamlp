@@ -168,6 +168,7 @@ class TabularGPT(nn.Module):
     # Counted from the training rows before the first step, then constant.
     static_state_keys = ("log_prior", "has_weight", "log_share")
     supports_vectorized = False
+    amp_auto = "fp16"  # as FTTransformer: .52 to .60 of the time
 
     def __init__(
         self,
