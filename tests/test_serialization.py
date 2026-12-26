@@ -184,8 +184,10 @@ def test_a_manifest_that_cannot_be_read_for_a_moment_costs_no_model(
     np.testing.assert_array_equal(MasaRegressor.load_model(place).predict(X), new.predict(X))
 
 
-@pytest.mark.parametrize("moved", [False, True])
-def test_a_replacement_that_fails_costs_no_model(tmp_path, monkeypatch, reg_data, moved):
+@pytest.mark.parametrize("moved,error", [
+    (False, FileNotFoundError), (False, KeyboardInterrupt), (True, OSError),
+])
+def test_a_replacement_that_fails_costs_no_model(tmp_path, monkeypatch, reg_data, moved, error):
     # The error does not tell which model counts. The new files can be gone, or a network drive can
     # report an error after it moved the manifest, and still show it at its old place.
     X, y, *_ = reg_data
@@ -198,11 +200,11 @@ def test_a_replacement_that_fails_costs_no_model(tmp_path, monkeypatch, reg_data
             shutil.copy(source, target)
             raise OSError("timed out")
         shutil.rmtree(Path(source).parent)
-        raise FileNotFoundError(source)
+        raise error(source)
 
     with monkeypatch.context() as patched:
         patched.setattr(os, "replace", fails)
-        with pytest.raises(OSError):
+        with pytest.raises(error):
             new.save_model(tmp_path / "m")
     np.testing.assert_array_equal(
         MasaRegressor.load_model(tmp_path / "m").predict(X), (new if moved else old).predict(X))

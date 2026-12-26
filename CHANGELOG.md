@@ -305,8 +305,8 @@ Fixed:
 
 - A save that is interrupted leaves the old model or the new one. It left a mixture, which could
   load without an error. `save_model` writes its files into a new folder next to `manifest.json`,
-  which then names it. A save that was killed, or whose last step failed, can leave its folder
-  `files-...` behind: delete those that `manifest.json` does not name, while nothing saves or loads.
+  which then names it. While nothing saves or loads, you can delete any `files-...` folders that
+  `manifest.json` does not name, left by failed, interrupted or simultaneous saves.
 - A name that two columns share raises an error where it is meant to choose one of them, for
   example in `categorical_features`. Text in a column of numbers raises one that names the column.
 - `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a T4 and on Apple GPUs.

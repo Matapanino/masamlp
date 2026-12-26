@@ -87,7 +87,10 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
             raise
         except BaseException:  # interrupted, just before the file was moved or just after
             with suppress(OSError):
-                unused = folder if _is_there(folder / _MANIFEST) else before
+                if _folder_in_use(out) == folder:
+                    unused = before
+                elif _is_there(folder / _MANIFEST):
+                    unused = folder
             raise
     finally:
         if unused == out:  # as before 0.18
