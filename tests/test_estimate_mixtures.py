@@ -153,13 +153,14 @@ def test_a_corrupt_estimate_does_not_break_the_prediction(scaler):
 
 
 @pytest.mark.parametrize("value", [0.1, 0.3, 1.0])
-def test_constant_columns_have_scale_one(value):
+def test_constant_columns_are_not_divided_by_a_rounding_error(value):
     df = pd.DataFrame({"a": np.full(97, value), "b": np.full(97, value)})
     moved = df + 0.01
-    for options in ({"common_scale_cols": ["a", "b"]}, {"numeric_scaler": "standard"}):
+    for options, later in (({"common_scale_cols": ["a", "b"]}, 0.01),  # their scale is 1
+                           ({"numeric_scaler": "standard"}, 0.0)):  # they stay 0
         pre = TabularPreprocessor(**options).fit(df)
         np.testing.assert_allclose(pre.transform(df)[0], 0, atol=1e-6)
-        np.testing.assert_allclose(pre.transform(moved)[0], 0.01, atol=1e-6)
+        np.testing.assert_allclose(pre.transform(moved)[0], later, atol=1e-6)
 
 
 @pytest.mark.parametrize("params", [{"n_mixtures": 0}, {"n_mixtures": -1}, {"mixture_hidden": 0}])
