@@ -239,7 +239,8 @@ Not compared: code inside a module that is called by name (`my_losses.focal`),
 settings inside another library's object, and the current values of weights that the
 objective itself trains (freeze a teacher model inside it with `requires_grad_(False)`,
 and its weights are compared). An objective that changes while it trains must keep that
-state in `nn.Module` buffers or parameters, because only those are saved.
+state in `nn.Module` buffers or parameters, because only those are saved. To continue in
+the same session, give a new one of these: the interrupted fit has changed the old one.
 
 `refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
 at most about 5% of the training time, so very short epochs are not all saved.
