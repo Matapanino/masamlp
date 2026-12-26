@@ -9,10 +9,11 @@ Before you upgrade:
 - This version cannot read a `checkpoint_dir` of an earlier one. Finish an interrupted fit first. A
   script that runs again over the folder of a finished fit needs a new folder, and trains again.
 - Earlier versions cannot read models saved by this one. It reads theirs, with the same predictions
-  but for three cases: rows with a category that `fit` did not see, in a `gpt`; categories that were
-  integers in `fit` and arrive as floats, or as booleans and arrive as 0 and 1, which are now known;
-  and ensembles whose members have different `k`. For the corrected numbers of `sample`, a `gpt` has
-  to be fitted again.
+  but for four cases. Categories that arrive in another type than in `fit` are now known: 1 for 1.0,
+  or 1 for True, and the reverse. A `gpt` reads rows with a category that `fit` did not see, or a
+  missing cell in a column that had none, in another way. An ensemble whose members have different
+  `k` gives them the same weight. And `amp_predict=True` rounds probabilities less. For the
+  corrected numbers of `sample`, a `gpt` has to be fitted again.
 - Models of yours registered as `"gnn"` or `"xrfm"` need another name now, also as `"model"` in the
   `manifest.json` of saved estimators.
 - An estimator class of yours must not use the names of new arguments for something else:
@@ -27,7 +28,8 @@ Before you upgrade:
 - `fit` no longer seeds the global generators. If a script draws from `np.random` after a fit, or
   splits with `KFold(shuffle=True)`, and must repeat, seed that yourself.
 - New errors: an `objective` that does not fit the number of classes, such as `"binary_logistic"`
-  with three; a single name instead of a list as `categorical_features`; and, in your own code,
+  with three; a single name instead of a list as `categorical_features`; `RealPack` with `amp=True`
+  on a T4, P100 or V100, which means fp16 there now; and, in your own code,
   `evals_result_["valid_0"]["rmse"]` after `objective="quantile"`, whose metric is `"pinball"` now.
 - Where warnings are errors, see "New warnings" below.
 
@@ -131,8 +133,8 @@ New warnings:
 - `fit` warns if fewer than ten validation rows, or for classes fewer than ten outside the
   largest one, choose the epoch.
 - All warnings name the line of your code, also those that come from inside the training.
-- `predict` warns if a column of categories holds none that `fit` saw, for example `"YES"` for
-  `"yes"`.
+- `predict`, and `fit` for its `eval_set`, warn if a column of categories holds none that `fit` saw,
+  for example `"YES"` for `"yes"`, or only new weeks in rows that were split by time.
 - `optimizer_fused=True` warns for vectorized members with different learning rates or weight
   decays, where it has no effect.
 
@@ -149,7 +151,8 @@ Results that change without a new argument:
 - `amp="auto"` takes bf16 only on GPUs that compute in it. A T4, P100 or V100 emulates it, and most
   models trained more slowly than in float32 that way. There, `tabm`, `ft_transformer` and
   `tab_transformer` now train in fp16, in 0.4 to 0.6 of the time on a T4, and the others in float32.
-  `amp=True` still takes fp16 for every model.
+  An explicit `amp=True` took the emulated bf16 there and now takes fp16, and `amp_predict=True`
+  predicts in float32 there, with a warning.
 - A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
   `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
   error that also lost the other members. `RealPack` still drops such a member; if fewer than

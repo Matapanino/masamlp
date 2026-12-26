@@ -16,8 +16,8 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +70,7 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
     out.mkdir(parents=True, exist_ok=True)
     folder = out / f"files-{uuid.uuid4().hex[:12]}"
     folder.mkdir()
-    before = _folder_in_use(out)
+    complete = False
     try:
         yield folder
         manifest = json.loads((folder / _MANIFEST).read_text())
@@ -79,15 +79,34 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
             if file.is_file():
                 with open(file, "rb+") as opened:
                     os.fsync(opened.fileno())  # on disk before the manifest names it
+        before, complete = _folder_in_use(out), True
         os.replace(folder / _MANIFEST, out / _MANIFEST)
     finally:
-        now = _folder_in_use(out)
-        for unused in {before, folder} - {now, None}:
-            if unused != out:
-                shutil.rmtree(unused, ignore_errors=True)
-            else:  # as before 0.18
+        with suppress(OSError):  # if it cannot be told which model counts, both stay
+            unused = folder
+            if complete:
+                try:
+                    (folder / _MANIFEST).stat()
+                except FileNotFoundError:  # it was moved: the new model counts
+                    unused = before
+            if unused == out:  # as before 0.18
                 for name in (_PRE_JSON, _PRE_NPZ, _STATE):
                     (out / name).unlink(missing_ok=True)
+            elif unused is not None:
+                shutil.rmtree(unused, ignore_errors=True)
+
+
+def reading(path: str | os.PathLike[str], read: Callable[[dict[str, Any], Path], Any]) -> Any:
+    """``read(manifest, folder)`` of a saved model, again if a save replaced it meanwhile."""
+    manifest, folder = read_manifest(path)
+    while True:
+        try:
+            return read(manifest, folder)
+        except FileNotFoundError:
+            manifest, now = read_manifest(path)
+            if now == folder:
+                raise
+            folder = now
 
 
 def read_manifest(path: str | os.PathLike[str]) -> tuple[dict[str, Any], Path]:
@@ -234,7 +253,10 @@ def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> No
 
 
 def load_model_dir(path: str, cls: type) -> Any:
-    manifest, src = read_manifest(path)
+    return reading(path, lambda manifest, src: _load(manifest, src, path, cls))
+
+
+def _load(manifest: dict[str, Any], src: Path, path: str, cls: type) -> Any:
     if manifest.get("library") != "masamlp":
         raise ValueError(f"{path} is not a masamlp model directory")
     if manifest["estimator"] != cls.__name__:

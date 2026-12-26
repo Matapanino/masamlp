@@ -28,7 +28,7 @@ from masamlp.core.serialization import (
     _MANIFEST,
     _json_default,
     _json_safe_params,
-    read_manifest,
+    reading,
     replacing,
 )
 from masamlp.core.survival import (
@@ -500,17 +500,19 @@ class CompetingRisks(BaseEstimator):
 
     @classmethod
     def load_model(cls, path: str | os.PathLike[str]) -> CompetingRisks:
-        stored, folder = read_manifest(path)
-        if (kind := stored.get("estimator")) != cls.__name__:
-            raise ValueError(f"{path} holds a {kind}, not a {cls.__name__}")
-        estimators = [
-            MasaSurvival.load_model(folder / _folder(cause)) for cause in stored["causes"]
-        ]
-        estimator = clone(estimators[0]).set_params(**stored["settings"])
-        model = cls(estimator, stored["causes"])
-        model.causes_, model.estimators_ = stored["causes"], estimators
-        model._ties, model._least = np.array(stored["ties"]), np.array(stored["least"])
-        return model
+        def read(stored: dict[str, Any], folder: Path) -> CompetingRisks:
+            if (kind := stored.get("estimator")) != cls.__name__:
+                raise ValueError(f"{path} holds a {kind}, not a {cls.__name__}")
+            estimators = [
+                MasaSurvival.load_model(folder / _folder(cause)) for cause in stored["causes"]
+            ]
+            estimator = clone(estimators[0]).set_params(**stored["settings"])
+            model = cls(estimator, stored["causes"])
+            model.causes_, model.estimators_ = stored["causes"], estimators
+            model._ties, model._least = np.array(stored["ties"]), np.array(stored["least"])
+            return model
+
+        return reading(path, read)
 
 
 def _read(

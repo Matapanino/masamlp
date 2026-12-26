@@ -1,6 +1,7 @@
 import json
 import os
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -145,6 +146,73 @@ def test_a_save_that_is_interrupted_leaves_the_old_model(tmp_path, monkeypatch, 
     old.save_model(place)
     assert len(files()) == len(before)  # nothing of the others stays behind
     np.testing.assert_array_equal(answers(kind.load_model(place)), answers(old))
+
+
+def test_a_manifest_that_cannot_be_read_for_a_moment_costs_no_model(
+    tmp_path, monkeypatch, reg_data
+):
+    # A virus scanner or a network drive can refuse a file that is there.
+    X, y, *_ = reg_data
+    base = {"model": "resnet", "model_params": {"d": 8, "n_blocks": 1}, "device": "cpu"}
+    old, new = (MasaRegressor(**base, n_epochs=n).fit(X, y) for n in (1, 3))
+    place, read, replace = tmp_path / "m", Path.read_text, os.replace
+    old.save_model(place)
+
+    def refused(self, *args, **kwargs):
+        if self == place / "manifest.json":
+            raise PermissionError(self)
+        return read(self, *args, **kwargs)
+
+    def fails(*args):
+        raise PermissionError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", refused)
+        patched.setattr(os, "replace", fails)
+        with pytest.raises(PermissionError):
+            new.save_model(place)
+    np.testing.assert_array_equal(MasaRegressor.load_model(place).predict(X), old.predict(X))
+
+    def replaces_then_refused(*args):
+        replace(*args)
+        monkeypatch.setattr(Path, "read_text", refused)
+
+    monkeypatch.setattr(os, "replace", replaces_then_refused)
+    new.save_model(place)
+    monkeypatch.undo()
+    np.testing.assert_array_equal(MasaRegressor.load_model(place).predict(X), new.predict(X))
+
+
+@pytest.mark.parametrize("kind", [MasaRegressor, CompetingRisks])
+def test_a_model_that_is_replaced_while_it_is_read_is_read_again(
+    tmp_path, monkeypatch, reg_data, kind
+):
+    X, y, *_ = reg_data
+    base = {"model": "resnet", "model_params": {"d": 8, "n_blocks": 1}, "device": "cpu"}
+    if kind is MasaRegressor:
+        old, new = (kind(**base, n_epochs=n).fit(X, y) for n in (1, 3))
+    else:
+        target = np.exp(y), np.arange(len(y)) % 3
+        old, new = (kind(MasaSurvival(**base, n_epochs=n), [1, 2]).fit(X, target) for n in (1, 3))
+    old.save_model(tmp_path / "m")
+    load, calls = torch.load, []
+
+    def slow(file, **kwargs):
+        calls.append(file)
+        if len(calls) == (1 if kind is MasaRegressor else 2):  # between the causes
+            new.save_model(tmp_path / "m")
+        return load(file, **kwargs)
+
+    monkeypatch.setattr(torch, "load", slow)
+    got = kind.load_model(tmp_path / "m")
+    pairs = [(got, new)] if kind is MasaRegressor else zip(
+        got.estimators_, new.estimators_, strict=True)
+    for one, wanted in pairs:
+        np.testing.assert_array_equal(one.predict(X), wanted.predict(X))
+    for file in (tmp_path / "m").rglob("*.npz"):
+        file.unlink()
+    with pytest.raises(FileNotFoundError):  # missing for good: it does not try for ever
+        kind.load_model(tmp_path / "m")
 
 
 def test_a_folder_of_version_0_16_loads_and_is_replaced(tmp_path, reg_data):
