@@ -84,7 +84,9 @@ much as more seeds of RealMLP do in the same time, not more. What RealMLP cannot
 are on real tables has not been measured. For gaps, chained forests are the better first choice.
 
 `label_position="any"` in `model_params` makes the label one more column. It works with or
-without [exact numbers](#exact-numbers).
+without [exact numbers](#exact-numbers), but with them the training gets going sooner: on 30,000
+made-up rows it began to learn in the first epoch in 12 of 12 runs, and without them in the second
+to fifth. With a constant learning rate, 3 of 24 runs had learned nothing after 10 epochs.
 
 A training row reads its label last with probability `p_label_last`. Of the other rows, half
 read it first and half at a random position, both ends included. So with the default 0.5, the
