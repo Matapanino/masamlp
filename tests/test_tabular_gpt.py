@@ -188,6 +188,18 @@ def test_field_log_likelihood_explains_the_prediction():
                                atol=1e-5)
 
 
+def test_a_model_pickled_by_0_16_keeps_working(tmp_path):
+    X, y = _xor(200)
+    model = MasaClassifier(**{**_KW, "n_epochs": 1}).fit(X, y)
+    p = model.predict_proba(X)
+    for name in ("any_order", "has_numbers", "read"):
+        del vars(model.model_)[name]
+    del vars(model.preprocessor_)["exact_numbers"], vars(model.preprocessor_)["slot_centers_"]
+    np.testing.assert_array_equal(model.predict_proba(X), p)
+    model.save_model(str(tmp_path / "m"))
+    MasaClassifier(**{**_KW, "n_epochs": 1}).fit(X, y, init_model=model)
+
+
 def test_preset_and_unsupported_settings():
     X, y = _xor(200)
     params = gpt_params()

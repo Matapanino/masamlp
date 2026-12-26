@@ -14,6 +14,7 @@ import random
 import sys
 import time
 import types
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,10 @@ CUSTOM_SETTINGS = ("objective", "eval_metric", "batch_transform")
 Fingerprint = dict[tuple[str | int, ...], str]
 
 
+class AnotherFit(ValueError):
+    """The file is that of a fit with other data or settings."""
+
+
 class FitCheckpoint:
     """One training run's file. ``fingerprint`` identifies its data and settings;
     differences below the names in ``ignore`` do not count."""
@@ -48,7 +53,7 @@ class FitCheckpoint:
             if name.split(".")[0] not in CUSTOM_SETTINGS:
                 raise ValueError(
                     "checkpoint_ignore takes names inside a custom objective, eval_metric or "
-                    f"batch_transform, like 'eval_metric.history', got {name!r}"
+                    f"batch_transform, like 'eval_metric._fn.history', got {name!r}"
                 )
         self.path = path
         self.fingerprint = fingerprint
@@ -80,8 +85,14 @@ class FitCheckpoint:
         listed = {k: v for k, v in changed.items() if not k.startswith("resolved")} or changed
         if not listed:
             return
-        if "masamlp version" in listed:  # what else differs may only be new options
-            listed = {"masamlp version": listed["masamlp version"]}
+        if (version := ("masamlp version",)) in saved and saved[version] != (
+            now := self.fingerprint.get(version)
+        ):  # what else differs may only be new options
+            raise AnotherFit(
+                f"{self.path} was written by masamlp {saved[version]}, and this is {now}. If it is "
+                "of the same fit, finish that with the old version, or train anew in a new "
+                "checkpoint_dir"
+            )
         message = f"{self.path} belongs to another fit. Different: {', '.join(listed.values())}. "
         if all(name.split(".")[0] in CUSTOM_SETTINGS for name in listed):
             message += (
@@ -90,7 +101,7 @@ class FitCheckpoint:
             )
         else:
             message += "Use"
-        raise ValueError(f"{message} a new checkpoint_dir, or delete the old one")
+        raise AnotherFit(f"{message} a new checkpoint_dir, or delete the member*.pt in the old one")
 
     def due(self) -> bool:
         return time.monotonic() >= self._next_save
@@ -99,11 +110,15 @@ class FitCheckpoint:
         """Write a new file, then swap it in: a crash leaves the old one intact."""
         start = time.monotonic()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.path.with_suffix(".tmp")
-        torch.save(_to_cpu({**state, "fingerprint": self.fingerprint}), partial)
-        with open(partial, "rb+") as file:
-            os.fsync(file.fileno())  # on disk before it replaces the old one
-        os.replace(partial, self.path)
+        # A name of its own: another process may be writing here by mistake.
+        partial = self.path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            torch.save(_to_cpu({**state, "fingerprint": self.fingerprint}), partial)
+            with open(partial, "rb+") as file:
+                os.fsync(file.fileno())  # on disk before it replaces the old one
+            os.replace(partial, self.path)
+        finally:
+            partial.unlink(missing_ok=True)
         now = time.monotonic()
         self._next_save = now + (now - start) / MAX_SAVE_SHARE
 

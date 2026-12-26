@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import functools
 import os
-import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import torch
+
+from masamlp.utils.notices import warn
 
 _KNOWN = ("auto", "cpu", "cuda", "mps", "xla", "tpu")
 
@@ -170,14 +171,12 @@ def module_device(module: torch.nn.Module) -> torch.device:
 
 
 def _cuda_amp_dtype(device: torch.device) -> torch.dtype:
-    # bf16 support is a property of the *target* device, which need not be
-    # the process's current device on multi-GPU boxes.
-    if device.index is None:
-        supported = torch.cuda.is_bf16_supported()
-    else:
-        with torch.cuda.device(device.index):
-            supported = torch.cuda.is_bf16_supported()
-    return torch.bfloat16 if supported else torch.float16
+    """bf16 where the target GPU computes in it. ``torch.cuda.is_bf16_supported()`` also says yes
+    to GPUs that emulate it (T4, P100, V100), where it is mostly slower than float32."""
+    if torch.version.hip is not None:
+        return torch.bfloat16
+    major, _ = torch.cuda.get_device_capability(device)
+    return torch.bfloat16 if major >= 8 else torch.float16
 
 
 def resolve_amp(
@@ -185,17 +184,17 @@ def resolve_amp(
 ) -> tuple[bool, torch.dtype | None]:
     """Return (enabled, autocast dtype) for mixed-precision training.
 
-    ``"auto"`` enables bf16 on CUDA (fp16 on GPUs without bf16) and on XLA
-    (TPUs are bf16-native; no GradScaler is ever needed there), and disables
-    AMP on CPU/MPS, where it rarely pays off for tabular-sized models. Models
-    may qualify the auto policy with a class attribute ``amp_auto``:
-    ``False`` opts out entirely; a dict keys the policy by device type
-    (retrieval models use ``{"cuda": False}`` — KI-010's autocast slowdown
-    and fp16 accuracy risk are CUDA findings; on bf16-native TPUs bf16
-    trained moderately faster at equivalent rmse, measured on v5e);
-    ``"bf16"`` accepts bf16 but not fp16 (ft_transformer: fp16 measured
-    slower and less accurate on T4). An explicit ``amp=True`` still forces
-    AMP on.
+    ``"auto"`` enables bf16 on GPUs that compute in it and on XLA (TPUs are
+    bf16-native; no GradScaler is ever needed there), and disables AMP on
+    CPU/MPS, where it rarely pays off for tabular-sized models. Other GPUs
+    (T4, P100, V100) train in float32: fp16 is slower there for most models of
+    this size. Models may set another policy with a class attribute ``amp_auto``:
+    ``"fp16"`` takes fp16 on those GPUs, for models that were measured to be
+    faster and as accurate with it; ``False`` opts out entirely; a dict keys
+    the policy by device type (retrieval models use ``{"cuda": False}`` —
+    KI-010's autocast slowdown is a CUDA finding; on TPUs bf16 trained
+    moderately faster at equivalent rmse, measured on v5e). An explicit
+    ``amp=True`` still forces AMP on, in fp16 where there is no bf16.
     """
     if amp is False or amp == "off":
         return False, None
@@ -210,7 +209,7 @@ def resolve_amp(
         if device.type != "cuda":
             return False, None
         dtype = _cuda_amp_dtype(device)
-        if policy == "bf16" and dtype is not torch.bfloat16:
+        if policy != "fp16" and dtype is not torch.bfloat16:
             return False, None
         return True, dtype
     if amp is True or amp == "on":
@@ -220,7 +219,7 @@ def resolve_amp(
             return True, torch.bfloat16
         if device.type == "cpu":
             return True, torch.bfloat16
-        warnings.warn("AMP is not supported on MPS; training in float32", stacklevel=2)
+        warn("AMP is not supported on MPS; training in float32")
         return False, None
     raise ValueError(f"Unknown amp setting {amp!r}. Expected 'auto', True/'on', or False/'off'")
 
@@ -244,15 +243,13 @@ def resolve_predict_amp(amp_predict: str | bool, device: torch.device) -> torch.
         if device.type == "cuda":
             if _cuda_amp_dtype(device) is torch.bfloat16:
                 return torch.bfloat16
-            warnings.warn(
+            warn(
                 "amp_predict=True ignored: this CUDA device has no bf16 support "
                 "(fp16 prediction is not offered); predicting in float32",
-                stacklevel=2,
             )
             return None
-        warnings.warn(
+        warn(
             f"amp_predict=True is not supported on {device.type}; predicting in float32",
-            stacklevel=2,
         )
         return None
     raise ValueError(
@@ -269,19 +266,18 @@ def maybe_compile(model: torch.nn.Module, enable: bool, device: torch.device) ->
     if not enable:
         return model
     if device.type == "mps":
-        warnings.warn("torch.compile is disabled on MPS; running eager", stacklevel=2)
+        warn("torch.compile is disabled on MPS; running eager")
         return model
     if device.type == "xla":
-        warnings.warn(
+        warn(
             "torch.compile is disabled on XLA (the openxla backend trained "
             "inaccurately in TPU verification); running in lazy-tensor mode",
-            stacklevel=2,
         )
         return model
     try:
         return torch.compile(model)
     except Exception as exc:  # pragma: no cover - depends on toolchain
-        warnings.warn(f"torch.compile failed ({exc!r}); running eager", stacklevel=2)
+        warn(f"torch.compile failed ({exc!r}); running eager")
         return model
 
 

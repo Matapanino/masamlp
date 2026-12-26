@@ -19,8 +19,7 @@ from __future__ import annotations
 import copy
 import math
 import threading
-import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
@@ -43,11 +42,24 @@ from masamlp.core.device import (
     xla_sync_fn,
 )
 from masamlp.core.metrics import BaseMetric, NonFiniteError, evaluate_metric, history_names
-from masamlp.core.objectives import ROWWISE_OBJECTIVES, BaseObjective, BinaryLogistic
-from masamlp.core.schedules import coslog4, resolve_epoch_count, resolve_schedule
+from masamlp.core.objectives import (
+    ROWWISE_OBJECTIVES,
+    BaseObjective,
+    BinaryLogistic,
+    prediction_dtype,
+)
+from masamlp.core.schedules import (
+    coslog4,
+    cycle_ends,
+    resolve_epoch_count,
+    resolve_schedule,
+    resolve_snapshots,
+)
 from masamlp.core.schedules import flat_cos as flat_cos  # compatibility import
+from masamlp.core.snapshots import is_built_in, on_cpu
 from masamlp.core.training_terms import TrainingTerms
 from masamlp.data.dataset import TabularData
+from masamlp.utils.notices import warn
 from masamlp.utils.random import seed_everything
 
 # Keep the old import path available to downstream code.
@@ -104,7 +116,8 @@ class TrainerConfig:
     # on TPU at tabular batch sizes. No effect on other devices.
     xla_fuse_steps: int = 1
     compile: bool = False
-    early_stopping_rounds: int | None = None
+    # Epochs, or "cycle": the first cycle of lr_scheduler that brought no better epoch.
+    early_stopping_rounds: int | str | None = None
     # Score the eval sets at epochs 0, k, 2k, ... and at the last one.
     eval_every: int = 1
     random_state: int | None = None
@@ -122,6 +135,9 @@ class TrainerConfig:
     optimizer_fused: bool = False
     # Optional executed-epoch count; n_epochs remains the schedule horizon.
     stop_epoch: int | None = None
+    # Epochs whose predictions are mixed with the best one's: "cycle" (of lr_scheduler), or
+    # numbers of finished epochs. Only with early_stopping_rounds, which finds the best one.
+    snapshots: str | Sequence[int] | None = None
 
 
 @dataclass
@@ -147,18 +163,26 @@ class TrainResult:
     best_score: float | None = None
     # An ensemble that tolerates divergence can outlive a member that blew up.
     diverged: bool = False
+    # The epoch at which the training diverged. The member keeps its best one before.
+    diverged_at: int | None = None
     # Whether every epoch was one step on all rows.
     full_batch: bool = False
+    # With ``snapshots``, until the estimator has mixed them: weights by finished epochs.
+    kept: dict[int, dict[str, Tensor]] | None = None
 
 
 # Rows per evaluation chunk of the built-in models on a CPU, where activations that leave
 # the cache cost more than the calls saved. ``eval_batch_size`` can only lower it.
 CPU_EVAL_ROWS = 1024
 
+NON_FINITE = (
+    "Training loss became non-finite at epoch {}; try a lower learning_rate or grad_clip. "
+    "If training used float16, try amp=False"
+)
 NEVER_FINITE = "eval_metric {!r} was never finite on valid_0, so no epoch can be selected"
 NEVER_TRAINED = (
     "every optimizer step was skipped because its gradients overflowed in float16; try more "
-    "epochs, a lower learning_rate or amp=False"
+    "epochs, a higher early_stopping_rounds, a lower learning_rate or amp=False"
 )
 
 
@@ -167,9 +191,13 @@ class StoppedFit(Exception):
 
 
 class EarlyStopper:
-    def __init__(self, patience: int, minimize: bool) -> None:
+    """Stops after ``patience`` epochs without a better one or, with ``cycles`` (numbers of
+    finished epochs), at the first of them since whose predecessor there was none."""
+
+    def __init__(self, patience: int | str, minimize: bool, cycles: Sequence[int] = ()) -> None:
         self.patience = patience
         self.minimize = minimize
+        self.cycles = cycles
         self.best_value = np.inf if minimize else -np.inf
         self.best_epoch = -1
         self._bad_epochs = 0
@@ -192,7 +220,12 @@ class EarlyStopper:
 
     @property
     def should_stop(self) -> bool:
-        return self._bad_epochs >= self.patience
+        if not self.cycles:
+            return self._bad_epochs >= self.patience
+        finished = self.best_epoch + self._bad_epochs + 1
+        if finished not in self.cycles[1:]:
+            return False
+        return self.best_epoch < self.cycles[self.cycles.index(finished) - 1]
 
     def state(self) -> list:
         return [float(self.best_value), self.best_epoch, self._bad_epochs]
@@ -333,6 +366,18 @@ def _prediction_inputs(data: TabularData, start: int, stop: int) -> tuple[Tensor
     )
 
 
+def _warn_overflows(updates: int, overflows: int) -> bool:
+    steps = updates + overflows
+    # Allow for the initial scale adjustment and for scale growth every 2,000 good steps.
+    if overflows < 32 + steps / 1000:
+        return False
+    warn(
+        f"Training overflowed repeatedly in float16. {overflows} of {steps} steps were skipped "
+        "and left the weights unchanged. Try amp=False"
+    )
+    return True
+
+
 def scaled_step(
     scaler: torch.amp.GradScaler, optimizer: torch.optim.Optimizer, loss: Tensor
 ) -> bool | Tensor:
@@ -374,10 +419,9 @@ def forward_in_chunks(
                 model._rows_that_fit = (requested, (stop - start + 1) // 2)
             batch_size = (stop - start + 1) // 2
             torch.cuda.empty_cache()
-            warnings.warn(
+            warn(
                 f"evaluation ran out of GPU memory; continuing with {batch_size} rows at a "
                 "time. A smaller eval_batch_size avoids the retries",
-                stacklevel=2,
             )
             continue
         yield out
@@ -387,9 +431,7 @@ def forward_in_chunks(
 def eval_rows(model: nn.Module, batch_size: int, device: torch.device) -> int:
     """Rows per evaluation chunk. A registered model, or one with a registered part,
     may look at the other rows of its chunk, so it gets exactly what was asked for."""
-    if device.type == "cpu" and all(
-        type(m).__module__.startswith(("masamlp.", "torch.")) for m in model.modules()
-    ):
+    if device.type == "cpu" and is_built_in(model):
         return min(batch_size, CPU_EVAL_ROWS)
     return batch_size
 
@@ -413,7 +455,8 @@ def predict_transformed(
     at 1 — while models whose eval graphs are HBM-light (TabR) fuse several
     chunks to win back cross-chunk optimization. The transfer stays batched
     either way. ``autocast_dtype`` wraps the forward in autocast (bf16
-    prediction, opt-in via ``amp_predict``); outputs are always fp32.
+    prediction, opt-in via ``amp_predict``); outputs are fp32, unless ``transform`` makes
+    fp64 of others.
     ``rows``: see :class:`EvalSet`."""
     model.eval()
     outs: list[Tensor] = []
@@ -436,7 +479,8 @@ def predict_transformed(
             with torch.autocast(
                 device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
             ):
-                return transform(model(x_num, x_cat)).float()
+                raw = model(x_num, x_cat)
+                return prediction_dtype(transform(raw), raw)
         finally:
             if rows is not None:
                 network.query_rows = None
@@ -723,6 +767,7 @@ class Trainer:
         checkpoint: FitCheckpoint | None = None,
         on_epoch: EpochHook | None = None,
         stop: threading.Event | None = None,
+        keep_best: bool = True,
     ) -> TrainResult:
         from masamlp.core.optimizers import (
             load_optimizer_state,
@@ -752,9 +797,11 @@ class Trainer:
             # torch.manual_seed does not reach the XLA device generator
             # (dropout, rand_like); seed it under both seed scopes.
             xla_seed(config.random_state)
-        if device.type == "cpu":
+        # A solved model computes on the CPU for a device without float64.
+        if device.type == "cpu" or (getattr(model, "solved", False) and device.type != "cuda"):
             set_threads(config.n_threads)
 
+        kept = {} if config.snapshots is not None else None
         model.to(device)
         extra_modules = objective.torch_modules()
         for module in extra_modules:
@@ -762,6 +809,11 @@ class Trainer:
         check_zero_weight = _may_have_zero_weight_batch(train.weight)
         train = train.to(device)
         eval_sets = [es.to(device) for es in eval_sets]
+        if getattr(model, "solved", False):
+            return _fit_solved(
+                model, objective, train, eval_sets, metrics, config, inverse_target, checkpoint,
+                on_epoch,
+            )
 
         run_model = maybe_compile(model, config.compile, device)
         groups = _build_param_groups(
@@ -851,15 +903,37 @@ class Trainer:
 
         metric_names = history_names(metrics)
         result = TrainResult(
-            evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets}
+            evals_result={es.name: {name: [] for name in metric_names} for es in eval_sets},
+            kept=kept,
         )
         tracking = config.early_stopping_rounds is not None and bool(eval_sets)
+        cycles = []
+        if isinstance(config.early_stopping_rounds, str):
+            cycles = cycle_ends(config.lr_scheduler, config.n_epochs)
         stopper = (
-            EarlyStopper(config.early_stopping_rounds, metrics[0].minimize) if tracking else None
+            EarlyStopper(config.early_stopping_rounds, metrics[0].minimize, cycles)
+            if tracking else None
         )
         best_state: dict[str, Tensor] | None = None
+        keep_after = resolve_snapshots(config.snapshots, config.lr_scheduler, config.n_epochs)
+        keep_last = isinstance(config.snapshots, str)
+        always_due = {*cycles, *keep_after}
 
-        def evaluate(epoch: int) -> None:
+        def current_state() -> dict[str, Tensor]:
+            # Static buffers (retrieval corpora, possibly hundreds of MB) never change
+            # during fit — keep them out of every snapshot.
+            return {k: v for k, v in model.state_dict().items() if k not in static_keys}
+
+        def diverge(epoch: int, text: str) -> None:
+            """The training ends: at its best epoch before, or without a model."""
+            if best_state is None or not keep_best:
+                error = NonFiniteError(text)
+                error.epoch = epoch
+                raise error
+            result.diverged_at = epoch
+
+        def evaluate(epoch: int) -> bool:
+            """False if the training diverged."""
             nonlocal best_state, should_stop
             for es in eval_sets:
                 pred = predict_transformed(
@@ -872,23 +946,21 @@ class Trainer:
                 )
                 if inverse_target is not None:
                     pred = inverse_target(pred)
-                for name, metric in zip(metric_names, metrics, strict=True):
-                    result.evals_result[es.name][name].append(
-                        evaluate_metric(metric, es.y_metric, pred)
-                    )
+                try:
+                    for name, metric in zip(metric_names, metrics, strict=True):
+                        result.evals_result[es.name][name].append(
+                            evaluate_metric(metric, es.y_metric, pred)
+                        )
+                except NonFiniteError as err:
+                    diverge(epoch, str(err))
+                    return False
             if stopper is not None:
                 monitor = result.evals_result[eval_sets[0].name][metrics[0].name][-1]
                 if stopper.update(monitor, epoch):
-                    # Static buffers (retrieval corpora, possibly hundreds of
-                    # MB) never change during fit — keep them out of the
-                    # per-improvement snapshot. It stays on the device: a host
-                    # copy would sync once per parameter.
-                    best_state = {
-                        k: v.detach().clone()
-                        for k, v in model.state_dict().items()
-                        if k not in static_keys
-                    }
+                    # It stays on the device: a host copy would sync once per parameter.
+                    best_state = {k: v.detach().clone() for k, v in current_state().items()}
                 should_stop = stopper.should_stop
+            return True
 
         ema_decay = config.ema_decay
         ema_params: dict[str, Tensor] | None = None
@@ -950,6 +1022,8 @@ class Trainer:
         result.full_batch = steps_per_epoch == 1 and not drop_last
         total_steps = max(1, config.n_epochs * steps_per_epoch)
         global_step = updates = overflows = 0
+        warned_overflows = False
+        told_t = None  # the last value that the model's ``set_schedule_t`` got
         # Retrieval models (TabR) need to know which candidate rows are in the
         # current training batch to exclude themselves from their context.
         wants_batch_indices = getattr(model, "wants_batch_indices", False)
@@ -968,6 +1042,9 @@ class Trainer:
             global_step = saved["global_step"]
             updates, overflows = saved["updates"], saved["overflows"]
             model.load_state_dict(saved["model"], strict=not static_keys)
+            if (told_t := saved["told_t"]) is not None:
+                model.set_schedule_t(told_t)  # may read a weight, or write into the state
+                model.load_state_dict(saved["model"], strict=not static_keys)
             for module, state in zip(extra_modules, saved["extra_modules"], strict=True):
                 module.load_state_dict(state)
             if ema_params is not None:
@@ -981,6 +1058,8 @@ class Trainer:
             if stopper is not None:
                 stopper.load_state(saved["stopper"])
             best_state = saved["best_state"]
+            if kept is not None:
+                kept.update(saved["snapshots"])
             result.evals_result = saved["evals_result"]
             restore_rng(saved["rng"], device, gen, config.seed_scope == "global")
             if config.verbose > 0:
@@ -1037,6 +1116,7 @@ class Trainer:
                 if model_has_schedule:
                     # RealMLP-TD schedules its dropout probability over training.
                     model.set_schedule_t(t)
+                    told_t = t
                 if ls_schedule is not None:
                     objective.label_smoothing = ls_base * ls_schedule(t)
                 if wants_batch_indices:
@@ -1048,10 +1128,9 @@ class Trainer:
                     try:
                         loss = train_step(run_model, batch)
                     except Exception as exc:
-                        warnings.warn(
+                        warn(
                             f"torch.compile failed at first step ({type(exc).__name__}); "
                             "running eager",
-                            stacklevel=2,
                         )
                         optimizer.zero_grad(set_to_none=True)
                         run_model = model
@@ -1084,12 +1163,11 @@ class Trainer:
                 step_barrier()
             # One host sync per epoch keeps the GPU pipeline full.
             used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
+            warned_overflows = warned_overflows or _warn_overflows(updates, overflows)
             epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
             if tried and not np.isfinite(epoch_loss_val):
-                raise NonFiniteError(
-                    f"Training loss became non-finite at epoch {epoch}; "
-                    "try a lower learning_rate or grad_clip"
-                )
+                diverge(epoch, NON_FINITE.format(epoch))
+                break
             if scheduler is not None:
                 scheduler.step()
 
@@ -1098,12 +1176,17 @@ class Trainer:
             # Evaluate (and pick the best checkpoint) on the EMA parameters
             # when enabled, then restore the live weights for the next epoch.
             last = epoch == executed_epochs - 1
-            due = bool(eval_sets) and (epoch % config.eval_every == 0 or last)
+            due = bool(eval_sets) and (
+                epoch % config.eval_every == 0 or last or epoch + 1 in always_due
+            )
             saved_params = None
             if ema_params is not None and (due or on_epoch is not None):
                 saved_params = _swap_in_params(model, ema_params)
             if due:
-                evaluate(epoch)
+                if not evaluate(epoch):
+                    break
+                if epoch + 1 in keep_after or (keep_last and (last or should_stop)):
+                    kept[epoch + 1] = on_cpu(current_state())
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or last):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]
@@ -1128,6 +1211,7 @@ class Trainer:
                         "epochs": epoch + 1,
                         "should_stop": should_stop,
                         "global_step": global_step,
+                        "told_t": told_t,
                         "updates": updates,
                         "overflows": overflows,
                         "model": {
@@ -1142,16 +1226,20 @@ class Trainer:
                         "best_state": best_state,
                         "evals_result": result.evals_result,
                         "rng": rng_state(device, gen),
+                        **({} if kept is None else {"snapshots": kept}),
                     }
                 )
             if stopped:
                 raise StoppedFit
-            if halted and eval_sets and not due:
+            if halted and eval_sets and (not due or keep_last):
                 # The callback made it the last epoch. The file above does not hold this
                 # score: a fit that goes on from there would have had none here.
                 if ema_params is not None:
                     saved_params = _swap_in_params(model, ema_params)
-                evaluate(epoch)
+                if not due and not evaluate(epoch):
+                    break
+                if keep_last:
+                    kept[epoch + 1] = on_cpu(current_state())
                 if ema_params is not None:
                     _swap_in_params(model, saved_params)
             if should_stop or halted:
@@ -1189,6 +1277,73 @@ class Trainer:
         return result
 
 
+# Evenly spaced training rows that estimate the training loss of a solved model: its
+# prediction may compare every row with thousands of others.
+SOLVED_LOSS_ROWS = 10_000
+
+
+def _fit_solved(
+    model: nn.Module,
+    objective: BaseObjective,
+    train: TabularData,
+    eval_sets: list[EvalSet],
+    metrics: list[BaseMetric],
+    config: TrainerConfig,
+    inverse_target: Callable[[np.ndarray], np.ndarray] | None,
+    checkpoint: FitCheckpoint | None,
+    on_epoch: EpochHook | None,
+) -> TrainResult:
+    """A model with ``solved = True`` computes its fit in one call; the rest of the
+    contract is that of a training with a single epoch."""
+    result = TrainResult(evals_result={es.name: {} for es in eval_sets})
+    saved = checkpoint.load() if checkpoint is not None else None
+    if saved is None:
+        model.verbose = config.verbose > 0
+        model.solve(train, batch_generator(config.random_state))
+        if checkpoint is not None:
+            checkpoint.save({"epochs": 1, "model": model.state_dict()})
+    else:
+        model.load_state_dict(saved["model"])
+    predict_dtype = resolve_predict_amp(config.amp_predict, train.x_num.device)
+
+    def predict(data: TabularData, transform: Callable[[Tensor], Tensor]) -> np.ndarray:
+        return predict_transformed(
+            model, data, transform, config.eval_batch_size, autocast_dtype=predict_dtype
+        )
+
+    for es in eval_sets:
+        pred = predict(es.data, objective.transform)
+        if inverse_target is not None:
+            pred = inverse_target(pred)
+        for name, metric in zip(history_names(metrics), metrics, strict=True):
+            result.evals_result[es.name][name] = [evaluate_metric(metric, es.y_metric, pred)]
+    if config.early_stopping_rounds is not None and eval_sets:
+        score = result.evals_result[eval_sets[0].name][metrics[0].name][0]
+        if not np.isfinite(score):
+            raise NonFiniteError(NEVER_FINITE.format(metrics[0].name))
+        result.best_iteration, result.best_score = 0, float(score)
+    elif config.stop_epoch is not None:
+        result.best_iteration = 0
+    # A fit that continues a checkpoint has no epoch left to report.
+    if saved is None and (on_epoch is not None or config.verbose > 0):
+        weight = torch.ones(len(train)) if train.weight is None else train.weight.cpu()
+        rows = weight.nonzero()[:, 0]
+        count = min(len(rows), SOLVED_LOSS_ROWS)
+        part = train.slice(rows[torch.arange(count) * len(rows) // count].to(train.y.device))
+        raw = torch.from_numpy(predict(part, lambda out: out)).to(part.y.device)
+        raw = raw.reshape(len(part), -1)
+        loss = float(weighted_loss(objective, part.y, raw, part.weight))
+        if config.verbose > 0:
+            parts = [f"[0] train_loss: {loss:.5f}"]
+            parts += [f"{es}-{name}: {values[0]:.5f}"
+                      for es, scores in result.evals_result.items()
+                      for name, values in scores.items()]
+            print("  ".join(parts))
+        if on_epoch is not None:
+            on_epoch(0, [loss], [result.evals_result], lambda _: model.state_dict())
+    return result
+
+
 def fit_member(
     model: nn.Module,
     *args: object,
@@ -1200,12 +1355,13 @@ def fit_member(
     """:meth:`Trainer.fit` for one ensemble member. A tolerated divergence
     puts the initial weights back instead of raising. Training changes no static buffer
     (the rows of a retrieval model), so the backup does without them."""
+    hooks = dict(checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
     if not tolerate_divergence:
-        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
+        return Trainer().fit(model, *args, **hooks)
     static = getattr(model, "static_state_keys", ())
     initial = copy.deepcopy({k: v for k, v in model.state_dict().items() if k not in static})
     try:
-        return Trainer().fit(model, *args, checkpoint=checkpoint, on_epoch=on_epoch, stop=stop)
-    except NonFiniteError:
+        return Trainer().fit(model, *args, **hooks, keep_best=False)
+    except NonFiniteError as err:
         model.load_state_dict(initial, strict=not static)
-        return TrainResult(diverged=True)
+        return TrainResult(diverged=True, diverged_at=err.epoch)

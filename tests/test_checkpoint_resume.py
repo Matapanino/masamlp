@@ -135,6 +135,39 @@ def test_another_device_keeps_its_own_kernel(tmp_path, data, monkeypatch, ens):
     assert steps == {3 * _KW["n_epochs"]}  # it continued
 
 
+def test_the_files_of_all_members_are_checked_before_one_is_trained(tmp_path, data):
+    x, y, xv, yv = data
+    kw = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, n_ens=2).fit(x, y, **kw)
+    (tmp_path / "member000.pt").unlink()
+    with pytest.raises(ValueError, match="member001.pt belongs to another fit"):
+        MasaClassifier(**_KW, n_ens=2).fit(x[1:], y[1:], **kw,
+                                          callbacks=[lambda _: pytest.fail("trained")])
+
+
+def test_devices_that_train_at_the_same_time_check_all_files_first(tmp_path, data, monkeypatch):
+    """Else one of them would begin the wrong fit while the other finds that it is wrong."""
+    from masamlp.core.checkpoint import FitCheckpoint
+
+    x, y, xv, yv = data
+    kw, read = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path), []
+    MasaClassifier(**_KW, n_ens=2).fit(x, y, **kw)
+    load = FitCheckpoint.load
+    monkeypatch.setattr(FitCheckpoint, "load",
+                        lambda self: read.append(self.path.name) or load(self))
+    est = MasaClassifier(**_KW, n_ens=2)
+    est.fit(x, y, **kw)
+    assert read[:2] == ["member000.pt", "member001.pt"]
+
+
+def test_a_file_that_a_vectorized_fit_does_not_read_is_no_error(tmp_path, data):
+    x, y, xv, yv = data
+    kw = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+    MasaClassifier(**_KW, n_ens=2, ens_mode="loop").fit(x, y, **kw)
+    (tmp_path / "member000.pt").unlink()
+    MasaClassifier(**_KW, n_ens=2, ens_mode="vectorized").fit(x, y, **kw)
+
+
 def test_another_fit_does_not_reuse_the_folder(tmp_path, data):
     x, y, xv, yv = data
     est = MasaRegressor(**_KW).fit(x, x[:, 0], checkpoint_dir=tmp_path)
@@ -167,6 +200,7 @@ def test_a_truncated_file_never_replaces_a_good_one(tmp_path, data, monkeypatch)
     monkeypatch.setattr(torch, "save", dies_while_writing)
     with pytest.raises(_Interrupt):
         MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+    assert not list(tmp_path.glob("*.tmp"))
     monkeypatch.setattr(torch, "save", real)
     resumed = MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
     np.testing.assert_array_equal(resumed.predict_proba(xv), whole.predict_proba(xv))
@@ -360,6 +394,39 @@ def test_numpy_and_python_random_numbers_continue(tmp_path, data):
     with pytest.raises(_Interrupt):
         fit(4, tmp_path)
     np.testing.assert_array_equal(fit(None, tmp_path).predict_proba(xv), whole)
+
+
+def test_a_schedule_value_that_builds_on_the_last_one_continues(tmp_path, data):
+    """The state holds it. Going on must not count one step twice."""
+    from masamlp.models import _MODEL_REGISTRY, register_model
+
+    class Cooling(torch.nn.Module):
+        def __init__(self, embedding, out_dim):
+            super().__init__()
+            self.embedding, self.output_layer = embedding, torch.nn.Linear(embedding.d_out, out_dim)
+            self.register_buffer("heat", torch.ones(()))
+
+        def set_schedule_t(self, t):
+            self.heat.mul_(0.9)
+
+        def forward(self, x_num, x_cat):
+            return self.output_layer(self.embedding(x_num, x_cat)) * (0.1 + self.heat)
+
+    x, y, xv, yv = data
+    register_model("cooling")(Cooling)
+    try:
+        kw = dict(_KW, model="cooling", model_params=None, n_epochs=4, batch_size=None)
+        whole = MasaClassifier(**kw, eval_metric=_metric()[0]).fit(x, y, eval_set=[(xv, yv)])
+        fit = dict(eval_set=[(xv, yv)], checkpoint_dir=tmp_path)
+        with pytest.raises(_Interrupt):
+            MasaClassifier(**kw, eval_metric=_metric(2)[0]).fit(x, y, **fit)
+        again = MasaClassifier(**kw, eval_metric=_metric()[0]).fit(x, y, **fit)
+        read = MasaClassifier(**kw, eval_metric=_metric()[0]).fit(x, y, **fit)
+        assert float(whole.models_[0].heat) == pytest.approx(0.9**4)
+        for est in (again, read):
+            np.testing.assert_array_equal(est.predict_proba(xv), whole.predict_proba(xv))
+    finally:
+        del _MODEL_REGISTRY["cooling"]
 
 
 def test_a_file_that_the_system_does_not_give_is_not_called_damaged(tmp_path, data, monkeypatch):

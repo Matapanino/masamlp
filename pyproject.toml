@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "masamlp"
-version = "0.17.0.dev0"
+version = "0.18.0"
 description = "Extensible tabular deep learning: RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more, with first-class sample_weight, custom objectives, and custom metrics."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,6 +44,8 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/Matapanino/masamlp"
 Repository = "https://github.com/Matapanino/masamlp"
+Documentation = "https://github.com/Matapanino/masamlp/tree/main/docs"
+Changelog = "https://github.com/Matapanino/masamlp/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/masamlp"]
@@ -51,7 +53,9 @@ packages = ["src/masamlp"]
 force-include = { "src/masamlp/py.typed" = "masamlp/py.typed" }
 
 [tool.hatch.build.targets.sdist]
-include = ["src/masamlp", "tests", "pyproject.toml", "README.md", "LICENSE", "CHANGELOG.md"]
+include = [
+    "src/masamlp", "tests", "docs/*.md", "pyproject.toml", "README.md", "LICENSE", "CHANGELOG.md",
+]
 
 [tool.ruff]
 line-length = 100

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import pickle
 
@@ -205,12 +206,12 @@ def test_each_row_is_drawn_from_its_own_conditional_distribution():
     given = torch.full((3 * n, 2), -1)
     given[:n, 0] = 2  # column 1 is drawn given column 0 ...
     given[n : 2 * n, 1] = 3  # ... and the other way round, in the same batch
-    given[2 * n :, 0] = 0  # a value that fit never saw
+    given[2 * n :, 0] = 0  # a value that fit never saw: column 1 does not read it
     y = torch.ones(len(given), dtype=torch.int64)
     codes = net.sample(y, torch.Generator().manual_seed(0), 1.0, given)
     assert torch.equal(codes[given >= 0], given[given >= 0])
-    for start, order in ((0, [0, 1]), (n, [1, 0]), (2 * n, [0, 1])):
-        rows, drawn = slice(start, start + n), order[1]
+    for start, order in ((0, [0, 1]), (n, [1, 0]), (2 * n, [1, 0])):
+        rows, drawn = slice(start, start + n), 0 if start == n else 1
         x = given[rows][:3].clone()
         x[:, drawn] = torch.arange(1, 4)
         with torch.no_grad():
@@ -221,13 +222,13 @@ def test_each_row_is_drawn_from_its_own_conditional_distribution():
 
 def test_labels_are_drawn_from_their_posterior_given_the_columns():
     net = _net([1, 1])
-    net.log_prior.copy_(torch.log(torch.tensor([0.3, 0.7])))
+    net.log_share.copy_(torch.log(torch.tensor([0.3, 0.7])))
     n = 3000
     given = torch.tensor([[2, -1]]).repeat(n, 1)
     labels, _ = net.sample_labels(given, torch.Generator().manual_seed(0))
     with torch.no_grad():
         x, order = torch.tensor([[2, 0]] * 2), torch.tensor([[0, 1]])
-        joint = net.log_likelihood(x, torch.arange(2), order)[:, 0] + net.log_prior
+        joint = net.log_likelihood(x, torch.arange(2), order)[:, 0] + net.log_share
     assert labels.float().mean().item() == pytest.approx(joint.softmax(0)[1].item(), abs=0.03)
 
 
@@ -303,6 +304,48 @@ def test_given_columns_in_an_ensemble_and_in_a_table_without_names():
     assert np.isfinite(rows).all()
 
 
+_STORE = pd.Series(np.arange(120) % 3 + 1.0)
+_FLAG = pd.Series(np.arange(120) % 2 == 0)
+
+
+@pytest.mark.parametrize("fitted, given", [
+    (_STORE, _STORE), (_STORE / 7, _STORE / 7), (_STORE.astype(int), _STORE),
+    ((_STORE / 10).astype("float32"),) * 2,
+    (_STORE, _STORE.astype("Int64")), (_STORE, _STORE.astype("Float32")),
+    (_STORE.astype("Int64"),) * 2, (_STORE.astype(int).astype(object),) * 2,
+    (_STORE.astype(int).astype("category"),) * 2, (_FLAG.astype(object),) * 2,
+    (pd.to_datetime(_STORE, unit="D"),) * 2, (_STORE.astype(int) + 2**60,) * 2,
+    (_STORE.map({1: "a", 2: "b", 3: "1"}),) * 2,
+])
+def test_a_drawn_category_equals_the_given_ones(fitted, given):
+    """They are drawn as text, but the store 1 of a table of numbers is not the text "1"."""
+    X = pd.DataFrame({"store": fitted, "a": np.arange(120.0)})
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}, categorical_features=["store"])
+    est.fit(X, np.arange(120) % 2)
+    gaps = given.astype("Int64") if given.dtype == int else given
+    gaps = gaps.mask(np.arange(120) % 4 == 0).set_axis(np.arange(120) // 2)
+    filled = sample(est, 120, given=gaps.to_frame("store"), random_state=0)["store"]
+    assert set(filled) == set(given) and filled.map(type).nunique() == 1
+    assert (filled.to_numpy()[gaps.notna()] == given[gaps.notna().to_numpy()].to_numpy()).all()
+    empty = pd.DataFrame({"store": gaps.mask(np.ones(120, dtype=bool))})
+    if gaps.dtype != object:
+        assert set(sample(est, 120, given=empty, random_state=0)["store"]) == set(given)
+
+
+def test_a_category_without_a_value_in_fit_stays_missing():
+    X = pd.DataFrame({"store": pd.Series([None] * 60, dtype=object), "a": np.arange(60.0)})
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}).fit(X, np.arange(60) % 2)
+    filled = sample(est, 2, given=pd.DataFrame({"store": [2.0, None]}))["store"]
+    assert filled[0] == 2.0 and pd.isna(filled[1])
+
+
+def test_categories_that_are_no_numbers_stay_text():
+    X = pd.DataFrame({"store": np.resize(["a", "2"], 120), "a": np.arange(120.0)})
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}).fit(X, np.arange(120) % 2)
+    filled = sample(est, 99, given=pd.DataFrame({"store": [2.0, None, None] * 33}))["store"]
+    assert set(filled) == {2.0, "a"}
+
+
 def test_wrong_given_columns_are_explained(xor):
     est, X = xor
     with pytest.raises(ValueError, match="4 rows.*n=5"):
@@ -329,15 +372,33 @@ def test_a_class_without_weight_is_not_generated(how, tmp_path):
         assert set(drawn) == {0, 1}
 
 
+@pytest.mark.parametrize("class_weight", ["balanced", {0: 0.01, 1: 5.0}])
+def test_class_weight_does_not_change_how_often_a_class_is_drawn(class_weight, tmp_path):
+    X, y = _table(400)
+    y, weight = (np.arange(400) % 20 == 0).astype(int), np.where(np.arange(400) % 40 == 0, 3.0, 1.0)
+    share = weight[y == 1].sum() / weight.sum()  # 0.095; 0.5 or more with class_weight
+    est = MasaClassifier(**{**_TINY, "n_epochs": 0}, n_ens=2, class_weight=class_weight)
+    est.fit(X, y, sample_weight=weight)
+    est.save_model(tmp_path / "m")
+    given = X[["b"]].iloc[np.arange(4000) % 400]
+    for model in (est, MasaClassifier.load_model(tmp_path / "m"), pickle.loads(pickle.dumps(est))):
+        for kw in ({}, {"given": given}):  # an untrained network finds no evidence in given
+            drawn = sample(model, 4000, return_labels=True, random_state=0, **kw)[1]
+            assert drawn.mean() == pytest.approx(share, abs=0.015)
+    assert est.model_.log_prior.exp()[1] > 0.45  # the predictions follow it
+
+
 def test_a_model_of_0_16_generates_the_classes_that_had_a_prior():
     net = _net([1, 1])
     state = net.state_dict()
-    del state["has_weight"]
+    del state["has_weight"], state["log_share"]
     state["log_prior"] = torch.tensor([0.0, -torch.inf])
     net.load_state_dict(state)
-    assert net.has_weight.tolist() == [True, False]
-    vars(net)["_buffers"].pop("has_weight")  # a pickle
-    assert pickle.loads(pickle.dumps(net)).has_weight.tolist() == [True, False]
+    pickled = copy.deepcopy(net)
+    del vars(pickled)["_buffers"]["has_weight"], vars(pickled)["_buffers"]["log_share"]
+    for old in (net, pickle.loads(pickle.dumps(pickled))):
+        assert old.has_weight.tolist() == [True, False]
+        assert old.log_share.tolist() == [0.0, -torch.inf]
 
 
 def test_a_class_with_little_weight_is_not_below_one_without():

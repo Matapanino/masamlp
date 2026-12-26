@@ -20,20 +20,33 @@ State is plain JSON + arrays — no pickle — so saved models load with
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterator
+from datetime import date
+from itertools import chain
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import torch
 
+from masamlp.utils.notices import warn
+
+# 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
+_YEAR, _MONTH, _DAY = r"[12]\d{3}", r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
+_DATE = re.compile(
+    rf"(?:{_YEAR}([-/.]){_MONTH}\1{_DAY}|{_DAY}([-/.]){_MONTH}\2{_YEAR}"
+    rf"|{_MONTH}([-/.]){_DAY}\3{_YEAR}|(?:{_DAY}/{_MONTH}|{_MONTH}/{_DAY})/\d\d)(?:[ T].*)?"
+)
 _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
 _CAT_ENCODINGS = ("embedding", "onehot", "hybrid")
+_ENOUGH_ROWS = 20  # with fewer, unknown categories only may be chance
 _CAT_MISSING = ("unknown", "category")
 #: Bound on common-scale values, in standard deviations.
 _COMMON_LIMIT = 1e4
+_ROWS_AT_ONCE = 100_000
 # Categories are stored as the str() of their values, which JSON can hold. The same
 # number has other strings in columns of other dtypes; _same_number lists them.
 _MISSING = "__nan__"
@@ -45,6 +58,8 @@ def _cat_key(value: Any) -> str:
     # scalars here); plain strings pass through.
     if value is None or (not isinstance(value, str | bytes) and pd.isna(value)):
         return _MISSING
+    if isinstance(value, np.floating) and value.is_integer():
+        return str(value.item())  # some versions of NumPy write float32(123456792) as 123456790.0
     return str(value)
 
 
@@ -53,16 +68,29 @@ def _same_number(value: Any) -> Iterator[str]:
     ``Float32`` writes 0.1 as "0.1", the other types as "0.10000000149011612"."""
     if not isinstance(value, _NUMBERS) or isinstance(value, bool):
         return
+    if isinstance(value, np.generic):
+        value = value.item()
     if value == 0:
         yield from ("0", "0.0", "-0.0")
         return
-    for kind in (int, float, np.float32, np.float16):
+    whole = value % 1 == 0
+    for kind in (int, float, np.float32) if whole else (float, np.float32):
+        # A long fraction may be a float32 widened to a Python float. Keep short ones
+        # as written: the float32 text of 123456.15625 can also mean 123456.16.
+        if kind is np.float32 and not whole and len(str(value)) <= 12:
+            continue
         try:
             with np.errstate(over="ignore"):
                 same = kind(value)
         except OverflowError:  # no int is infinite, no float holds 10**400
             continue
-        if same == value:
+        # As Python numbers: NumPy rounds a Python number to the type of what it is compared with.
+        if (same.item() if isinstance(same, np.generic) else same) != value:
+            continue
+        # Models of 0.16 hold the text of NumPy for the values of a nullable Float32: by its version
+        # "123456790.0" or "1.2345679e+08". Only the second cannot be another number of a float
+        # column, which writes numbers from 1e16 on in this way.
+        if not whole or kind in (int, float) or ("e" in str(same) and abs(value) < 1e16):
             yield str(same)
 
 
@@ -71,7 +99,12 @@ def _find(mapping: dict[str, int], value: Any, default: int) -> int:
     key = _cat_key(value)
     if key in mapping or key == _MISSING:
         return mapping.get(key, default)
-    return next((mapping[key] for key in _same_number(value) if key in mapping), default)
+    others = _same_number(value)
+    if isinstance(value, bool | np.bool_):  # NumPy makes numbers of them in a row with numbers
+        others = _same_number(int(value))
+    elif isinstance(value, _NUMBERS) and value in (0, 1):
+        others = chain(others, [str(bool(value))])
+    return next((mapping[key] for key in others if key in mapping), default)
 
 
 # Object columns whose equal values always share one ``str()``. Anything else
@@ -126,6 +159,21 @@ def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.n
     return np.array(table, dtype=np.int64)[codes]
 
 
+def _as_float(block: pd.DataFrame) -> np.ndarray:
+    try:
+        return block.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)
+    except (TypeError, ValueError):
+        for i, name in enumerate(block.columns):
+            for value in block.iloc[:, i].dropna():
+                try:
+                    float(value)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"column {str(name)!r} is one of numbers, and it holds {value!r}"
+                    ) from None
+        raise
+
+
 def _seconds(col: pd.Series) -> np.ndarray:
     """Dates as seconds since 1970 in UTC, durations as seconds; NaT is NaN."""
     # Microseconds hold every year that pandas can.
@@ -141,12 +189,12 @@ def _normal_ppf(u: np.ndarray) -> np.ndarray:
 
 
 def _column_quantiles(x: np.ndarray, m: int) -> np.ndarray:
-    """``np.quantile(x, np.linspace(0, 1, m), axis=0)`` with one sort per column.
+    """``np.quantile(x, np.linspace(0, 1, m), axis=0)`` with one sort per column, in place.
 
     NumPy selects the ``m`` positions one by one, which is slow for columns with
     many equal values: 0.5 s for 150 one-hot columns of 3000 rows.
     """
-    x = np.sort(x, axis=0)
+    x.sort(axis=0)
     position = np.linspace(0.0, 1.0, m) * (len(x) - 1)
     below = np.floor(position).astype(np.int64)
     low, high = x[below], x[np.minimum(below + 1, len(x) - 1)]
@@ -155,12 +203,46 @@ def _column_quantiles(x: np.ndarray, m: int) -> np.ndarray:
     return np.where(share < 0.5, low + (high - low) * share, high - (high - low) * (1 - share))
 
 
+def _quartiles(x: np.ndarray) -> np.ndarray:
+    """Median, lower and upper quartile of every column, with a copy of one at a time."""
+    out = np.empty((3, x.shape[1]))
+    for j in range(x.shape[1]):
+        out[0, j] = np.median(x[:, j])
+        out[1:, j] = np.quantile(x[:, j], (0.25, 0.75))
+    return out
+
+
+def _spread(x: np.ndarray, q25: np.ndarray, q75: np.ndarray) -> np.ndarray:
+    """The interquartile range of each column, or half its whole range where that is zero."""
+    return np.where(q75 == q25, 0.5 * (x.max(axis=0) - x.min(axis=0)), q75 - q25)
+
+
 def as_matrix(X: Any) -> np.ndarray:
     """``X`` as an array in which the numbers of mixed rows are still numbers."""
+    if isinstance(X, list | tuple):
+        dtypes = {getattr(row, "dtype", None) for row in X}
+        if None in dtypes or len(dtypes) > 1:  # not rows that are arrays of one type
+            # Else NumPy makes text of the numbers and numbers of the booleans.
+            return np.asarray(X, dtype=object)
+        X = [np.asarray(row) for row in X]  # NumPy 1 does not look into a list of tensors
     arr = np.asarray(X)
     if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
-        arr = np.asarray(X, dtype=object)  # rows as lists: the numbers became text
+        arr = np.asarray(X, dtype=object)
     return arr
+
+
+def check_one_column(names: list[str], name: str) -> None:
+    if (n := names.count(name)) > 1:
+        raise ValueError(f"{name!r} is the name of {n} columns; rename them to choose one")
+
+
+def _holds_dates(col: pd.Series) -> bool:
+    """Whether the first cells are dates as text, or as Python or pandas objects."""
+    cells = col.dropna().head(20)
+    return len(cells) > 0 and all(
+        isinstance(cell, date | pd.Period)
+        or (isinstance(cell, str) and _DATE.fullmatch(cell) is not None) for cell in cells
+    )
 
 
 class TabularPreprocessor:
@@ -173,6 +255,9 @@ class TabularPreprocessor:
     cat_missing = "unknown"
     # Before 0.17, dates were categories, or numbers in the unit of their dtype.
     times_in_seconds_ = False
+    # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
+    # of two known ones.
+    onehot_ranked_ = True
     missing_pos_: list[int] = []
     common_idx_: list[int] = []
 
@@ -213,6 +298,7 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> TabularPreprocessor:
         self.times_in_seconds_ = True
+        self.onehot_ranked_ = False
         df = self._as_frame(X)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
@@ -245,6 +331,15 @@ class TabularPreprocessor:
             finite = col[np.isfinite(col)]
             self.medians_[j] = np.median(finite) if finite.size else 0.0
         num = self._impute(num)
+        self.common_idx_ = [
+            j for j, i in enumerate(self.numeric_idx_)
+            if self.feature_names_in_[i] in (self.common_scale_cols or ())
+        ]
+        if self.common_idx_:
+            block = num[:, self.common_idx_]
+            self.common_center_ = float(block.mean())
+            varies = block.max() > block.min()  # the std of tiny values can still be 0
+            self.common_scale_ = (float(block.std()) or 1.0) if varies else 1.0
 
         if self.numeric_scaler in ("quantile", "midrank"):
             m = int(min(self.max_quantiles, max(num.shape[0], 2)))
@@ -259,32 +354,18 @@ class TabularPreprocessor:
             # A constant column's std can be a rounding error instead of zero.
             varies = num.max(axis=0) > num.min(axis=0)
             std = num.std(axis=0)
-            self.scale_ = np.where(varies & (std > 0), std, 1.0)
+            self.scale_ = np.where(varies & (std > 0), std, np.inf)  # a constant one stays 0
         elif self.numeric_scaler == "robust":
-            self.center_ = np.median(num, axis=0)
-            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
-            scale = q75 - q25
-            self.scale_ = np.where(scale > 0, scale, 1.0)
+            self.center_, q25, q75 = _quartiles(num)
+            scale = _spread(num, q25, q75)
+            self.scale_ = np.where(scale > 0, scale, np.inf)
         elif self.numeric_scaler == "rssc":
-            # RealMLP: interquartile range, min-max fallback where it is zero,
-            # and factor 0 for train-constant features (stay constant later).
-            self.center_ = np.median(num, axis=0)
-            q25, q75 = np.quantile(num, (0.25, 0.75), axis=0)
-            quant_diff = q75 - q25
-            zero_iqr = quant_diff == 0.0
-            quant_diff[zero_iqr] = 0.5 * (num.max(axis=0) - num.min(axis=0))[zero_iqr]
+            # RealMLP: factor 0 for train-constant features (stay constant later).
+            self.center_, q25, q75 = _quartiles(num)
+            quant_diff = _spread(num, q25, q75)
             factors = 1.0 / (quant_diff + 1e-30)
             factors[quant_diff == 0.0] = 0.0
             self.factors_ = factors
-        self.common_idx_ = [
-            j for j, i in enumerate(self.numeric_idx_)
-            if self.feature_names_in_[i] in (self.common_scale_cols or ())
-        ]
-        if self.common_idx_:
-            block = num[:, self.common_idx_]
-            self.common_center_ = float(block.mean())
-            varies = block.max() > block.min()  # the std of tiny values can still be 0
-            self.common_scale_ = (float(block.std()) or 1.0) if varies else 1.0
         return self
 
     # ------------------------------------------------------------------ #
@@ -293,6 +374,16 @@ class TabularPreprocessor:
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._as_frame(X)
         self._check_columns(X, df)
+        n_num, n_cat = self.transform_width()
+        x_num = np.empty((len(df), n_num), dtype=np.float32)
+        x_cat = np.empty((len(df), n_cat), dtype=np.int64)
+        # Some rows at a time: a step needs several float64 copies of what it works on.
+        for start in range(0, len(df), _ROWS_AT_ONCE):
+            rows = slice(start, start + _ROWS_AT_ONCE)
+            x_num[rows], x_cat[rows] = self._transform(df.iloc[rows])
+        return x_num, x_cat
+
+    def _transform(self, df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
         num = self._matrix(df)
         missing = np.where(np.isfinite(num[:, self.missing_pos_]), -1.0, 1.0)
         num = self._impute(num)
@@ -303,9 +394,12 @@ class TabularPreprocessor:
             ranks = np.linspace(0.0, 1.0, m)
             midrank = self.numeric_scaler == "midrank"
             eps = 0.5 / max(m, 1) if midrank else 1e-7
+            ranked = num.shape[1] if self.onehot_ranked_ else len(self.numeric_idx_)
+            out[:, ranked:] = num[:, ranked:]  # one-hot columns stay as they are
             for j in range(num.shape[1]):
                 if self.constant_[j]:
                     out[:, j] = 0.0
+                if self.constant_[j] or j >= ranked:
                     continue
                 u = np.interp(num[:, j], self.quantiles_[j], ranks)  # equal values: the last rank
                 if midrank:  # and, from the other end, the first
@@ -404,7 +498,7 @@ class TabularPreprocessor:
             # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
             # pd.NA among numbers would prevent that.
             return pd.DataFrame(np.where(pd.isna(arr), None, arr)).infer_objects()
-        return pd.DataFrame(arr)
+        return pd.DataFrame(arr, copy=False)
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
         if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
@@ -413,6 +507,29 @@ class TabularPreprocessor:
         if df.shape[1] != self.n_features_in_:
             raise ValueError(
                 f"X has {df.shape[1]} features, expected {self.n_features_in_}"
+            )
+        if len(df) >= _ENOUGH_ROWS:
+            for i, keys in self._categories():
+                self._check_categories(df.iloc[:, i], self.feature_names_in_[i], keys)
+
+    def _categories(self) -> Iterator[tuple[int, list[str]]]:
+        """The position and the categories of each categorical column."""
+        return zip(self.categorical_idx_, self.categories_, strict=True)
+
+    @staticmethod
+    def _check_categories(col: pd.Series, name: Any, keys: list[str]) -> None:
+        """A column can arrive in a form that has none of its categories, such as Yes for yes."""
+        mapping = dict.fromkeys(keys, 1)
+        for part in (col.iloc[:1000], col):  # the first rows decide almost always
+            part = part[part.notna()]
+            if _lookup_codes(part, mapping, default=0).any():
+                return
+        if len(part) >= _ENOUGH_ROWS:
+            new, old = _cat_key(part.iloc[0]), next((k for k in keys if k != _MISSING), None)
+            warn(
+                f"no row of column {name!r} has a category that `fit` saw, so it tells the model "
+                f"nothing: here it holds, for example, {new!r}, in `fit` {old!r}",
+                topic=f"unknown categories of {name!r}",
             )
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:
@@ -423,12 +540,22 @@ class TabularPreprocessor:
             # str/string, category) plus bool is categorical. Dates and
             # durations (kinds M and m) are numbers.
             types = pd.api.types
-            return {
+            found = {
                 i
                 for i, dtype in enumerate(df.dtypes)
                 if types.is_bool_dtype(dtype)
                 or not (types.is_numeric_dtype(dtype) or dtype.kind in "mM")
             }
+            for i in sorted(found):
+                if _holds_dates(df.iloc[:, i]):
+                    warn(
+                        f"column {str(df.columns[i])!r} holds dates that are not of a date "
+                        "dtype: each is a category, and those to come are unknown. Convert it "
+                        "with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
+                        "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
+                        "categorical_features together with all others",
+                    )
+            return found
         if spec is None:
             return set()
         if isinstance(spec, str) or not np.iterable(spec):
@@ -448,6 +575,7 @@ class TabularPreprocessor:
             if isinstance(item, str):
                 if item not in names:
                     raise ValueError(f"categorical feature {item!r} not in columns")
+                check_one_column(names, item)
                 idx.add(names.index(item))
             elif isinstance(item, bool) or not isinstance(item, _NUMBERS) or item % 1 != 0:
                 raise ValueError(
@@ -461,15 +589,16 @@ class TabularPreprocessor:
         return {i % n for i in idx}
 
     def _numbers(self, df: pd.DataFrame) -> np.ndarray:
-        block = df.iloc[:, self.numeric_idx_]
+        every = self.numeric_idx_ == list(range(df.shape[1]))
+        block = df if every else df.iloc[:, self.numeric_idx_]  # iloc would copy an array
         times = [j for j, dtype in enumerate(block.dtypes) if dtype.kind in "mM"]
         if not times:
-            return block.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)
+            return _as_float(block)
         if not self.times_in_seconds_:
             return block.to_numpy(dtype=np.float64, copy=True)
         out = np.empty(block.shape, dtype=np.float64)
         rest = [j for j in range(block.shape[1]) if j not in times]
-        out[:, rest] = block.iloc[:, rest].to_numpy(dtype=np.float64, na_value=np.nan)
+        out[:, rest] = _as_float(block.iloc[:, rest])
         for j in times:
             out[:, j] = _seconds(block.iloc[:, j])
         return out
@@ -527,6 +656,7 @@ class TabularPreprocessor:
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "times_in_seconds": self.times_in_seconds_,
+            "onehot_ranked": self.onehot_ranked_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
             "categorical_idx": self.categorical_idx_,
@@ -566,6 +696,7 @@ class TabularPreprocessor:
             pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
         )
         pre.times_in_seconds_ = meta.get("times_in_seconds", False)
+        pre.onehot_ranked_ = meta.get("onehot_ranked", True)
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]
         pre.categorical_idx_ = [int(i) for i in meta["categorical_idx"]]

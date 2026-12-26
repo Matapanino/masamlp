@@ -20,14 +20,20 @@ contain device logic.
 
 ## CUDA
 
-- `amp="auto"` enables bf16 autocast (fp16 + GradScaler on GPUs without
-  bf16). Disable with `amp=False`. **The auto policy is per-model**: a model
-  class may set `amp_auto = False` to opt out entirely — the retrieval
-  models (`tabr`/`modernnca`) do, because autocast around their cdist/topk
-  search is slower (KI-010) and fp16 distances lose accuracy — or
-  `amp_auto = "bf16"` to accept bf16 but not fp16, as `ft_transformer` does
-  (fp16 measured slower and less accurate on T4). An explicit `amp=True`
-  still forces AMP on.
+- `amp="auto"` enables bf16 autocast on GPUs that compute in bf16 (Ampere and later, such as
+  A100, L4 and RTX 30, and AMD's). A T4, P100 or V100 only emulates it; there, `tabm`,
+  `ft_transformer`, `tab_transformer` and `gpt` train in fp16 with a GradScaler, and all others
+  in float32. On a T4 (30,000 rows, batches of 1,024), fp16 took 0.36 to 0.61 of the time of
+  float32 with these four, and in five runs each no loss was measurably worse. With `resnet`,
+  `grn`, `danet`, `gandalf` and a `realmlp` of 256 units it took 1.1 to 1.4 times as long.
+- An explicit `amp=True` forces it on, in fp16 where there is no bf16, and is worth a try with
+  wide layers: 0.7 to 0.8 of the time with a `realmlp` of 1,024 units on the same T4.
+  `amp=False` disables it.
+- If `fit` warns that repeated overflows in fp16 caused it to skip steps, try `amp=False`.
+- **The auto policy is per-model.** A model class may set `amp_auto = "fp16"` to take fp16 on
+  GPUs without bf16, or `amp_auto = False` to opt out entirely. The retrieval models
+  (`tabr`/`modernnca`) do that on CUDA, because autocast around their cdist/topk search is
+  slower (KI-010) and fp16 distances lose accuracy.
 - `compile=True` applies `torch.compile`, falling back to eager with a
   warning if the backend fails (lazily, at the first step).
 - Shuffling permutations are drawn on CPU from the seeded generator, so a
@@ -118,8 +124,9 @@ enough. Design record: ADR 0002/0003/0004; survey:
   never changes convergence behavior per device. TPUs like large batches:
   for throughput on big data, set `batch_size` (and re-tune
   `learning_rate`) explicitly.
-- All ten models train and predict on XLA. Speed targets and measurements
-  cover the matmul-heavy six (resnet, realmlp, ft_transformer,
+- All models but `gnn`, `gpt`, `xrfm`, `hierarchical_realmlp` and
+  `auxiliary_ordinal`, which have not been tried, train and predict on XLA. Speed targets and
+  measurements cover the matmul-heavy six (resnet, realmlp, ft_transformer,
   tab_transformer, tabr, modernnca) — see `docs/verdicts/`. The
   entmax/sort-based models (danet, gandalf, grn) and lnn work but are not
   tuned for TPU.

@@ -144,6 +144,7 @@ class TabM(nn.Module):
     """
 
     supports_member_batches = True
+    amp_auto = "fp16"  # as FTTransformer: .36 and .37 of the time
 
     def __init__(
         self,

@@ -78,6 +78,8 @@ def test_a_subclass_that_lists_the_arguments_of_0_16_can_be_refit():
         def _fit(self):
             raise AssertionError("a method of its own, which masamlp does not know")
 
+        _after_fit = _fit
+
     again = Listed().fit(X, Y).refit(X, Y)
     assert again.stop_epoch == 1 and not again.evals_result_
 
@@ -323,6 +325,6 @@ def test_a_checkpoint_of_another_version_names_the_version(tmp_path):
     old = fingerprint({"masamlp version": "0.16.1", "n_epochs": 3}, [])
     torch.save({"fingerprint": old}, path)
     new = fingerprint({"masamlp version": "0.17.0", "n_epochs": 3, "eval_every": 1}, [])
-    with pytest.raises(ValueError, match="0.16.1.*0.17.0") as error:
+    with pytest.raises(ValueError, match="0.16.1.*0.17.0.*finish that with the old") as error:
         FitCheckpoint(path, new, ()).load()
-    assert "eval_every" not in str(error.value)
+    assert "eval_every" not in str(error.value) and "delete" not in str(error.value)

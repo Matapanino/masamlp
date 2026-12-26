@@ -1,6 +1,7 @@
 """Predictions of the default settings, frozen before the opt-in options existed.
 
 Regenerate only with the baseline source, never with the implementation under test.
+The baseline is the commit in the fixture; for gpt it is 43f3874.
 """
 import json
 from pathlib import Path
@@ -26,6 +27,7 @@ CASES = {
     "tabr": dict(model_params=dict(d_main=12, context_size=4)),
     "vectorized": dict(model="realmlp", model_params=dict(hidden_sizes=[12]),
                        ens_mode="vectorized", n_ens=2),
+    "gpt": dict(model_params=dict(d_model=16, n_layers=2, n_heads=2)),
 }
 
 

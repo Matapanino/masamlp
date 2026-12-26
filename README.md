@@ -4,358 +4,223 @@
 ![PyPI](https://img.shields.io/pypi/v/masamlp.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-**Extensible tabular deep learning** — RealMLP, TabM, FT-Transformer, TabR,
-ModernNCA, a generative GPT-style classifier and more, behind
-sklearn-compatible estimators with first-class **sample_weight**,
-**custom objectives**, **custom metrics**, and **early stopping on any
-metric**. The sibling library of
-[repleafgbm](https://github.com/Matapanino/repleafgbm) (same author, same API
-philosophy), for the neural side of tabular ML.
+PyTorch models for tables with a scikit-learn API: RealMLP, TabM, FT-Transformer, TabR,
+ModernNCA, a generative GPT-style classifier and more, behind the same `fit` and `predict`.
+Sample weights, a loss or metrics of your own, and early stopping on any metric work with them.
 
-> **Status: alpha.** Built with heavy use of
-> [Claude Code](https://claude.com/claude-code) (coding and architecture
-> design).
+- **Input:** a DataFrame or an array with numbers, categories, dates and missing cells. `fit`
+  scales and encodes them. The training rows have to fit into the memory of the device.
+- **Target:** two or more classes, one or several numbers, or survival times.
+- **Compared with gradient boosting:** there is no systematic comparison yet. Train both on the
+  same folds, and see which of them, or their mean, is better on your table.
 
-## Why masaMLP
+> **Status: alpha.** Built with heavy use of [Claude Code](https://claude.com/claude-code). A
+> sibling of [repleafgbm](https://github.com/Matapanino/repleafgbm), with the same API philosophy.
 
-Excellent tabular DL libraries exist — [pytabkit](https://github.com/dholzmueller/pytabkit)
-ships state-of-the-art models like RealMLP and TabM, and
-[rtdl](https://github.com/yandex-research/rtdl) provides reference modules.
-What they don't make easy is *extension*: `sample_weight` in `fit`, custom
-training losses, custom evaluation metrics, and early stopping driven by
-them. masaMLP is built around exactly those hooks:
+## Install
 
-- **`fit(X, y, sample_weight=..., eval_set=...)`** — LightGBM-style, sklearn
-  compatible. Weights flow through a single reduction
-  `(loss * w).sum() / w.sum()` that every objective shares.
-- **Custom objectives** are per-sample torch losses — a plain function (or
-  `nn.Module` with trainable parameters). Because the trainer owns the
-  weighted reduction, your loss gets correct `sample_weight` and
-  `class_weight` handling for free.
-- **Custom metrics** are plain NumPy callables via `make_metric`, and any of
-  them (minimize or maximize) can drive early stopping with best-epoch weight
-  restoration.
-- **Multiclass, multioutput regression, class_weight, label smoothing**
-  supported natively; built-in preprocessing (quantile scaling, missing
-  values, categorical embeddings) so DataFrames go straight into `fit`.
-- **CPU / CUDA / MPS / multi-GPU** behind `device="auto"`: device-resident
-  tensors with no DataLoader overhead, automatic full-batch mode for small
-  data, per-model bf16 AMP on CUDA, opt-in `torch.compile` with eager
-  fallback — and when several GPUs are detected, `n_ens` members train
-  concurrently, one worker per GPU.
+```bash
+pip install masamlp        # Python 3.10 or newer; brings torch, pandas and scikit-learn
+```
 
-masaMLP deliberately does *not* try to re-benchmark the field — see
-[docs/attribution.md](docs/attribution.md) for the research and libraries it
-builds on.
+## The first model
+
+The examples on this page run from top to bottom, in one session.
+
+```python
+from sklearn.datasets import load_breast_cancer
+from sklearn.metrics import log_loss
+from sklearn.model_selection import train_test_split
+from masamlp import MasaClassifier, realmlp_td_params
+
+X, y = load_breast_cancer(return_X_y=True, as_frame=True)
+X_train, X_test, y_train, y_test = train_test_split(X, y, stratify=y, random_state=0)
+
+params = {**realmlp_td_params("classification"), "label_smoothing": 0.0}
+model = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
+model.fit(X_train, y_train)
+print(log_loss(y_test, model.predict_proba(X_test)))
+final = model.refit(X, y)          # a new model from all rows, trained up to the best epoch
+final.save_model("my_model")       # a folder; loading it runs no pickled code
+final = MasaClassifier.load_model("my_model")
+```
+
+- **The recipe.** `realmlp_td_params` follows the RealMLP paper: preprocessing, learning rate
+  and its schedule, 256 epochs. Its label smoothing of 0.1 is good for accuracy, but
+  [a floor for the log loss](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss), so it is off here.
+  For numbers as the target, take `MasaRegressor(**realmlp_td_params("regression"), ...)`.
+- **The validation rows.** `validation_fraction` holds out a share of the training rows, drawn at
+  random, and `restore_best` keeps the epoch with the best log loss on them. If rows belong
+  together, such as those of one person, or are in time order, pass `eval_set=[(X_valid, y_valid)]`
+  to `fit` instead. Judge the model on other rows, because these chose the epoch.
+- **Without both,** `fit` keeps the last epoch and does not warn. If it fits the training rows too
+  closely, its probabilities can be much worse than those of the best epoch.
+- **Time** grows with rows × epochs. For a large table begin with `{**params, "n_epochs": 32}`.
+  Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.
+- **Dates** come out of `read_csv` as text, and as text every new date is an unknown category.
+  [Convert them](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#preprocessing-and-numeric-embeddings) with `pd.to_datetime`, and
+  `dayfirst=True` if the day comes first.
+
+## Next steps
+
+A suggested order. The numbers are from the docs; a step without one has no published measurement.
+
+| Step | Cost | What to expect |
+|---|---|---|
+| Several seeds: `n_ens=4` | 4 times the training | The mean of four networks that start from different seeds. |
+| Four folds instead: [`cross_fit(..., cv=4)`](#cross-validation) | 4 times the training, but no rows set aside for validation | The mean of four networks that each hold out other rows. Better than four seeds with one validation set on 26 of 35 public tables with up to 10,000 training rows, for narrow networks with 48 epochs. The test loss was 1.1% lower on average. |
+| [RealPack](#realpack-search-and-ensemble-in-one-fit): try 16 settings, keep the best 4 | 16 networks of 32 epochs, together twice the epochs of the first model | With 64 epochs for each network, better than 4 seeds on 23 of 25 public classification tables with up to 10,000 training rows, in 4.5 times their time. The test log loss was 2.6% lower on average, 1.3% in the median. Not compared yet with as many seeds as fit into the same time, nor with 256 epochs. |
+| [A temperature](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss) for the probabilities | Rows that you set aside before the first fit, neither for training nor for the score, and scikit-learn 1.8 or newer. After `refit(X, y)` there are none left | Corrects a network that is too sure of itself. The mean of several needs it less. |
+| [Several epochs of one fit](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#several-epochs-of-one-fit): `snapshots="cycle"` | No training, but about 1,000 validation rows or more. `refit` cannot repeat it | Better than the best epoch alone on 25 of 27 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average, 0.8% in the median. For the mean of three networks it was 1.3% and 0.5%. |
+| [`xrfm`](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) as the third model beside two seeds, up to 10,000 rows | About the training of a third seed | The mean of the three was better than that of three seeds on 21 of 27 public tables. The test loss was 1.5% lower on average, and 18% higher on the worst table: leave `xrfm` out where it is far behind on validation rows. |
+| A blend with another kind of model: gradient boosting, `gpt` | The training of that model | Other mistakes, which a mean can cancel. Choose its weights on [out-of-fold predictions](#cross-validation). |
+| Not at first: `epoch_selection="ensemble"`, [mixup](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#batch-transforms) | | Worse than the default on 21, and on 18, of 25 public classification tables. |
 
 ## Models
 
-| name | source | notes |
-|---|---|---|
-| `resnet` | Gorishniy et al. 2021 (arXiv:2106.11959) | default; strong baseline |
-| `tabm` | Gorishniy et al. 2024 (arXiv:2410.24210) | parameter-efficient deep ensemble: byte-compatible `variant="mini"`, or headline full BatchEnsemble on every backbone linear with `variant="full"`; supports quantile PLE-vB (`num_embedding="ple"`) and independent member batches. Preset `masamlp.tabm_params()` |
-| `realmlp` | Holzmüller et al. 2024 (arXiv:2407.04491) | RealMLP-TD-S architecture (scaling layer, NTP linear layers, SELU/Mish); pair with `masamlp.realmlp_params(task)` for the full training recipe |
-| `realm` | Holzmüller et al. 2024 + Gorishniy et al. 2024 | **RealMLP backbone under TabM-style full BatchEnsemble** (new in 0.9.2): `k` members share one weight matrix per layer and differ through rank-1 `r`/`s` adapters, per-member biases and per-member heads — diversity is *learned jointly* instead of bought with k independent fits. `k`, `member_init`, `adapter_lr_factor`; preset `masamlp.realm_td_params(task, k=...)`. See [docs/realm.md](docs/realm.md) |
-| `ft_transformer` | Gorishniy et al. 2021 (arXiv:2106.11959) | feature tokens + [CLS] + PreNorm/ReGLU transformer, per the rtdl reference |
-| `tab_transformer` | Huang et al. 2020 (arXiv:2012.06678) | transformer over categorical tokens; numerics bypass (or embed via `num_embedding`) |
-| `danet` | Chen et al. AAAI 2022 (arXiv:2112.02962) | Abstract Layers with learnable sparse feature groups (in-house entmax15) |
-| `tabr` | Gorishniy et al. 2023 (arXiv:2307.14338) | retrieval-augmented: nearest training rows are aggregated into each prediction |
-| `modernnca` | Ye et al. 2024 (arXiv:2407.03257) | soft-nearest-neighbor aggregation with stochastic candidate sampling; pairs well with `num_embedding="plr-lite"` |
-| `gnn` | masaMLP's own design (see [attribution](docs/attribution.md)) | graph over the rows, around another model: rows that share a value (and, as an option, rows near in a learned space) pass on their targets, less half of what the network predicts for them |
-| `gandalf` | Joseph & Raj 2022 (arXiv:2207.08548) | GFLU stages: learnable sparse feature masks (t-softmax) with GRU-style gating; exposes `feature_importances()` |
-| `gpt` | order-agnostic autoregressive Transformer (see [attribution](docs/attribution.md)) | **generative classifier**: learns how rows of each class look, `p(x \| y)`, and predicts with Bayes' rule; a different kind of member for a blend. Can also `sample` rows. Preset `masamlp.gpt_params()`; see [docs/generative.md](docs/generative.md) |
-| `grn` | GRN blocks from TFT, Lim et al. 2021 (arXiv:1912.09363) | stack of Gated Residual Networks over embedded features (masaMLP's own composition) |
-| `lnn` | CfC cells, Hasani et al. 2022 | **experimental** liquid-network adaptation for static tabular data — see [docs/lnn.md](docs/lnn.md) |
+`model=` chooses the network, not how it is trained: the learning rate stays at `1e-3`, for example.
+A preset, such as `tabm_params()`, brings the training settings along; where the table names none,
+there is none. The options of each model are in
+[docs/parameters.md](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#per-architecture-parameters), the papers in
+[docs/attribution.md](https://github.com/Matapanino/masamlp/blob/main/docs/attribution.md). `register_model` adds a network of
+[your own](https://github.com/Matapanino/masamlp/blob/main/docs/design.md#the-one-core-idea).
 
-Third-party architectures plug in with `register_model` and get the whole
-estimator surface (weights, objectives, metrics, early stopping) for free.
+| Kind | Model | What it is | When to use it |
+|---|---|---|---|
+| **One row at a time** | `realmlp` | MLP with learned input scales. `realmlp_td_params(task)`, or the simpler `realmlp_params(task)` | As the first model. RealPack searches its settings |
+| | `tabm` | 32 networks that share most of their weights. `tabm_params()` | For an ensemble in one fit. The preset stops by patience, so it needs validation rows |
+| | `realm` | `realmlp` with `k` members that share weights. `realm_td_params(task, k=8)` | The same with the recipe of `realmlp`. A step computes about [`k` times as much](https://github.com/Matapanino/masamlp/blob/main/docs/realm.md#cost--read-this-before-raising-k) |
+| | `resnet` | MLP with residual blocks | The default of `model` |
+| | `gandalf` | Learns masks over the columns | To see which columns it reads: `clf.model_.feature_importances()` |
+| | `grn`, `danet`, `lnn` | Gated residual blocks; learned groups of columns; a [liquid network](https://github.com/Matapanino/masamlp/blob/main/docs/lnn.md) (experimental) | To compare, or as further members of a blend |
+| **Attention between columns** | `ft_transformer` | Every column is a token | Tables with few columns: the cost grows with the square of their number |
+| | `tab_transformer` | Only the categories are tokens | Tables with many categorical columns |
+| **Uses the training rows** | `tabr` | Looks up the nearest training rows | The cost grows faster than the number of rows: `candidate_budget` limits them on a large table |
+| | `modernnca` | Weighted mean of the targets of near rows. `modernnca_params()` | As `tabr` |
+| | `gnn` | Rows that share a value pass on their targets, [around another network](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#gnn--graph-network-over-the-rows) | Ids and categories with few rows each. With a few hundred rows it can be worse than the other network alone |
+| | `xrfm` | Kernel regression that [learns which directions matter](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric), without epochs. `xrfm_params()` | Up to some 10,000 rows, mostly numbers, some of which matter more than others, and a target that is not mostly noise. Up to 10,000 rows, the time grows with their cube |
+| **Generative** | `gpt` | Learns how the rows of each class look, and applies Bayes' rule. `gpt_params()` for large tables on a GPU | As a member of a blend, because it makes other mistakes, and to [draw or complete rows](https://github.com/Matapanino/masamlp/blob/main/docs/generative.md) |
 
-Every architecture is fully configurable through `model_params` — depth,
-width, dropout, and the model-specific knobs (e.g. TabR's `context_size`).
-The complete list per model, with defaults and sizing notes, is in
-[docs/parameters.md](docs/parameters.md):
-
-```python
-clf = MasaClassifier(model="ft_transformer",
-                     model_params={"n_blocks": 4, "d_block": 256})
-
-# realmlp is the free-form MLP: hidden_sizes IS the architecture
-# (length = depth, entries = per-layer width)
-reg = MasaRegressor(model="realmlp",
-                    model_params={"hidden_sizes": (512, 256, 128)})
-```
-
-Layer-by-layer width control (`512 → 256 → 128`) is a `realmlp` feature —
-its `hidden_sizes` is the whole stack. The other architectures keep a
-constant width per their papers (residual streams require it); size those
-with `d`/`d_token` × `n_blocks`/`n_layers`.
+`tabr`, `modernnca` and `gnn` keep the training rows with their labels. Asked about such a row, they
+find the row itself, and look far better than they are:
+[score them on other rows](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#target-and-fit-data-contract).
 
 ## Key parameters
 
-Constructor parameters shared by both estimators (the full reference,
-including everything below plus preprocessing, ensembling, and hardware
-options, is [docs/parameters.md](docs/parameters.md)):
-
 | Parameter | Default | Meaning |
 |---|---|---|
-| `model` | `"resnet"` | Architecture (see Models above). |
-| `model_params` | `None` | Architecture knobs, e.g. `{"n_blocks": 5, "d": 384}` — per-model tables in [docs/parameters.md](docs/parameters.md). |
-| `objective` | `None` | Training loss: task default, a built-in name (`"huber"`, `"quantile"`, ...), or a custom per-sample torch loss. |
-| `eval_metric` | `None` | Metric(s) on `eval_set`: built-in name or `make_metric(fn, minimize=True/False)`; the first one drives early stopping. |
-| `early_stopping_rounds` | `None` | Patience in epochs; restores the best epoch's weights. Needs an `eval_set`, or `validation_fraction` to hold out training rows. |
-| `n_epochs` | `256` | Planned training length used by the schedules. |
-| `stop_epoch` | `None` | Stop after this many epochs while keeping the original schedule. |
-| `batch_size` | `"auto"` | Full-batch ≤ 4096 rows, else minibatches of 1024. |
-| `learning_rate` | `1e-3` | Optimizer learning rate. |
-| `n_ens` | `1` | Seed-ensemble members (averaged predictions; multi-GPU aware). Per-member predictions: `predict_members` / `predict_proba_members`. |
-| `class_weight` | `None` | (classifier) `"balanced"` or a `{label: weight}` dict. |
-| `device` | `"auto"` | cuda > mps > cpu. |
-| `random_state` | `42` | Seed; same seed ⇒ same model. |
+| `model`, `model_params` | `"resnet"`, `None` | The network, and its options such as depth, width and dropout. A new `model_params` replaces that of a preset: [spread it too](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#presets). |
+| `n_epochs` | `256` | Length of the training and of its schedules. |
+| `batch_size` | `"auto"` | All rows at once up to 4,096, else 1,024. The recipe above has 256. |
+| `learning_rate` | `1e-3` | The recipe above has 0.04 for classes and 0.2 for numbers. |
+| `restore_best`, `early_stopping_rounds` | `False`, `None` | Keep the epoch that was best on the validation rows. The second also stops after so many epochs without a better one. |
+| `validation_fraction` | `None` | Share of the training rows to hold out for these two if `fit` gets no `eval_set`. |
+| `eval_metric` | `None` | A name, `make_metric(...)` or a list; the first one chooses the epoch. `None` is the log loss or the RMSE. |
+| `objective` | `None` | The loss: a name such as `"huber"` or `"quantile"`, or your own. |
+| `n_ens` | `1` | Number of networks with different seeds, whose predictions are averaged. |
+| [all others](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md) | | Preprocessing, optimizers, schedules, devices and more. |
+
+## Cross-validation
+
+```python
+from masamlp import cross_fit
+estimator = MasaClassifier(**params, restore_best=True)
+fitted = cross_fit(estimator, X_train, y_train, cv=5)
+fitted.oof_prediction_, fitted.oof_score_   # of every row, by the model that did not train on it
+fitted.predict_proba(X_test)                # the mean of the five models
+```
+
+- The rows that a fold holds out also choose its epoch, so `oof_score_` is slightly too good. With
+  a `validation_fraction`, each fold chooses on a share of its own training rows instead.
+- A column made from the targets of all rows, such as a mean per category, makes the scores far too
+  good. Make it [for each fold](https://github.com/Matapanino/masamlp/blob/main/docs/validation.md#one-fit-per-fold), from its training rows alone.
+- `groups=` keeps rows that belong together, such as those of one person, on one side.
+- For rows in time order, folds from a number also learn from later rows. `time_folds` makes folds
+  that learn only from targets that were complete before the days that they hold out:
+
+```python
+time = X.index // 10                        # made up: ten rows a day,
+known, as_of = time + 2, time.max()         # whose targets are complete two days later
+
+from masamlp import time_folds
+folds = time_folds(time, known=known, as_of=as_of, test_days=7)
+fitted = cross_fit(estimator, X, y, cv=folds)
+```
+
+Rows that no fold holds out, such as those before the first one, have NaN in `oof_prediction_`.
+
+[docs/validation.md](https://github.com/Matapanino/masamlp/blob/main/docs/validation.md) says how to describe your case. It also has blends, one
+model from all rows, starting from a fitted model and continuing an interrupted fit.
 
 ### RealPack: search and ensemble in one fit
 
 ```python
 from masamlp import RealPackClassifier
-
+X_fit, X_valid, y_fit, y_valid = train_test_split(X_train, y_train, random_state=0)
 pack = RealPackClassifier(n_members=16, top_k=4)
-pack.fit(X_train, y_train, eval_set=(X_valid, y_valid))
-final = pack.refit(X_all, y_all)   # an ordinary MasaClassifier with 4 members
+pack.fit(X_fit, y_fit, eval_set=(X_valid, y_valid))
+final = pack.refit(X, y)                # an ordinary MasaClassifier with 4 members
 ```
 
-RealPack trains many configurations together, keeps the ones that validate best
-and refits them on all rows. See [the guide](docs/realpack.md). To set each
-member's learning rate, decay or architecture yourself, pass `member_params` to
-any estimator.
+It trains settings of `realmlp` together, 32 epochs each, and keeps those that validate best. The
+validation rows choose the epochs and the settings: judge it on others. [Guide](https://github.com/Matapanino/masamlp/blob/main/docs/realpack.md).
 
-### Refit on all rows
-
-```python
-search = MasaClassifier(**params, restore_best=True)
-search.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
-final = search.refit(X_all, y_all)
-```
-
-`refit` trains a copy on all rows and stops it at the epoch that validated best,
-member by member for an ensemble. The learning-rate schedule keeps its original
-length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
-100-epoch schedule. With more rows, each epoch has more optimizer steps, unless
-all rows were one batch in the original fit: then they are in `refit` too.
-`batch_size="auto"` keeps the size it chose for the original fit.
-
-A plain `fit` on all rows has no rows left to choose an epoch with, and keeps the last one.
-For classification its probabilities can be much worse than those of the best epoch: a
-network that fits its training rows too closely grows too sure of itself.
-
-### Start from a fitted model
-
-```python
-first = MasaClassifier(**params).fit(X_other, y_other)           # related rows
-params["learning_rate"] = 0.1 * params["learning_rate"]
-model = MasaClassifier(**params).fit(X, y, eval_set=[(X_valid, y_valid)], init_model=first)
-```
-
-The second fit starts from the weights of the first one. It also keeps its scales,
-categories, bins, class order and target scale, because the weights depend on them, and with
-`gnn` the columns that connect rows.
-A category that only the second table has is treated as unknown. Training settings
-such as the learning rate, dropout or number of epochs may differ. Compare the result
-with a model trained on `X` alone, and with one trained on both tables at once.
-
-### Continue an interrupted fit
-
-```python
-model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1")
-```
-
-If the machine goes away, run the same line again. The fit continues after the
-last saved epoch and ends at the same model as a fit that was never interrupted;
-members that had finished are loaded. This needs the same data, settings and
-masamlp version, and the same kind of device for identical dropout masks.
-Otherwise you get an error that names what differs, instead of the old model.
-
-A custom objective, metric or `batch_transform` is compared too: its code, the
-variables it uses and the values it holds. Some of those may change without changing
-the training, such as a start time or a list of past scores. Pass their names from
-the error, and the fit continues (`["eval_metric"]` skips the whole metric):
-
-```python
-model.fit(X, y, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1",
-          checkpoint_ignore=["eval_metric.history"])
-```
-
-Not compared: code inside a module that is called by name (`my_losses.focal`),
-settings inside another library's object, and the current values of weights that the
-objective itself trains (freeze a teacher model inside it with `requires_grad_(False)`,
-and its weights are compared). An objective that changes while it trains must keep that
-state in `nn.Module` buffers or parameters, because only those are saved.
-
-`refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
-at most about 5% of the training time, so very short epochs are not all saved.
-
-### Act on every epoch
-
-```python
-import time
-
-deadline = time.monotonic() + 3600
-
-def log(info):
-    print(info.epoch, info.train_loss, info.evals_result)
-    if time.monotonic() > deadline:
-        info.stop()                         # ends the training after this epoch
-
-model.fit(X, y, eval_set=[(X_valid, y_valid)], callbacks=[log])
-```
-
-`info.train_loss` and `info.evals_result` are keyed by ensemble member, and
-`info.state_dict(member)` copies a member's current weights. Read them during the
-call; what a callback returns is ignored. A fit that a callback stopped continues
-with the same call if it had a `checkpoint_dir`. That also holds when the call was
-interrupted later: members stopped before then train on until the callback stops them again.
-
-### RealMLP insights are composable options
-
-The tricks from the RealMLP paper are estimator-level options usable with
-*any* model (`lnn` included), not baked into one architecture:
-
-- `numeric_scaler="rssc"` — robust scale + smooth clip preprocessing
-- `cat_encoding="onehot"` — RealMLP-style one-hot (binary → ±1, missing → 0)
-- `num_embedding="ple" | "pbld" | "plr" | "plr-lite" | "pl" | "periodic"` —
-  PLE-vB (`"ple"`, the TabM† embedding) plus the Fourier/periodic embedding
-  zoo (arXiv:2203.05556 + PBLD); `ft_transformer` can use PLE or the PLR family
-  as its feature tokenizer
-- `num_embedding_cols=[...]` / `linear_skip_cols=[...]` (new in 0.9.1) —
-  **input routing**: embed only *these* numeric columns and let the rest enter
-  the first layer linearly, and/or send *these* numeric columns straight to
-  the output through a zero-initialized linear skip
-  (`raw = trunk(x) + x_skip @ W_skip + b_skip`, own param group at
-  `linear_skip_lr_factor`, no weight decay; `realmlp`, `realm` and `tabm`).
-  For numeric blocks
-  that mix raw measurements with target-encoded log-odds columns
-- `model_params={"num_scaling": True}` — learnable per-feature input scale
-- `lr_scheduler="coslog4"`, `optimizer_betas=(0.9, 0.95)` — the training
-  schedule
-- `clip_predictions=True` (regressor) — clip to the observed target range
-- `n_ens=k` — seed ensembling as in pytabkit's RealMLP: k members trained
-  with seeds `random_state + i`, predictions averaged on the probability /
-  value scale; works with every model including the retrieval ones.
-  `ens_mode="vectorized"` trains all members in one vmapped forward/backward
-  (`torch.func`) for BatchNorm-free models — pytabkit's speed trick
-- `epoch_selection="ensemble"` — with `ens_mode="vectorized"`, stop all members
-  at the epoch where their *averaged* prediction scores best, instead of each
-  member at its own best epoch
-- `estimate_cols=[...]` — for several estimates of one quantity, such as target
-  encodings at different resolutions: adds per-row weighted averages of them
-- `optimizer="muon"` or `"schedulefree_adamw"` — see
-  [docs/optimizers.md](docs/optimizers.md)
-- inner ensembling — `tabm` (always), `realm` (always, new in 0.9.2) and
-  `ft_transformer` (`k>1`, new in 0.8.0) run `k` weight-shared members inside
-  one model, composing with the outer `n_ens`; the `n_ens·k` members are
-  exposed by `predict_members` / `predict_proba_members`. `tabm` and
-  `ft_transformer` use the TabM-**mini** adapter; `tabm` additionally offers
-  `variant="full"`, while `realm` uses **full BatchEnsemble** over the RealMLP trunk
-- `weight_decay_schedule="flat_cos"` — RealMLP-TD's scheduled weight decay
-  (param groups can opt out, e.g. biases)
-- `ema_decay=0.999` — exponential moving average (Polyak averaging) of the
-  weights; evaluation, early stopping, and the final model all use the
-  averaged parameters
-- `candidate_budget=N` — bound the retrieval corpus of `tabr`/`modernnca`/`gnn`
-  with a seeded, class-stratified subsample (keeps memory/compute in check on
-  large data; no-op for other models)
-- `masamlp.realmlp_td_params(task)` — the **full RealMLP-TD recipe**:
-  parametric activations, flat_cos-scheduled dropout and weight decay, PBLD
-  embeddings with their own lr factor, and hybrid categorical encoding
-  (one-hot ≤ 9 categories, embeddings above)
-- `masamlp.realm_td_params(task, k=8)` — the same recipe on the `realm`
-  architecture: identical training knobs, `k` BatchEnsemble members instead
-  of one model
-
-```python
-from masamlp import MasaClassifier, realmlp_params
-
-clf = MasaClassifier(**realmlp_params("classification"))    # the TD-S recipe
-clf = MasaClassifier(**{**realmlp_params("classification"),
-                        "num_embedding": "pbld"})           # toward RealMLP-TD
-```
-
-## Install
-
-```bash
-pip install masamlp        # torch, numpy, pandas, scikit-learn
-```
-
-## Quickstart
+## Weights, losses and metrics
 
 ```python
 import numpy as np
-from masamlp import MasaClassifier, make_metric
-
-def f1(y_true, y_proba):
-    pred = y_proba > 0.5
-    tp = np.sum(pred & (y_true == 1))
-    return 2 * tp / max(pred.sum() + (y_true == 1).sum(), 1)
-
-clf = MasaClassifier(
-    model="resnet",
-    eval_metric=make_metric(f1, name="f1", minimize=False),
-    early_stopping_rounds=15,
-    class_weight="balanced",
-)
-clf.fit(X_train, y_train, sample_weight=w_train, eval_set=[(X_val, y_val)])
-proba = clf.predict_proba(X_test)
-print(clf.best_iteration_, clf.best_score_, clf.evals_result_["valid_0"]["f1"][:3])
-```
-
-Custom objective (regression, asymmetric loss):
-
-```python
 import torch
-from masamlp import MasaRegressor
+from sklearn.datasets import load_diabetes
+from masamlp import MasaRegressor, make_metric
 
-def asymmetric_mse(y_true, raw_pred):          # -> per-sample (n,) tensor
-    err = raw_pred - y_true                    # raw_pred: (n, out_dim)
-    return torch.where(err < 0, 4.0 * err**2, err**2).mean(dim=1)
+def loss(y_true, raw):          # a number for each row. Both are (rows, targets), standardized
+    return (torch.where(raw < y_true, 4.0, 1.0) * (raw - y_true) ** 2).mean(dim=1)
 
-reg = MasaRegressor(model="danet", objective=asymmetric_mse)
-reg.fit(X, y, sample_weight=w)                 # weights just work
+def cost(y_true, pred):         # the same as one number for all rows, in the units of the target
+    return np.mean(np.where(pred < y_true, 4.0, 1.0) * (pred - y_true) ** 2)
+
+X_num, y_num = load_diabetes(return_X_y=True, as_frame=True)
+reg = MasaRegressor(**realmlp_td_params("regression"), objective=loss,
+                    eval_metric=[make_metric(cost, minimize=True), "rmse"],
+                    validation_fraction=0.2, restore_best=True)
+reg.fit(X_num, y_num, sample_weight=np.where(y_num > 200, 2.0, 1.0))
+reg.evals_result_["valid_0"]["cost"]    # after every epoch
 ```
 
-Save/load is a plain directory (`manifest.json` + tensors, loaded with
-`weights_only=True` — no pickle execution):
+- **A loss** is a function, or an `nn.Module` whose weights are trained too. It must not take the
+  mean over the rows, or `sample_weight` cannot work. `gpt` and `xrfm` take no loss of yours.
+  `save_model` does not store it: set it again before a `refit` of the loaded model.
+- **The first metric chooses the epoch.** Without `eval_metric` that is the RMSE, also for a loss of
+  yours that prefers other predictions. For classes leave it to the log loss: F1 and accuracy jump
+  from epoch to epoch, and with rare classes it was [measurably worse](https://github.com/Matapanino/masamlp/blob/main/docs/known_issues.md) to stop
+  by the balanced accuracy (KI-012).
+- **Weights** multiply the loss of each row, and `class_weight="balanced"` does so by class. The
+  probabilities then lean towards the classes that weigh more. Metrics count all rows alike.
+  Give `sample_weight` to `refit` again: it does not remember them.
+
+## Survival times
 
 ```python
-reg.save_model("model_dir")
-reg2 = MasaRegressor.load_model("model_dir")
+from masamlp import MasaSurvival
+rng = np.random.default_rng(0)  # made up: days until the event, and until you stop watching
+failure, end = rng.exponential(60, len(X_train)), rng.exponential(90, len(X_train))
+surv = MasaSurvival(**realmlp_td_params("survival"), validation_fraction=0.2, restore_best=True)
+surv.fit(X_train, (np.minimum(failure, end), failure <= end))   # when, and whether by the event
+surv.predict_survival_function(X_test, times=[30, 90])          # P(no event until then)
 ```
+
+If a row can end in one of several ways, such as a relapse or a death without one,
+`CompetingRisks` gives the probability of each: see [the guide](https://github.com/Matapanino/masamlp/blob/main/docs/survival.md).
 
 ## Devices
 
-`device="auto"` resolves tpu > cuda > mps > cpu. CUDA gets bf16 AMP by
-default (per-model policies apply) and optional `compile=True`; MPS and CPU
-train in float32. With multiple GPUs and `n_ens > 1`, ensemble members are
-sharded across all GPUs and trained concurrently; opt out with
-`device="cuda:0"`.
+CUDA trains most models in mixed precision, a CPU and Apple GPUs in float32. With several GPUs,
+the members of `n_ens` train at the same time, one per GPU. TPUs are experimental and need
+`torch_xla`. Same seed, device and threads, same result. More in [docs/devices.md](https://github.com/Matapanino/masamlp/blob/main/docs/devices.md).
 
-**TPU (experimental, 0.4.0/0.5.0):** `device="tpu"` (or `"xla"`) trains on
-Cloud/Kaggle/Colab TPUs via `torch_xla` — bf16 by default; all ten 0.5.0
-models verified on Kaggle v5e-8 and Colab v5e-1 (`tabm`, new in 0.6.0, has
-XLA CI coverage but no TPU measurement yet). Kaggle grants TPU quota
-*separately* from GPU quota, so this is extra free accelerator time for
-competition workloads. 0.5.0 adds opt-in bf16 prediction (`amp_predict`)
-and large-corpus TabR eval fusion (predict −44% at 345k rows on TPU).
-Details, install pairing, tuning guidance, and measured numbers:
-[docs/devices.md](docs/devices.md).
+## Development and license
 
-## Development
-
-```bash
-pip install -e ".[dev]"
-bash scripts/check.sh      # ruff + pytest + examples/quickstart.py
-```
-
-Development rules live in [CLAUDE.md](CLAUDE.md); roadmap in
-[docs/roadmap.md](docs/roadmap.md).
-
-## License
-
-MIT. Architecture attributions: [docs/attribution.md](docs/attribution.md).
+`pip install -e ".[dev]"`, then `bash scripts/check.sh` for ruff, pytest and the quickstart. See
+the [rules](https://github.com/Matapanino/masamlp/blob/main/CLAUDE.md), the [design](https://github.com/Matapanino/masamlp/blob/main/docs/design.md), the [known issues](https://github.com/Matapanino/masamlp/blob/main/docs/known_issues.md), the
+[roadmap](https://github.com/Matapanino/masamlp/blob/main/docs/roadmap.md) and the [changelog](https://github.com/Matapanino/masamlp/blob/main/CHANGELOG.md). MIT license. The papers and code
+behind the models are in [docs/attribution.md](https://github.com/Matapanino/masamlp/blob/main/docs/attribution.md).

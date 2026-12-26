@@ -512,3 +512,15 @@ def test_the_flags_of_a_registered_trunk_count():
         del _MODEL_REGISTRY["flagged"]
     plain = build_model("gnn", {}, 3, [], 1, None)
     assert resolve_amp("auto", torch.device("xla"), plain) == (True, torch.bfloat16)
+
+
+def test_the_rows_that_prediction_reads_are_the_same_in_every_version(monkeypatch):
+    # A saved model draws them again; the stream of torch.randperm may change with torch.
+    from masamlp.models import gnn
+
+    monkeypatch.setattr(gnn, "_EVAL_CONTEXTS", 1)
+    X = np.random.default_rng(0).normal(size=(40, 3)).astype("float32")
+    model = MasaRegressor(model="gnn", model_params={"neighbor_heads": 2, "neighbor_rows": 6},
+                          n_epochs=1, device="cpu", random_state=0).fit(X, X[:, 0])
+    model.predict(X)
+    assert model.model_.context.tolist() == [22, 20, 25, 4, 10, 15]

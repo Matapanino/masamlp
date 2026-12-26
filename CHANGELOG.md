@@ -1,22 +1,92 @@
 # Changelog
 
-## 0.17 (unreleased)
+## 0.18.0 (2026-12-27)
 
-The files of this version cannot be read by an earlier one. Methods whose name begins with an
-underscore are not for subclasses: some have new arguments, such as `_resolve_metrics` and
-`_member_predictions`. The estimators read these new arguments as attributes: `batch_transform`,
-`cat_missing`, `ema_debias`, `eval_every`, `objective_params`, `param_factors` and
-`validation_fraction`. If a subclass of yours has one of these names for something else, rename it.
+There was no release of 0.17: everything since 0.16.1 is here.
+
+Before you upgrade:
+
+- This version cannot read a `checkpoint_dir` of an earlier one. Finish an interrupted fit first. A
+  script that runs again over the folder of a finished fit needs a new folder, and trains again.
+- Earlier versions cannot read models saved by this one. It reads theirs, with the same predictions
+  but for four cases. Categories that arrive in another type than in `fit` are now known: 1 for 1.0,
+  or 1 for True, and the reverse. A `gpt` reads rows with a category that `fit` did not see, or a
+  missing cell in a column that had none, in another way. An ensemble whose members have different
+  `k` gives them the same weight. And `amp_predict=True` rounds predictions less, and on a T4,
+  P100 or V100 not at all. For the corrected numbers of `sample`, a `gpt` has to be fitted again.
+- Models of yours registered as `"gnn"` or `"xrfm"` need another name now, also as `"model"` in the
+  `manifest.json` of saved estimators.
+- An estimator class of yours must not use the names of new arguments for something else:
+  `batch_transform`, `cat_missing`, `ema_debias`, `eval_every`, `objective_params`,
+  `param_factors`, `snapshots` and `validation_fraction`. Methods whose name begins with an
+  underscore are not for subclasses: some have new arguments, such as `_resolve_metrics` and
+  `_member_predictions`.
+- The same `random_state` gives other numbers than before: on a CPU at least by rounding, and more
+  with the settings under "Results that change". The most common of them are one-hot columns with
+  the default scaler, columns of dates, `objective="quantile"`, and `amp="auto"` on a T4, P100 or
+  V100.
+- `fit` no longer seeds the global generators. If a script draws from `np.random` after a fit, or
+  splits with `KFold(shuffle=True)`, and must repeat, seed that yourself.
+- New errors: an `objective` that does not fit the number of classes, such as `"binary_logistic"`
+  with three; a single name instead of a list as `categorical_features`; `RealPack` with `amp=True`
+  on a T4, P100 or V100, which means fp16 there now; and, in your own code,
+  `evals_result_["valid_0"]["rmse"]` after `objective="quantile"`, whose metric is `"pinball"` now.
+- Where warnings are errors, see "New warnings" below.
 
 New:
 
+- Add `MasaSurvival` for right-censored survival times. It predicts survival curves, median
+  and restricted mean times and a risk score, with a hazard that is free in each time interval
+  or the Cox partial likelihood. New metrics for it: `"survival_nll"`, `"c_index"` and `"ibs"`,
+  also after the fit by `evaluate`, which knows `"ipa"` and the `"auc"` at a time as well. Rows
+  may enter late, with a start before their time, and predictions can start from a time at which
+  a row is known to be `alive_at`. `n_at_risk` counts the training rows on which a time rests.
+  Predictions for times that hardly any of them reached warn, and `fit` does if few or none were
+  watched before others entered. The RealMLP presets take `"survival"`. See
+  [docs/survival.md](docs/survival.md).
+- Add `CompetingRisks` for rows that can end in one of several ways: it trains a `MasaSurvival`
+  per cause and puts them together to the probability of each cause by a time (cumulative
+  incidence, from cause-specific hazards). `evaluate` gives the Brier score or the AUC at a time
+  for each cause.
+- `cross_fit(estimator, X, y, cv=5)` fits one estimator per fold, with the rows it holds
+  out as `eval_set`, and returns their out-of-fold predictions, the scores of all folds and
+  the mean of all estimators. With `validation_fraction` the epochs are chosen on a part of the
+  training rows instead, so that no row has a say in its own score. With a number for `cv` and
+  the same `y` and `groups`, all classifiers get the same folds, and all regressors do; a blend
+  of both kinds passes `cv=fitted.splits_`. `time_folds` makes folds for rows in time order,
+  which learn only from targets that were complete before the days that they hold out.
+  `fitted.out_of_fold(predict)` gives any other out-of-fold prediction, such as quantiles or
+  survival curves. All folds of a `MasaSurvival` get the same `times`.
+- Add `snapshots`, which mixes the predictions after several epochs of one fit, such as the
+  ends of the cycles of `lr_scheduler="coslog4"`, with weights chosen on the validation rows.
+  Registered models, `xrfm`, `MasaSurvival`, `RealPack` and `epoch_selection="ensemble"` do not
+  support it.
+- `early_stopping_rounds="cycle"` stops after the first cycle of the learning rate that
+  brought no better epoch.
+- `label_position="any"` in the `model_params` of `gpt` trains the label as one more
+  column, read at any position (`p_label_last`), next to a loss on the columns
+  (`gen_weight`). The model then predicts `p(y | x)` directly, with Bayes' rule, or with
+  both (`read`).
+- `exact_numbers=True` in the `model_params` of `gpt` reads a numeric column whose values
+  hardly repeat as one quantile bin and the number itself, and shows the network also the
+  numbers of a column with few distinct values.
+- `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
+  distribution over 16 to 64 points of the label and returns its mean.
+- `label_position="any"` and `exact_numbers` are experimental. On 30 public tables the loss was 15%
+  above that of RealMLP on average, and mixing the two helped no more than further seeds of RealMLP.
+- `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
+  solved in closed form instead of trained. Held-out training rows choose its bandwidth,
+  ridge, number of rounds and, up to 256 inputs, between a full and a diagonal metric. Its
+  least squares fit of classes is turned into probabilities, whose log loss makes the choice
+  where 1,000 rows or more are held out. `xrfm_params()` sets the preprocessing it needs.
+- A registered model may set `solved = True` and implement `solve(train, generator)`, which
+  then takes the place of gradient training.
 - `model="gnn"` connects training rows that share a value (a category, a repeated number,
   a pair of columns) and, with `neighbor_heads`, rows that are near each other in a learned
   space. They pass on their targets, less half of what the inner network predicts for them.
   Any model that reads one vector per row and has no loss of its own can be that network. The
   training rows decide which columns connect rows; `key_columns` names some that must or must
-  not. A model of yours registered as `"gnn"` needs another name now,
-  also as `"model"` in the `manifest.json` of saved estimators.
+  not.
 - `fit(..., init_model=fitted)` starts from the weights of a fitted model, such as one
   trained on related rows, and keeps its preprocessing and target scale.
 - Add `batch_transform`, a function that changes every training batch (noise, mixup
@@ -54,8 +124,61 @@ New:
 - The networks of a fitted `model="gpt"` have an attribute `n_orders`: predict with fewer
   or more column orders than in `fit`.
 
+New warnings:
+
+- If training overflows repeatedly in float16, `fit` warns how many steps were skipped and
+  continues. Try `amp=False`.
+- A column of dates as text, such as 2024-01-31, 31.1.2024 or 1/31/24, brings a warning: each
+  date is a category there, and the later ones are unknown. The results are the same. Where
+  warnings are errors, `fit` now stops.
+- `refit` without a `sample_weight` warns if the fit had one: it does not repeat the weights. The
+  same holds for `ple_bins`.
+- `fit` warns if fewer than ten validation rows, or for classes fewer than ten outside the
+  largest one, choose the epoch.
+- All warnings name the line of your code, also those that come from inside the training.
+- `predict`, and `fit` for its `eval_set`, warn if 20 or more rows have a value in a column of
+  categories and `fit` saw none of these, for example `"YES"` for `"yes"`, or only new weeks in
+  rows that were split by time.
+- `optimizer_fused=True` warns for vectorized members with different learning rates or weight
+  decays, where it has no effect.
+
 Results that change without a new argument:
 
+- With `cat_encoding="onehot"` or `"hybrid"` and the default `numeric_scaler="quantile"`, one-hot
+  columns keep their values 0 and 1, or -1 and 1. They were ranked like numbers. That made one of
+  two categories nearly the same input as an unknown one, and put the other at 5.2.
+- `numeric_scaler="standard"` and `"robust"` give 0 for a column that was constant in `fit`,
+  whatever it holds later, as the default scaler does: its new values reached the network unscaled.
+  `"robust"` divides a column whose quartiles are equal by half of its range, not by 1.
+- Rows given as lists keep their booleans, which are categories as in a DataFrame. They were the
+  numbers 0 and 1, unknown to a model that was fitted on a DataFrame.
+- `amp="auto"` takes bf16 only on GPUs that compute in it. A T4, P100 or V100 emulates it, and most
+  models trained more slowly than in float32 that way. There, `tabm`, `ft_transformer`,
+  `tab_transformer` and `gpt` now train in fp16, in 0.4 to 0.6 of the time on a T4, and the others
+  in float32.
+  An explicit `amp=True` took the emulated bf16 there and now takes fp16, and `amp_predict=True`
+  predicts in float32 there, with a warning.
+- A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
+  `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
+  error that also lost the other members. `RealPack` still drops such a member; if fewer than
+  `top_k` are left it now warns and takes these. `refit` warns of members that diverged in the fit.
+- A function of `sklearn.metrics` as `eval_metric` is maximized if its name ends in `_score`, like
+  `roc_auc_score`. Before, a warning said that lower is taken as better, and the worst epoch was
+  chosen. One that ends in `_error`, `_loss` or `_deviance` is minimized as before, now without
+  the warning.
+- `model="gpt"` reads a row without its columns that hold an unseen category, or a missing cell
+  where `fit` had none in that column. Until now they were read as empty ones, which no training
+  row had. Such rows get other predictions, also from saved models. All others keep theirs.
+- `sample` of a `gpt`; a model saved by an earlier version has to be fitted again for the first
+  three:
+  - Without a `label` it draws the classes as often as the training rows had them, also with
+    `class_weight`. With `"balanced"`, a class of 1% came in half of the rows.
+  - It draws a number inside its quantile bin as the values of `fit` are spread there, no longer
+    evenly, which was far too large on average in the last bin of a skewed column.
+  - It keeps every number between the smallest and the largest of its column: new combinations of
+    digits could give 1099 in a column that ends at 1000. Predictions read a number outside this
+    range as the end of it, no longer as such a combination.
+  - Columns of integers with missing cells stay whole numbers, and boolean columns stay boolean.
 - A `fit` with a `random_state` leaves the global generators of Python, NumPy and torch as
   it found them. It used to seed them, so every `np.random` draw after a fit repeated, and
   `KFold(shuffle=True)` without a seed made the same folds in every run. Seeds in
@@ -76,7 +199,8 @@ Results that change without a new argument:
   A single missing cell turns a column of integers into floats, and every category in it
   was then read as unknown, without a warning. Saved models gain this too. Equal numbers
   that one column holds in several forms (`1` and `1.0`, `0.0` and `-0.0`) now share a
-  category in new fits. The same goes for fractions in a nullable `Float32` column.
+  category in new fits. The same goes for fractions in a nullable `Float32` column. And 1 and 0 are
+  read as `True` and `False` in a column that held these in `fit`, and the other way round.
 - An object array, such as `df.to_numpy()` of a table with strings, or a list of rows gets
   one dtype per column. Until now all of its columns, also the numbers, became categories.
   DataFrames keep their dtypes, and saved models read such rows as before.
@@ -95,7 +219,7 @@ Results that change without a new argument:
 - Vectorized members that train in several groups or chunks (`ens_chunk_size`, or members
   with different networks) no longer share their dropout masks across them. Such fits give
   other results than before if they use dropout, and so does RealPack with its default
-  search space, which has several groups. A fit with one group does not change.
+  search space, which has several groups.
 - Several metrics with the same name `f` (two functions made by a factory, say) no longer
   share one history, and the first of them selects the epoch instead of the last. The others
   are numbered in `evals_result_`: `f`, `f_2`.
@@ -149,25 +273,19 @@ Results that change without a new argument:
 - The training loss in `verbose` and `EpochInfo.train_loss` is the mean over the batches
   that trained, each counted by its number of rows. Batches left out by `drop_last` or for
   having no weight counted as loss zero.
-- Of the entries below, these change results as well: the start of a `realm` with `k > 1` on
-  many rows, `mish` (by rounding), numbers outside the range of `fit` for `gpt`,
-  `categorical_features` as a mask or with negative positions, `tabm` without numeric inputs
-  or with Muon, the training table as `eval_set` of `tabr` and `modernnca`, and two options of
-  `auxiliary_ordinal`.
+- Of the entries under "Faster and leaner" and "Fixed", these change results as well: the start of
+  a `realm` with `k > 1` on many rows, vectorized members of `ft_transformer` and `tab_transformer`
+  (by rounding), `categorical_features` as a mask or with negative positions, `tabm` without numeric
+  inputs or with Muon, the training table as `eval_set` of `tabr` and `modernnca`, and two options
+  of `auxiliary_ordinal`.
 
 Faster and leaner:
 
-- Adam and AdamW, the default, update all parameters on a CPU with one kernel. This can change
-  the results of every model by rounding, which a long training can amplify into visible
-  differences between single predictions.
-- Faster on a CPU, measured with one thread on a cloud machine: about 10% less time per
-  training step for `realmlp` and `resnet`; prediction takes 0.7 times as long with
-  `realmlp`, 0.8 with `tabr` and 0.4 with `modernnca`. Results change only by rounding.
-- The `mish` activation of `realmlp` and `realm` takes one exponential on a CPU instead
-  of three functions: on the same machine a training step of a `realmlp` regression takes
-  17% less time, and 7 to 9% less with a TD-style network. This too is a change by
-  rounding, in the last bits of values and gradients, but a long training can amplify
-  rounding into visible differences between single predictions.
+- Faster on a CPU, measured with one thread on a cloud machine: about 10% less time per training
+  step for `realmlp` and `resnet`, 17% for `realmlp` with the `mish` activation; prediction takes
+  0.7 times as long with `realmlp`, 0.8 with `tabr` and 0.4 with `modernnca`. Adam and AdamW update
+  all parameters with one kernel. This changes results by rounding, which a long training can
+  amplify into visible differences between single predictions.
 - `model="gpt"` draws new rows several times faster.
 - `model="gpt"` no longer repeats equal column orders when it predicts: with one column it
   runs the network once per class instead of 8 times, with two twice. Same predictions.
@@ -183,33 +301,27 @@ Faster and leaner:
   `k=32` and layers of 256 units. Above that limit (there more than 2,048 rows, with `k=8`
   more than 8,192) the start uses a random part of the rows, so such fits give other results
   than before.
+- The preprocessing needs about half as much memory on top of the table: `fit` holds one float64
+  copy of it instead of two, and predictions work on 100,000 rows at a time.
 
 Fixed:
 
-- `sample` returns a boolean column that was fitted as a number (`categorical_features=[]`)
-  as it was, not as `False` in every row, and one of pandas' `boolean` type with that type
-  instead of the words "True" and "False" or numbers.
-- `sample` keeps every number between the smallest and the largest of its column in `fit`.
-  New combinations of digits could give 1099 in a column that ends at 1000. Predictions
-  read a number outside this range as the end of it, no longer as such a combination. A
-  model saved by 0.16 has to be fitted again for both.
+- A save that is interrupted leaves the old model or the new one. It left a mixture, which could
+  load without an error. `save_model` writes its files into a new folder next to `manifest.json`,
+  which then names it. While nothing saves or loads, you can delete any `files-...` folders that
+  `manifest.json` does not name, left by failed, interrupted or simultaneous saves.
+- A name that two columns share raises an error where it is meant to choose one of them, for
+  example in `categorical_features`. Text in a column of numbers raises one that names the column.
+- `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a T4 and on Apple GPUs.
+  It ended in "LSE is not correctly aligned" or in another error of PyTorch, whose attention
+  kernels cannot train several members at once on every GPU. The members now use the plain formula.
 - A fit that continues a checkpoint on another device uses the optimizer kernel of that
   device. A checkpoint of another version of masamlp names the two versions in the error, not
-  the options that one of them lacks. Finish an interrupted fit before you upgrade. The folder of
-  a finished fit cannot be used to skip it either: the same call in a new folder trains again.
-- With `ens_mode="vectorized"`, every member of a registered model keeps what the training
-  wrote in place into a buffer with `persistent=False`, not only the first one. A `set_schedule_t`
-  that puts a new tensor there now has its effect: the training went on with the old one.
-  If it fills or empties a buffer, or separates two names of one tensor, the fit says to use
-  `ens_mode="loop"`.
+  the options that one of them lacks. The folder of a finished fit cannot be used to skip it
+  either: the same call in a new folder trains again.
 - Vectorized members with different learning rates or weight decays check their optimizer
   settings like all other fits. A misspelled `weight_decay_mode` or a negative rate used to
-  train silently, and `optimizer_fused=True`, which has no effect there, now warns.
-- In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss": its
-  step was skipped and changes nothing, also not the statistics of batch normalization,
-  which the forward pass has already touched. An epoch without any finite loss still raises
-  an error, and so does a fit whose steps were all skipped, which used to return an
-  untrained model.
+  train silently.
 - Evaluation and prediction that ran out of GPU memory remember the number of rows that
   fitted, instead of failing again in every epoch and every `predict`. Setting another
   `eval_batch_size` starts over.
@@ -238,7 +350,6 @@ Fixed:
   and rejects positions that do not exist. A mask used to be read as the positions 0 and 1,
   and `[-1]` made the last column both a category and a number. One name has to be in a
   list too: `"c"` alone used to work if it had a single letter.
-- A model with a set of `categorical_features` can be an `init_model` after `save_model`.
 - A category column with only missing values no longer breaks `tabm` with one-hot
   categories, or groups that name it.
 - Numbers in nullable columns (`Int64`, `Float64`) may be missing with every supported
@@ -269,6 +380,17 @@ Fixed:
   the fit used to change the predictions.
 - `pytabkit_decay` and `preserve_output_bias_init` in the `backbone_params` of
   `auxiliary_ordinal` take effect. They were accepted and ignored.
+- With `ens_mode="vectorized"`, every member of a registered model keeps the buffers that it was
+  trained with. What the training wrote in place into a buffer with `persistent=False` was kept
+  for the first member only, and the others got the last value that `set_schedule_t` wrote into a
+  persistent one. A `set_schedule_t` that puts a new tensor there now has its effect: the
+  training went on with the old one. If it fills or empties a buffer, or separates two names of
+  one tensor, the fit says to use `ens_mode="loop"`.
+- In fp16, a batch whose loss overflows no longer ends the fit with "non-finite loss": its
+  step was skipped and changes nothing, also not the statistics of batch normalization,
+  which the forward pass has already touched. An epoch without any finite loss counts
+  as a diverged one. A fit whose steps were all skipped raises an error. It used to return an
+  untrained model.
 
 ## 0.16.1 (2026-12-23)
 

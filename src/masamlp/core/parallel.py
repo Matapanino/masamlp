@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import threading
-import warnings
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -39,6 +38,7 @@ from masamlp.core.trainer import (
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
+from masamlp.utils.notices import context_for_threads, warn
 
 
 def _run_per_device(
@@ -85,7 +85,11 @@ def _run_per_device(
     # running thread has stopped.
     ends = [threading.Event() for _ in groups]
     threads = [
-        threading.Thread(target=run, args=(device, ids, end), name=f"masamlp-{label}-{device}")
+        threading.Thread(
+            target=context_for_threads().run,
+            args=(run, device, ids, end),
+            name=f"masamlp-{label}-{device}",
+        )
         for (device, ids), end in zip(groups.items(), ends, strict=True)
     ]
     try:
@@ -136,7 +140,7 @@ def fit_members_sharded(
     if not (len(members) == len(configs) == len(devices)):
         raise ValueError("members, configs, and devices must have equal lengths")
     if any(config.compile for config in configs):
-        warnings.warn("torch.compile is ignored for sharded ensembles", stacklevel=2)
+        warn("torch.compile is ignored for sharded ensembles")
         configs = [replace(config, compile=False) for config in configs]
 
     objectives = objective if isinstance(objective, list) else [objective] * len(members)

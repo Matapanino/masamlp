@@ -17,6 +17,12 @@ broadcasts each row batch or gathers independently shuffled member rows;
 losses flatten per member, so aligned ``sample_weight`` and custom objectives
 work unchanged. Predictions are averaged member-wise on the prediction
 scale. ``tabm`` and ``realm`` are the built-in examples.
+
+A model with a closed-form fit sets the class attribute ``solved = True`` and implements
+``solve(train: TabularData, generator: torch.Generator)``, which the trainer calls once,
+on the training device, in place of all epochs, with ``self.verbose`` set if it should
+report its progress. The objective must be squared error or a
+built-in classification one. ``xrfm`` is the built-in example.
 """
 
 from __future__ import annotations
@@ -60,6 +66,7 @@ from masamlp.models.resnet import TabularResNet
 from masamlp.models.tab_transformer import TabTransformer
 from masamlp.models.tabm import EnsembleHead, TabM
 from masamlp.models.tabr import TabR
+from masamlp.models.xrfm import TabularXRFM
 
 _MODEL_REGISTRY: dict[str, Callable[..., nn.Module]] = {}
 
@@ -96,6 +103,8 @@ _NON_PARAM_KEYS = frozenset(
         "n_num",
         "slot_sizes",
         "field_slots",
+        "slot_centers",
+        "label_bins",
     }
 )
 
@@ -116,6 +125,10 @@ _FREE_PARAMS = frozenset(
         "pytabkit_decay",
         "official_weight_decay",
         "auxiliary_weight",
+        "p_label_last",
+        "gen_weight",
+        "read",
+        "label_bins",
         "brier_coefficient",
         "mixture_alpha",
         "shrinkage",
@@ -141,7 +154,13 @@ def register_model(name: str) -> Callable[[Callable[..., nn.Module]], Callable[.
 
     def decorator(builder: Callable[..., nn.Module]) -> Callable[..., nn.Module]:
         if name in _MODEL_REGISTRY:
-            raise ValueError(f"Model {name!r} is already registered")
+            text = f"Model {name!r} is already registered"
+            if _MODEL_REGISTRY[name].__module__.startswith(__name__):
+                text += (
+                    ", by masamlp itself. Give yours another name, also as \"model\" in the "
+                    "manifest.json of estimators that were saved under this one"
+                )
+            raise ValueError(text)
         _MODEL_REGISTRY[name] = builder
         return builder
 
@@ -164,6 +183,7 @@ register_model("grn")(GRNNet)
 register_model("tabm")(TabM)
 register_model("gpt")(TabularGPT)
 register_model("gnn")(TabularGNN)
+register_model("xrfm")(TabularXRFM)
 
 
 def graph_key(name: str, params: dict) -> str:
@@ -238,6 +258,12 @@ def model_accepts(name: str, param: str, by_name: bool = False) -> bool:
     return param in signature
 
 
+def is_solved(name: str) -> bool:
+    """Whether the model has a ``solve(train, generator)`` that takes the place of
+    gradient training (class attribute ``solved = True``)."""
+    return getattr(_MODEL_REGISTRY.get(name), "solved", False)
+
+
 def wraps_trunk(name: str) -> bool:
     """Whether the model is built around another registered one."""
     builder = _MODEL_REGISTRY.get(name)
@@ -256,6 +282,14 @@ def inner_network(name: str, params: dict) -> tuple[str | None, str | None]:
     ):
         return "backbone_params", "realmlp"
     return None, None
+
+
+def _made_by(builder: Callable[..., nn.Module], model: nn.Module) -> nn.Module:
+    """Mark a network of a registered builder. It can do anything, also if its parts are ours."""
+    ours = isinstance(builder, type) and builder.__module__.startswith("masamlp.")
+    if not ours:  # a function may have the __module__ of what it wraps
+        model.from_registered_builder = True
+    return model
 
 
 def build_model(
@@ -298,7 +332,7 @@ def build_model(
             "num_embedding": num_embedding,
             **embed_kwargs,
         }
-        return builder(embedding_config=config, out_dim=out_dim, **params)
+        return _made_by(builder, builder(embedding_config=config, out_dim=out_dim, **params))
     if getattr(builder, "embedding_kind", "flat") == "fields":
         if num_embedding is not None or embed_kwargs:
             raise ValueError(
@@ -306,7 +340,7 @@ def build_model(
                 "embedding model_params do not apply"
             )
         slots = private_embed_kwargs["_field_slots"]
-        return builder(cat_cardinalities, slots, out_dim, **params)
+        return _made_by(builder, builder(cat_cardinalities, slots, out_dim, **params))
     if hasattr(builder, "n_extra_numeric"):
         # Inputs the model computes itself, next to the numeric columns and
         # past the numeric embedding, whose bins and indices the caller set.
@@ -322,7 +356,7 @@ def build_model(
         n_num + n_extra, cat_cardinalities, num_embedding=num_embedding, **embed_kwargs
     )
     embedding.n_extra = n_extra
-    return builder(embedding=embedding, out_dim=out_dim, **params)
+    return _made_by(builder, builder(embedding=embedding, out_dim=out_dim, **params))
 
 
 def build_trunk(
@@ -353,7 +387,7 @@ def build_trunk(
         if params.get(option) is not None:
             raise ValueError(f"trunk_params cannot hold {option}: the trunk has inputs of its own")
     _check_model_params(name, builder, params)
-    trunk = builder(embedding=embedding, out_dim=out_dim, **params)
+    trunk = _made_by(builder, builder(embedding=embedding, out_dim=out_dim, **params))
     if hasattr(trunk, "training_terms"):  # an option may add them to the instance
         raise ValueError(f"trunk={name!r} does not work here: it brings a loss of its own")
     return trunk
@@ -388,6 +422,7 @@ __all__ = [
     "TabM",
     "TabularGPT",
     "TabularGNN",
+    "TabularXRFM",
     "EnsembleHead",
     "ModernNCA",
     "GandalfNet",

@@ -1,6 +1,7 @@
 """Directory-format save/load.
 
-Layout: ``manifest.json`` (params + fitted metadata), ``preprocessor.json`` /
+Layout: ``manifest.json`` (params + fitted metadata) and the folder that it names,
+which every save makes anew, with ``preprocessor.json`` /
 ``preprocessor.npz`` (scaling and category state), and ``model_state.pt`` (a
 plain tensor state_dict, loaded with ``weights_only=True`` — no pickle
 execution on load). Custom objective/metric objects are intentionally not
@@ -11,17 +12,23 @@ loaded estimator requires re-setting them.
 from __future__ import annotations
 
 import json
+import os
 import re
-import warnings
+import shutil
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 
+from masamlp.core.snapshots import networks
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
+from masamlp.utils.notices import warn
 from masamlp.utils.validation import as_list
 
 _MANIFEST = "manifest.json"
@@ -54,19 +61,96 @@ def _json_safe_params(params: dict[str, Any]) -> tuple[dict[str, Any], list[str]
     return safe, dropped
 
 
-def save_model_dir(est: Any, path: str) -> None:
-    from masamlp import __version__
-
+@contextmanager
+def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
+    """A new folder in ``path`` for the files of a model. When all are complete, the manifest of
+    ``path`` is replaced by theirs, which names the folder. So ``path`` holds the old model or the
+    new one, never a mixture, whatever interrupts a save or runs beside it."""
     out = Path(path)
     out.mkdir(parents=True, exist_ok=True)
+    folder = out / f"files-{uuid.uuid4().hex[:12]}"
+    folder.mkdir()
+    unused = folder
+    try:
+        yield folder
+        manifest = json.loads((folder / _MANIFEST).read_text())
+        (folder / _MANIFEST).write_text(json.dumps({**manifest, "files": folder.name}, indent=2))
+        for file in folder.rglob("*"):
+            if file.is_file():
+                with open(file, "rb+") as opened:
+                    os.fsync(opened.fileno())  # on disk before the manifest names it
+        before, unused = _folder_in_use(out), None  # both stay if it is unclear which one counts
+        try:
+            os.replace(folder / _MANIFEST, out / _MANIFEST)
+            unused = before
+        except OSError:  # a network drive can report one after it moved the file
+            raise
+        except BaseException:  # interrupted, just before the file was moved or just after
+            with suppress(OSError):
+                if _folder_in_use(out) == folder:
+                    unused = before
+                elif _is_there(folder / _MANIFEST):
+                    unused = folder
+            raise
+    finally:
+        if unused == out:  # as before 0.18
+            for name in (_PRE_JSON, _PRE_NPZ, _STATE):
+                with suppress(OSError):
+                    (out / name).unlink()
+        elif unused is not None:
+            shutil.rmtree(unused, ignore_errors=True)
+
+
+def _is_there(file: Path) -> bool:
+    """Unlike ``Path.exists``, with an error if it cannot be told."""
+    try:
+        file.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def reading(path: str | os.PathLike[str], read: Callable[[dict[str, Any], Path], Any]) -> Any:
+    """``read(manifest, folder)`` of a saved model, again if a save replaced it meanwhile."""
+    manifest, folder = read_manifest(path)
+    while True:
+        try:
+            return read(manifest, folder)
+        except OSError:  # not found, or on a network drive or on Windows another one
+            manifest, now = read_manifest(path)
+            if now == folder:
+                raise
+            folder = now
+
+
+def read_manifest(path: str | os.PathLike[str]) -> tuple[dict[str, Any], Path]:
+    """The manifest of a saved model and the folder of its files: before 0.18, its own."""
+    manifest = json.loads((Path(path) / _MANIFEST).read_text())
+    return manifest, Path(path) / manifest.get("files", ".")
+
+
+def _folder_in_use(out: Path) -> Path | None:
+    """The folder that the manifest in ``out`` names, if it is one of this library."""
+    try:
+        manifest, folder = read_manifest(out)
+        ours = manifest["library"] == "masamlp"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    ours = ours and (folder == out or re.fullmatch(r"files-[0-9a-f]{12}", manifest["files"]))
+    return folder if ours else None
+
+
+def save_model_dir(est: Any, out: Path) -> None:
+    from masamlp import __version__
 
     params = est.get_params()
     if isinstance(params.get("class_weight"), dict):
         # As pairs: the keys of a JSON object are strings, class labels need not be.
         params["class_weight"] = list(params["class_weight"].items())
-    columns = params.get("categorical_features")
-    if columns is not None and not isinstance(columns, str):  # an array or pd.Index, for example
-        params["categorical_features"] = as_list(columns)
+    for name in ("categorical_features", "snapshots", "times"):
+        value = params.get(name)
+        if value is not None and not isinstance(value, str):  # an array or pd.Index, for example
+            params[name] = as_list(value)
     params, dropped = _json_safe_params(params)
     # A loaded model that is saved again still lacks what the first save dropped.
     dropped += [name for name in est._missing_params() if name not in dropped]
@@ -75,10 +159,9 @@ def save_model_dir(est: Any, path: str) -> None:
             "model_params must be JSON-serializable (plain scalars) to save the model"
         )
     if dropped:
-        warnings.warn(
+        warn(
             f"Parameters {dropped} are custom objects and were not serialized; "
             "the loaded model can predict, but refitting requires re-setting them",
-            stacklevel=2,
         )
 
     x_num_width, _ = est.preprocessor_.transform_width()
@@ -95,9 +178,15 @@ def save_model_dir(est: Any, path: str) -> None:
         "evals_result": est.evals_result_,
         "batch_size": getattr(est, "batch_size_", est.batch_size),
         "used_init_model": getattr(est, "used_init_model_", False),
+        "used_sample_weight": getattr(est, "used_sample_weight_", False),
+        "used_ple_bins": getattr(est, "used_ple_bins_", False),
     }
-    for key in ("best_iterations", "best_scores", "member_evals_results"):
+    for key in ("best_iterations", "best_scores", "diverged_at", "member_evals_results"):
         fitted[key] = getattr(est, f"{key}_", None)
+    weights = getattr(est, "snapshot_weights_", None)
+    if weights is not None:  # as pairs: the keys of a JSON object are strings
+        weights = [list(member.items()) for member in weights]
+    fitted["snapshot_weights"] = weights
     # Members of one architecture share the entry above; only a mixed
     # ensemble needs its own list to be rebuilt.
     member_params = getattr(est, "resolved_member_model_params_", None)
@@ -143,10 +232,17 @@ def save_model_dir(est: Any, path: str) -> None:
     def _cpu_state(module: torch.nn.Module) -> dict[str, torch.Tensor]:
         return {k: v.detach().cpu() for k, v in module.state_dict().items()}
 
-    if len(members) == 1:
-        torch.save(_cpu_state(members[0]), out / _STATE)
-    else:
-        torch.save({"members": [_cpu_state(m) for m in members]}, out / _STATE)
+    state: dict[str, Any] = {"members": [_cpu_state(m) for m in members]}
+    if weights is not None:  # without the rows of a retrieval model, which its member has
+        state["snapshots"] = [
+            {epoch: {k: v for k, v in _cpu_state(model).items()
+                     if k not in getattr(model, "static_state_keys", ())}
+             for epoch, model in models.items()}
+            for models in est._snapshot_models
+        ]
+    elif len(members) == 1:
+        state = state["members"][0]
+    torch.save(state, out / _STATE)
 
 
 def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> None:
@@ -171,8 +267,10 @@ def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> No
 
 
 def load_model_dir(path: str, cls: type) -> Any:
-    src = Path(path)
-    manifest = json.loads((src / _MANIFEST).read_text())
+    return reading(path, lambda manifest, src: _load(manifest, src, path, cls))
+
+
+def _load(manifest: dict[str, Any], src: Path, path: str, cls: type) -> Any:
     if manifest.get("library") != "masamlp":
         raise ValueError(f"{path} is not a masamlp model directory")
     if manifest["estimator"] != cls.__name__:
@@ -199,7 +297,8 @@ def load_model_dir(path: str, cls: type) -> Any:
     member_params = fitted.get("resolved_member_model_params", [resolved_params] * n_members)
     est.resolved_member_model_params_ = member_params
     state = torch.load(src / _STATE, weights_only=True, map_location="cpu")
-    states = state["members"] if n_members > 1 else [state]
+    weights = fitted.get("snapshot_weights")
+    states = [state] if n_members == 1 and weights is None else state["members"]
 
     def build(params: dict[str, Any] | None, state: dict[str, torch.Tensor]) -> torch.nn.Module:
         model = build_model(
@@ -237,10 +336,19 @@ def load_model_dir(path: str, cls: type) -> Any:
         model.eval()
         est.models_.append(model)
     est.model_ = est.models_[0]
+    est.snapshot_weights_ = est._snapshot_models = None
+    if weights is not None:
+        est.snapshot_weights_ = [dict(member) for member in weights]
+        est._snapshot_models = [
+            networks(model, states)
+            for model, states in zip(est.models_, state["snapshots"], strict=True)
+        ]
 
     est.dropped_params_ = manifest.get("dropped_params", [])
     est.batch_size_ = fitted.get("batch_size", est.batch_size)
     est.used_init_model_ = fitted.get("used_init_model", False)
+    est.used_sample_weight_ = fitted.get("used_sample_weight", False)
+    est.used_ple_bins_ = fitted.get("used_ple_bins", False)
     est.objective_ = None
     est.transform_name_ = fitted["transform_name"]
     est.out_dim_ = fitted["out_dim"]
@@ -251,6 +359,7 @@ def load_model_dir(path: str, cls: type) -> Any:
     est.evals_result_ = fitted["evals_result"]
     est.best_iterations_ = fitted.get("best_iterations")
     est.best_scores_ = fitted.get("best_scores")
+    est.diverged_at_ = fitted.get("diverged_at")
     est.member_evals_results_ = fitted.get("member_evals_results")
     if "classes" in fitted:
         est.classes_ = np.asarray(fitted["classes"])
@@ -263,4 +372,5 @@ def load_model_dir(path: str, cls: type) -> Any:
         if "target_min" in fitted:
             est.target_min_ = np.asarray(fitted["target_min"], dtype=np.float64)
             est.target_max_ = np.asarray(fitted["target_max"], dtype=np.float64)
+    est._load_files(src)
     return est

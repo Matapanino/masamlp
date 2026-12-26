@@ -766,7 +766,8 @@ class TrunkWrapper:
 
     @property
     def amp_auto(self) -> bool | str | dict:
-        return getattr(self.trunk, "amp_auto", True)
+        policy = getattr(self.trunk, "amp_auto", True)
+        return True if policy == "fp16" else policy  # fp16 is not measured with messages
 
     def set_schedule_t(self, t: float) -> None:
         if hasattr(self.trunk, "set_schedule_t"):

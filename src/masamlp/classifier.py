@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -43,8 +43,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         model_params: dict[str, Any] | None = None,
         objective: Any = None,
         eval_metric: Any = None,
-        early_stopping_rounds: int | None = None,
+        early_stopping_rounds: int | str | None = None,
         restore_best: bool = False,
+        snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
@@ -104,6 +105,7 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
             restore_best=restore_best,
+            snapshots=snapshots,
             validation_fraction=validation_fraction,
             epoch_selection=epoch_selection,
             eval_every=eval_every,
@@ -250,7 +252,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
         if n_out != n_classes and (n_out, n_classes) != (1, 2):
             raise ValueError(
                 f"objective {objective.name!r} has {n_out} output(s) per row, which does not "
-                f"fit {n_classes} classes"
+                f"fit {n_classes} classes. For other outputs, such as those of an ordinal loss, "
+                "MasaRegressor takes any number of them, with the classes as numbers in y and "
+                "target_standardize=False"
             )
         return objective, y_enc if is_soft else y_enc.astype(np.int64)
 

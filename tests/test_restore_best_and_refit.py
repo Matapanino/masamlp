@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
@@ -67,6 +69,25 @@ def test_refit_without_a_selected_epoch(data):
     est = MasaClassifier(**_KW).fit(x, y, eval_set=[(xv, yv)])
     with pytest.raises(ValueError, match="restore_best"):
         est.refit(x, y)
+
+
+def test_refit_asks_for_forgotten_weights(tmp_path, data):
+    """Without a word the new model would be one without weights."""
+    x, y, xv, yv = data
+    kw, weight = {**_KW, "n_epochs": 2, "restore_best": True}, np.linspace(1, 3, 80)
+    model = MasaClassifier(**kw).fit(x, y, weight, eval_set=[(xv, yv)])
+    model.save_model(str(tmp_path / "m"))
+    for one in (model, MasaClassifier.load_model(str(tmp_path / "m"))):
+        with pytest.warns(UserWarning, match="fitted with a sample_weight.* not repeat") as given:
+            one.refit(x, y)
+        assert len(given) == 1 and given[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        again = model.refit(x, y, weight)
+        MasaClassifier(**kw, class_weight="balanced").fit(x, y, eval_set=[(xv, yv)]).refit(x, y)
+    with pytest.warns(UserWarning, match="not repeat"):
+        again.set_params(stop_epoch=None, restore_best=True).fit(
+            x, y, weight, eval_set=[(xv, yv)]).refit(x, y)
 
 
 def test_refit_after_loading(tmp_path, data):

@@ -75,8 +75,3 @@
   regression retain their objective/sample-weight contract tests. There is
   still **no at-scale TPU quality or performance verdict**: XLA:CPU confirms
   lowering and static shapes, not TPU throughput or campaign quality.
-- **KI-015 — vectorized transformers on MPS.** PyTorch cannot train its
-  attention for several members at once on Apple GPUs: `ft_transformer` and
-  `tab_transformer` (on a table with categories) end in an error of PyTorch
-  with `ens_mode="vectorized"`, also without dropout. The default,
-  `ens_mode="loop"`, works.

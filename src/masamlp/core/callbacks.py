@@ -17,7 +17,8 @@ class EpochInfo:
     # together in vectorized mode.
     members: tuple[int, ...]
     # Mean over the rows that trained: without batches that ``drop_last`` or a total
-    # weight of zero left out, or whose loss overflowed in fp16. NaN if there were none.
+    # weight of zero left out, or whose loss overflowed in fp16. NaN if there were none, and
+    # for a vectorized member after it diverged, while the others go on.
     train_loss: dict[int, float]
     # Same layout as ``evals_result_``, up to and including this epoch. With
     # ``eval_every``, most epochs add nothing to it.

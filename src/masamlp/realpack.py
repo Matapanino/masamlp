@@ -24,6 +24,7 @@ from masamlp.core.callbacks import EpochInfo
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
+from masamlp.utils.notices import warn
 from masamlp.utils.validation import as_target
 
 
@@ -69,6 +70,9 @@ class _RealPack(BaseEstimator):
 
     def _template(self) -> BaseMasaModel:
         if self.estimator is not None:
+            kinds = MasaClassifier, MasaRegressor
+            if not isinstance(self.estimator, kinds):
+                raise TypeError(f"RealPack has no kind for {type(self.estimator).__name__}")
             return clone(self.estimator)
         params = {**realmlp_td_params(self._task), "n_epochs": 32, "ens_mode": "vectorized"}
         return (MasaClassifier if self._task == "classification" else MasaRegressor)(**params)
@@ -136,6 +140,11 @@ class _RealPack(BaseEstimator):
         candidates = self._template()
         if candidates.n_epochs < 1:
             raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
+        if candidates.snapshots is not None:
+            raise ValueError(
+                "RealPack ranks and refits members by their best epoch; its estimator needs "
+                "snapshots=None"
+            )
         if candidates.epoch_selection != "member":
             raise ValueError("RealPack ranks members one by one; use epoch_selection='member'")
         members = self._sample(candidates)
@@ -153,13 +162,14 @@ class _RealPack(BaseEstimator):
 
         results = candidates._member_results
         rows = candidates.__dict__.pop("_eval_rows")
+        del candidates._tolerate_divergence  # a later fit of the estimator is no search
         metric = candidates._resolve_metrics(candidates.objective_)[0]
         sign = 1.0 if metric.minimize else -1.0
         usable = [j for j, r in enumerate(results) if not r.diverged]
         if len(usable) < self.top_k:
-            raise ValueError(
+            warn(
                 f"only {len(usable)} of {self.n_members} members trained without diverging, "
-                f"fewer than top_k={self.top_k}; try lower learning rates"
+                f"fewer than top_k={self.top_k}: these are taken. Lower learning rates diverge less"
             )
         if self.selection == "top-k":
             chosen = sorted(usable, key=lambda j: (sign * results[j].best_score, j))[: self.top_k]
@@ -205,7 +215,7 @@ class _RealPack(BaseEstimator):
         preds, weights = est._member_averages(pair[0], rows)  # as in predict
         inverse = est._inverse_target() or (lambda p: p)
         chosen: list[int] = []
-        for _ in range(self.top_k):
+        for _ in range(min(self.top_k, len(usable))):
             total = sum(weights[j] * preds[j] for j in chosen)
             count = sum(weights[j] for j in chosen)
             chosen.append(
@@ -254,6 +264,7 @@ def _keep_members(est: BaseMasaModel, chosen: list[int]) -> BaseMasaModel:
         "member_evals_results_",
         "best_iterations_",
         "best_scores_",
+        "diverged_at_",
         "_member_results",
     ):
         setattr(result, name, [getattr(est, name)[j] for j in chosen])

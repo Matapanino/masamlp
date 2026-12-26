@@ -7,6 +7,7 @@ library of repleafgbm.
 """
 
 from masamlp.classifier import MasaClassifier
+from masamlp.competing import CompetingRisks
 from masamlp.core.metrics import BaseMetric, get_metric, make_metric
 from masamlp.core.objectives import (
     BaseObjective,
@@ -18,6 +19,7 @@ from masamlp.core.objectives import (
     get_objective,
     make_objective,
 )
+from masamlp.crossfit import CrossFitted, cross_fit, time_folds
 from masamlp.models import register_model
 from masamlp.presets import (
     gpt_params,
@@ -26,15 +28,19 @@ from masamlp.presets import (
     realmlp_params,
     realmlp_td_params,
     tabm_params,
+    xrfm_params,
 )
 from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
+from masamlp.survival import MasaSurvival
 
-__version__ = "0.17.0.dev0"
+__version__ = "0.18.0"
 
 __all__ = [
     "MasaRegressor",
     "MasaClassifier",
+    "MasaSurvival",
+    "CompetingRisks",
     "RealPackClassifier",
     "RealPackRegressor",
     "BaseMetric",
@@ -48,6 +54,9 @@ __all__ = [
     "PoissonRegression",
     "BinaryLogistic",
     "MulticlassSoftmax",
+    "cross_fit",
+    "CrossFitted",
+    "time_folds",
     "register_model",
     "realmlp_params",
     "realmlp_td_params",
@@ -55,6 +64,7 @@ __all__ = [
     "modernnca_params",
     "gpt_params",
     "tabm_params",
+    "xrfm_params",
     "realpack_search_space",
     "__version__",
 ]
