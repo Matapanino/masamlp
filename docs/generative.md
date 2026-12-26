@@ -18,6 +18,8 @@ Everything around the model works as usual: `sample_weight`, `class_weight`,
 multiclass targets, early stopping, `n_ens`, saving. It needs hard labels and the
 built-in objective, and trains with `ens_mode="loop"`. `MasaRegressor` can use it with
 the label [at any position](#the-label-at-any-position).
+On a [T4, P100 or V100](devices.md#cuda) it trains in float16 by default, so if the
+result is poor, compare it with a fit with `amp=False`.
 
 ## How it reads a row
 
