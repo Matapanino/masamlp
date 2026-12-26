@@ -826,6 +826,12 @@ weight of a key starts at 0.5, so read it only after a fit that has converged.
 epoch. New rows that bring new ids gain nothing from the old ones; validate with grouped
 folds in that case.
 
+**What to expect.** On 42 public tables with 300 to 10,000 training rows, the model with the
+settings of `realmlp_td_params` was about as good as a RealMLP with the same settings: its loss
+was more than 5% lower on six tables and more than 5% higher on six others. It helps more in an
+average: that of one `gnn` and one RealMLP had a loss 1.1% below that of two RealMLPs (0.4% on
+the median table), and was better on 30 tables and worse on 9.
+
 **Neighborhoods.** `neighbor_heads=4` also connects rows that are near each other in a few
 learned dimensions. On 33 public tables with up to 10,000 training rows they were worse than
 shared values alone on 18 and better on 15, at about four times the training time on a CPU.
@@ -837,7 +843,7 @@ prediction, which also runs after every epoch if there is an `eval_set`; `eval_e
 less often.
 
 **Small tables.** With a few hundred rows the messages can fit the noise of the labels, and
-the model can be worse than its trunk (by 10 to 19% on three of four public tables with fewer
+the model can be worse than its trunk (by 8 to 19% on three of four public tables with fewer
 than 1,200 training rows). Pass an `eval_set`, stop early, and compare it with the trunk
 alone on validation rows.
 
