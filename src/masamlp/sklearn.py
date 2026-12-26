@@ -108,7 +108,7 @@ from masamlp.core.trainer import (
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
-from masamlp.data.preprocessing import TabularPreprocessor, as_matrix
+from masamlp.data.preprocessing import TabularPreprocessor, as_matrix, check_one_column
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import (
     _EMBEDDING_KEYS,
@@ -465,6 +465,7 @@ class BaseMasaModel(BaseEstimator):
         resolved = []
         for name in names:
             if name in position:
+                check_one_column(pre.feature_names_in_, name)
                 resolved.append(position[name])
             elif name in categorical:
                 raise ValueError(

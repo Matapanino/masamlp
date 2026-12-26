@@ -120,6 +120,14 @@ New:
 
 Results that change without a new argument:
 
+- With `cat_encoding="onehot"` or `"hybrid"` and the default `numeric_scaler="quantile"`, one-hot
+  columns keep their values 0 and 1, or -1 and 1. They were ranked like numbers. That made one of
+  two categories nearly the same input as an unknown one, and put the other at 5.2.
+- `numeric_scaler="standard"` and `"robust"` give 0 for a column that was constant in `fit`,
+  whatever it holds later, as the other scalers do: its new values reached the network unscaled.
+  `"robust"` divides a column whose quartiles are equal by half of its range, not by 1.
+- Rows given as lists keep their booleans, which are categories as in a DataFrame. They were the
+  numbers 0 and 1, unknown to a model that was fitted on a DataFrame.
 - A training that diverges after its best epoch keeps that epoch and warns, with `restore_best` or
   `early_stopping_rounds`. `diverged_at_` holds the epoch at which each member diverged. It was an
   error that also lost the other members. `RealPack` still drops such a member; if fewer than
@@ -280,6 +288,11 @@ Faster and leaner:
 
 Fixed:
 
+- `save_model` writes the files of a model next to the old ones and swaps them in at the end. A save
+  that was interrupted left a mix of two models, which could load without an error.
+- `predict` warns if a column of categories holds none that `fit` saw, for example 1 for `True`.
+- A name that two columns share raises an error where it is meant to choose one of them, for
+  example in `categorical_features`. Text in a column of numbers raises one that names the column.
 - `ens_mode="vectorized"` trains `ft_transformer` and `tab_transformer` on a T4 and on Apple GPUs.
   It ended in "LSE is not correctly aligned" or in another error of PyTorch, whose attention
   kernels cannot train several members at once on every GPU. The members now use the plain formula.
