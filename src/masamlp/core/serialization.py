@@ -70,7 +70,7 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
     out.mkdir(parents=True, exist_ok=True)
     folder = out / f"files-{uuid.uuid4().hex[:12]}"
     folder.mkdir()
-    complete = False
+    unused = folder
     try:
         yield folder
         manifest = json.loads((folder / _MANIFEST).read_text())
@@ -79,21 +79,32 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
             if file.is_file():
                 with open(file, "rb+") as opened:
                     os.fsync(opened.fileno())  # on disk before the manifest names it
-        before, complete = _folder_in_use(out), True
-        os.replace(folder / _MANIFEST, out / _MANIFEST)
+        before, unused = _folder_in_use(out), None  # both stay if it is unclear which one counts
+        try:
+            os.replace(folder / _MANIFEST, out / _MANIFEST)
+            unused = before
+        except OSError:  # a network drive can report one after it moved the file
+            raise
+        except BaseException:  # interrupted, just before the file was moved or just after
+            with suppress(OSError):
+                unused = folder if _is_there(folder / _MANIFEST) else before
+            raise
     finally:
-        with suppress(OSError):  # if it cannot be told which model counts, both stay
-            unused = folder
-            if complete:
-                try:
-                    (folder / _MANIFEST).stat()
-                except FileNotFoundError:  # it was moved: the new model counts
-                    unused = before
-            if unused == out:  # as before 0.18
-                for name in (_PRE_JSON, _PRE_NPZ, _STATE):
-                    (out / name).unlink(missing_ok=True)
-            elif unused is not None:
-                shutil.rmtree(unused, ignore_errors=True)
+        if unused == out:  # as before 0.18
+            for name in (_PRE_JSON, _PRE_NPZ, _STATE):
+                with suppress(OSError):
+                    (out / name).unlink()
+        elif unused is not None:
+            shutil.rmtree(unused, ignore_errors=True)
+
+
+def _is_there(file: Path) -> bool:
+    """Unlike ``Path.exists``, with an error if it cannot be told."""
+    try:
+        file.stat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def reading(path: str | os.PathLike[str], read: Callable[[dict[str, Any], Path], Any]) -> Any:
@@ -102,7 +113,7 @@ def reading(path: str | os.PathLike[str], read: Callable[[dict[str, Any], Path],
     while True:
         try:
             return read(manifest, folder)
-        except FileNotFoundError:
+        except OSError:  # not found, or on a network drive or on Windows another one
             manifest, now = read_manifest(path)
             if now == folder:
                 raise

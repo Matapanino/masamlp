@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import warnings
 from pathlib import Path
 
@@ -183,9 +184,34 @@ def test_a_manifest_that_cannot_be_read_for_a_moment_costs_no_model(
     np.testing.assert_array_equal(MasaRegressor.load_model(place).predict(X), new.predict(X))
 
 
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_replacement_that_fails_costs_no_model(tmp_path, monkeypatch, reg_data, moved):
+    # The error does not tell which model counts. The new files can be gone, or a network drive can
+    # report an error after it moved the manifest, and still show it at its old place.
+    X, y, *_ = reg_data
+    base = {"model": "resnet", "model_params": {"d": 8, "n_blocks": 1}, "device": "cpu"}
+    old, new = (MasaRegressor(**base, n_epochs=n).fit(X, y) for n in (1, 3))
+    old.save_model(tmp_path / "m")
+
+    def fails(source, target):
+        if moved:
+            shutil.copy(source, target)
+            raise OSError("timed out")
+        shutil.rmtree(Path(source).parent)
+        raise FileNotFoundError(source)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "replace", fails)
+        with pytest.raises(OSError):
+            new.save_model(tmp_path / "m")
+    np.testing.assert_array_equal(
+        MasaRegressor.load_model(tmp_path / "m").predict(X), (new if moved else old).predict(X))
+
+
+@pytest.mark.parametrize("error", [None, PermissionError])  # Windows may refuse deleted files
 @pytest.mark.parametrize("kind", [MasaRegressor, CompetingRisks])
 def test_a_model_that_is_replaced_while_it_is_read_is_read_again(
-    tmp_path, monkeypatch, reg_data, kind
+    tmp_path, monkeypatch, reg_data, kind, error
 ):
     X, y, *_ = reg_data
     base = {"model": "resnet", "model_params": {"d": 8, "n_blocks": 1}, "device": "cpu"}
@@ -201,6 +227,8 @@ def test_a_model_that_is_replaced_while_it_is_read_is_read_again(
         calls.append(file)
         if len(calls) == (1 if kind is MasaRegressor else 2):  # between the causes
             new.save_model(tmp_path / "m")
+            if error:
+                raise error(file)
         return load(file, **kwargs)
 
     monkeypatch.setattr(torch, "load", slow)

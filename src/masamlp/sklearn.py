@@ -1896,7 +1896,8 @@ class BaseMasaModel(BaseEstimator):
     def save_model(self, path: str) -> None:
         """Save to a directory (manifest.json and a folder with the preprocessor state and
         model_state.pt), in place of the model that is there. Custom objective/metric objects
-        are not serialized — prediction still works via the stored output transform."""
+        are not serialized — prediction still works via the stored output transform. A save that
+        was killed can leave its folder behind: the manifest names the one in use."""
         from masamlp.core import serialization
 
         self._check_fitted()
