@@ -113,10 +113,9 @@ class FTTransformer(nn.Module):
     """Defaults are the reference's ``get_default_kwargs(n_blocks=3)``."""
 
     embedding_kind = "tokens"
-    # amp="auto" accepts bf16 but not fp16: fp16 autocast measured slower AND
-    # less accurate on T4 (2026-07-03 verdict: fit 19.4s->24.7s, rmse
-    # 0.296->0.345 at 30k rows); bf16 GPUs keep AMP. amp=True still forces it.
-    amp_auto = "bf16"
+    # amp="auto" takes fp16 on GPUs without bf16. On a T4 (30k rows, five seeds) an epoch took
+    # .48 of the time of float32 in regression and .49 in classification, with the same loss.
+    amp_auto = "fp16"
 
     def __init__(
         self,

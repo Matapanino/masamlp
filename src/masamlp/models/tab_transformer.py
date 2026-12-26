@@ -44,6 +44,7 @@ class _PostNormBlock(nn.Module):
 
 class TabTransformer(nn.Module):
     embedding_kind = "tokens"
+    amp_auto = "fp16"  # as FTTransformer: .57 and .61 of the time
 
     def __init__(
         self,

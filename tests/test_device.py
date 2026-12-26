@@ -82,8 +82,8 @@ def test_amp_auto_respects_model_policy(monkeypatch):
     class _NoAmp(torch.nn.Module):
         amp_auto = False
 
-    class _Bf16Only(torch.nn.Module):
-        amp_auto = "bf16"
+    class _Fp16Too(torch.nn.Module):
+        amp_auto = "fp16"
 
     # The model gate fires before any CUDA API call, so a cuda device object
     # is safe to pass on CUDA-less machines.
@@ -93,11 +93,28 @@ def test_amp_auto_respects_model_policy(monkeypatch):
     assert enabled and dtype == torch.bfloat16
     # Models without the attribute keep the plain auto behavior.
     assert resolve_amp("auto", torch.device("cpu"), torch.nn.Linear(2, 2)) == (False, None)
-    # amp_auto="bf16": AMP under auto only when the device dtype is bf16.
+    # Without bf16 in the GPU, auto takes fp16 only for a model that asks for it.
+    cuda, plain = torch.device("cuda"), torch.nn.Linear(2, 2)
     monkeypatch.setattr(device_mod, "_cuda_amp_dtype", lambda device: torch.float16)
-    assert resolve_amp("auto", torch.device("cuda"), _Bf16Only()) == (False, None)
+    assert resolve_amp("auto", cuda, plain) == (False, None)
+    assert resolve_amp("auto", cuda, _Fp16Too()) == (True, torch.float16)
+    assert resolve_amp(True, cuda, plain) == (True, torch.float16)
     monkeypatch.setattr(device_mod, "_cuda_amp_dtype", lambda device: torch.bfloat16)
-    assert resolve_amp("auto", torch.device("cuda"), _Bf16Only()) == (True, torch.bfloat16)
+    for model in (plain, _Fp16Too()):
+        assert resolve_amp("auto", cuda, model) == (True, torch.bfloat16)
+
+
+def test_bf16_is_for_gpus_that_compute_in_it(monkeypatch):
+    from masamlp.core.device import _cuda_amp_dtype
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *args, **kwargs: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    for capability, dtype in (((6, 0), torch.float16), ((7, 5), torch.float16),  # P100, T4
+                              ((8, 0), torch.bfloat16), ((8, 9), torch.bfloat16)):  # A100, L4
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device, c=capability: c)
+        assert _cuda_amp_dtype(torch.device("cuda")) is dtype
+    monkeypatch.setattr(torch.version, "hip", "6.0")
+    assert _cuda_amp_dtype(torch.device("cuda")) is torch.bfloat16
 
 
 def test_resolve_predict_amp():
@@ -178,12 +195,18 @@ def test_members_on_several_devices_leave_a_training_row_out_of_its_prediction()
 
 
 def test_amp_auto_model_flags():
-    from masamlp.models import FTTransformer, ModernNCA, TabR
+    from masamlp.models import FTTransformer, ModernNCA, TabR, build_model
 
     # KI-010 is CUDA-scoped since 0.4.0: bf16 measured exact-and-faster on TPU.
     assert TabR.amp_auto == {"cuda": False}
     assert ModernNCA.amp_auto == {"cuda": False}
-    assert FTTransformer.amp_auto == "bf16"  # fp16 slower + less accurate on T4
+    # On a T4 the epoch took .36 to .61 of the time of float32, with the same losses.
+    for name in ("tabm", "ft_transformer", "tab_transformer"):
+        assert build_model(name, None, 3, [4], 1, None).amp_auto == "fp16"
+    assert FTTransformer.amp_auto == "fp16"
+    assert not hasattr(build_model("realmlp", None, 3, [4], 1, None), "amp_auto")
+    # With messages between rows, fp16 was not measured.
+    assert build_model("gnn", {"trunk": "tabm"}, 3, [4], 1, None).amp_auto is True
 
 
 def test_module_device_falls_back_to_buffers():
