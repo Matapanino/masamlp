@@ -152,7 +152,7 @@ def test_intervals_end_at_events_and_share_them_evenly():
         cuts = model._curve.cuts
         assert np.isin(cuts, events).all() and cuts[-1] == events[-1]
         assert (np.diff(cuts) > 0).all()
-        wanted = n_intervals or max(2, min(30, int(event.sum()) // 10))
+        wanted = n_intervals or max(2, min(6, int(event.sum()) // 10))
         assert len(cuts) <= min(wanted, len(events))
         if grid is None:
             assert len(cuts) == wanted
@@ -721,7 +721,11 @@ def test_init_model_keeps_what_its_weights_mean(objective):
 
             factor[:, i] /= np.exp(minimize_scalar(loss, (-1, 1), options={"xtol": 1e-10}).x)
         want = np.cumsum(steps * factor[:, place], axis=1)
-        np.testing.assert_allclose(second.predict_cumulative_hazard(X, at), want, rtol=0.01)
+        got, last = second.predict_cumulative_hazard(X, at), place == len(base) - 1
+        np.testing.assert_allclose(got[:, ~last], want[:, ~last], rtol=1e-4)
+        # Not quite in the last one: there the curve ends in a finite step, so by itself it is
+        # not the most likely one, and a row counts up to a hazard of 3 only.
+        np.testing.assert_allclose(got, want, rtol=0.02)
         np.testing.assert_array_equal(second._curve.cuts[:-1], cuts[:-1])
         assert second._curve.cuts[-1] == 3 * new_time[new_event == 1].max()
     other = MasaSurvival(objective=objective, n_intervals=7, **STILL)
@@ -1013,7 +1017,8 @@ def test_wrong_calls_of_a_model_raise():
 # The number of intervals, risk, and a start from another model
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("objective, events, expected", [
-    ("hazard", 8, 2), ("hazard", 60, 6), ("hazard", 400, 30), ("cox", 8, 5), ("cox", 60, 6),
+    ("hazard", 8, 2), ("hazard", 40, 4), ("hazard", 400, 6), ("cox", 8, 5), ("cox", 60, 6),
+    ("cox", 400, 30),
 ])
 def test_the_default_number_of_intervals(objective, events, expected):
     rng = np.random.default_rng(0)
@@ -1267,7 +1272,7 @@ def test_most_events_in_one_interval_of_a_start():
     X, *_ = table(300)
     days = np.arange(4.0, 1204.0, 4.0)
     first = MasaSurvival(**UNTRAINED).fit(X, (days / 30, np.ones(300)))
-    with pytest.warns(UserWarning, match="97% of the events .* one of the 30 time intervals"):
+    with pytest.warns(UserWarning, match="97% of the events .* one of the 6 time intervals"):
         MasaSurvival(**UNTRAINED).fit(X, (days, np.ones(300)), init_model=first)
     with warnings.catch_warnings():
         warnings.simplefilter("error")

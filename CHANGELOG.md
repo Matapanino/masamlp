@@ -6,7 +6,7 @@
   for choosing epochs, also with `ens_mode="vectorized"`. After `fit`, `validation_folds_`
   shows which rows each member held out and `oof_prediction_` gives their predictions.
 
-## 0.18 (unreleased)
+## 0.18.0 (2026-12-27)
 
 There was no release of 0.17: everything since 0.16.1 is here.
 

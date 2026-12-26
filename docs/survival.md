@@ -56,6 +56,25 @@ of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
 
+## Next to a Cox regression
+
+Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. On held-out
+rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
+such a regression, whose penalty was chosen within the training rows. The networks were those of
+`realmlp_td_params("survival")` with 48 epochs or more, each with another quarter of the rows to
+choose its epoch. One that no epoch made better on them than the curve of all rows was replaced by
+that curve.
+
+| Events in the table | Tables | Network against regression | Mean of both curves against regression |
+|---|---|---|---|
+| fewer than 1,000 | 39 | level: better on 17, worse on 20 | 0.5% lower: better on 26, worse on 10 |
+| 1,000 and more | 13 | 3.6% lower: better on 10, worse on 1 | 2.7% lower: better on 11, worse on none |
+
+In the second row one table, check times of software packages, makes about half of the difference.
+Over all 52 tables neither the network nor boosted trees with the Cox loss nor a random survival
+forest could be told apart from the regression. With fewer than 1,000 events the trees and the
+forest were about 1% worse than it.
+
 ## Limits
 
 - A curve knows only what happened to training rows while they were watched. `n_at_risk(times)`
@@ -205,7 +224,8 @@ one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a guess
 cause that no row has by then. It does not take rows that enter late. What the columns add shows a
 fit on one constant column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its
 own. For a rare cause that may be nothing: in made-up tables with about 28 events of it, its
-curves were no better than one curve for all rows, and with about 140 events 12 % better.
+curves were no better than one curve for all rows, and with about 140 events (and 14 intervals)
+12 % better.
 
 **Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
 these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
@@ -315,7 +335,8 @@ model predicts.
 - `"ibs"`, the integrated Brier score, is the squared error of the curves against what happened,
   averaged over the time from the first to the last of `times`, without those that too few of the
   scored rows could reach. With one time it is the Brier score there. Give all models the same
-  `times`: by default they are `times_`, which depend on the training rows and on `n_intervals`.
+  `times`: by default they are `times_`, which depend on the training rows, on `n_intervals` and on
+  `objective` (up to 6 with `"hazard"` and 30 with `"cox"`). That alone can change it by a tenth.
   As `eval_metric` it compares at the ends of all intervals, also those after `watched_until_`,
   and takes the baseline of `"cox"` from the rows of the `eval_set`: `evaluate` gives another
   number than `best_score_`.
@@ -374,7 +395,8 @@ holds several, or `"hazard"`, which learns from every row. Where many rows have 
 same time it finds too small differences between rows: use `"hazard"` there. After the training,
 each member gets the baseline under which its hazard ratios make all training rows most likely
 (Kalbfleisch and Prentice). A network that fits these much better than new rows makes its curves
-too steep; compare `"ibs"` with that of `"hazard"` if you need the curves and not only the order.
+too steep; compare `"ibs"` with that of `"hazard"`, at the same `times`, if you need the curves and
+not only the order.
 
 Several members, also the inner ones of `tabm`, average `S`.
 
@@ -387,16 +409,17 @@ event in the first year. The option does not change the training, and
 
 ## Intervals
 
-`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The intervals
+`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 6. The intervals
 end at event times and hold the same share of the events, because the events of an interval decide
-how well its factor can be learned. Ends on the same time are merged, so with few distinct times
-there are fewer intervals. After a start from an `init_model` with `"hazard"` they are its
+how well its factor can be learned. With up to 30 of them the `"ibs"` was 0.8% higher on average over
+52 public tables, lower on 5 and higher on 41. Ends on the same time are merged, so with few
+distinct times there are fewer intervals. After a start from an `init_model` with `"hazard"` they are its
 intervals, up to the end of the last one, and hold other shares of the events. If you set no
 `times`, `times_` holds the ends up to `watched_until_`, and that time instead of those after it.
 `last_time_` is the longest time of the training rows. With one interval the hazards of the rows
 are proportional.
 
-`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets the
+`"cox"` learns nothing per interval. There `n_intervals` (5 to 30 by default) only sets the
 times over which `predict` averages and `"ibs"` integrates.
 
 Curves fall only at the event times of the training rows, and `predict_quantile` returns one

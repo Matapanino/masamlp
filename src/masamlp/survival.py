@@ -67,7 +67,7 @@ class MasaSurvival(BaseMasaModel):
       within each batch. After the training, every member gets a baseline of its own.
 
     ``n_intervals`` is the number of intervals; ``None`` takes a tenth of the number of
-    events, but at least 2 (``"cox"``: 5) and at most 30. They end at event times and hold
+    events, but at least 2 and at most 6 (``"cox"``: 5 and 30). They end at event times and hold
     the same share of the events; ends that fall on the same time are one. The
     predicted cumulative hazard rises in steps at the event times of the training rows and
     stays flat after the last of them. :meth:`n_at_risk` counts the training rows on which a
@@ -292,8 +292,8 @@ class MasaSurvival(BaseMasaModel):
         if init_model is None or self.objective == "cox":
             # One factor for all times would pull the hazard ratios of rows towards 1, because
             # rows at high risk leave first. "cox" has no factors to learn, only a grid.
-            fewest = 5 if self.objective == "cox" else 2
-            self._n_intervals = n_intervals or max(fewest, min(30, events // 10))
+            fewest, most = (5, 30) if self.objective == "cox" else (2, 6)
+            self._n_intervals = n_intervals or max(fewest, min(most, events // 10))
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, entry=late)
         else:  # its outputs are factors in these intervals
             self._n_intervals, cuts = init_model._n_intervals, init_model._curve.cuts
