@@ -152,7 +152,7 @@ def test_intervals_end_at_events_and_share_them_evenly():
         cuts = model._curve.cuts
         assert np.isin(cuts, events).all() and cuts[-1] == events[-1]
         assert (np.diff(cuts) > 0).all()
-        wanted = n_intervals or max(2, min(30, int(event.sum()) // 10))
+        wanted = n_intervals or max(2, min(6, int(event.sum()) // 10))
         assert len(cuts) <= min(wanted, len(events))
         if grid is None:
             assert len(cuts) == wanted
@@ -689,7 +689,8 @@ def test_a_model_survives_saving_pickling_cloning_and_refitting(objective, tmp_p
 @pytest.mark.parametrize("objective", OBJECTIVES)
 def test_init_model_keeps_what_its_weights_mean(objective):
     X, time, event, _ = table(200)
-    first = MasaSurvival(objective=objective, **STILL).fit(X, (time, event))
+    # In a wide last interval the rows that count only in part move the level by more than 0.01.
+    first = MasaSurvival(objective=objective, n_intervals=14, **STILL).fit(X, (time, event))
     new_X, new_time, new_event, _ = table(90, seed=1)
     still = {**STILL, "learning_rate": 0.0}
     second = MasaSurvival(objective=objective, **still).fit(
@@ -1013,7 +1014,8 @@ def test_wrong_calls_of_a_model_raise():
 # The number of intervals, risk, and a start from another model
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("objective, events, expected", [
-    ("hazard", 8, 2), ("hazard", 60, 6), ("hazard", 400, 30), ("cox", 8, 5), ("cox", 60, 6),
+    ("hazard", 8, 2), ("hazard", 40, 4), ("hazard", 400, 6), ("cox", 8, 5), ("cox", 60, 6),
+    ("cox", 400, 30),
 ])
 def test_the_default_number_of_intervals(objective, events, expected):
     rng = np.random.default_rng(0)
@@ -1267,7 +1269,7 @@ def test_most_events_in_one_interval_of_a_start():
     X, *_ = table(300)
     days = np.arange(4.0, 1204.0, 4.0)
     first = MasaSurvival(**UNTRAINED).fit(X, (days / 30, np.ones(300)))
-    with pytest.warns(UserWarning, match="97% of the events .* one of the 30 time intervals"):
+    with pytest.warns(UserWarning, match="97% of the events .* one of the 6 time intervals"):
         MasaSurvival(**UNTRAINED).fit(X, (days, np.ones(300)), init_model=first)
     with warnings.catch_warnings():
         warnings.simplefilter("error")

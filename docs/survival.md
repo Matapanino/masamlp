@@ -56,6 +56,23 @@ of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification without label smoothing. They are a starting point, not a tuned setting.
 
+## Next to a Cox regression
+
+Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. On held-out
+rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
+such a regression, whose penalty was chosen within the training rows. The networks were those of
+`realmlp_td_params("survival")` with 48 epochs or more, each with another quarter of the rows to
+choose its epoch.
+
+| Events in the table | Tables | Network against regression | Mean of both curves against regression |
+|---|---|---|---|
+| fewer than 1,000 | 39 | level: better on 17, worse on 20 | 0.5% lower: better on 26, worse on 10 |
+| 1,000 and more | 13 | 3.6% lower: better on 10, worse on 1 | 2.7% lower: better on 11, worse on none |
+
+In the second row one table, the only one about machines, makes about half of the difference. Boosted
+trees with the Cox loss and a random survival forest were not told apart from the regression over
+all tables.
+
 ## Limits
 
 - A curve knows only what happened to training rows while they were watched. `n_at_risk(times)`
@@ -387,16 +404,17 @@ event in the first year. The option does not change the training, and
 
 ## Intervals
 
-`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 30. The intervals
+`n_intervals=None` takes a tenth of the number of events, at least 2 and at most 6. The intervals
 end at event times and hold the same share of the events, because the events of an interval decide
-how well its factor can be learned. Ends on the same time are merged, so with few distinct times
-there are fewer intervals. After a start from an `init_model` with `"hazard"` they are its
+how well its factor can be learned. With up to 30 of them the `"ibs"` was 0.8% higher on average over
+52 public tables, lower on 5 and higher on 41. Ends on the same time are merged, so with few
+distinct times there are fewer intervals. After a start from an `init_model` with `"hazard"` they are its
 intervals, up to the end of the last one, and hold other shares of the events. If you set no
 `times`, `times_` holds the ends up to `watched_until_`, and that time instead of those after it.
 `last_time_` is the longest time of the training rows. With one interval the hazards of the rows
 are proportional.
 
-`"cox"` learns nothing per interval. There `n_intervals` (at least 5 by default) only sets the
+`"cox"` learns nothing per interval. There `n_intervals` (5 to 30 by default) only sets the
 times over which `predict` averages and `"ibs"` integrates.
 
 Curves fall only at the event times of the training rows, and `predict_quantile` returns one

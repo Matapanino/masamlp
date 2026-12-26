@@ -871,7 +871,8 @@ def test_rows_that_are_certain_to_end_have_a_brier_score():
     X, time = np.zeros((4000, 1)), np.arange(4000) % 400 + 1.0
     event = rng.integers(1, 3, 4000)
     event[-1] = 0
-    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, event))
+    estimator = MasaSurvival(**UNTRAINED, n_intervals=30)
+    model = CompetingRisks(estimator, causes=[1, 2]).fit(X, (time, event))
     factors = rng.uniform(0, 20, (4000, 1, 30)), np.full((4000, 1, 30), -40.0)  # hardly any 2
     for est, factor in zip(model.estimators_, factors, strict=True):
         est._predict_members_transformed = lambda X, f=factor: f
