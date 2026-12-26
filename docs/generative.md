@@ -66,21 +66,25 @@ here, but not in `sample`, which draws the classes as often as the rows had them
 ## The label at any position
 
 ```python
-from masamlp import MasaClassifier, aoarm_params
+from masamlp import MasaClassifier, gpt_params
 
-model = MasaClassifier(**aoarm_params(n_rows=len(X_train)))
+params = gpt_params()
+params["model_params"].update(label_position="any", exact_numbers=True)
+params["model_params"].update(d_model=64, n_layers=3, n_heads=4)   # for up to about 20,000 rows
+params.update(batch_size=64, n_epochs=20)
+model = MasaClassifier(**params)
 ```
 
 This is experimental, and not the way to the best score. On 30 public tables, with at most 10,000
-rows to train on, the loss of this preset was 15% above that of `realmlp_td_params` on average (5%
-on the median table), in about five times the time. Averaged with RealMLP it helped as much as more
-seeds of RealMLP do in the same time, not more. What RealMLP cannot do is to
+rows to train on, the loss of this network was 15% above that of `realmlp_td_params` on average (5%
+on the median table), in about five times the time. There it took about 1,000 updates within 10 to
+60 epochs, with batches of 64 rows, or of 32 below 2,000 rows. Averaged with RealMLP it helped as
+much as more seeds of RealMLP do in the same time, not more. What RealMLP cannot do is to
 [draw rows](#rows-and-evidence) and [fill gaps](#filling-in-the-rest-of-a-row). How good the rows
 are on real tables has not been measured. For gaps, chained forests are the better first choice.
 
-The preset sets `label_position="any"` in `model_params`, which makes the label one more
-column, turns on [exact numbers](#exact-numbers), and scales the network and the number
-of updates to the table.
+`label_position="any"` in `model_params` makes the label one more column. It works with or
+without [exact numbers](#exact-numbers).
 
 A training row reads its label last with probability `p_label_last`. Of the other rows, half
 read it first and half at a random position, both ends included. So with the default 0.5, the
@@ -169,7 +173,7 @@ filled = pd.concat(parts).loc[X.index]
 
 To fill gaps in a table, try chained forests first, such as scikit-learn's `IterativeImputer` with
 `ExtraTreesRegressor`. On 12 public tables with 20% of the cells hidden at random, `sample` with
-`aoarm_params` was clearly better than the median or the most frequent value, but not shown to be
+such a network was clearly better than the median or the most frequent value, but not shown to be
 better than such forests. As a forecast, the mean or most frequent of 20 draws had an error about
 7 to 8% larger than theirs, in about twice the time. As draws, its categories were as good as theirs
 and its numbers 8% worse. The differences from the forests are within what chance can do.
@@ -183,6 +187,4 @@ high incomes, come out like the ones that were seen.
 
 See [the parameter table](parameters.md#gpt--generative-classifier). The preset is a
 starting point for large tables on a GPU. For a few thousand rows, use something
-like `d_model=64`, `n_layers=3` and several times the epochs. `aoarm_params(n_rows)`
-does that by itself, aiming at 1,000 updates or more within 60 epochs; it too is a
-starting point.
+like `d_model=64`, `n_layers=3` and several times the epochs, for about 1,000 updates or more.

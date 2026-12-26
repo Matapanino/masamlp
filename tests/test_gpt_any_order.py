@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 import torch
 
-from masamlp import MasaClassifier, MasaRegressor, aoarm_params, gpt_params
+from masamlp import MasaClassifier, MasaRegressor
 from masamlp.generative import field_log_likelihood, sample
 from masamlp.models.gpt import TabularGPT
 
@@ -348,20 +348,3 @@ def test_init_model():
     torch.testing.assert_close(still.model_.state_dict(), first.model_.state_dict())
     with pytest.raises(ValueError, match="label_position"):
         MasaClassifier(**{**kw, "model_params": _SMALL}).fit(X, y, init_model=first)
-
-
-def test_preset():
-    for n, updates in ((300, 600), (3000, 1000), (10_000, 1500), (100_000, 3900)):
-        params = aoarm_params(n)
-        assert params["n_epochs"] * np.ceil(n / params["batch_size"]) >= updates
-        assert params["model_params"]["label_position"] == "any"
-        assert params["model_params"]["exact_numbers"] is True
-    width = [aoarm_params(n)["model_params"]["d_model"] for n in (300, 10_000, 100_000, 10**6)]
-    assert width == sorted(width) and width[0] < width[-1]
-    large, plain = aoarm_params(200_000), gpt_params()
-    assert {**large["model_params"], **plain["model_params"]} == large["model_params"]
-    assert {**large, "model_params": plain["model_params"]} == plain
-    X, y, _ = _known(200)
-    for est, target in ((MasaClassifier, y), (MasaRegressor, y + X["b"])):
-        params = {**aoarm_params(200), "n_epochs": 2}
-        assert est(**params, device="cpu").fit(X, target).predict(X).shape == (200,)

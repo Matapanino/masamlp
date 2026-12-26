@@ -72,7 +72,8 @@ New:
   numbers of a column with few distinct values.
 - `MasaRegressor(model="gpt")` works with `label_position="any"`: it predicts a
   distribution over 16 to 64 points of the label and returns its mean.
-- Add the `aoarm_params(n_rows)` preset: `gpt` with both options, sized for the table.
+- `label_position="any"` and `exact_numbers` are experimental. On 30 public tables the loss was 15%
+  above that of RealMLP on average, and mixing the two helped no more than further seeds of RealMLP.
 - `model="xrfm"` is kernel regression with a learned metric (one dense leaf of xRFM). It is
   solved in closed form instead of trained. Held-out training rows choose its bandwidth,
   ridge, number of rounds and, up to 256 inputs, between a full and a diagonal metric. Its
