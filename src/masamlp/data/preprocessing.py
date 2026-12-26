@@ -214,6 +214,7 @@ def as_matrix(X: Any) -> np.ndarray:
         if None in dtypes or len(dtypes) > 1:  # not rows that are arrays of one type
             # Else NumPy makes text of the numbers and numbers of the booleans.
             return np.asarray(X, dtype=object)
+        X = [np.asarray(row) for row in X]  # NumPy 1 does not look into a list of tensors
     arr = np.asarray(X)
     if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
         arr = np.asarray(X, dtype=object)
