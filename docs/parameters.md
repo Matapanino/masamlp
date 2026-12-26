@@ -238,9 +238,11 @@ model.snapshot_weights_                               # such as [{51: 0.3, 119: 
 ```
 
 A network makes other mistakes after another cycle of its learning rate. A mean of a few
-epochs, with weights chosen on `valid_0`, therefore often predicts a little better than the
-best epoch, at no cost in training. With equal weights it is often worse. It works with
-`n_ens`: every member gets a mixture of its own.
+epochs, with weights chosen on `valid_0`, therefore mostly predicts better than the
+best epoch, at no cost in training. On 27 public tables with up to 10,000 training rows, the test
+loss of one RealMLP with `"cycle"` was 2.2% lower on average (0.8% in the median), and lower on 25.
+For the mean of three networks it was 1.3% (0.5%), and 24 tables. With equal weights a mixture is
+often worse. It works with `n_ens`: every member gets a mixture of its own.
 
 - `snapshots="cycle"` keeps the weights where a cycle of `lr_scheduler` ends (after every
   epoch at which the learning rate is at a local minimum) and after the last epoch that
@@ -945,11 +947,17 @@ recursive feature machine, or [xRFM](attribution.md) with a single leaf.
 **When to try it.** On tables of up to some 10,000 rows with mostly numeric columns, some of
 which matter more than others, or only in combination, and with a target that is not mostly
 noise: there the learned metric gains most. On a noisy target, `n_rounds=0` is as good and
-much faster. Its errors differ from those of a trained network: on 33 public tables of up to
-10,000 rows, the mean of two RealMLPs and `xrfm` had a loss 1.2% lower than the mean of three
-RealMLPs (lower on 26 tables). As many RealMLPs as fit into its time on one CPU core gained as
-much. Where thousands of rows with little noise follow a complicated pattern,
+much faster. Where thousands of rows with little noise follow a complicated pattern,
 the networks are better. Every category level counts as one 0/1 input.
+
+**Beside two RealMLPs.** Its errors differ from those of a trained network, so it is a good third
+model. On 27 public tables with up to 10,000 training rows, the mean of two RealMLPs and `xrfm`, with
+equal weights, had a test loss 1.5% lower on average than the mean of three RealMLPs, and was better
+on 21. It took about as long as the third RealMLP on one CPU core: less on most tables, up to 7
+times on one with hundreds of columns. (The RealMLPs were `realmlp_td_params(task)` with `label_smoothing=0.0`.) By itself
+`xrfm` was level with one RealMLP on average and better on 17 tables, but on one its loss was 71%
+higher, and there the mean of the three was 18% worse. So compare the two on validation rows first,
+and leave `xrfm` out where it is far behind.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
 its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,
