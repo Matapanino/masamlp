@@ -582,7 +582,7 @@ def test_a_cause_whose_training_diverges(tmp_path, monkeypatch):
     monkeypatch.setattr(GroupedHazard, "per_sample_loss", diverges)
     model = CompetingRisks(MasaSurvival(**{**TRAINED, "batch_size": None}), causes=[1, 2])
     calls = {cause: [lambda info, cause=cause: seen[cause].append(info.epoch)] for cause in (1, 2)}
-    with pytest.raises(NonFiniteError, match="^for the cause 2: .* epoch 3; .* grad_clip$"):
+    with pytest.raises(NonFiniteError, match="^for the cause 2: .* epoch 3; .*, try amp=False$"):
         model.fit(X, (time, event), callbacks=calls)
     seen[2].clear()
     folder, y = tmp_path / "a", (time, event)
