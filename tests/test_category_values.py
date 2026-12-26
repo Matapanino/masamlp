@@ -65,6 +65,28 @@ def test_a_close_number_is_another_category():
     assert codes([1.0, 1e300], [np.inf, 1e300, -np.inf, 1.0]) == [0, 2, 0, 1]
 
 
+def test_a_large_number_is_not_read_by_its_rounded_text():
+    # Some versions of NumPy write the float32 123456792 as 123456790.0.
+    known, new = [123456790.0, 5.0], [123456792, 123456790]
+    for dtype in ("int64", "float32", "Float32"):
+        assert codes(known, pd.Series(new[:1], dtype=dtype)) == [0]
+    assert codes(pd.Series([123456792, 5], dtype="Float32"), new) == [1, 0]
+    assert codes([10010.0, 1.0], pd.Series([10008, 1], dtype="float16")) == [0, 1]
+
+
+def test_one_and_zero_are_true_and_false_where_these_were_fitted():
+    flags = pd.Series([True, False, True])
+    for new in ([1, 0, 1], [1.0, 0.0, 1.0], [1.0, -0.0, None], [2, 0.5, "1"]):
+        want = {1: 2, 0: 1}
+        expected = [0 if isinstance(v, str) else want.get(v, 0) for v in new]
+        assert codes(flags, pd.Series(new, dtype=object)) == expected
+    assert codes([1, 0, 2], flags) == [2, 1, 2]
+    assert codes([1.0, 0.0, None], pd.Series([True, False, None], dtype=object)) == [2, 1, 0]
+    # A column that holds both keeps them apart.
+    both = pd.Series([True, 1, False, 0], dtype=object)
+    assert len(set(codes(both, both))) == 4
+
+
 def test_strings_stay_strings():
     text = pd.Series(["1", "1.0", "01"])
     assert codes(text, text) == [2, 3, 1]
@@ -73,8 +95,6 @@ def test_strings_stay_strings():
     assert codes(text, [1, 5]) == [2, 0]
     assert codes(text, [1.0, 5.0]) == [3, 0]
     assert codes(["1", "2"], [2.0, np.nan]) == [2, 0]  # 2.0 is 2
-    flags = pd.Series([True, False, True])
-    assert codes(flags, [1, 0, 1]) == [0, 0, 0]  # True is no number
     prices = [Decimal("1.0"), Decimal("2")]
     assert codes(prices, [Decimal("1.0"), Decimal("1")]) == [1, 0]
 
@@ -141,13 +161,13 @@ def test_a_list_of_rows_keeps_its_numbers():
     lambda: FieldTokenizer(["c"]),
 ], ids=["embedding", "onehot", "tokens"])
 def test_a_column_of_unknown_categories_only_is_named(pre):
-    frame = pd.DataFrame({"c": [True, False, True] * 10, "x": np.arange(30.0)})
+    frame = pd.DataFrame({"c": ["yes", "no", "yes"] * 10, "x": np.arange(30.0)})
     fitted = pre().fit(frame)
-    with pytest.warns(UserWarning, match=r"no row of column 'c' has a category that `fit` saw.*'1"):
-        fitted.transform(frame.assign(c=frame["c"].astype(int)))
+    with pytest.warns(UserWarning, match=r"no row of column 'c' has a category that `fit` saw.*'Y"):
+        fitted.transform(frame.assign(c=frame["c"].str.upper()))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         fitted.transform(frame)
         fitted.transform(frame.assign(c=np.nan))  # missing is not unknown
-        fitted.transform(frame.assign(c=[1] * 29 + [True]).astype({"c": object}))
-        fitted.transform(frame.assign(c=1)[:19])  # may be chance
+        fitted.transform(frame.assign(c=["YES"] * 29 + ["no"]))
+        fitted.transform(frame.assign(c="YES")[:19])  # may be chance

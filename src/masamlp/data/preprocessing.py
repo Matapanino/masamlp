@@ -23,6 +23,7 @@ import math
 import re
 from collections.abc import Iterator
 from datetime import date
+from itertools import chain
 from typing import Any
 
 import numpy as np
@@ -57,6 +58,8 @@ def _cat_key(value: Any) -> str:
     # scalars here); plain strings pass through.
     if value is None or (not isinstance(value, str | bytes) and pd.isna(value)):
         return _MISSING
+    if isinstance(value, np.floating) and value.is_integer():
+        return str(value.item())  # some versions of NumPy write float32(123456792) as 123456790.0
     return str(value)
 
 
@@ -70,7 +73,7 @@ def _same_number(value: Any) -> Iterator[str]:
     if value == 0:
         yield from ("0", "0.0", "-0.0")
         return
-    for kind in (int, float, np.float32, np.float16):
+    for kind in (int, float) if value % 1 == 0 else (float, np.float32, np.float16):
         try:
             with np.errstate(over="ignore"):
                 same = kind(value)
@@ -86,7 +89,12 @@ def _find(mapping: dict[str, int], value: Any, default: int) -> int:
     key = _cat_key(value)
     if key in mapping or key == _MISSING:
         return mapping.get(key, default)
-    return next((mapping[key] for key in _same_number(value) if key in mapping), default)
+    others = _same_number(value)
+    if isinstance(value, bool | np.bool_):  # NumPy makes numbers of them in a row with numbers
+        others = _same_number(int(value))
+    elif isinstance(value, _NUMBERS) and value in (0, 1):
+        others = chain(others, [str(bool(value))])
+    return next((mapping[key] for key in others if key in mapping), default)
 
 
 # Object columns whose equal values always share one ``str()``. Anything else
@@ -201,8 +209,11 @@ def _spread(x: np.ndarray, q25: np.ndarray, q75: np.ndarray) -> np.ndarray:
 
 def as_matrix(X: Any) -> np.ndarray:
     """``X`` as an array in which the numbers of mixed rows are still numbers."""
-    if isinstance(X, list | tuple):  # NumPy would make text of numbers and numbers of booleans
-        return np.asarray(X, dtype=object)
+    if isinstance(X, list | tuple):
+        dtypes = {getattr(row, "dtype", None) for row in X}
+        if None in dtypes or len(dtypes) > 1:  # not rows that are arrays of one type
+            # Else NumPy makes text of the numbers and numbers of the booleans.
+            return np.asarray(X, dtype=object)
     arr = np.asarray(X)
     if arr.dtype.kind in "US" and not isinstance(X, np.ndarray):
         arr = np.asarray(X, dtype=object)
@@ -372,7 +383,7 @@ class TabularPreprocessor:
             ranks = np.linspace(0.0, 1.0, m)
             midrank = self.numeric_scaler == "midrank"
             eps = 0.5 / max(m, 1) if midrank else 1e-7
-            ranked = num.shape[1] if midrank or self.onehot_ranked_ else len(self.numeric_idx_)
+            ranked = num.shape[1] if self.onehot_ranked_ else len(self.numeric_idx_)
             out[:, ranked:] = num[:, ranked:]  # one-hot columns stay as they are
             for j in range(num.shape[1]):
                 if self.constant_[j]:
@@ -496,7 +507,7 @@ class TabularPreprocessor:
 
     @staticmethod
     def _check_categories(col: pd.Series, name: Any, keys: list[str]) -> None:
-        """A column can arrive in a form that has none of its categories, such as 1 for True."""
+        """A column can arrive in a form that has none of its categories, such as Yes for yes."""
         mapping = dict.fromkeys(keys, 1)
         for part in (col.iloc[:1000], col):  # the first rows decide almost always
             part = part[part.notna()]
@@ -506,7 +517,8 @@ class TabularPreprocessor:
             new, old = _cat_key(part.iloc[0]), next((k for k in keys if k != _MISSING), None)
             warn(
                 f"no row of column {name!r} has a category that `fit` saw, so it tells the model "
-                f"nothing: here it holds, for example, {new!r}, in `fit` {old!r}"
+                f"nothing: here it holds, for example, {new!r}, in `fit` {old!r}",
+                topic=f"unknown categories of {name!r}",
             )
 
     def _resolve_categorical(self, df: pd.DataFrame) -> set[int]:

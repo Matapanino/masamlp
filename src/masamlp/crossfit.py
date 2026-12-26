@@ -34,9 +34,8 @@ from sklearn.utils.metaestimators import available_if
 from masamlp.competing import CompetingRisks
 from masamlp.core.checkpoint import AnotherFit
 from masamlp.core.metrics import NonFiniteError
-from masamlp.data.preprocessing import as_matrix
 from masamlp.realpack import _RealPack
-from masamlp.sklearn import BaseMasaModel, _stratified_draw
+from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads, _stratified_draw
 from masamlp.survival import GAPS
 from masamlp.utils.notices import once, warn
 from masamlp.utils.validation import as_sample_weight, check_consistent_length
@@ -205,7 +204,7 @@ def cross_fit(
     if start is not None:
         estimator._check_init_model(start)
     given, (y, missing) = (y, groups), _read_target(estimator, y)
-    X = X if isinstance(X, pd.DataFrame) else as_matrix(X)
+    X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)
     check_consistent_length(len(X), y)
     weight = as_sample_weight(sample_weight, len(y))
     classes = None
@@ -312,7 +311,8 @@ def cross_fit(
                 f"on in {checkpoint_dir}"
             ) from err
         done.append(i)
-        pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
+        with once(said, f"fold {i}"):
+            pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         preds[i] = pred
         scored = slice(None) if weight is None else weight[held] > 0
         with once(said, f"fold {i}"):

@@ -44,6 +44,7 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Sequence
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -830,9 +831,9 @@ class TabularGNN(TrunkWrapper, RetrievalBase):
         counted = torch.zeros(self.n_distinct).index_fill_(0, equal[once], 1.0)[equal]
         context = used
         if len(used) > _EVAL_CONTEXTS * self.neighbor_rows:
-            draw = torch.Generator().manual_seed(0)
-            drawn = torch.randperm(len(used), generator=draw)[: _EVAL_CONTEXTS * self.neighbor_rows]
-            context = used[drawn]
+            # A saved model draws them again: RandomState gives the same rows in every version.
+            drawn = np.random.RandomState(0).permutation(len(used))
+            context = used[torch.from_numpy(drawn[: _EVAL_CONTEXTS * self.neighbor_rows])]
         for name, value in (
             ("nodes", nodes.int()), ("node_counts", counts), ("counted", counted),
             ("used", used), ("context", context), ("equal", equal),

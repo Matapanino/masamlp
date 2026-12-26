@@ -802,15 +802,12 @@ class MasaSurvival(BaseMasaModel):
             arrays["log_base"] = self._log_base
         np.savez(folder / _CURVES, **arrays)
 
-    @classmethod
-    def load_model(cls, path: str) -> MasaSurvival:
-        model = super().load_model(path)
-        with np.load(Path(path) / _CURVES) as stored:
+    def _load_files(self, folder: Path) -> None:
+        with np.load(folder / _CURVES) as stored:
             names = ("times", "total", "cuts", "ends", "watched")
-            model._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
-            model._log_base = stored["log_base"] if "log_base" in stored else None
-            model._n_intervals = int(stored["n_intervals"])
-        return model
+            self._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
+            self._log_base = stored["log_base"] if "log_base" in stored else None
+            self._n_intervals = int(stored["n_intervals"])
 
 
 GAPS = "fewer than .* training rows were under observation from"

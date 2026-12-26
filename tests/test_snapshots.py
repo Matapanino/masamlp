@@ -932,9 +932,9 @@ def test_a_directory_from_before_the_option_loads(tmp_path, data, n_ens):
     x, y, xv, yv = data
     est = MasaClassifier(**_KW, n_ens=n_ens, early_stopping_rounds="cycle")
     est.fit(x, y, eval_set=[(xv, yv)]).save_model(str(tmp_path / "m"))
-    weights = torch.load(tmp_path / "m" / "model_state.pt", weights_only=True)
-    assert "snapshots" not in weights
     manifest = json.loads((tmp_path / "m" / "manifest.json").read_text())
+    weights = torch.load(tmp_path / "m" / manifest["files"] / "model_state.pt", weights_only=True)
+    assert "snapshots" not in weights
     loaded = MasaClassifier.load_model(str(tmp_path / "m"))
     assert loaded.snapshot_weights_ is None and loaded.early_stopping_rounds == "cycle"
     np.testing.assert_array_equal(loaded.predict_proba(xv), est.predict_proba(xv))

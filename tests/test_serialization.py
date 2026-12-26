@@ -1,4 +1,5 @@
 import json
+import os
 import warnings
 
 import numpy as np
@@ -107,20 +108,87 @@ def test_a_save_that_is_interrupted_leaves_the_old_model(tmp_path, monkeypatch, 
         CompetingRisks(MasaSurvival(**base, n_epochs=n), [1, 2]) if kind is CompetingRisks
         else kind(**base, n_epochs=n) for n in (1, 3)
     )
-    old.fit(X, target).save_model(tmp_path / "m")
-    files = {p: p.read_bytes() for p in (tmp_path / "m").rglob("*") if p.is_file()}
+    place = tmp_path / "m"
+    old.fit(X, target).save_model(place)
     new.fit(X, target)
+
+    def files():
+        return {p: p.read_bytes() for p in place.rglob("*") if p.is_file()}
+
+    def answers(model):
+        if kind is MasaRegressor:
+            return model.predict(X)
+        curves = {MasaSurvival: "predict_survival_function",
+                  CompetingRisks: "predict_cumulative_incidence"}
+        return getattr(model, curves[kind])(X, times=[1.0])
 
     def killed(*args, **kwargs):
         raise KeyboardInterrupt
 
-    with monkeypatch.context() as patched:
-        patched.setattr(torch, "save", killed)
+    before, replace = files(), os.replace
+    for module, name in ((torch, "save"), (np, "savez"), (os, "replace"), (os, "fsync")):
+        with monkeypatch.context() as patched:
+            patched.setattr(module, name, killed)
+            with pytest.raises(KeyboardInterrupt):
+                new.save_model(place)
+        assert files() == before
+
+    def replaced_then_killed(*args):
+        replace(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:  # the last moment: the new model is complete
+        patched.setattr(os, "replace", replaced_then_killed)
         with pytest.raises(KeyboardInterrupt):
-            new.save_model(tmp_path / "m")
-    assert {p: p.read_bytes() for p in (tmp_path / "m").rglob("*") if p.is_file()} == files
-    new.save_model(tmp_path / "m")
-    assert {p for p in (tmp_path / "m").rglob("*") if p.is_file()} == set(files)
-    loaded = kind.load_model(tmp_path / "m")
-    if kind is MasaRegressor:
-        np.testing.assert_array_equal(loaded.predict(X), new.predict(X))
+            new.save_model(place)
+    np.testing.assert_array_equal(answers(kind.load_model(place)), answers(new))
+    old.save_model(place)
+    assert len(files()) == len(before)  # nothing of the others stays behind
+    np.testing.assert_array_equal(answers(kind.load_model(place)), answers(old))
+
+
+def test_a_folder_of_version_0_16_loads_and_is_replaced(tmp_path, reg_data):
+    X, y, *_ = reg_data
+    model = MasaRegressor(n_epochs=1, device="cpu", model_params={"d": 8, "n_blocks": 1}).fit(X, y)
+    model.save_model(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    folder = tmp_path / manifest.pop("files")
+    for file in list(folder.iterdir()):  # all files were next to the manifest
+        file.rename(tmp_path / file.name)
+    folder.rmdir()
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "notes.txt").write_text("mine")
+    loaded = MasaRegressor.load_model(tmp_path)
+    np.testing.assert_array_equal(loaded.predict(X), model.predict(X))
+    loaded.save_model(tmp_path)
+    left = {p.name for p in tmp_path.iterdir()}
+    assert len(left) == 3 and {"manifest.json", "notes.txt"} < left
+    np.testing.assert_array_equal(MasaRegressor.load_model(tmp_path).predict(X), model.predict(X))
+
+
+def test_a_manifest_of_something_else_names_no_folder_to_delete(tmp_path, reg_data):
+    X, y, *_ = reg_data
+    model = MasaRegressor(n_epochs=1, device="cpu", model_params={"d": 8, "n_blocks": 1}).fit(X, y)
+    (tmp_path / "keep").mkdir()
+    (tmp_path / "keep/a.txt").write_text("a")
+    for text in ('{"files": "keep"}', '{"files": ["keep"]}', '{"files": ".."}', "[]", "no JSON"):
+        (tmp_path / "m").mkdir(exist_ok=True)
+        (tmp_path / "m/manifest.json").write_text(text)
+        (tmp_path / "manifest.json").write_text(text)
+        model.save_model(tmp_path / "m")
+        model.save_model(tmp_path)
+        assert (tmp_path / "keep/a.txt").read_text() == "a"
+
+
+def test_competing_risks_of_another_class_say_so_before_they_are_saved(tmp_path, reg_data):
+    class Mine(MasaSurvival):
+        pass
+
+    X, y, *_ = reg_data
+    target = (np.exp(y), np.arange(len(y)) % 3)
+    small = {"n_epochs": 1, "device": "cpu", "model_params": {"d": 8, "n_blocks": 1}}
+    model = CompetingRisks(Mine(**small), [1, 2])
+    model.fit(X, target)
+    with pytest.raises(TypeError, match="Mine.*estimators_"):
+        model.save_model(tmp_path / "m")
+    assert not (tmp_path / "m").exists()

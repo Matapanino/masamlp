@@ -42,17 +42,17 @@ def context_for_threads() -> Context:
     return context
 
 
-def warn(message: str, *, each: bool = False) -> None:
+def warn(message: str, *, each: bool = False, topic: str | None = None) -> None:
     """Give a ``UserWarning`` at the line outside this package that led here, however many
     functions of the package are in between. ``each``: it is about one of the fits that
-    :func:`once` is around, and names it."""
+    :func:`once` is around, and names it. ``topic``: what they say once, if the words differ."""
     if (known := _said.get()) is not None:
         said, where = known
         if each:
             message = f"{where}: {message}"
-        if message in said:
+        if (topic or message) in said:
             return
-        said.add(message)
+        said.add(topic or message)
     if (line := _line.get()) is not None:
         warnings.warn_explicit(message, UserWarning, *line)
         return

@@ -887,9 +887,9 @@ def test_a_saved_model_predicts_the_same(tmp_path, causes):
     estimator = MasaSurvival(**TRAINED, n_ens=2, restore_best=True, validation_fraction=0.2)
     model = CompetingRisks(estimator, causes=causes).fit(X, (time, event))
     model.save_model(tmp_path / "model")
-    folders = {path.name for path in (tmp_path / "model").iterdir() if path.is_dir()}
-    assert folders == {"cause1", "cause2"}
-    first = MasaSurvival.load_model(tmp_path / "model" / "cause1")
+    (folder,) = (path for path in (tmp_path / "model").iterdir() if path.is_dir())
+    assert {path.name for path in folder.iterdir()} == {"cause1", "cause2"}
+    first = MasaSurvival.load_model(folder / "cause1")
     np.testing.assert_array_equal(
         first.predict(X), model.estimators_[list(causes).index(1)].predict(X))
     other = CompetingRisks.load_model(tmp_path / "model")
@@ -904,7 +904,7 @@ def test_a_saved_model_predicts_the_same(tmp_path, causes):
     with pytest.raises(ValueError, match="CompetingRisks"):
         MasaSurvival.load_model(tmp_path / "model")
     with pytest.raises(ValueError, match="MasaSurvival"):
-        CompetingRisks.load_model(tmp_path / "model" / "cause2")
+        CompetingRisks.load_model(folder / "cause2")
     with pytest.raises(NotFittedError):
         clone(model).save_model(tmp_path / "other")
 

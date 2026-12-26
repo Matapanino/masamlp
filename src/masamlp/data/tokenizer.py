@@ -30,6 +30,7 @@ import pandas as pd
 
 from masamlp.data.preprocessing import (
     TabularPreprocessor,
+    _as_float,
     _fit_categories,
     _lookup_codes,
     _seconds,
@@ -241,7 +242,7 @@ class FieldTokenizer(TabularPreprocessor):
         col = df.iloc[:, i]
         if col.dtype.kind in "mM" and self.times_in_seconds_:
             return _seconds(col)
-        values = col.to_numpy(dtype=np.float64, na_value=np.nan)
+        values = _as_float(df.iloc[:, [i]])[:, 0]
         dtype = getattr(col.dtype, "numpy_dtype", col.dtype)  # also pandas' Float32
         if dtype in (np.float32, np.float16):
             # 37.4 stored as float32 is 37.4000015...; its digits are what matter.

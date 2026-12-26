@@ -1240,3 +1240,27 @@ def test_unreadable_folds_are_named(table, tmp_path, monkeypatch, size):
     path.unlink()
     again = cross_fit(est, X, y, **call)
     np.testing.assert_array_equal(whole.oof_prediction_, again.oof_prediction_)
+
+
+def test_a_column_that_is_new_in_every_fold_is_named_once():
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"shop": [f"s{i // 40}" for i in range(200)], "x": rng.normal(size=200)})
+    est = MasaRegressor(n_epochs=2, device="cpu", model_params={"d": 8, "n_blocks": 1})
+    with pytest.warns(UserWarning) as said:
+        cross_fit(est, X, X["x"], cv=5, groups=X["shop"])
+    assert sum("no row of column 'shop'" in str(w.message) for w in said) == 1
+
+
+def test_an_old_init_model_reads_lists_as_it_did(monkeypatch):
+    rows = [[bool(i % 2), float(i)] for i in range(40)]
+    y = np.arange(40.0)
+    est = MasaRegressor(n_epochs=1, device="cpu", model_params={"d": 8, "n_blocks": 1},
+                        categorical_features=[0])
+    start = clone(est).fit(np.asarray(rows), y)
+    start.preprocessor_.times_in_seconds_ = False  # as if fitted before 0.17
+    seen = []
+    fit = MasaRegressor.fit
+    monkeypatch.setattr(MasaRegressor, "fit", lambda self, X, *args, **kwargs: seen.append(
+        X) or fit(self, X, *args, **kwargs))
+    cross_fit(est, rows, y, cv=2, init_model=start)
+    assert [X.dtype for X in seen] == [np.float64] * 2

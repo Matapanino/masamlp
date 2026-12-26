@@ -5,9 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from masamlp import MasaRegressor
-from masamlp.data.preprocessing import TabularPreprocessor
+from masamlp.data.preprocessing import TabularPreprocessor, as_matrix
+from masamlp.data.tokenizer import FieldTokenizer
 
 
 @pytest.mark.parametrize("fitted,near", [(0.1, 0.10001), (12.35, 12.352), (1.5, 1.5001)])
@@ -19,9 +21,11 @@ def test_a_close_decimal_is_another_category(fitted, near, dtype):
 
 
 @pytest.mark.parametrize("scaler", ["quantile", "midrank", "rssc", "standard", "robust", "none"])
-@pytest.mark.parametrize("n_categories", [2, 3])
-def test_an_unknown_category_is_unlike_every_known_one(scaler, n_categories):
+@pytest.mark.parametrize("n_categories,rare", [(2, False), (3, False), (2, True)])
+def test_an_unknown_category_is_unlike_every_known_one(scaler, n_categories, rare):
     letters = np.array(list("abc"))[np.arange(600) % n_categories]
+    if rare:
+        letters[:594] = "a"
     frame = pd.DataFrame({"c": letters, "x": np.arange(600.0)})
     pre = TabularPreprocessor(scaler, ["c"], cat_encoding="onehot").fit(frame)
     new = pd.DataFrame({"c": [*"abc"[:n_categories], "new"], "x": 1.0})
@@ -78,3 +82,25 @@ def test_text_in_a_column_of_numbers_names_the_column():
     new = pd.DataFrame({"a": [1.0, 2.0], "b": pd.Series(["5", "n/a"], dtype=object)})
     with pytest.raises(ValueError, match="column 'b'.*'n/a'"):
         pre.transform(new)
+
+
+def test_rows_that_are_arrays_keep_their_type():
+    rows = [row for row in np.random.default_rng(0).random((5, 2)).astype("float32")]
+    assert as_matrix(rows).dtype == np.float32
+    assert as_matrix([torch.tensor([1.0, 2.0]), torch.tensor([3.0, 4.0])]).dtype == np.float32
+    assert as_matrix([np.array(["a", "1"]), np.array(["b", "2"])]).dtype == object
+    assert as_matrix([np.array([1, 2]), [True, 1.5]]).tolist() == [[1, 2], [True, 1.5]]
+
+
+def test_lists_and_arrays_of_the_same_rows_agree():
+    rows = [[True, 1.5], [False, 2.5], [True, 0.5]]
+    for fitted, new in ((rows, np.array(rows)), (np.array(rows), rows)):
+        pre = TabularPreprocessor("none", [0]).fit(fitted)
+        np.testing.assert_array_equal(pre.transform(new)[1], pre.transform(fitted)[1])
+        assert (pre.transform(new)[1] > 0).all()
+
+
+def test_text_in_a_column_of_numbers_is_named_by_the_tokenizer_too():
+    tokens = FieldTokenizer([]).fit(pd.DataFrame({"x": np.arange(50.0)}))
+    with pytest.raises(ValueError, match="'x'.*'many'"):
+        tokens.transform(pd.DataFrame({"x": [1.0, "many"]}))

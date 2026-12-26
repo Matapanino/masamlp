@@ -200,6 +200,7 @@ def test_a_truncated_file_never_replaces_a_good_one(tmp_path, data, monkeypatch)
     monkeypatch.setattr(torch, "save", dies_while_writing)
     with pytest.raises(_Interrupt):
         MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
+    assert not list(tmp_path.glob("*.tmp"))
     monkeypatch.setattr(torch, "save", real)
     resumed = MasaClassifier(**_KW).fit(x, y, checkpoint_dir=tmp_path)
     np.testing.assert_array_equal(resumed.predict_proba(xv), whole.predict_proba(xv))

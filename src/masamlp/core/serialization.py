@@ -1,6 +1,7 @@
 """Directory-format save/load.
 
-Layout: ``manifest.json`` (params + fitted metadata), ``preprocessor.json`` /
+Layout: ``manifest.json`` (params + fitted metadata) and the folder that it names,
+which every save makes anew, with ``preprocessor.json`` /
 ``preprocessor.npz`` (scaling and category state), and ``model_state.pt`` (a
 plain tensor state_dict, loaded with ``weights_only=True`` — no pickle
 execution on load). Custom objective/metric objects are intentionally not
@@ -13,7 +14,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
+import shutil
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -61,16 +63,48 @@ def _json_safe_params(params: dict[str, Any]) -> tuple[dict[str, Any], list[str]
 
 @contextmanager
 def replacing(path: str | os.PathLike[str]) -> Iterator[Path]:
-    """A folder to write files to, which move to ``path`` once all are complete: a save that is
-    interrupted leaves the model that was there."""
+    """A new folder in ``path`` for the files of a model. When all are complete, the manifest of
+    ``path`` is replaced by theirs, which names the folder. So ``path`` holds the old model or the
+    new one, never a mixture, whatever interrupts a save or runs beside it."""
     out = Path(path)
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".saving-", dir=out) as folder:
-        yield Path(folder)
-        for file in [p for p in Path(folder).rglob("*") if p.is_file()]:
-            target = out / file.relative_to(folder)
-            target.parent.mkdir(exist_ok=True)
-            os.replace(file, target)
+    folder = out / f"files-{uuid.uuid4().hex[:12]}"
+    folder.mkdir()
+    before = _folder_in_use(out)
+    try:
+        yield folder
+        manifest = json.loads((folder / _MANIFEST).read_text())
+        (folder / _MANIFEST).write_text(json.dumps({**manifest, "files": folder.name}, indent=2))
+        for file in folder.rglob("*"):
+            if file.is_file():
+                with open(file, "rb+") as opened:
+                    os.fsync(opened.fileno())  # on disk before the manifest names it
+        os.replace(folder / _MANIFEST, out / _MANIFEST)
+    finally:
+        now = _folder_in_use(out)
+        for unused in {before, folder} - {now, None}:
+            if unused != out:
+                shutil.rmtree(unused, ignore_errors=True)
+            else:  # as before 0.18
+                for name in (_PRE_JSON, _PRE_NPZ, _STATE):
+                    (out / name).unlink(missing_ok=True)
+
+
+def read_manifest(path: str | os.PathLike[str]) -> tuple[dict[str, Any], Path]:
+    """The manifest of a saved model and the folder of its files: before 0.18, its own."""
+    manifest = json.loads((Path(path) / _MANIFEST).read_text())
+    return manifest, Path(path) / manifest.get("files", ".")
+
+
+def _folder_in_use(out: Path) -> Path | None:
+    """The folder that the manifest in ``out`` names, if it is one of this library."""
+    try:
+        manifest, folder = read_manifest(out)
+        ours = manifest["library"] == "masamlp"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    ours = ours and (folder == out or re.fullmatch(r"files-[0-9a-f]{12}", manifest["files"]))
+    return folder if ours else None
 
 
 def save_model_dir(est: Any, out: Path) -> None:
@@ -200,8 +234,7 @@ def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> No
 
 
 def load_model_dir(path: str, cls: type) -> Any:
-    src = Path(path)
-    manifest = json.loads((src / _MANIFEST).read_text())
+    manifest, src = read_manifest(path)
     if manifest.get("library") != "masamlp":
         raise ValueError(f"{path} is not a masamlp model directory")
     if manifest["estimator"] != cls.__name__:
@@ -303,4 +336,5 @@ def load_model_dir(path: str, cls: type) -> Any:
         if "target_min" in fitted:
             est.target_min_ = np.asarray(fitted["target_min"], dtype=np.float64)
             est.target_max_ = np.asarray(fitted["target_max"], dtype=np.float64)
+    est._load_files(src)
     return est

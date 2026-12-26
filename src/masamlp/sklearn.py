@@ -1690,9 +1690,8 @@ class BaseMasaModel(BaseEstimator):
         train = np.setdiff1d(np.arange(len(y)), held)
         if isinstance(X, pd.DataFrame):
             take = X.iloc
-        else:  # as the preprocessing will read all of it
-            former = init_model is not None and not init_model.preprocessor_.times_in_seconds_
-            take = np.asarray(X) if former else as_matrix(X)
+        else:
+            take = _as_the_preprocessing_reads(X, init_model)
         return (
             take[train], y[train], None if weight is None else weight[train],
             [(take[held], y[held])],
@@ -1895,9 +1894,9 @@ class BaseMasaModel(BaseEstimator):
     # Serialization
     # ------------------------------------------------------------------ #
     def save_model(self, path: str) -> None:
-        """Save to a directory (manifest.json + preprocessor state +
-        model_state.pt). Custom objective/metric objects are not serialized —
-        prediction still works via the stored output transform."""
+        """Save to a directory (manifest.json and a folder with the preprocessor state and
+        model_state.pt), in place of the model that is there. Custom objective/metric objects
+        are not serialized — prediction still works via the stored output transform."""
         from masamlp.core import serialization
 
         self._check_fitted()
@@ -1909,11 +1908,21 @@ class BaseMasaModel(BaseEstimator):
 
         serialization.save_model_dir(self, folder)
 
+    def _load_files(self, folder: Path) -> None:
+        """What :meth:`_save_files` of a subclass adds."""
+
     @classmethod
     def load_model(cls, path: str) -> BaseMasaModel:
         from masamlp.core import serialization
 
         return serialization.load_model_dir(path, cls)
+
+
+def _as_the_preprocessing_reads(X: Any, init_model: BaseMasaModel | None) -> np.ndarray:
+    """Rows that are no DataFrame, before some are taken: all of them decide on the types."""
+    if init_model is not None and not init_model.preprocessor_.times_in_seconds_:
+        return np.asarray(X)  # fitted before 0.17, on rows read this way
+    return as_matrix(X)
 
 
 def _check_metrics_are_defined(
