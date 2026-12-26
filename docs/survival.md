@@ -204,7 +204,8 @@ the Brier score, averaged from the first to the last of `times`, which hardly mo
 one, and with `"auc"` how well the rows are ordered at one time, 0.5 for a guess, or `nan` for a
 cause that no row has by then. It does not take rows that enter late. What the columns add shows a
 fit on one constant column, `np.zeros((n, 1))`: compare the `score` and the Brier scores with its
-own.
+own. For a rare cause that may be nothing: in made-up tables with about 28 events of it, its
+curves were no better than one curve for all rows, and with about 140 events 12 % better.
 
 **Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
 these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
