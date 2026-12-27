@@ -4,6 +4,11 @@
 
 Before you upgrade:
 
+- `xrfm_params()` now tries both `"standard"` and `"midrank"`. Results can change and a
+  single fit takes about twice as long. With both scalers, `model_.search` starts with
+  an extra column giving the scaler index. For the old fit and columns, use
+  `{**xrfm_params(), "numeric_scaler": "standard"}`.
+
 - `realmlp_params("classification")` and `realmlp_td_params("classification")` now leave label
   smoothing off, so training with the same code can give different predictions. Pass
   `label_smoothing=0.1` to `MasaClassifier` for the old result. The TD preset still sets 0.1
@@ -14,7 +19,7 @@ New:
 
 - With `model="xrfm"`, pass `numeric_scaler=("standard", "midrank")` to try both
   on the same held-out rows. The final fit uses the scaler with the lowest error.
-  The default is unchanged.
+  With `n_ens > 1`, the first member chooses the scaler for all members.
 - `validation_folds` gives each classifier or regressor in an ensemble its own hold-out
   for choosing epochs, also with `ens_mode="vectorized"`. After `fit`, `validation_folds_`
   shows which rows each member held out and `oof_prediction_` gives their predictions.

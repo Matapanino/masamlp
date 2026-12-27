@@ -676,8 +676,6 @@ class BaseMasaModel(BaseEstimator):
             if (not scalers or any(not isinstance(s, str) for s in scalers)
                     or len(set(scalers)) != len(scalers)):
                 raise ValueError("numeric_scaler needs a non-empty tuple of distinct names")
-            if len(scalers) > 1 and self.n_ens != 1:
-                raise ValueError("a search over numeric_scaler needs n_ens=1")
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
         if isinstance(self.early_stopping_rounds, str):
             if self.early_stopping_rounds != "cycle":
@@ -1075,8 +1073,6 @@ class BaseMasaModel(BaseEstimator):
                 out_dim=out_dim,
                 num_embedding=self.num_embedding,
             )
-            if alternatives:
-                model.scalers = scalers
             # A registered factory may declare the corpus only on the instance.
             if splits and (hasattr(model, "set_candidates") or getattr(model, "solved", False)):
                 raise ValueError(f"model={self.model!r} cannot use validation_folds; use cross_fit")
@@ -1275,6 +1271,39 @@ class BaseMasaModel(BaseEstimator):
         if checkpoint_dir is not None and len(groups) > 1:
             for group in groups:  # one of another fit is an error before any member trains
                 checkpoints[group[0]].load()
+
+        def config_for(i: int) -> TrainerConfig:
+            if plan is not None:
+                return member_config(i, seeds[i], device=plan[i], seed_scope="device")
+            return member_config(i, seeds[i])
+
+        def fit_one(i: int) -> None:
+            results[i] = fit_member(
+                members[i],
+                objectives[i],
+                train.slice(train_rows[i]) if splits else train,
+                [eval_sets[i]] if splits else eval_sets,
+                metrics,
+                config_for(i),
+                inverse,
+                tolerate_divergence=tolerate,
+                checkpoint=checkpoints[i],
+                on_epoch=epoch_hook(callbacks, [i]),
+            )
+
+        start_member = 0
+        if alternatives:
+            # Finish (or restore) the first search before dispatching the other members.
+            members[0].scalers = scalers
+            fit_one(0)
+            winner = members[0].scaler_index()
+            members[0].scalers = ()
+            pre = preprocessors[winner]
+            start_member = 1
+            if self.n_ens > 1:
+                for data in [train, *(es.data for es in eval_sets)]:
+                    data.x_num = data.x_num.chunk(len(scalers), dim=1)[winner].contiguous()
+
         if vectorized:
             from masamlp.core.ensemble import fit_vectorized
 
@@ -1309,38 +1338,24 @@ class BaseMasaModel(BaseEstimator):
             # worker thread per device (see core/parallel.py).
             from masamlp.core.parallel import fit_members_sharded
 
-            configs = [
-                member_config(i, seed, device=plan[i], seed_scope="device")
-                for i, seed in enumerate(seeds)
-            ]
-            results = fit_members_sharded(
-                members,
-                objectives,
+            remaining = range(start_member, self.n_ens)
+            results[start_member:] = fit_members_sharded(
+                members[start_member:],
+                objectives[start_member:],
                 train,
                 eval_sets,
                 metrics,
-                configs,
-                plan,
+                [config_for(i) for i in remaining],
+                plan[start_member:],
                 inverse,
                 tolerate_divergence=tolerate,
-                checkpoints=checkpoints,
-                hooks=[epoch_hook(callbacks, [i]) for i in range(self.n_ens)],
+                checkpoints=checkpoints[start_member:],
+                hooks=[epoch_hook(callbacks, [i]) for i in remaining],
                 train_rows=train_rows or None,
             )
         else:
-            for i, (model, seed) in enumerate(zip(members, seeds, strict=True)):
-                results[i] = fit_member(
-                    model,
-                    objectives[i],
-                    train.slice(train_rows[i]) if splits else train,
-                    [eval_sets[i]] if splits else eval_sets,
-                    metrics,
-                    member_config(i, seed),
-                    inverse,
-                    tolerate_divergence=tolerate,
-                    checkpoint=checkpoints[i],
-                    on_epoch=epoch_hook(callbacks, [i]),
-                )
+            for i in range(start_member, self.n_ens):
+                fit_one(i)
         if all(result.diverged for result in results):
             raise NonFiniteError(
                 "Training loss became non-finite for every member; try a lower learning_rate. "
@@ -1383,9 +1398,6 @@ class BaseMasaModel(BaseEstimator):
             )
 
         self.snapshot_weights_, self._snapshot_models = weights, networks
-        if alternatives:
-            pre = preprocessors[members[0].scaler_index()]
-            members[0].scalers = ()
         self.preprocessor_ = pre
         self.models_ = members
         self.model_ = members[0]

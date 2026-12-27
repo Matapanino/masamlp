@@ -223,9 +223,9 @@ def gpt_params() -> dict[str, Any]:
 
 
 def xrfm_params() -> dict[str, Any]:
-    """Preprocessing for ``model="xrfm"``, whose kernel measures distances. On
-    standardized columns, two rows are on average as far apart as two different
-    categories in the 0/1 columns that the model makes itself. The default quantile
-    scaler would put the two values of a 0/1 column 5 apart or more, and
-    ``cat_encoding="onehot"`` scales the categories too."""
-    return {"model": "xrfm", "numeric_scaler": "standard", "cat_encoding": "embedding"}
+    """Preprocessing for ``model="xrfm"``, whose kernel measures distances. The fit tries
+    standardized numbers and midranks, which keep extreme values from dominating the
+    distances, and takes what is better on held-out rows. For the faster fit of 0.18, use
+    ``{**xrfm_params(), "numeric_scaler": "standard"}``. The model makes 0/1 columns of the
+    categories itself: ``cat_encoding="onehot"`` would scale them too."""
+    return {"model": "xrfm", "numeric_scaler": ("standard", "midrank"), "cat_encoding": "embedding"}

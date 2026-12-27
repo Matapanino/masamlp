@@ -976,13 +976,27 @@ from masamlp import MasaRegressor, xrfm_params
 est = MasaRegressor(**xrfm_params()).fit(X, y)
 ```
 
-To try two scalers, set `numeric_scaler=("standard", "midrank")` with `model="xrfm"`.
-Each search uses the same held-out rows. The lowest error wins, with ties going to
-the first scaler. Only the winner runs at prediction time. Read its name from
-`est.preprocessor_.numeric_scaler` or use `verbose=1`. With several scalers,
-`est.model_.search` has an extra first column, the zero-based index in the tuple.
-This requires `n_ens=1`, and two scalers take almost twice the time of one. A tuple of
-one name works like the name alone.
+The preset tries `numeric_scaler=("standard", "midrank")` on the same held-out rows.
+Standardization preserves relative distances within a column. Ranks limit the effect of
+extreme values. The lowest error wins, with ties going to the first scaler. With
+`n_ens > 1`, the first member chooses the scaler before the others start. Each later
+member searches only with that scaler. All use it for prediction. Read its name from
+`est.preprocessor_.numeric_scaler` or use `verbose=1`.
+
+Trying both takes twice as long as a single search. For the old fit, use
+`{**xrfm_params(), "numeric_scaler": "standard"}`. A tuple of one name works like the name alone.
+
+**How much does scaling matter?** Usually little changes. On some tables with extreme
+values the gain is large. We compared the two-scaler search with standardization alone on
+27 public tables with up to 10,000 training rows and four seeds.
+
+| Model | Average test loss | Better | Worse | Same | Largest increase |
+|---|---|---|---|---|---|
+| `xrfm` alone | 1.3% lower | 13 | 7 | 7 | 2.5% |
+| Mean of two RealMLPs and `xrfm` | 0.6% lower | 14 | 6 | 7 | 0.4% |
+
+Three tables account for almost all the gain. Without them the reductions were 0.2%
+and 0.1%, respectively.
 
 **What it does.** A prediction is a weighted sum over the training rows, and near rows
 count more. After a first fit, the model measures along which directions of the input
@@ -996,13 +1010,11 @@ noise: there the learned metric gains most. On a noisy target, `n_rounds=0` is a
 much faster. Where thousands of rows with little noise follow a complicated pattern,
 the networks are better. Every category level counts as one 0/1 input.
 
-**Beside two RealMLPs.** Its errors differ from those of a trained network, so it is a good third
-model. On 27 public tables with up to 10,000 training rows, the mean of two RealMLPs and `xrfm`, with
-equal weights, had a test loss 1.5% lower on average than the mean of three RealMLPs, and was better
-on 21. It took about as long as the third RealMLP on one CPU core: less on most tables, up to 7
-times on one with hundreds of columns. (The RealMLPs were `realmlp_td_params(task)` with
-`label_smoothing=0.0`.) By itself `xrfm` was level with one RealMLP on average and better on 17
-tables, but on one its loss was 71% higher, and there the mean of the three was 18% worse.
+**Beside two RealMLPs.** On the same 27 tables, the equal-weight mean of two RealMLPs
+and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
+on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
+about 2.5 times as long as training a third RealMLP in total, and 1.6 times as long
+on the median table. The RealMLPs used `realmlp_td_params(task)` with `label_smoothing=0.0`.
 
 So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
 2/3 for `xrfm`, with the rest shared by the RealMLPs, take the one with the lowest loss.
@@ -1021,13 +1033,13 @@ weight = min((1/3, 1/6, 0, 1/2, 2/3), key=lambda w: np.mean((y_valid - mix(X_val
 prediction = mix(X_test, weight)
 ```
 
-Against equal weights this lowered the test loss by another 1.1% on average on these 27 tables (better
-on 21, worse on 5), and by 1.0% on 42 other tables (28 and 13). On the table above, the mean of the
-three was then 11% worse than three RealMLPs instead of 18%. Leaving `xrfm` out only where its own
+We tested this advice with standardized numbers alone. Against equal weights, choosing the
+weight lowered test loss by 1.1% on average on these 27 tables (better on 21, worse on 5)
+and by 1.0% on 42 other tables (28 and 13). Leaving `xrfm` out only where its own
 loss was 10%, 20% or 50% higher gained nothing reliable.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
-its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,
+its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per scaler, bandwidth,
 metric, round and ridge; `verbose=1` prints a line after each bandwidth. Beyond `max_centers`
 rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
 metric and carries the coefficients, which are then fitted to all rows; time grows with
@@ -1053,7 +1065,9 @@ balanced over the target. The bandwidth, the kind of metric, the number of round
 ridge with the least squared error on them are used for a fit to all rows; `eval_set` has no
 part in it. With classes and 1,000 held-out rows or more (5,000 training rows), the least log
 loss decides instead, after the map to probabilities that is described below.
-`est.model_.search` lists what was tried: bandwidth, 1 for a full metric, round, ridge, held-out
+With several scalers, `est.model_.search` starts with the zero-based index in the tuple.
+The remaining columns (the only ones for a single scaler and for later members) give
+bandwidth, 1 for a full metric, round, ridge, held-out
 error (in units of the scaled target) or log loss. The rows are drawn one by one, so if several
 rows belong to one person or device, the choice favors settings that recognize them.
 
