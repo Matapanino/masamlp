@@ -6,7 +6,7 @@ import pytest
 import torch
 from sklearn.base import clone
 
-from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, cross_fit
+from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackClassifier, cross_fit
 from masamlp.core.objectives import SquaredError
 from masamlp.models import _MODEL_REGISTRY, register_model
 
@@ -344,3 +344,16 @@ def test_a_class_without_weight_in_the_loss_is_still_predicted(table):
 def test_the_error_without_validation_rows_names_the_folds(table):
     with pytest.raises(ValueError, match="requires eval_set.*fraction.*validation_folds"):
         MasaClassifier(**{**KW, "validation_folds": None}).fit(*table)
+
+
+def test_survival_is_not_told_about_an_option_it_lacks():
+    X = np.random.default_rng(0).normal(size=(60, 3))
+    y = np.column_stack([np.linspace(1.0, 2.0, 60), np.arange(60) % 2])
+    with pytest.raises(ValueError, match="requires eval_set.*validation_fraction") as error:
+        MasaSurvival(restore_best=True, device="cpu").fit(X, y)
+    assert "validation_folds" not in str(error.value)
+
+
+def test_a_wrong_type_of_n_ens_is_named(table):
+    with pytest.raises((TypeError, ValueError), match="n_ens.*int64"):
+        MasaClassifier(**{**KW, "n_ens": np.int64(3)}).fit(*table)

@@ -822,10 +822,11 @@ class BaseMasaModel(BaseEstimator):
             option = "restore_best" if self.restore_best else "snapshots"
             if self.early_stopping_rounds is not None:
                 option = "early_stopping_rounds"
+            folds = ", or validation_folds for other rows in every member"
             raise ValueError(
                 f"{option} requires eval_set; pass eval_set=[(X_val, y_val)], or set "
-                "validation_fraction to hold out a share of the training rows, or validation_folds "
-                "for other rows in every member"
+                "validation_fraction to hold out a share of the training rows"
+                + folds * hasattr(self, "validation_folds")
             )
         patience = self.early_stopping_rounds
         if patience is None and selects_epoch:
@@ -1776,7 +1777,7 @@ class BaseMasaModel(BaseEstimator):
             return None
         if not isinstance(k, int) or k < 2:
             raise ValueError("validation_folds must be an integer of at least 2 or None")
-        if not isinstance(self.n_ens, int) or self.n_ens < k or self.n_ens % k:
+        if isinstance(self.n_ens, int) and (self.n_ens < k or self.n_ens % k):
             raise ValueError("set n_ens to a positive multiple of validation_folds")
         if self.validation_fraction is not None:
             raise ValueError("choose either validation_fraction or validation_folds")
