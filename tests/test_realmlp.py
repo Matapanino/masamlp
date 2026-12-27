@@ -34,7 +34,7 @@ def test_preset_contents():
     clf = realmlp_params("classification")
     assert reg["model"] == "realmlp" and reg["numeric_scaler"] == "rssc"
     assert reg["lr_scheduler"] == "coslog4" and reg["cat_encoding"] == "onehot"
-    assert clf["learning_rate"] == 0.04 and clf["label_smoothing"] == 0.1
+    assert clf["learning_rate"] == 0.04 and "label_smoothing" not in clf
     assert "label_smoothing" not in reg
     with pytest.raises(ValueError):
         realmlp_params("clustering")
@@ -156,7 +156,8 @@ def test_td_preset_learns(mixed_df):
 
 def test_td_preset_contents():
     clf = realmlp_td_params("classification")
-    assert clf["learning_rate"] == 0.04 and clf["label_smoothing"] == 0.1
+    assert realmlp_td_params("classification", pytabkit_fidelity=True)["label_smoothing"] == 0.1
+    assert clf["learning_rate"] == 0.04 and "label_smoothing" not in clf
     assert clf["weight_decay_schedule"] == "flat_cos" and clf["cat_encoding"] == "hybrid"
     reg = realmlp_td_params("regression")
     assert reg["learning_rate"] == 0.2 and reg["clip_predictions"] is True

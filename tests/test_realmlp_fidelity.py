@@ -89,6 +89,7 @@ def _fit_case():
     clf = MasaClassifier(
         **{
             **realmlp_td_params("classification"),
+            "label_smoothing": 0.1,  # The 0.8.0 classification preset.
             "n_epochs": 4,
             "device": "cpu",
             "random_state": 0,
@@ -451,12 +452,12 @@ if __name__ == "__main__":
 
 def test_pytabkit_fidelity_preset():
     """``pytabkit_fidelity=True`` flips exactly the three structural choices
-    (plus the two batching/encoding details) and nothing else."""
+    and restores pytabkit's batching, encoding and label smoothing."""
     base = realmlp_td_params("classification")
     fid = realmlp_td_params("classification", pytabkit_fidelity=True)
     assert base == realmlp_td_params("classification")          # not mutated
     changed = {k for k in set(base) | set(fid) if base.get(k) != fid.get(k)}
-    assert changed == {"model_params", "onehot_max_categories", "drop_last"}
+    assert changed == {"model_params", "onehot_max_categories", "drop_last", "label_smoothing"}
     mp_changed = {
         k for k in set(base["model_params"]) | set(fid["model_params"])
         if base["model_params"].get(k) != fid["model_params"].get(k)

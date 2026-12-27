@@ -426,9 +426,16 @@ mean-equality holds only where clipping does not bind.
 #### Probabilities for a log loss
 
 With `label_smoothing=s` the training loss is lowest at `(1 - s) * p + s / n_classes`, not at the
-true probability `p`: good for accuracy, but a floor for the log loss where the classes are easy to
-tell apart. `realmlp_td_params("classification")` sets 0.1; pass `label_smoothing=0.0` if the log
-loss counts.
+true probability `p`. This puts a floor on the log loss where the classes are easy to tell apart.
+Both RealMLP presets leave smoothing off for classification. Pass `label_smoothing=0.1` to use
+the paper's setting. The TD preset sets it for you with `pytabkit_fidelity=True`.
+
+On 15 public tables with up to 10,000 training rows, we trained one RealMLP per seed with
+`realmlp_td_params("classification")` for 256 epochs (four seeds, best epoch on validation rows).
+With smoothing at 0.1, test log loss averaged 3.8% higher than without (worse on 10 tables,
+95% interval 0.5% to 7.2%) and 2.8% higher after fitting a temperature on validation rows
+(worse on 11), with similar error rates (18.3% vs 18.5%) and AUC of 0.792 vs 0.800 on the
+12 binary tables.
 
 A fitted network is often too sure of itself. scikit-learn 1.8 or newer corrects that with one
 number, a temperature, fitted on rows that were not used for training. Set them aside before the
@@ -954,10 +961,10 @@ the networks are better. Every category level counts as one 0/1 input.
 model. On 27 public tables with up to 10,000 training rows, the mean of two RealMLPs and `xrfm`, with
 equal weights, had a test loss 1.5% lower on average than the mean of three RealMLPs, and was better
 on 21. It took about as long as the third RealMLP on one CPU core: less on most tables, up to 7
-times on one with hundreds of columns. (The RealMLPs were `realmlp_td_params(task)` with `label_smoothing=0.0`.) By itself
-`xrfm` was level with one RealMLP on average and better on 17 tables, but on one its loss was 71%
-higher, and there the mean of the three was 18% worse. So compare the two on validation rows first,
-and leave `xrfm` out where it is far behind.
+times on one with hundreds of columns. (The RealMLPs were `realmlp_td_params(task)` with
+`label_smoothing=0.0`.) By itself `xrfm` was level with one RealMLP on average and better on 17
+tables, but on one its loss was 71% higher, and there the mean of the three was 18% worse.
+So compare the two on validation rows first, and leave `xrfm` out where it is far behind.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
 its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,

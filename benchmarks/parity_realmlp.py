@@ -87,7 +87,7 @@ def bench_classification():
     rows = []
 
     params = realmlp_params("classification")
-    m = MasaClassifier(**params, eval_metric="accuracy",
+    m = MasaClassifier(**params, label_smoothing=0.1, eval_metric="accuracy",
                        early_stopping_rounds=10_000, random_state=SEED)
     _, sec = _timed(lambda: m.fit(X_train, y_train, eval_set=[(X_val, y_val)]))
     rows.append(("masamlp realmlp (TD-S recipe)", acc(m.predict(X_test)), sec))
