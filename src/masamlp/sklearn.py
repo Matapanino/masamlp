@@ -678,6 +678,8 @@ class BaseMasaModel(BaseEstimator):
             cycle_ends(self.lr_scheduler, self.n_epochs)
         if not is_solved(self.model):  # which has no epochs, as the error below says
             resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        if not isinstance(self.n_ens, int) or self.n_ens < 1:
+            raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
         k = self._fold_count(eval_set, checkpoint_dir)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
@@ -846,7 +848,7 @@ class BaseMasaModel(BaseEstimator):
             positive = counts if weight is None else weight > 0
             target = y_enc if is_classifier(self) else self._encode_eval_target(y_arr)
             for draw in folds:
-                for j in range(k):
+                for j in range(min(k, self.n_ens - len(splits))):
                     held = np.flatnonzero(draw == j)
                     splits.append((np.flatnonzero(positive & (draw != j)), held))
                     data = TabularData(train.x_num[held], train.x_cat[held])
@@ -863,8 +865,6 @@ class BaseMasaModel(BaseEstimator):
                     warn(f"{es.name} has {few}, or hold out more rows")
                 break  # the folds are of one size
 
-        if not isinstance(self.n_ens, int) or self.n_ens < 1:
-            raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
         if self.ens_mode not in ("loop", "vectorized"):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
         if not isinstance(self.eval_every, int) or self.eval_every < 1:
@@ -1735,8 +1735,6 @@ class BaseMasaModel(BaseEstimator):
             return None
         if not isinstance(k, int) or k < 2:
             raise ValueError("validation_folds must be an integer of at least 2 or None")
-        if not isinstance(self.n_ens, int) or self.n_ens < k or self.n_ens % k:
-            raise ValueError("set n_ens to a positive multiple of validation_folds")
         if self.validation_fraction is not None:
             raise ValueError("choose either validation_fraction or validation_folds")
         if eval_set:
@@ -2070,7 +2068,7 @@ def _validation_folds(
 ) -> np.ndarray:
     rows = np.flatnonzero(positive)
     rng = check_random_state(random_state)
-    folds = np.full((n_ens // k, len(labels)), -1, dtype=np.int64)
+    folds = np.full(((n_ens + k - 1) // k, len(labels)), -1, dtype=np.int64)
     for draw in folds:
         order, by_class, counts = _shuffled_classes(labels[rows], rng)
         # Deal across class boundaries so both classes and total sizes balance.
@@ -2078,6 +2076,8 @@ def _validation_folds(
         if len(eligible) < k:
             raise ValueError("too few rows for validation_folds; use fewer folds or an eval_set")
         draw[eligible] = np.arange(len(eligible)) % k
+    if remaining := n_ens % k:
+        folds[-1, folds[-1] >= remaining] = -1
     return folds
 
 

@@ -23,6 +23,43 @@ def table():
 
 
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("n,k", [(2, 5), (5, 3)])
+def test_partial_split(table, mode, n, k):
+    from masamlp.sklearn import _validation_folds
+
+    x, _ = table
+    x[:, 0] = np.arange(len(x))
+    batches = []
+
+    def record(batch):
+        batches.append(np.sort(batch.x_num[:, 0].numpy()))
+        return batch
+
+    kw = dict(KW, n_ens=n, validation_folds=k, ens_mode=mode, ens_chunk_size=2,
+              n_epochs=1, batch_transform=record)
+    w = np.ones(len(x))
+    w[-15:] = 0  # 105 eligible rows divide evenly into both three and five folds.
+    est = MasaRegressor(**kw).fit(x, x[:, 1], w)
+    # Draw complete splits with the same seed, then keep only the assigned folds.
+    full = _validation_folds(np.zeros(len(x)), w > 0, k, n + k - n % k, 7)
+    pred = est.predict_members(x)
+    total = np.zeros(len(x))
+    count = np.zeros(len(x))
+    assert len(batches) == n
+    for i, rows in enumerate(batches):
+        held = full[i // k] == i % k
+        np.testing.assert_array_equal(rows, np.flatnonzero((w > 0) & ~held))
+        total[held] += pred[held, i]
+        count[held] += 1
+    full[-1, full[-1] >= n % k] = -1
+    np.testing.assert_array_equal(est.validation_folds_, full)
+    seen = (est.validation_folds_ >= 0).any(axis=0)
+    np.testing.assert_array_equal(seen, count > 0)
+    assert np.isnan(est.oof_prediction_[~seen]).all()
+    np.testing.assert_allclose(est.oof_prediction_[seen], total[seen] / count[seen], atol=1e-6)
+
+
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("inner", [False, True])
 def test_batches_and_step_counts(table, mode, inner):
     x, _ = table
@@ -70,10 +107,12 @@ def test_changed_held_targets_cannot_change_training(table, mode, model):
 
 
 @pytest.mark.parametrize("snapshots", [None, [1, 2]])
-def test_loop_equals_separate_fits(table, snapshots):
+@pytest.mark.parametrize("k", [3, 5])
+def test_loop_equals_separate_fits(table, snapshots, k):
     x, y = table
     w = np.linspace(1, 3, len(y))
-    est = MasaClassifier(**KW, snapshots=snapshots, batch_size=23).fit(x, y, w)
+    est = MasaClassifier(**dict(KW, validation_folds=k), snapshots=snapshots, batch_size=23)
+    est.fit(x, y, w)
     for j, history in enumerate(est.member_evals_results_):
         held = est.validation_folds_[0] == j
         alone = clone(est).set_params(n_ens=1, validation_folds=None, random_state=7 + j)
@@ -173,7 +212,6 @@ def test_eval_set_wins_and_unused_folds_warn(table):
 @pytest.mark.parametrize("settings, match", [
     ({"validation_folds": k}, "validation_folds") for k in (1, True, 2.5, "3")
 ] + [
-    ({"validation_folds": 2}, "multiple"),
     ({"validation_fraction": 0.2}, "validation_fraction"),
     ({"epoch_selection": "ensemble"}, "epoch_selection"),
     ({"random_state": None}, "random_state"),

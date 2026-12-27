@@ -120,7 +120,7 @@ Built-in metrics (string values):
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set`, `validation_fraction` or `validation_folds`. `early_stopping_rounds` alone already restores the best epoch. |
 | `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set`, `validation_fraction` or `validation_folds`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
 | `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds`, `restore_best` or `snapshots` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. In `cross_fit`, each fold holds out this share of its training rows, or of their `groups`, to choose on, so that the rows it predicts choose nothing. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
-| `validation_folds` | `None` | Give each ensemble member [its own validation fold](#a-validation-fold-per-member) for classification or regression. Use an integer of at least 2 that divides `n_ens`. |
+| `validation_folds` | `None` | Give each ensemble member [its own validation fold](#a-validation-fold-per-member) for classification or regression. An integer of at least 2; if it is larger than `n_ens`, the other folds are never held out. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
 | `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. The epochs that `snapshots` keeps and, with `early_stopping_rounds="cycle"`, the ends of the cycles are always scored. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
@@ -154,10 +154,13 @@ Choose either `validation_folds` or `validation_fraction`. `refit` turns both of
 After a fit with snapshots, set `snapshots=None` before refitting to the best epochs.
 
 For `validation_folds=K`, member `i` holds out fold `i % K` of split `i // K`.
-Each row of `validation_folds_` gives the fold numbers of one split in input order.
+There are `ceil(n_ens / K)` splits. With four members and eight folds, each member holds out
+about one eighth of the eligible rows and all four train on the last four folds.
+Each row of `validation_folds_` gives the fold numbers of one split in input order,
+with `-1` for rows no member held out in that split.
 `oof_prediction_` averages `predict_proba` or `predict` over members that held each row out.
 Rows with a `sample_weight` of 0 train nowhere, and the only row of a class trains everywhere.
-Both get fold `-1` and prediction `NaN`, so score with
+Rows never held out get prediction `NaN`, so score with
 `held = (model.validation_folds_ >= 0).any(axis=0)`, `y[held]` and `oof_prediction_[held]`.
 Neither array is saved. `best_score_` and `evals_result_` describe the first member only.
 An `init_model` that has seen the rows makes these predictions, and the choice of epochs, far too
