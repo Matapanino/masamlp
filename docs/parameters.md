@@ -995,7 +995,28 @@ on 21. It took about as long as the third RealMLP on one CPU core: less on most 
 times on one with hundreds of columns. (The RealMLPs were `realmlp_td_params(task)` with
 `label_smoothing=0.0`.) By itself `xrfm` was level with one RealMLP on average and better on 17
 tables, but on one its loss was 71% higher, and there the mean of the three was 18% worse.
-So compare the two on validation rows first, and leave `xrfm` out where it is far behind.
+
+So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
+2/3 for `xrfm`, with the rest shared by the RealMLPs, take the one with the lowest loss.
+
+```python
+import numpy as np
+
+nets = [MasaRegressor(**realmlp_td_params("regression"), random_state=s) for s in (0, 1)]
+nets = [net.fit(X_train, y_train, eval_set=[(X_valid, y_valid)]) for net in nets]
+kernel = MasaRegressor(**xrfm_params()).fit(X_train, y_train)
+
+def mix(rows, w):
+    return (1 - w) * np.mean([net.predict(rows) for net in nets], axis=0) + w * kernel.predict(rows)
+
+weight = min((1/3, 1/6, 0, 1/2, 2/3), key=lambda w: np.mean((y_valid - mix(X_valid, w)) ** 2))
+prediction = mix(X_test, weight)
+```
+
+Against equal weights this lowered the test loss by another 1.1% on average on these 27 tables (better
+on 21, worse on 5), and by 1.0% on 42 other tables (28 and 13). On the table above, the mean of the
+three was then 11% worse than three RealMLPs instead of 18%. Leaving `xrfm` out only where its own
+loss was 10%, 20% or 50% higher gained nothing reliable.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
 its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,
