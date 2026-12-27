@@ -1,5 +1,6 @@
 """WP5: explicit training-local knots, routing, coordinates and persistence."""
 import copy
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -23,7 +24,7 @@ def estimator(**kwargs):
                           cat_encoding="onehot", n_epochs=1, device="cpu", **kwargs)
 
 
-@pytest.mark.parametrize("scaler", ["none", "standard", "robust", "rssc", "quantile"])
+@pytest.mark.parametrize("scaler", ["none", "standard", "robust", "rssc", "quantile", "midrank"])
 def test_explicit_bins_coordinates_routing_and_load(scaler, tmp_path):
     x, y = data()
     bins = {"a": np.array([-2., 0., 2.]), "b": [11., 16., 20., 29.]}
@@ -107,6 +108,13 @@ def test_unnamed_array_regression_and_refit(tmp_path):
     m.save_model(tmp_path / "regressor")
     loaded = MasaRegressor.load_model(tmp_path / "regressor")
     np.testing.assert_array_equal(m.predict(x), loaded.predict(x))
+    loaded.best_iterations_ = [0]
+    with pytest.warns(UserWarning, match="fitted with ple_bins, which refit does not repeat"):
+        loaded.refit(x, y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        same = loaded.refit(x, y, ple_bins=bins)
+    assert same.resolved_model_params_["_ple_bins"] == saved
     loaded.fit(x, y)
     assert loaded.resolved_model_params_["_ple_bins"] != saved
 

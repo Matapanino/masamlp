@@ -165,3 +165,40 @@ def test_vectorized_best_epoch_is_restored_for_every_member(clf_data):
         history = result.evals_result["valid_0"]["logloss"]
         assert result.best_iteration == int(np.argmin(history))
         assert metric(y_val, proba[:, j]) == pytest.approx(min(history), abs=1e-6)
+
+
+# ------------------------------------------------------------------ #
+# EMA swaps and the best epoch's weights
+# ------------------------------------------------------------------ #
+def test_ema_weights_are_swapped_in_only_for_somebody_to_look_at(monkeypatch, clf_data):
+    X, y, X_val, y_val = clf_data
+    swaps = []
+    real = trainer._swap_in_params
+    monkeypatch.setattr(
+        trainer, "_swap_in_params", lambda *args: swaps.append(1) or real(*args)
+    )
+    plain = MasaClassifier(**_GRN, ema_decay=0.9).fit(X, y)
+    assert len(swaps) == 1  # the final weights
+    swaps.clear()
+    watched = MasaClassifier(**_GRN, ema_decay=0.9).fit(X, y, callbacks=[lambda info: None])
+    assert len(swaps) == 2 * 3 + 1
+    np.testing.assert_array_equal(plain.predict_proba(X_val), watched.predict_proba(X_val))
+    swaps.clear()
+    MasaClassifier(**_GRN, ema_decay=0.9).fit(X, y, eval_set=[(X_val, y_val)])
+    assert len(swaps) == 2 * 3 + 1
+
+
+def test_the_best_epoch_stays_on_the_device(monkeypatch, clf_data):
+    X, y, X_val, y_val = clf_data
+    to_host = []
+    real = torch.Tensor.to
+
+    def recording(self, *args, **kwargs):
+        if kwargs.get("copy"):
+            to_host.append(args)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", recording)
+    est = MasaClassifier(**_GRN, early_stopping_rounds=9).fit(X, y, eval_set=[(X_val, y_val)])
+    assert est.best_iteration_ is not None
+    assert not to_host  # a host copy per parameter waits for the device each time

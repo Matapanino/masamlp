@@ -7,16 +7,17 @@ what makes ``sample_weight`` (and ``class_weight``) work uniformly for every
 objective, including user-supplied ones wrapped with :func:`make_objective`.
 
 Raw model outputs are ``(n, out_dim)``. Weight-shared inner ensembles (TabM)
-emit per-member outputs ``(n, k, out_dim)`` instead; the trainer flattens the
-members into rows *before* the objective sees them (``weighted_loss`` in
-core/trainer.py), so objectives — including customs — never see a member
-dim. ``transform`` maps raw outputs to the prediction scale, averaging the
+emit per-member outputs ``(n, k, out_dim)`` instead. Objectives never see that
+member dim (``weighted_loss`` in core/trainer.py): the built-in ones get the
+rows of all members at once, a custom one gets the batch of one member per
+call. ``transform`` maps raw outputs to the prediction scale, averaging the
 members of a 3D input; its behaviour is identified by ``transform_name`` so
 a saved model can predict without reconstructing the objective object.
 """
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
@@ -35,6 +36,8 @@ def transform_members(raw: Tensor, transform_name: str) -> Tensor:
     elementwise (softmax over the last dim), so per-member ``(n, k, out)``
     inputs keep their member dim. The hook ``predict_members`` /
     ``predict_proba_members`` build on."""
+    if raw.dtype in (torch.float16, torch.bfloat16):
+        raw = raw.float()  # in bf16, the sigmoid of 6.25 is already 1.0
     if transform_name == "identity":
         return raw
     if transform_name == "sigmoid":
@@ -44,6 +47,11 @@ def transform_members(raw: Tensor, transform_name: str) -> Tensor:
     if transform_name == "exp":
         return torch.exp(raw.clamp(max=_MAX_LOG))
     raise ValueError(f"Unknown transform {transform_name!r}")
+
+
+def prediction_dtype(pred: Tensor, raw: Tensor) -> Tensor:
+    """``pred`` in float32, or in float64 where the transform of ``raw`` asked for that."""
+    return pred if pred.dtype == torch.float64 != raw.dtype else pred.float()
 
 
 def apply_transform(raw: Tensor, transform_name: str) -> Tensor:
@@ -185,12 +193,15 @@ class PoissonRegression(BaseObjective):
         return super().prepare_target(y)
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
-        raw = raw_pred.clamp(max=_MAX_LOG)
-        return (torch.exp(raw) - y_true * raw).mean(dim=1)
+        # Above the limit, where predictions no longer grow, the loss goes on in a
+        # straight line: its gradient pushes the output back down, whatever the target.
+        above = F.relu(raw_pred - _MAX_LOG)
+        raw = torch.where(above > 0, _MAX_LOG, raw_pred)
+        return (torch.exp(raw) * (1.0 + above) - y_true * raw).mean(dim=1)
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        mean = float(np.atleast_1d(_weighted_mean(y, weight))[0])
-        return np.asarray([np.log(max(mean, 1e-12))], dtype=np.float32)
+        mean = np.atleast_1d(_weighted_mean(y, weight))
+        return np.log(np.maximum(mean, 1e-12)).astype(np.float32)
 
 
 class BinaryLogistic(BaseObjective):
@@ -223,7 +234,8 @@ class BinaryLogistic(BaseObjective):
 
 
 class MulticlassSoftmax(BaseObjective):
-    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode."""
+    """Softmax cross-entropy on integer labels ``0..K-1``, including two-logit binary mode,
+    or on an ``(n, K)`` matrix of class probabilities."""
 
     name = "multiclass_softmax"
     transform_name = "softmax"
@@ -238,7 +250,8 @@ class MulticlassSoftmax(BaseObjective):
         return self.n_classes if self.n_classes is not None else int(np.max(y)) + 1
 
     def prepare_target(self, y: np.ndarray) -> Tensor:
-        return torch.from_numpy(np.asarray(y, dtype=np.int64))
+        soft = np.ndim(y) == 2
+        return torch.from_numpy(np.asarray(y, dtype=np.float32 if soft else np.int64))
 
     def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
         return F.cross_entropy(
@@ -246,10 +259,100 @@ class MulticlassSoftmax(BaseObjective):
         )
 
     def init_bias(self, y: np.ndarray, weight: np.ndarray | None = None) -> np.ndarray:
-        k = self.out_dim(y)
-        onehot = np.eye(k, dtype=np.float64)[np.asarray(y, dtype=np.int64)]
-        priors = np.clip(_weighted_mean(onehot, weight), 1e-12, None)
+        if np.ndim(y) == 2:
+            shares = np.asarray(y, dtype=np.float64)
+        else:
+            shares = np.eye(self.out_dim(y), dtype=np.float64)[np.asarray(y, dtype=np.int64)]
+        priors = np.clip(_weighted_mean(shares, weight), 1e-12, None)
         return np.log(priors).astype(np.float32)
+
+
+def _log_share(x: Tensor) -> Tensor:
+    """``log((1 - exp(-x)) / x)`` for ``x >= 0``, with exact gradients near 0."""
+    small = x < 0.1
+    large = torch.where(small, 1.0, x)
+    return torch.where(small, x * (x / 24 - 0.5), torch.log(-torch.expm1(-large) / large))
+
+
+class GroupedHazard(BaseObjective):
+    """Right-censored times, whose cumulative hazard rises in steps at the event times of the
+    training rows. The raw output ``r_ik`` is the log of the factor on the steps in the time
+    interval ``k``. A row that outlives steps of the common size ``e_ik`` in interval ``k``,
+    and has its event at one of size ``h_i`` in interval ``j``, adds
+
+        ``loss_i = sum_k e_ik * exp(r_ik) - log((1 - exp(-h_i * exp(r_ij))) / h_i)``
+
+    and a censored row only the sum. That is the negative log-likelihood, up to a constant.
+    ``base_hazard`` is the ``e`` of a row that lives through the interval. ``y`` holds the
+    interval in which the row was last seen, its ``e`` there, and ``h_i``, 0 if censored: it
+    outlived all intervals before, and saw none of those after. For rows that came under
+    observation late, two more columns hold the interval in which they did, and the size of the
+    steps in it before that: neither these nor the intervals before it count in ``e``."""
+
+    name = "hazard"
+    transform_name = "exp"
+
+    def __init__(self, base_hazard: np.ndarray) -> None:
+        self.base_hazard = np.asarray(base_hazard, dtype=np.float32)
+
+    def out_dim(self, y: np.ndarray) -> int:
+        return len(self.base_hazard)
+
+    def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
+        last, lived, size, *entered = y_true.split(1, dim=1)
+        base = torch.from_numpy(self.base_hazard).to(raw_pred.device)
+        interval = torch.arange(len(base), device=raw_pred.device)
+        exposure = torch.where(interval < last, base, (interval == last) * lived)
+        if entered:
+            first, missed = entered
+            exposure = exposure - torch.where(interval < first, base, (interval == first) * missed)
+        step = (interval == last) * size
+        # In a straight line above the limit, as in PoissonRegression.
+        above = F.relu(raw_pred - _MAX_LOG)
+        raw = torch.where(above > 0, _MAX_LOG, raw_pred)
+        factor = torch.exp(raw)
+        died = (step > 0) * (raw + _log_share(step * factor))
+        return (exposure * factor * (1.0 + above) - died).sum(dim=1)
+
+    def transform(self, raw_pred: Tensor) -> Tensor:
+        """For the metrics: the probability of the event in each interval and, in a last
+        column, after them all. Members average their survival curves, and unlike the factors
+        these probabilities have the same mean as the curves. In float64: a row that enters late
+        may have outlived a hazard at which a float32 probability is 0."""
+        if raw_pred.device.type == "mps":  # has no float64
+            raw_pred = raw_pred.cpu()
+        base = torch.from_numpy(self.base_hazard).to(raw_pred.device)
+        hazard = transform_members(raw_pred, self.transform_name).double() * base
+        total = hazard.cumsum(dim=-1)
+        before = torch.cat([torch.zeros_like(total[..., :1]), total[..., :-1]], dim=-1)
+        inside = torch.exp(-before) * -torch.expm1(-hazard)
+        probability = torch.cat([inside, torch.exp(-total[..., -1:])], dim=-1)
+        return probability.mean(dim=1) if probability.ndim == 3 else probability
+
+
+class CoxPartialLikelihood(BaseObjective):
+    """Cox partial likelihood within the batch, ties after Breslow. ``y`` holds the time, as a
+    rank that float32 can tell from the others, the event (0 or 1) and the row's weight,
+    which counts in the sums over the rows at risk. The raw output is the log hazard ratio."""
+
+    name = "cox"
+
+    def out_dim(self, y: np.ndarray) -> int:
+        return 1
+
+    def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
+        time, event, weight = y_true.unbind(dim=1)
+        score = raw_pred[:, 0]
+        order = torch.argsort(time, descending=True)
+        time = time[order]
+        last = torch.searchsorted(-time, -time, right=True) - 1  # of the rows with this time
+        # Sums of positive numbers from the largest time on: none loses its digits to a later
+        # one. The limit is e^80 below the largest score, near the smallest float32.
+        top = score.detach().max()
+        at_risk = weight[order] * torch.exp((score[order] - top).clamp(min=-80.0))
+        at_risk = at_risk.cumsum(dim=0)[last].clamp(min=torch.finfo(torch.float32).tiny)
+        loss = event[order] * (torch.log(at_risk) + top - score[order])
+        return torch.zeros_like(loss).scatter(0, order, loss)
 
 
 class _CallableObjective(BaseObjective):
@@ -309,7 +412,8 @@ def make_objective(
 
     Args:
         fn: ``(y_true, raw_pred) -> Tensor`` of shape ``(n,)`` — the
-            **unreduced** per-sample loss. ``raw_pred`` is ``(n, out_dim)``;
+            **unreduced** per-sample loss. ``raw_pred`` is ``(n, out_dim)``,
+            the batch of one ensemble member, so a loss may compare its rows;
             ``y_true`` is float32 ``(n, out_dim)`` (or int64 ``(n,)`` with
             ``target_dtype="int64"``). If ``fn`` is an ``nn.Module``, its
             parameters are trained jointly with the model.
@@ -347,8 +451,17 @@ _OBJECTIVE_REGISTRY: dict[str, type[BaseObjective]] = {
     MulticlassSoftmax.name: MulticlassSoftmax,
 }
 
+# These score every row on its own, so the rows of several ensemble members can share
+# a call. A custom objective, or a subclass of these, may compare the rows of a batch.
+ROWWISE_OBJECTIVES = frozenset([*_OBJECTIVE_REGISTRY.values(), GroupedHazard])
+
 
 def get_objective(name: str, **kwargs: object) -> BaseObjective:
     if name not in _OBJECTIVE_REGISTRY:
         raise ValueError(f"Unknown objective {name!r}. Available: {sorted(_OBJECTIVE_REGISTRY)}")
-    return _OBJECTIVE_REGISTRY[name](**kwargs)  # type: ignore[arg-type]
+    cls = _OBJECTIVE_REGISTRY[name]
+    accepted = list(inspect.signature(cls).parameters)
+    unknown = [key for key in kwargs if key not in accepted]
+    if unknown:
+        raise ValueError(f"objective {name!r} has no parameters {unknown}; it accepts {accepted}")
+    return cls(**kwargs)  # type: ignore[arg-type]

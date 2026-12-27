@@ -198,3 +198,36 @@ def test_backbone_towers_are_rejected(extra):
             auxiliary_target_cat_idx=2, auxiliary_class_order=[1, 2, 3], latent_dim=3,
             backbone_params={'hidden_sizes': [8], 'tower_groups': [[0], [1, 2, 3]], **extra}),
             n_num=4, cat_cardinalities=[3, 4, 4], out_dim=1)
+
+
+def fitted(backbone, **settings):
+    rng = np.random.default_rng(0)
+    x = pd.DataFrame(rng.normal(size=(60, 3)), columns=list('abc'))
+    x['target'] = np.resize(['0', '1', '2'], 60)
+    params = dict(parent_num_idx=[0, 1], parent_cat_idx=[], excluded_num_idx=[2],
+                  excluded_cat_idx=[0], auxiliary_target_cat_idx=0,
+                  auxiliary_class_order=[1, 2, 3], auxiliary_hidden_sizes=[8],
+                  backbone_params={'hidden_sizes': [8], **backbone})
+    return MasaClassifier(model='auxiliary_ordinal', model_params=params, random_state=0,
+                          cat_encoding='embedding', device='cpu', **settings
+                          ).fit(x, np.arange(60) % 5 == 0)
+
+
+def test_the_trainer_sees_the_decay_rule_of_the_backbone():
+    decayed = [fitted({'pytabkit_decay': flag}, n_epochs=1, learning_rate=.1, weight_decay=1.)
+               for flag in (False, True)]
+    a, b = (dict(est.model_.named_parameters()) for est in decayed)
+    # The rules differ where the learning rate has a factor, as for the scales.
+    assert not torch.equal(a['auxiliary.embedding.scaling.scale'],
+                           b['auxiliary.embedding.scaling.scale'])
+    with pytest.raises(ValueError, match='pytabkit_decay'):
+        fitted({'pytabkit_decay': True}, n_epochs=1, optimizer='sgd')
+
+
+def test_the_estimator_keeps_the_output_bias_of_the_backbone():
+    start = {'init_mode': 'std+he5', 'zero_init_output': False}
+    prior = np.log(.2 / .8)
+    replaced, kept = (fitted({**start, 'preserve_output_bias_init': flag}, n_epochs=0)
+                      .model_.output_layer.bias.item() for flag in (False, True))
+    assert replaced == pytest.approx(prior)
+    assert abs(kept - prior) > .01

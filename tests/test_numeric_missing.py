@@ -21,7 +21,7 @@ def _frame(n=400, seed=0):
     return df
 
 
-@pytest.mark.parametrize("scaler", ["quantile", "standard", "robust", "rssc", "none"])
+@pytest.mark.parametrize("scaler", ["quantile", "midrank", "standard", "robust", "rssc", "none"])
 @pytest.mark.parametrize("encoding", ["embedding", "onehot"])
 def test_only_columns_missing_in_fit_get_an_indicator(scaler, encoding):
     df = _frame()

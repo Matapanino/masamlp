@@ -8,7 +8,7 @@ import pytest
 from masamlp import MasaClassifier
 
 
-@pytest.mark.parametrize("model", ["tabr", "modernnca"])
+@pytest.mark.parametrize("model", ["tabr", "modernnca", "gnn"])
 def test_pickle_round_trip(model, clf_data):
     X, y, _, _ = clf_data
     fitted = MasaClassifier(model=model, n_epochs=1, device="cpu", random_state=0).fit(X, y)

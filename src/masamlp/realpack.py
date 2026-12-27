@@ -21,10 +21,11 @@ from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core.callbacks import EpochInfo
-from masamlp.core.objectives import apply_transform
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
+from masamlp.utils.notices import warn
+from masamlp.utils.validation import as_target
 
 
 def realpack_search_space(task: str = "regression") -> dict[str, Any]:
@@ -69,6 +70,9 @@ class _RealPack(BaseEstimator):
 
     def _template(self) -> BaseMasaModel:
         if self.estimator is not None:
+            kinds = MasaClassifier, MasaRegressor
+            if not isinstance(self.estimator, kinds):
+                raise TypeError(f"RealPack has no kind for {type(self.estimator).__name__}")
             return clone(self.estimator)
         params = {**realmlp_td_params(self._task), "n_epochs": 32, "ens_mode": "vectorized"}
         return (MasaClassifier if self._task == "classification" else MasaRegressor)(**params)
@@ -136,6 +140,11 @@ class _RealPack(BaseEstimator):
         candidates = self._template()
         if candidates.n_epochs < 1:
             raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
+        if candidates.snapshots is not None:
+            raise ValueError(
+                "RealPack ranks and refits members by their best epoch; its estimator needs "
+                "snapshots=None"
+            )
         if candidates.epoch_selection != "member":
             raise ValueError("RealPack ranks members one by one; use epoch_selection='member'")
         members = self._sample(candidates)
@@ -152,18 +161,20 @@ class _RealPack(BaseEstimator):
         )
 
         results = candidates._member_results
-        metric = candidates._resolve_metrics()[0]
+        rows = candidates.__dict__.pop("_eval_rows")
+        del candidates._tolerate_divergence  # a later fit of the estimator is no search
+        metric = candidates._resolve_metrics(candidates.objective_)[0]
         sign = 1.0 if metric.minimize else -1.0
         usable = [j for j, r in enumerate(results) if not r.diverged]
         if len(usable) < self.top_k:
-            raise ValueError(
+            warn(
                 f"only {len(usable)} of {self.n_members} members trained without diverging, "
-                f"fewer than top_k={self.top_k}; try lower learning rates"
+                f"fewer than top_k={self.top_k}: these are taken. Lower learning rates diverge less"
             )
         if self.selection == "top-k":
             chosen = sorted(usable, key=lambda j: (sign * results[j].best_score, j))[: self.top_k]
         else:
-            chosen = self._greedy(candidates, pairs[0], metric, sign, usable)
+            chosen = self._greedy(candidates, pairs[0], metric, sign, usable, rows)
 
         self.candidates_ = candidates
         self.selected_indices_ = chosen
@@ -189,20 +200,31 @@ class _RealPack(BaseEstimator):
             self.classes_ = candidates.classes_
         return self
 
-    def _greedy(self, est: BaseMasaModel, pair: tuple, metric: Any, sign: float, usable: list[int]):
-        """Repeatedly add the member that most improves the averaged prediction."""
-        y_true = est._encode_eval_target(np.asarray(pair[1]))
-        preds = est._member_predictions(pair[0], lambda raw: apply_transform(
-            raw, est.transform_name_))
+    def _greedy(
+        self,
+        est: BaseMasaModel,
+        pair: tuple,
+        metric: Any,
+        sign: float,
+        usable: list[int],
+        rows: Any = None,
+    ) -> list[int]:
+        """Repeatedly add the member that most improves the averaged prediction. ``rows``
+        as in ``EvalSet``: a row of the training table does not read its own label."""
+        y_true = est._encode_eval_target(as_target(pair[1]))
+        preds, weights = est._member_averages(pair[0], rows)  # as in predict
         inverse = est._inverse_target() or (lambda p: p)
         chosen: list[int] = []
-        for _ in range(self.top_k):
-            total = sum(preds[j] for j in chosen)
+        for _ in range(min(self.top_k, len(usable))):
+            total = sum(weights[j] * preds[j] for j in chosen)
+            count = sum(weights[j] for j in chosen)
             chosen.append(
                 min(
                     (j for j in usable if j not in chosen),
                     key=lambda j: sign
-                    * metric(y_true, inverse((total + preds[j]) / (len(chosen) + 1))),
+                    * metric(
+                        y_true, inverse((total + weights[j] * preds[j]) / (count + weights[j]))
+                    ),
                 )
             )
         return chosen
@@ -242,6 +264,7 @@ def _keep_members(est: BaseMasaModel, chosen: list[int]) -> BaseMasaModel:
         "member_evals_results_",
         "best_iterations_",
         "best_scores_",
+        "diverged_at_",
         "_member_results",
     ):
         setattr(result, name, [getattr(est, name)[j] for j in chosen])

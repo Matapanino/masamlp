@@ -122,6 +122,11 @@ def test_the_weights_travel_with_the_model(name, clf_data, tmp_path):
         np.testing.assert_allclose(a, b, atol=1e-6)
         moved = copy.deepcopy(model.model_).to(torch.float64)
         assert ("cand_w" in moved.state_dict()) == (model is fitted)
+    # A model with weights may start one without, and the other way round.
+    single = MasaClassifier(**kw).fit(X, y, sample_weight=weight)
+    for start, w in ((single, None), (plain, weight)):
+        nxt = MasaClassifier(**kw).fit(X, y, sample_weight=w, init_model=start)
+        assert ("cand_w" in nxt.model_.state_dict()) == (w is not None)
 
 
 @pytest.mark.parametrize("name", MODELS)
@@ -146,17 +151,39 @@ def test_a_weighted_regression_averages_with_the_weights():
     assert model.predict(rng.normal(size=(200, 3))).mean() == pytest.approx(0.8, abs=0.08)
 
 
-def test_members_on_several_devices_get_the_weights(clf_data, monkeypatch):
+@pytest.mark.parametrize("name", ["gnn", *MODELS])
+@pytest.mark.parametrize("kind", ["class", "number", "count"])
+def test_the_arrays_of_a_fit_stay_with_the_caller(name, kind):
+    """What the caller writes into X, y and sample_weight later changes no prediction."""
+    rng = np.random.default_rng(0)
+    X, new = rng.normal(size=(2, 60, 3)).astype(np.float32)
+    y = rng.poisson(3.0, 60).astype(np.float64) if kind == "count" else rng.normal(size=60)
+    y = (y > 0).astype(np.int64) if kind == "class" else y
+    weight = np.linspace(0.5, 1.5, 60, dtype=np.float32)
+    kw = dict(model=name, model_params=PARAMS.get(name), numeric_scaler="none", n_epochs=1,
+              device="cpu", random_state=0)  # fmt: skip
+    if kind == "class":
+        model = MasaClassifier(**kw)
+    else:
+        model = MasaRegressor(**kw, target_standardize=False)
+    model.fit(X, y, sample_weight=weight)
+    before = model.predict_proba(new) if kind == "class" else model.predict(new)
+    X[:], y[:], weight[:] = 0, 0, np.arange(60) == 0
+    after = model.predict_proba(new) if kind == "class" else model.predict(new)
+    np.testing.assert_array_equal(before, after)
+
+
+@pytest.mark.parametrize("name", ["gnn", "modernnca"])
+def test_members_on_several_devices_get_the_weights(name, clf_data, monkeypatch):
     X, y, X_test, _ = clf_data
     weight = np.random.default_rng(0).random(len(y)) ** 3
-    params = {"dim": 4, "sample_rate": 1.0}
-    kw = dict(
-        model="modernnca", n_ens=2, n_epochs=2, device="cpu", random_state=0, model_params=params
-    )
+    params = {"modernnca": {"dim": 4, "sample_rate": 1.0}, "gnn": {"neighbor_heads": 0}}[name]
+    kw = dict(model=name, n_ens=2, n_epochs=2, device="cpu", random_state=0, model_params=params)
     alone = MasaClassifier(**kw).fit(X, y, sample_weight=weight)
     monkeypatch.setattr(sklearn_mod, "resolve_device_plan", lambda d, n: [torch.device("cpu")] * 2)
     spread = MasaClassifier(**kw).fit(X, y, sample_weight=weight)
     for a, b in zip(alone.models_, spread.models_, strict=True):
         torch.testing.assert_close(a.cand_w, b.cand_w)
-    a, b = spread.predict_proba(X_test), alone.predict_proba(X_test)
-    np.testing.assert_allclose(a, b, atol=1e-5)  # no dropout, so no draw differs
+    if name == "modernnca":  # no dropout, so no draw differs
+        a, b = spread.predict_proba(X_test), alone.predict_proba(X_test)
+        np.testing.assert_allclose(a, b, atol=1e-5)

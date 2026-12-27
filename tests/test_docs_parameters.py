@@ -9,6 +9,7 @@ from masamlp.classifier import MasaClassifier
 from masamlp.models import _EMBEDDING_KEYS, _MODEL_REGISTRY, _NON_PARAM_KEYS
 from masamlp.realpack import RealPackClassifier, RealPackRegressor
 from masamlp.regressor import MasaRegressor
+from masamlp.survival import MasaSurvival
 
 _DOC = (Path(__file__).resolve().parents[1] / "docs" / "parameters.md").read_text(
     encoding="utf-8"
@@ -30,7 +31,8 @@ def test_builtin_model_params_are_documented():
 
 def test_estimator_params_are_documented():
     missing = []
-    for cls in (MasaRegressor, MasaClassifier, RealPackClassifier, RealPackRegressor):
+    for cls in (MasaRegressor, MasaClassifier, MasaSurvival, RealPackClassifier,
+                RealPackRegressor):
         for param in inspect.signature(cls.__init__).parameters:
             if param == "self":
                 continue

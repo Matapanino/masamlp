@@ -1,0 +1,281 @@
+# Fitting and validation
+
+How to choose the epoch, train on all rows, get out-of-fold predictions, also for rows in time
+order, start from a fitted model, continue an interrupted fit, and act on every epoch.
+
+The examples run from top to bottom, on a table that comes with scikit-learn:
+
+```python
+from sklearn.datasets import load_breast_cancer
+from sklearn.model_selection import train_test_split
+
+from masamlp import MasaClassifier, realmlp_td_params
+
+X_all, y_all = load_breast_cancer(return_X_y=True, as_frame=True)
+X, X_test, y, y_test = train_test_split(X_all, y_all, stratify=y_all, random_state=0)
+X_train, X_valid, y_train, y_valid = train_test_split(X, y, stratify=y, random_state=0)
+params = {**realmlp_td_params("classification"), "label_smoothing": 0.0}
+```
+
+## Refit on all rows
+
+```python
+search = MasaClassifier(**params, restore_best=True)
+search.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+search.best_iteration_, search.best_score_      # the best epoch, counted from 0, and its log loss
+final = search.refit(X, y)
+```
+
+`refit` trains a copy on all rows and stops it at the epoch that validated best,
+member by member for an ensemble. The learning-rate schedule keeps its original
+length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
+100-epoch schedule. With more rows, each epoch has more optimizer steps, unless
+all rows were one batch in the original fit: then they are in `refit` too.
+`batch_size="auto"` keeps the size it chose for the original fit.
+
+With a `validation_fraction` the `eval_set` is not needed: `fit` then holds out this share of its
+rows, drawn at random, and `refit` trains on them too. Rows that belong together, or are in time
+order, need an `eval_set` that keeps them apart.
+
+A plain `fit` on all rows has no rows left to choose an epoch with, and keeps the last one.
+For classification its probabilities can be much worse than those of the best epoch: a
+network that fits its training rows too closely grows too sure of itself.
+
+## One fit per fold
+
+```python
+from masamlp import cross_fit
+
+fitted = cross_fit(MasaClassifier(**params, restore_best=True), X, y, cv=5)
+fitted.oof_prediction_          # of every row, by the estimator that did not train on it
+fitted.oof_score_, fitted.fold_scores_
+fitted.predict_proba(X_test)    # the mean of the five estimators
+```
+
+Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
+estimator chooses its epoch on other rows and every row trains four of the five.
+With `checkpoint_dir=folder`, the same call goes on where it was interrupted.
+The estimators are in `estimators_`, their rows in `splits_`. For any other out-of-fold
+prediction ask `fitted.out_of_fold(lambda est, rows: est.predict_quantile(X.iloc[rows]))`,
+here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
+
+- **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
+  same folds, and all regressors do. For any other blend, such as a classifier with a
+  regressor, another target or another library, give the others `cv=fitted.splits_`.
+- **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
+  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. It is
+  clean without these, or if the estimator has a `validation_fraction`: every fold then chooses
+  on this share of its own training rows, which costs it these rows.
+  `sample_weight` counts in the training only, but rows of weight 0 are not scored.
+- **Columns made from targets.** In all these cases a column of `X` must not be made from the
+  targets of all rows, such as a mean per category. Make such a column for each fold, from its
+  training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.
+- **Rare classes.** Where fewer than ten of the rows that choose the epoch are outside the largest
+  class, `cross_fit` and `fit` warn: such a choice is mostly luck. For `cross_fit` a hundred equal
+  rows of one group say as much as one. Take fewer folds, or if there is one a larger
+  `validation_fraction`, or leave out `restore_best` and `early_stopping_rounds`: all `n_epochs`
+  are trained then. The `"auc"` of three or more classes is the mean over the classes, so that of
+  a class with one or two rows counts as much as any other, without a warning.
+- **Comparing settings.** The best of several `oof_score_` is too good, because it is the best one
+  partly by luck: the more settings you try and the fewer rows you have, the more so. This holds
+  for a fixed `n_epochs` that you chose by it, too. Score the setting that wins on rows that had
+  no part in the choice, or in time order choose by the earlier `fold_scores_` and score by the
+  last one.
+- **Starting from a fitted model.** The folds are clean only if the `init_model` has not seen the
+  rows that they hold out. Fit it on other rows, not on a part of `X`.
+- **Several seeds.** `n_ens=3` trains three networks in every fold and predicts their mean.
+- **Folds instead of seeds.** Four networks that each hold out other rows predict better than four
+  that share one `eval_set`. On 35 public tables with up to 10,000 training rows, the mean of the
+  four folds had a test loss 1.1% lower on average, and was better on 26: on 18 of 21 with classes
+  and on 8 of 14 with numbers to predict. The networks were the same on both sides, RealMLPs with
+  48 epochs and `hidden_sizes` of about `(120, 120, 120)`, and each learned from about as many
+  rows. With the usual 256 units it was 1.2%, and 25 tables.
+  Narrow networks are enough: four folds of them beat four networks with 256 units and one
+  `eval_set` as well, by 0.9% on average and on 25 tables, in 0.6 times the time on one thread of a
+  CPU. That gain was on tables with up to 4,000 training rows; on the 20 larger ones both were
+  level. On a GPU they may save no time.
+- **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
+- **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
+  [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
+  that are not in the table.
+- **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
+  `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
+  `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. Give either one what `cross_fit`
+  got for the fit, such as `sample_weight`, `ple_bins` and `init_model`; `refit` takes no
+  `callbacks`.
+
+## Folds in time order
+
+Each fold of `time_folds` holds out the rows of `test_days` days and learns only from rows whose
+target was complete before the first of them:
+
+```python
+import numpy as np
+from masamlp import time_folds
+
+time = np.arange(len(X)) // 5           # made up: one day or date for each row, here 5 rows a day,
+known, as_of = time + 2, time.max()     # whose targets are complete two days later
+folds = time_folds(time, known=known, as_of=as_of, test_days=7)
+estimator = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
+fitted = cross_fit(estimator, X, y, cv=folds)
+```
+
+Describe how you will predict:
+
+| What you will do | `known` | `test_days` | `gap` |
+|---|---|---|---|
+| Train every Sunday, predict the sales of each day of the week | (day of the row) | 7 | 0 |
+| Train every day, predict the sales of each of the next 7 days | (day of the row) | 7 | 0 |
+| Train every Sunday, predict each morning whether a machine fails within 30 days | 30 days after the row | 7 | 0 |
+| Train every day, predict which customers of today leave within 30 days | 30 days after the row | 1 | -1 |
+
+- `known` is the day on which the target of a row is complete, also where the event happened
+  sooner. Keep the rows that are not complete yet, or the quick ones would stand for their
+  whole day: their `known` is missing (`NaN`, `NaT`), and `y` may be, too.
+- Give the target an end if you can: whether an invoice is paid within 30 days, with a `known` 30
+  days after the row, not how long it takes. Else one that is never paid ends the folds at its
+  day, and without it the scores are too good, because the slowest are missing. Leave out only
+  rows of a kind that you will not predict, as those of a shop that closed.
+- A target that is complete after `D` days needs a table of at least `2 * D + 2 * test_days`
+  days: the last `D` days wait for theirs, and the rows to learn from end `D` days before those
+  held out.
+- `as_of` is the day of the table, the last one that the targets have seen, also if you train
+  later. Rows with a later `known` train no fold, and no fold holds out the days from the first
+  of them on.
+- `gap` is the number of days between `as_of` and the first one that you predict: 0, the
+  default, if that is the next, and -1 if it is `as_of` itself.
+- Features may use only what you know when you predict. The forecast that is made on Sunday for
+  Friday does not know the sales of Thursday.
+- Rows that no fold held out are NaN in `oof_prediction_`. A fold with few rows to learn from
+  counts in `oof_score_` like the others, so look at `fold_scores_` as well.
+- Where a fold holds out few rows, such as one day of three shops, let them not choose the epoch:
+  leave out `restore_best`. Or set a `validation_fraction`, as here. It draws its rows from all
+  days that the fold learns from, not from the latest ones. If rows of neighboring days are alike,
+  such as those of one customer, they choose too late an epoch. Then leave `n_epochs` as it is and
+  set `stop_epoch` to one that was good for the folds before.
+- For new rows, prefer the last fold's model to the mean of all, because it learned from the most
+  rows. Its `refit` must not learn from rows that are not complete, as the folds did not: with
+  `done = known <= as_of` it is `fitted.estimators_[-1].refit(X[done], y[done])`, or without
+  `restore_best` `clone(estimator).fit(X[done], y[done])`.
+- If the targets of some rows come much later than the others', such as those of one shop, they
+  end the folds of all, and a warning names the first such day. Then make the folds and the score
+  of that shop on their own: without its rows the score says nothing about it.
+- `MasaSurvival` learns from rows that are not complete too, as far as they were watched. How to
+  cut them off at the first day of each fold is in [survival.md](survival.md#one-fit-per-fold).
+
+These folds predict people, shops or devices that the model knows from earlier days. If you will
+predict others, hold out a part of them as well, and learn from the rest:
+
+```python
+person = np.arange(len(X)) % 25                 # made up: whose row it is
+new = np.isin(person, np.unique(person)[::5])   # better: a fifth of them drawn at random
+folds = [(train[~new[train]], held[new[held]]) for train, held in folds]
+fitted = cross_fit(estimator, X, y, cv=folds, groups=person)
+```
+
+## Start from a fitted model
+
+```python
+X_other, X_own, y_other, y_own = train_test_split(  # made up: related rows, and your own
+    X_train, y_train, test_size=0.3, stratify=y_train, random_state=0)
+first = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
+first.fit(X_other, y_other)
+
+slower = {**params, "learning_rate": 0.1 * params["learning_rate"]}
+model = MasaClassifier(**slower, restore_best=True)
+model.fit(X_own, y_own, eval_set=[(X_valid, y_valid)], init_model=first)
+```
+
+The second fit starts from the weights of the first one. It also keeps its scales,
+categories, bins, class order and target scale, because the weights depend on them, and with
+`gnn` the columns that connect rows. (`MasaSurvival` takes the curve of the new rows instead:
+see [survival.md](survival.md#starting-from-a-fitted-model).)
+A category that only the second table has is treated as unknown. Training settings
+such as the learning rate, dropout or number of epochs may differ. Compare the result
+with a model trained on your own rows alone, and with one trained on both tables at once. Do so on
+rows that no part of the first fit has seen: `cross_fit(..., init_model=first)` on a table with rows
+that `first` was trained on gives scores that are too good.
+
+## If the training diverges
+
+A learning rate that is too high for the data can make the loss infinite after some good epochs.
+With `restore_best` or `early_stopping_rounds` the fit then ends at its best epoch before that and
+warns, and the other members of an ensemble go on. `diverged_at_` holds the epoch for each member,
+or `None`. The member still counts in the mean, so compare its score in `best_scores_` with those
+of the others: an epoch before the end can be a bad one. Without `restore_best` and
+`early_stopping_rounds`, with `epoch_selection="ensemble"`, for `ens_mode="vectorized"` in float16
+or if no epoch was good, it is a `NonFiniteError`: lower the `learning_rate`, or set `grad_clip`.
+In `refit` it is one as well, and a member that diverged in the fit brings a warning there: with
+more rows an epoch has more steps, and the best one may come after the end.
+After a change, fit again before the `refit`, because its epochs were chosen with the old settings.
+
+## Continue an interrupted fit
+
+```python
+model = MasaClassifier(**params, restore_best=True)
+model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1")
+```
+
+If the machine goes away, run the same lines again. The fit continues after the
+last saved epoch and ends at the same model as a fit that was never interrupted;
+members that had finished are loaded. This needs the same data, settings and
+masamlp version. Otherwise you get an error that names what differs, instead of the
+old model. On another kind of device the fit goes on without an error, but with other
+dropout masks and rounding.
+
+A custom objective, metric or `batch_transform` is compared too: its code, the
+variables it uses and the values it holds. Some of those may change without changing
+the training, such as a start time or a list of past scores. Pass their names from
+the error, and the fit continues (`["eval_metric"]` skips the whole metric):
+
+```python
+from masamlp import make_metric
+
+history = []
+
+def brier(y_true, p):
+    history.append(float(np.mean((p - y_true) ** 2)))
+    return history[-1]
+
+model = MasaClassifier(**params, eval_metric=make_metric(brier, minimize=True), restore_best=True)
+model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], checkpoint_dir="run2")
+
+# Again, after an interruption. By now the history holds other values.
+model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], checkpoint_dir="run2",
+          checkpoint_ignore=["eval_metric._fn.history"])
+```
+
+Not compared: code inside a module that is called by name (`my_losses.focal`),
+settings inside another library's object, and the current values of weights that the
+objective itself trains (freeze a teacher model inside it with `requires_grad_(False)`,
+and its weights are compared). An objective that changes while it trains must keep that
+state in `nn.Module` buffers or parameters, because only those are saved. To continue in
+the same session, give a new one of these: the interrupted fit has changed the old one.
+
+`refit` and RealPack's `fit` and `refit` accept `checkpoint_dir` too. Saving takes
+at most about 5% of the training time, so very short epochs are not all saved.
+
+## Act on every epoch
+
+```python
+from time import monotonic
+
+deadline = monotonic() + 3600
+
+def log(info):
+    print(info.epoch, info.train_loss, info.evals_result)
+    if monotonic() > deadline:
+        info.stop()                         # ends the training after this epoch
+
+model = MasaClassifier(**params, restore_best=True)
+model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], callbacks=[log])
+```
+
+`info.train_loss` and `info.evals_result` are keyed by ensemble member, and
+`info.state_dict(member)` copies a member's current weights. Read them during the
+call; what a callback returns is ignored. With `n_ens > 1` in the default `ens_mode="loop"`, the
+members are trained one after the other and `info.stop()` ends only one of them: past a deadline
+each later one would stop after its first epoch and still count in the mean. There, raise an
+exception instead, and go on with the same call and `checkpoint_dir`. A fit that a callback
+stopped continues with the same call if it had a `checkpoint_dir`. That also holds when the call
+was interrupted later: members stopped before then train on until the callback stops them again.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 
 import numpy as np
@@ -248,6 +249,36 @@ def test_full_default_depth_depends_on_numeric_embedding():
     assert len(raw.backbone) == 3
     assert len(embedded.backbone) == 2
     assert len(mini.backbone) == 3
+
+
+@pytest.mark.parametrize("embedding", ["pbld", "plr", "periodic"])
+def test_a_table_without_numbers_has_no_numeric_embedding(embedding):
+    """``TabM.make`` takes ``num_embeddings=None`` only for such a table."""
+    for params in ({"variant": "full"}, {"variant": "mini", "official_adapter_init": True}):
+        torch.manual_seed(0)
+        plain = build_model("tabm", {**params, "d": 8, "k": 4}, 0, [5, 3], 1)
+        torch.manual_seed(0)
+        asked = build_model("tabm", {**params, "d": 8, "k": 4}, 0, [5, 3], 1, embedding)
+        assert len(asked.backbone) == 3
+        assert plain.state_dict().keys() == asked.state_dict().keys()
+        for key, value in plain.state_dict().items():
+            assert torch.equal(value, asked.state_dict()[key]), key
+
+
+def test_a_saved_model_keeps_the_depth_it_was_trained_with(tmp_path):
+    """Up to 0.16 such a table got two blocks if a numeric embedding was asked for."""
+    X = np.random.default_rng(0).choice(list("abc"), size=(60, 2))
+    model = MasaClassifier(
+        model="tabm", num_embedding="pbld", n_epochs=1, device="cpu", random_state=0,
+        model_params={"variant": "full", "d": 8, "k": 2, "n_blocks": 2},
+    ).fit(X, (X[:, 0] == "a").astype(int))
+    model.save_model(tmp_path / "m")
+    manifest = json.loads((tmp_path / "m/manifest.json").read_text())
+    del manifest["params"]["model_params"]["n_blocks"]
+    del manifest["fitted"]["resolved_model_params"]["n_blocks"]
+    (tmp_path / "m/manifest.json").write_text(json.dumps(manifest))
+    loaded = MasaClassifier.load_model(tmp_path / "m")
+    np.testing.assert_array_equal(model.predict_proba(X), loaded.predict_proba(X))
 
 
 @pytest.mark.skipif(not _HAS_PLE_ORACLE, reason="PLE parity oracle is not installed")

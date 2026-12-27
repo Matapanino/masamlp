@@ -20,6 +20,8 @@ Implementation notes vs the original:
   (see models/retrieval.py for the invalidation rules).
 - During training the trainer exposes the batch's candidate indices
   (``wants_batch_indices``) so each row can exclude itself from its context.
+  A prediction for a training row does not: the row is its own nearest neighbor
+  and shows its label. Judge the model by other rows (out-of-fold predictions).
 """
 
 from __future__ import annotations
@@ -87,8 +89,6 @@ class TabR(RetrievalBase):
         candidate_chunk_size: int = 8192,
     ) -> None:
         super().__init__()
-        if out_dim > 1 and n_label_classes is None:
-            raise ValueError("tabr does not support multi-output regression")
         self._eval_sync_override: int | None = None
         self.embedding = embedding
         self.context_size = context_size
@@ -106,7 +106,7 @@ class TabR(RetrievalBase):
 
         # >>> retrieval
         if n_label_classes is None:
-            self.label_encoder: nn.Module = nn.Linear(1, d_main)
+            self.label_encoder: nn.Module = nn.Linear(out_dim, d_main)
             bound = 1.0 / math.sqrt(2.0)
             nn.init.uniform_(self.label_encoder.weight, -bound, bound)
             nn.init.uniform_(self.label_encoder.bias, -bound, bound)
@@ -160,18 +160,7 @@ class TabR(RetrievalBase):
             if penalty is not None:
                 dists = dists.float() + penalty[start:stop]
             if exclude is not None:
-                # Scatter +inf into each row's excluded column with static
-                # shapes; a nonzero() row gather has a data-dependent size
-                # (recompile per batch on XLA, host sync for the size on
-                # CUDA). Rows whose exclusion lies outside this chunk write
-                # their current value back.
-                local = exclude - start
-                in_chunk = (local >= 0) & (local < stop - start)
-                col = local.clamp(0, stop - start - 1).unsqueeze(1)
-                cur = dists.gather(1, col)
-                dists.scatter_(
-                    1, col, torch.where(in_chunk.unsqueeze(1), torch.inf, cur)
-                )
+                self._hide_rows(dists, exclude, start, torch.inf)
             vals, idx = dists.topk(min(m, stop - start), dim=1, largest=False)
             idx = idx + start
             if best_vals is not None:
@@ -188,8 +177,8 @@ class TabR(RetrievalBase):
         self._require_batch_indices()
         x, k = self._encode(x_num, x_cat)
         n_candidates = self.cand_y.shape[0]
-        excluding_self = self.training and self.current_batch_indices is not None
-        m = min(self.context_size, n_candidates - int(excluding_self))
+        exclude = self.current_batch_indices if self.training else self.query_rows
+        m = min(self.context_size, n_candidates - int(exclude is not None))
         if m < 1:
             raise ValueError("TabR needs at least 2 training rows for retrieval")
 
@@ -206,7 +195,6 @@ class TabR(RetrievalBase):
                     self._eval_cache_set(cand_k)
             else:
                 cand_k = self._candidate_keys()
-            exclude = self.current_batch_indices if excluding_self else None
             context_idx = self._search_topk(k, cand_k, m, exclude)  # (B, m)
 
         batch_size = k.shape[0]
@@ -224,7 +212,7 @@ class TabR(RetrievalBase):
         if isinstance(self.label_encoder, nn.Embedding):
             label_emb = self.label_encoder(y_ctx.long())
         else:
-            label_emb = self.label_encoder(y_ctx.float().reshape(-1, 1))
+            label_emb = self.label_encoder(y_ctx.float().reshape(len(flat), -1))
         values = label_emb.reshape(batch_size, m, -1) + self.value_transform(
             k[:, None, :] - ctx_k
         )

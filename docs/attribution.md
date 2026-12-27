@@ -23,14 +23,16 @@ stopping on any metric), not the model designs.
   candidate sampling, diagonal self-exclusion).
 - **TabM** — Gorishniy, Kotelnikov, Babenko, *TabM: Advancing Tabular Deep
   Learning with Parameter-Efficient Ensembling*, ICLR 2025
-  (arXiv:2410.24210). Implemented from the paper: the TabM-mini structure
-  (shared backbone, per-member embedding adapter and output heads). The
-  adapter initialization `N(1, adapter_std)` is masaMLP's own — the paper's
-  per-layer sign adapters measured worse than a single model here. Official
-  repository: yandex-research/tabm (MIT). The `realm` model implements the
-  paper's **full** BatchEnsemble variant instead (per-layer `r`/`s` adapters,
-  per-member biases and heads) over the RealMLP trunk below; the combination
-  is masaMLP's, not either paper's.
+  (arXiv:2410.24210). Implemented from the paper; official repository:
+  yandex-research/tabm (MIT). The `tabm` model has both variants.
+  `variant="mini"`, the default, is the TabM-mini structure (shared backbone,
+  per-member embedding adapter and output heads). Its adapter initialization
+  `N(1, adapter_std)` is masaMLP's own — the paper's per-layer sign adapters
+  measured worse than a single model here. `variant="full"` is the paper's
+  TabM, **full** BatchEnsemble (per-layer `r`/`s` adapters, per-member biases
+  and heads), with the official initialization. The `realm` model puts full
+  BatchEnsemble over the RealMLP trunk below; the combination is masaMLP's,
+  not either paper's.
 - **Numeric embeddings (PLR / periodic)** — Gorishniy, Rubachev, Babenko,
   *On Embeddings for Numerical Features in Tabular Deep Learning*, NeurIPS
   2022 (arXiv:2203.05556). Reference: `rtdl_num_embeddings` (MIT).
@@ -49,6 +51,12 @@ stopping on any metric), not the model designs.
   ICLR 2024 (arXiv:2307.14338). Clean-room reimplementation following the
   MIT-licensed official repository (yandex-research/tabular-dl-tabr), using
   torch-native search instead of faiss.
+- **Row graph (`gnn`)** — masaMLP's own design, built on three published ideas:
+  random effects around a network (Simchoni, Rosset, *Using Random Effects to Account
+  for High-Cardinality Categorical Features and Repeated Measures in Deep Neural
+  Networks*, NeurIPS 2021; arXiv:2206.03314), residual propagation (Jia, Benson, 2020,
+  arXiv:2002.08274; Huang et al., *Correct and Smooth*, 2021, arXiv:2010.13993) and
+  learned soft neighborhoods (ModernNCA). No code was reused.
 - **GANDALF** — Joseph, Raj, *GANDALF: Gated Adaptive Network for Deep
   Automated Learning of Features*, 2022 (arXiv:2207.08548). Clean-room
   reimplementation following the MIT-licensed reference in pytorch_tabular
@@ -65,12 +73,23 @@ stopping on any metric), not the model designs.
 - **Autoregressive generative classifier (`gpt`)** — implemented in-house from
   published ideas: averaging over random column orders from Uria, Murray,
   Larochelle, *A Deep and Tractable Density Estimator*, ICML 2014
-  (arXiv:1310.1757); Transformers over table columns with permuted orders and
+  (arXiv:1310.1757), and training any-order autoregressive models from Shih, Sadigh,
+  Ermon, *Training and Inference on Any-Order Autoregressive Models the Right Way*,
+  NeurIPS 2022 (arXiv:2205.13554); Transformers over table columns with permuted orders and
   digit tokens from Borisov et al., *Language Models are Realistic Tabular Data
   Generators* (arXiv:2210.06280), and Solatorio, Dupriez, *REaLTabFormer*
   (arXiv:2302.02041); per-column discretization from Tiwald et al., *TabularARGN*
   (arXiv:2501.12012). Using the density for Bayes-rule classification, the
   coarse-to-fine tokenizer and the paired reverse orders are masaMLP's composition.
+- **xRFM (`xrfm`)** — Beaglehole, Holzmüller, Radhakrishnan, Belkin, *xRFM:
+  Accurate, scalable, and interpretable feature learning models for tabular data*, 2025
+  (arXiv:2508.10053), built on the recursive feature machine of Radhakrishnan,
+  Beaglehole, Pandit, Belkin, *Mechanism of feature learning in deep fully connected
+  networks and kernel machines that recursively learn features*, 2022 (arXiv:2212.13881).
+  Written for masaMLP, following the MIT-licensed `xrfm` package, whose metric updates
+  and predictions a test repeats. Only one dense leaf, without the tree. The choice of the
+  settings on held-out training rows, the median bandwidth, the landmarks and the map to
+  probabilities are masaMLP's.
 - **Ghost Batch Normalization** — Hoffer, Hubara, Soudry, *Train longer,
   generalize better*, NeurIPS 2017 (arXiv:1705.08741).
 - **sparsemax** — Martins, Astudillo (ICML 2016); **1.5-entmax** — Peters,

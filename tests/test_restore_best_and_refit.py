@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
@@ -67,6 +69,25 @@ def test_refit_without_a_selected_epoch(data):
     est = MasaClassifier(**_KW).fit(x, y, eval_set=[(xv, yv)])
     with pytest.raises(ValueError, match="restore_best"):
         est.refit(x, y)
+
+
+def test_refit_asks_for_forgotten_weights(tmp_path, data):
+    """Without a word the new model would be one without weights."""
+    x, y, xv, yv = data
+    kw, weight = {**_KW, "n_epochs": 2, "restore_best": True}, np.linspace(1, 3, 80)
+    model = MasaClassifier(**kw).fit(x, y, weight, eval_set=[(xv, yv)])
+    model.save_model(str(tmp_path / "m"))
+    for one in (model, MasaClassifier.load_model(str(tmp_path / "m"))):
+        with pytest.warns(UserWarning, match="fitted with a sample_weight.* not repeat") as given:
+            one.refit(x, y)
+        assert len(given) == 1 and given[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        again = model.refit(x, y, weight)
+        MasaClassifier(**kw, class_weight="balanced").fit(x, y, eval_set=[(xv, yv)]).refit(x, y)
+    with pytest.warns(UserWarning, match="not repeat"):
+        again.set_params(stop_epoch=None, restore_best=True).fit(
+            x, y, weight, eval_set=[(xv, yv)]).refit(x, y)
 
 
 def test_refit_after_loading(tmp_path, data):
@@ -164,6 +185,17 @@ def test_refit_batch_size_counts_the_rows_that_were_trained(data, monkeypatch):
     assert len(x) > 60 and est.batch_size_ is None  # 40 rows were one full batch
 
 
+def test_refit_keeps_one_batch_that_the_last_row_had_joined(data):
+    x, y, xv, yv = data
+    est = MasaClassifier(model="resnet", model_params={"d": 8, "n_blocks": 1}, n_epochs=2,
+                         device="cpu", restore_best=True, batch_size=len(x) - 1, random_state=0)
+    assert est.fit(x, y, eval_set=[(xv, yv)]).batch_size_ is None
+    est.set_params(batch_size=len(x) - 2)
+    assert est.fit(x, y, eval_set=[(xv, yv)]).batch_size_ == len(x) - 2
+    est.set_params(batch_size=len(x) - 1, drop_last=True)  # one batch, but not of all rows
+    assert est.fit(x, y, eval_set=[(xv, yv)]).batch_size_ == len(x) - 1
+
+
 @pytest.mark.parametrize("size", [0, -1])
 def test_a_batch_size_without_rows_is_an_error(data, size):
     x, y, *_ = data
@@ -171,3 +203,16 @@ def test_a_batch_size_without_rows_is_an_error(data, size):
                          device="cpu").fit(x, y)
     with pytest.raises(ValueError, match="eval_batch_size"):
         est.set_params(eval_batch_size=size).predict_proba(x)
+
+
+@pytest.mark.parametrize("model", ["realmlp", "resnet"])
+@pytest.mark.parametrize("batch_size, updates", [(80, 1), (256, 1), ("auto", 1), (40, 4), (64, 3)])
+def test_validation_rows_do_not_split_a_full_batch(data, model, batch_size, updates):
+    x, y, xv, yv = data
+    calls = []
+    est = MasaClassifier(model=model, n_epochs=4, batch_size=batch_size, restore_best=True,
+                         batch_transform=lambda batch: calls.append(len(batch)) or batch,
+                         device="cpu").fit(x, y, eval_set=[(xv, yv)])  # fmt: skip
+    calls.clear()
+    est.refit(np.concatenate([x, xv]), np.concatenate([y, yv]))
+    assert len(calls) == updates * (est.best_iteration_ + 1)

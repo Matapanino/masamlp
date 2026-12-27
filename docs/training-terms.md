@@ -83,9 +83,9 @@ risks are `5` and `13`, giving **9**. The old pooled denominator gave
 `62 / 6 = 10.333333`. If the second member's weights are both zero, the new
 risk is `5 / 2 = 2.5`. This deliberately repairs the documented contract
 mismatch identified in the review §1. Unit-weight behavior is unchanged;
-shared batches keep the original flattened weighted reduction. Objectives,
-including customs, still receive flattened `(b*k, out)` predictions and
-aligned targets. Prediction remains the member mean on the transformed scale.
+shared batches keep the original flattened weighted reduction. Built-in objectives
+still receive flattened `(b*k, out)` predictions and aligned targets; a custom one is
+called once per member with `(b, out)`. Prediction remains the member mean on the transformed scale.
 
 ## Example: auxiliary head and final-parameter shrinkage
 

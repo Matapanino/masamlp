@@ -2,8 +2,8 @@
 predictions on the prediction scale — probabilities for classification, the
 original target scale for regression — shaped ``(n, m[, C])`` with
 ``m = n_ens * k`` members ordered outer-major. The frozen invariant: the mean
-over the member axis reproduces ``predict`` / ``predict_proba`` (uniform
-two-stage mean; affine inverse-standardization commutes). k-less
+over the member axis reproduces ``predict`` / ``predict_proba`` (two-stage
+mean, weighted when ``k`` differs; affine inverse-standardization commutes). k-less
 architectures expose their ``n_ens`` outer members; tabm contributes ``k``
 inner members per outer member."""
 
@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import torch
 from sklearn.exceptions import NotFittedError
 
+from masamlp import RealPackRegressor
 from masamlp.classifier import MasaClassifier
+from masamlp.core.metrics import get_metric
 from masamlp.regressor import MasaRegressor
 
 TABM = {"k": 4, "d": 16, "n_blocks": 1}
@@ -158,3 +161,39 @@ def test_not_fitted_raises():
         MasaRegressor().predict_members(np.zeros((3, 2)))
     with pytest.raises(NotFittedError):
         MasaClassifier().predict_proba_members(np.zeros((3, 2)))
+
+
+def _mixed_sizes(cls, X, y, sizes=(2, 8), **kwargs):
+    return cls(
+        model="tabm", model_params={"d": 16, "n_blocks": 1}, n_ens=len(sizes),
+        member_params=[{"model_params": {"k": k}} for k in sizes],
+        device="cpu", random_state=0, **{"n_epochs": 3, **kwargs},
+    ).fit(X, y)
+
+
+@pytest.mark.parametrize("ens_mode", ["loop", "vectorized"])
+def test_every_member_counts_the_same_whatever_its_siblings(
+    clf_data, multiclass_data, reg_data, ens_mode
+):
+    for X, y, X_test, _ in (clf_data, multiclass_data):
+        m = _mixed_sizes(MasaClassifier, X, y, ens_mode=ens_mode)
+        members = m.predict_proba_members(X_test)
+        assert members.shape[1] == 10
+        np.testing.assert_allclose(members.mean(axis=1), m.predict_proba(X_test), **TOL)
+    X, y, X_test, _ = reg_data
+    m = _mixed_sizes(MasaRegressor, X, y, ens_mode=ens_mode)
+    np.testing.assert_allclose(m.predict_members(X_test).mean(axis=1), m.predict(X_test), **TOL)
+    assert m._predict_transformed(X_test).dtype == np.float32
+
+
+def test_greedy_selection_scores_the_average_that_predict_returns(reg_data):
+    X, y, _, _ = reg_data
+    est = _mixed_sizes(MasaRegressor, X, y, (8, 1, 8), n_epochs=0, target_standardize=False)
+    with torch.no_grad():
+        for model, constant in zip(est.models_, (0.4, -0.5, -0.6), strict=True):
+            model.output_layer.weight.zero_()
+            model.output_layer.bias.fill_(constant)
+    pack = RealPackRegressor(MasaRegressor(), top_k=2)
+    # 0.4 is best alone. Its average with -0.5 is -0.05 per network, 0.3 per member.
+    chosen = pack._greedy(est, (X, np.zeros(len(X))), get_metric("rmse"), 1.0, [0, 1, 2])
+    assert chosen == [0, 2]

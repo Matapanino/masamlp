@@ -19,6 +19,8 @@ from masamlp.models.base import TokenEmbedding
 
 
 class _PostNormBlock(nn.Module):
+    plain_attention = False  # True: without the kernels of PyTorch, see fit_vectorized
+
     def __init__(self, d_token: int, n_heads: int, ffn_d_hidden: int, dropout: float) -> None:
         super().__init__()
         self.attention = nn.MultiheadAttention(
@@ -35,13 +37,14 @@ class _PostNormBlock(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x: Tensor) -> Tensor:
-        attn, _ = self.attention(x, x, x, need_weights=False)
+        attn, _ = self.attention(x, x, x, need_weights=self.plain_attention)
         x = self.norm1(x + self.dropout(attn))
         return self.norm2(x + self.dropout(self.ffn(x)))
 
 
 class TabTransformer(nn.Module):
     embedding_kind = "tokens"
+    amp_auto = "fp16"  # as FTTransformer: .57 and .61 of the time
 
     def __init__(
         self,

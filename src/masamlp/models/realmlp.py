@@ -44,10 +44,10 @@ from torch import Tensor, nn
 
 from masamlp.core.schedules import resolve_schedule
 from masamlp.models.base import FeatureEmbedding, _resolve_column_idx
-from masamlp.models.layers import ScalingLayer
+from masamlp.models.layers import Mish, ScalingLayer, mish
 
 _ACTIVATIONS: dict[str, Callable[[Tensor], Tensor]] = {
-    "mish": torch.nn.functional.mish,
+    "mish": mish,
     "selu": torch.selu,
     "relu": torch.relu,
     "silu": torch.nn.functional.silu,
@@ -256,7 +256,7 @@ class _RealMLPTower(nn.Module):
         super().__init__()
         self.register_buffer("indices", torch.tensor(sorted(coordinates), dtype=torch.int64))
         fn = _ACTIVATIONS[activation]
-        act_cls = {"mish": nn.Mish, "selu": nn.SELU, "relu": nn.ReLU, "silu": nn.SiLU}[activation]
+        act_cls = {"mish": Mish, "selu": nn.SELU, "relu": nn.ReLU, "silu": nn.SiLU}[activation]
         layers: list[nn.Module] = []
         d_in = len(coordinates)
         for width in hidden_sizes:
@@ -358,7 +358,7 @@ class RealMLPNet(nn.Module):
         if scale_position == "first_layer" and embedding.scaling is not None:
             embedding.scaling = None
         fn = _ACTIVATIONS[activation]
-        act_cls = {"mish": nn.Mish, "selu": nn.SELU, "relu": nn.ReLU, "silu": nn.SiLU}[activation]
+        act_cls = {"mish": Mish, "selu": nn.SELU, "relu": nn.ReLU, "silu": nn.SiLU}[activation]
         layers: list[nn.Module] = []
         d_in = embedding.d_out
         groups = None
@@ -379,7 +379,7 @@ class RealMLPNet(nn.Module):
         if self.towers is None or tower_remainder:
             # None and one full group retain the original dense construction,
             # including parameter registration order and every RNG draw.
-            for i, width in enumerate(hidden_sizes):
+            for i, width in enumerate(tower_widths if self.towers is None else hidden_sizes):
                 if i == 0 and groups is not None and len(groups) > 1:
                     layers.append(GroupedNTPLinear(d_in, width, groups))
                 else:
@@ -392,14 +392,17 @@ class RealMLPNet(nn.Module):
                         else nn.Dropout(dropout)
                     )
                 d_in = width
+            if layers and groups is None:
+                layers[0].in_features = getattr(embedding, "fan_in", embedding.d_out)
             self.trunk = nn.Sequential(*layers)
         self.remainder_layer: NTPLinear | None = None
         if self.towers is not None:
             if self.trunk is not None:
                 self.remainder_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
+                nn.init.zeros_(self.remainder_layer.bias)  # one start value: the output layer's
             d_in = len(self.towers) * tower_widths[-1]
         self.output_layer = NTPLinear(d_in, out_dim, zero_init=zero_init_output)
-        if scale_position == "first_layer":
+        if scale_position == "first_layer" and getattr(embedding, "num_scaling", True):
             self.front_scale = ScalingLayer(embedding.d_out)
         # Additive linear skip (0.9.1): a linear map from a subset of the
         # model's numeric inputs straight onto the logits. Zero-initialized,
@@ -504,6 +507,7 @@ class RealMLPNet(nn.Module):
         else:
             if self.remainder_layer is not None and not self.zero_init_output:
                 self.remainder_layer.data_init_(dense, bias_mode)
+                self.remainder_layer.bias.zero_()
             outputs = []
             for tower in self.towers:
                 branch = h.index_select(1, tower.indices)

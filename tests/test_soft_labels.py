@@ -152,12 +152,112 @@ def test_soft_target_early_stopping_uses_hard_eval_labels(binary_data):
         )
 
 
-def test_multiclass_soft_targets_raise_clear_error(binary_data):
-    X, y_hard, _, _, _ = binary_data
-    distribution = np.eye(3, dtype=np.float32)[y_hard]
+@pytest.fixture
+def class_probabilities(binary_data):
+    """Three hard classes and a softened matrix of them."""
+    X = binary_data[0]
+    hard = np.digitize(X[:, 0], [-0.4, 0.4])
+    return hard, 0.7 * np.eye(3)[hard] + 0.1
 
-    with pytest.raises(ValueError, match="multiclass soft targets are not supported"):
-        _estimator("realmlp").fit(X, distribution)
+
+@pytest.mark.parametrize("model", _FAMILY_PARAMS)
+@pytest.mark.parametrize("params", [{}, {"label_smoothing": 0.1, "class_weight": {2: 3.0}}])
+def test_a_one_hot_matrix_equals_hard_labels(model, params, binary_data, class_probabilities):
+    X, _, _, X_valid, _ = binary_data
+    hard, _ = class_probabilities
+    a, b = (_estimator(model).set_params(**params).fit(X, y) for y in (hard, np.eye(3)[hard]))
+    _assert_same_fit(a, b, X_valid)
+    np.testing.assert_array_equal(a.classes_, b.classes_)
+
+
+@pytest.mark.parametrize("model", _FAMILY_PARAMS)
+def test_model_family_fits_class_probabilities(model, binary_data, class_probabilities):
+    X, _, _, X_valid, _ = binary_data
+    hard, soft = class_probabilities
+    weight = np.linspace(0.5, 2.0, len(X))
+    weight[::5] = 0.0
+    hidden = np.where(weight[:, None] == 0, -999.0, soft)  # those rows are not read
+    fitted = [_estimator(model).fit(X, y, sample_weight=weight) for y in (soft, hidden)]
+    _assert_same_fit(*fitted, X_valid)
+    assert fitted[0].classes_.tolist() == [0, 1, 2]
+    proba = fitted[0].predict_proba(X_valid)
+    assert proba.shape == (len(X_valid), 3) and np.isfinite(proba).all()
+
+
+def test_class_probabilities_reach_cross_entropy_unchanged(class_probabilities):
+    _, soft = class_probabilities
+    objective, encoded = MasaClassifier()._setup_target(soft)
+    raw = torch.randn(len(soft), 3, generator=torch.Generator().manual_seed(0))
+    got = objective.per_sample_loss(objective.prepare_target(encoded), raw)
+    want = -(torch.tensor(soft).float() * torch.log_softmax(raw, dim=1)).sum(dim=1)
+    torch.testing.assert_close(got, want)
+    np.testing.assert_allclose(objective.init_bias(encoded), np.log(soft.mean(axis=0)), rtol=1e-6)
+
+
+def test_two_columns_equal_the_probability_of_the_second_class(binary_data):
+    X, _, y_soft, X_valid, _ = binary_data
+    matrix = np.stack([1 - y_soft, y_soft], axis=1)
+    _assert_same_fit(*(_estimator("resnet").fit(X, y) for y in (y_soft, matrix)), X_valid)
+
+
+def test_a_class_without_rows_keeps_its_column(binary_data):
+    X, y_hard, _, _, _ = binary_data
+    fitted = _estimator("resnet").fit(X, np.eye(3)[y_hard])
+    assert fitted.classes_.tolist() == [0, 1, 2]
+    assert fitted.predict_proba(X).shape == (len(X), 3)
+
+
+@pytest.mark.parametrize("rows", [3, 30])
+def test_a_matrix_of_eval_labels_is_an_error(rows):
+    X, y = np.random.default_rng(0).normal(size=(30, 2)), np.arange(30) % 3
+    with pytest.raises(ValueError, match="eval_set labels must be hard labels.* a vector"):
+        _estimator("resnet").fit(X, np.eye(3)[y], eval_set=[(X[:rows], np.eye(3)[y[:rows]])])
+
+
+def test_vectorized_members_and_early_stopping_on_class_probabilities(
+    binary_data, class_probabilities
+):
+    X, _, _, _, _ = binary_data
+    hard, soft = class_probabilities
+    est = _estimator("realmlp", n_epochs=4, early_stopping_rounds=4)
+    loop, vectorized = (
+        est.set_params(ens_mode=mode, batch_size=None).fit(X, soft, eval_set=[(X, hard)])
+        .predict_proba(X)
+        for mode in ("loop", "vectorized")
+    )
+    np.testing.assert_allclose(loop, vectorized, atol=1e-4)
+    with pytest.raises(ValueError, match="eval_set labels must be hard"):
+        est.fit(X, soft, eval_set=[(X, hard + 1)])
+
+
+def test_a_custom_objective_reads_class_probabilities(binary_data, class_probabilities):
+    X, _, _, X_valid, _ = binary_data
+    _, soft = class_probabilities
+
+    def loss(target, raw):
+        assert target.dtype == torch.float32 and target.shape == raw.shape
+        return F.cross_entropy(raw, target, reduction="none")
+
+    proba = _estimator("resnet").set_params(objective=loss).fit(X, soft).predict_proba(X_valid)
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: 2 * p, lambda p: p - [0.2, 0.0, -0.2], lambda p: p.round(1) * [1, 1, 0],
+])  # fmt: skip
+def test_a_matrix_that_holds_no_probabilities_raises(change, binary_data, class_probabilities):
+    with pytest.raises(ValueError, match="rows sum to 1"):
+        _estimator("resnet").fit(binary_data[0], change(class_probabilities[1]))
+
+
+@pytest.mark.parametrize("params, match", [
+    ({"class_weight": "balanced"}, "class_weight is not supported with soft"),
+    ({"model": "tabr", "model_params": None}, "soft targets are not supported for retrieval"),
+    ({"objective": "binary_logistic"}, "does not fit 3 classes"),
+])  # fmt: skip
+def test_options_that_need_hard_labels(params, match, binary_data, class_probabilities):
+    with pytest.raises(ValueError, match=match):
+        _estimator("resnet").set_params(**params).fit(binary_data[0], class_probabilities[1])
 
 
 def test_two_dimensional_hard_targets_raise_hard_label_shape_error(binary_data):
