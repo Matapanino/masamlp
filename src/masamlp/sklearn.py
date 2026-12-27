@@ -888,7 +888,9 @@ class BaseMasaModel(BaseEstimator):
                 break  # the folds are of one size
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
-            raise ValueError(f"n_ens must be a positive int, got {self.n_ens!r}")
+            raise ValueError(
+                f"n_ens must be a positive int, got {self.n_ens!r} ({type(self.n_ens).__name__})"
+            )
         if self.ens_mode not in ("loop", "vectorized"):
             raise ValueError(f"ens_mode must be 'loop' or 'vectorized', got {self.ens_mode!r}")
         if not isinstance(self.eval_every, int) or self.eval_every < 1:
