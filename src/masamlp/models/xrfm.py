@@ -31,6 +31,7 @@ _DISTANCE_ROWS, _SCORED_ROWS = 500, 10_000
 # Held-out rows with which classes choose their settings by the log loss: with fewer, the
 # map to probabilities, fitted to the same rows, would fit them too closely.
 _LOG_LOSS_ROWS = 1000
+_NO_SOLUTION = "model='xrfm' found no finite solution; try larger ridges"
 
 
 def distances(x: Tensor, z: Tensor, metric: Tensor, sizes: Sequence[int] = ()) -> Tensor:
@@ -174,7 +175,7 @@ def solve_spd(
             solution = torch.linalg.solve_triangular(matrix.mT, half, upper=True)
             if torch.isfinite(solution).all():
                 return solution
-    raise NonFiniteError("model='xrfm' found no finite solution; try larger ridges")
+    raise NonFiniteError(_NO_SOLUTION)
 
 
 def solve_kept(matrix: Tensor, target: Tensor) -> Tensor:
@@ -473,18 +474,24 @@ class TabularXRFM(nn.Module):
             test = _thin(order[held_out], _SCORED_ROWS).to(x.device)
             rows = _thin(order[~held_out], self.selection_rows).to(x.device)
             some = self._some(rows, draw)
-            searches = []
-            best = math.inf
+            searches, best, failure = [], None, None
             for i, block in enumerate(blocks):
                 candidate = self._inputs(block[kept], cat) if i else x
-                choice = self._select(candidate, truth, weight, rows, test, some)
+                try:
+                    choice = self._select(candidate, truth, weight, rows, test, some)
+                except NonFiniteError as error:  # another scaler may have a solution
+                    failure = error
+                    continue
                 if self.scalers:
                     index = self.search.new_full((len(self.search), 1), i)
                     searches.append(torch.cat([index, self.search], dim=1))
                 error = float(_or_inf(self.search[:, -1]).min())
-                if i == 0 or error < best:
-                    best, x = error, candidate
+                if best is None or error < best:
+                    best, chosen = error, candidate
                     factor, path, ridge, clean, held, guess = choice
+            if best is None:
+                raise failure
+            x = chosen
             if self.scalers:
                 self.search = torch.cat(searches)
                 if self.verbose:
@@ -623,5 +630,7 @@ class TabularXRFM(nn.Module):
                 least = min(row[-1] for row in tried if row[0] == factor)
                 name = "log loss" if by_log_loss else "error"
                 print(f"bandwidth {factor:g}: held-out {name} {least:.5f}", flush=True)
+        if best_guess is None:  # every error is NaN or infinite
+            raise NonFiniteError(_NO_SOLUTION)
         self.search = torch.tensor(tried).to(self.search)
         return *best[1:], test, best_guess + level

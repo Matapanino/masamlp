@@ -344,7 +344,6 @@ executed **zero-based** epoch; the default no-stop behavior is unchanged.
 
 `cos_log_15`, `flat_anneal`, `invsqrtp1e-3` and `sqrt_cos` follow pytabkit 1.7.3. Matching these options alone does
 not establish identical preprocessing, optimizer updates or ensemble behavior.
-Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 
 ### Preprocessing and numeric embeddings
 
@@ -1032,6 +1031,7 @@ So choose its weight on validation rows that none of the three was fitted to: of
 
 ```python
 import numpy as np
+from masamlp import MasaRegressor, realmlp_td_params, xrfm_params
 
 nets = [MasaRegressor(**realmlp_td_params("regression"), random_state=s) for s in (0, 1)]
 nets = [net.fit(X_train, y_train, eval_set=[(X_valid, y_valid)]) for net in nets]

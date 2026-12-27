@@ -124,7 +124,7 @@ from masamlp.models import (
 )
 from masamlp.models.realmlp import RealMLPNet
 from masamlp.models.retrieval import move_corpus
-from masamlp.utils.notices import warn
+from masamlp.utils.notices import unrepeated, warn
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import (
     as_list,
@@ -735,16 +735,17 @@ class BaseMasaModel(BaseEstimator):
             ) for scaler in scalers]
             pre, *alternatives = preprocessors
         if init_model is None:
-            pre.fit(X)
-            for other in alternatives:
-                other.fit(X)
+            with unrepeated():
+                for each in (pre, *alternatives):
+                    each.fit(X)
 
         def transform(data):
-            numbers, codes = pre.transform(data)
-            if alternatives:
-                # Even one-hot columns can differ between scalers. Keep each block intact.
-                blocks = [numbers, *(p.transform(data)[0] for p in alternatives)]
-                numbers = np.concatenate(blocks, axis=1)
+            with unrepeated():
+                numbers, codes = pre.transform(data)
+                if alternatives:
+                    # Even one-hot columns can differ between scalers. Keep each block intact.
+                    blocks = [numbers, *(p.transform(data)[0] for p in alternatives)]
+                    numbers = np.concatenate(blocks, axis=1)
             return numbers, codes
 
         onehot = [] if reads_tokens(self.model) else pre.onehot_pos_
@@ -1297,7 +1298,7 @@ class BaseMasaModel(BaseEstimator):
             # Finish (or restore) the first search before dispatching the other members.
             members[0].scalers = scalers
             fit_one(0)
-            winner = members[0].scaler_index()
+            winner = 0 if results[0].diverged else members[0].scaler_index()
             members[0].scalers = ()
             pre = preprocessors[winner]
             start_member = 1

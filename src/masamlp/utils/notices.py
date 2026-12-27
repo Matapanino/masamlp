@@ -6,7 +6,7 @@ import os
 import sys
 import warnings
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from types import FrameType
 
@@ -24,6 +24,12 @@ def once(said: set[str], where: str) -> Iterator[None]:
         yield
     finally:
         _said.reset(token)
+
+
+def unrepeated() -> AbstractContextManager[None]:
+    """Around steps of one fit that look at the same table: a warning is given once. Inside
+    :func:`once` nothing changes."""
+    return nullcontext() if _said.get() is not None else once(set(), "")
 
 
 def _outside(frame: FrameType) -> tuple[FrameType, int]:
@@ -48,7 +54,7 @@ def warn(message: str, *, each: bool = False, topic: str | None = None) -> None:
     :func:`once` is around, and names it. ``topic``: what they say once, if the words differ."""
     if (known := _said.get()) is not None:
         said, where = known
-        if each:
+        if each and where:
             message = f"{where}: {message}"
         if (topic or message) in said:
             return

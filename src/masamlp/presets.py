@@ -153,7 +153,7 @@ def realm_td_params(
     single model replaced by a ``k``-member full BatchEnsemble.
 
     Only the architecture changes — every training knob (coslog4 lr,
-    flat_cos weight decay and dropout, PBLD embeddings, label smoothing,
+    flat_cos weight decay and dropout, PBLD embeddings,
     ``pytabkit_fidelity``) is inherited unchanged, because RealM's members
     train as ordinary predictors on the mean of their per-member losses.
 

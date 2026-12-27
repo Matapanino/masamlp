@@ -13,10 +13,12 @@ Before you upgrade:
   can have fewer rows. In a few fits, the chosen setting and predictions can change
   even with `numeric_scaler="standard"`.
 
-- `realmlp_params("classification")` and `realmlp_td_params("classification")` now leave label
-  smoothing off, so training with the same code can give different predictions. Pass
-  `label_smoothing=0.1` to `MasaClassifier` for the old result. The TD preset still sets 0.1
-  with `pytabkit_fidelity=True`. On 15 public tables, the TD preset with smoothing had 3.8%
+- `realmlp_params("classification")`, `realmlp_td_params("classification")` and
+  `realm_td_params("classification")` now leave label smoothing off, so training with the same
+  code can give different predictions. Pass `label_smoothing=0.1` to `MasaClassifier` for the
+  old result. The same holds for a `RealPackClassifier` without an `estimator` whose
+  `search_space` or `member_params` do not name `label_smoothing`: add it there. The TD presets
+  still set 0.1 with `pytabkit_fidelity=True`. On 15 public tables, the TD preset with smoothing had 3.8%
   higher test log loss on average, with little change in error rate.
 
 New:

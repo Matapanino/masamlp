@@ -19,7 +19,7 @@ from sklearn.metrics import log_loss
 import masamlp.core.trainer as trainer_mod
 import masamlp.models.xrfm as xrfm
 import masamlp.sklearn as sklearn_mod
-from masamlp import MasaClassifier, MasaRegressor
+from masamlp import MasaClassifier, MasaRegressor, RealPackRegressor
 from masamlp.core.device import mps_functional
 from masamlp.core.metrics import NonFiniteError, make_metric
 from masamlp.data.dataset import TabularData
@@ -1189,3 +1189,67 @@ def test_scaler_search_keeps_the_centers_of_a_fixed_fit(mixed):
     est = _est(params=params, numeric_scaler=SCALERS).fit(x, y)
     winner = _est(params=params, numeric_scaler=est.preprocessor_.numeric_scaler).fit(x, y)
     np.testing.assert_array_equal(est.predict(x), winner.predict(x))
+
+
+@pytest.mark.parametrize("bad", [0, 1])
+def test_scaler_search_goes_on_without_a_scaler_that_has_no_solution(monkeypatch, mixed, bad):
+    x, y = mixed
+    select, calls = xrfm.TabularXRFM._select, []
+
+    def broken(self, *args):
+        calls.append(1)
+        if len(calls) - 1 == bad:
+            raise NonFiniteError("no finite solution")
+        return select(self, *args)
+
+    alone = _est(numeric_scaler=SCALERS[1 - bad]).fit(x, y)
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", broken)
+    est = _est(numeric_scaler=SCALERS).fit(x, y)
+    assert est.preprocessor_.numeric_scaler == SCALERS[1 - bad]
+    np.testing.assert_array_equal(est.predict(x), alone.predict(x))
+
+
+def test_scaler_search_without_any_solution_is_an_error(monkeypatch, mixed):
+    def never(self, *args):
+        raise NonFiniteError("no finite solution")
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", never)
+    with pytest.raises(NonFiniteError, match="no finite solution"):
+        _est(numeric_scaler=SCALERS).fit(*mixed)
+
+
+def test_a_search_without_any_number_is_an_error(monkeypatch, mixed):
+    monkeypatch.setattr(xrfm, "squared_error", lambda *_: math.nan)
+    with pytest.raises(NonFiniteError, match="no finite solution"):
+        _est(numeric_scaler=SCALERS).fit(*mixed)
+
+
+def test_realpack_survives_a_first_member_without_a_solution(monkeypatch, mixed):
+    x, y = mixed
+    solve, calls = xrfm.TabularXRFM.solve, []
+
+    def broken(self, *args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise NonFiniteError("no finite solution")
+        return solve(self, *args)
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "solve", broken)
+    members = [{"model_params": {"exponent": e}} for e in (1.0, 1.5)]
+    pack = RealPackRegressor(_est(numeric_scaler=SCALERS), n_members=2, top_k=1,
+                             member_params=members).fit(x, y, eval_set=(x, y))
+    assert [r["diverged"] for r in pack.selection_records_] == [True, False]
+    assert np.isfinite(pack.predict(x)).all()
+
+
+def test_two_scalers_give_a_warning_once():
+    days = pd.date_range("2020-01-01", periods=60).strftime("%Y-%m-%d")
+    x = pd.DataFrame({"a": np.arange(60.0), "d": days})
+    given = []
+    for scaler in ("standard", SCALERS):
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            _est(numeric_scaler=scaler).fit(x, x.a, eval_set=[(x, x.a), (x, x.a)])
+        given.append(sorted(str(w.message) for w in said))
+    assert any("dates" in m for m in given[0]) and given[0] == given[1]
+
