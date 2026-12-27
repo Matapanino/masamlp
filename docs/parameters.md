@@ -1023,8 +1023,8 @@ the networks are better. Every category level counts as one 0/1 input.
 and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
 on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
 about 1.5 times as long as training a third RealMLP in total, about as long on the median
-table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` with
-`label_smoothing=0.0`.
+table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` and
+kept their best epoch on validation rows (`restore_best=True`).
 
 So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
 2/3 for `xrfm`, with the rest shared by the RealMLPs, take the one with the lowest loss.
@@ -1033,7 +1033,8 @@ So choose its weight on validation rows that none of the three was fitted to: of
 import numpy as np
 from masamlp import MasaRegressor, realmlp_td_params, xrfm_params
 
-nets = [MasaRegressor(**realmlp_td_params("regression"), random_state=s) for s in (0, 1)]
+params = {**realmlp_td_params("regression"), "restore_best": True}
+nets = [MasaRegressor(**params, random_state=s) for s in (0, 1)]
 nets = [net.fit(X_train, y_train, eval_set=[(X_valid, y_valid)]) for net in nets]
 kernel = MasaRegressor(**xrfm_params()).fit(X_train, y_train)
 
