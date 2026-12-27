@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.19 (unreleased)
+## 0.19.0 (2026-12-28)
 
 Before you upgrade:
 
@@ -18,8 +18,11 @@ Before you upgrade:
   code can give different predictions. Pass `label_smoothing=0.1` to `MasaClassifier` for the
   old result. The same holds for a `RealPackClassifier` without an `estimator` whose
   `search_space` or `member_params` do not name `label_smoothing`: add it there. The TD presets
-  still set 0.1 with `pytabkit_fidelity=True`. On 15 public tables, the TD preset with smoothing had 3.8%
-  higher test log loss on average, with little change in error rate.
+  still set 0.1 with `pytabkit_fidelity=True`. On 15 public tables, the TD preset with
+  smoothing had 3.8% higher test log loss on average, with little change in error rate.
+
+- Finish an interrupted fit with a `checkpoint_dir` before you upgrade: this version does not
+  continue one of 0.18. It reads models saved by 0.18, but 0.18 cannot read those saved by it.
 
 New:
 
