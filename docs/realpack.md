@@ -27,8 +27,15 @@ On 25 public classification tables with up to 10,000 training rows, 16 configura
 which the best 4 are averaged beat 4 seeds of the preset on 23, with 64 epochs for every
 network and without label smoothing. The test log loss was
 2.6% lower on average and 1.3% in the median, for 4.5 times the training time. Against 8
-seeds it was 1.5% and 0.9% lower (22 tables), for 2.4 times the time. How it compares
-with as many seeds as fit into the same time has not been measured yet.
+seeds it was 1.5% and 0.9% lower (22 tables), for 2.4 times the time.
+
+20 seeds take about as long to train as those 16 configurations. No clear difference was
+found between the two on 23 public tables, 17 with classes and 6 with numbers, two seeds
+each: RealPack was better on 16, its test loss 0.3% lower on average and 0.2% in the
+median, and without its three best tables 0.3% higher. So with that much time to train,
+RealPack is the choice when prediction has to be fast, because it predicts with 4
+networks instead of 20. Selecting is what makes its configurations useful: the mean of
+all 16 was 5% worse than 20 seeds on average, and 44% on the worst table.
 
 ## The template and the search space
 
