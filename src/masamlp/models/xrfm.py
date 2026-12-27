@@ -324,7 +324,7 @@ def _thin(rows: Tensor, size: int) -> Tensor:
 class TabularXRFM(nn.Module):
     """``f(x) = offset + sum_i coef_i exp(-(|x - z_i|_M / L)^p)``, one-hot categories.
 
-    One path of ``n_rounds`` metric updates is followed per bandwidth on at most
+    One path of up to ``n_rounds`` metric updates is followed per bandwidth on at most
     ``selection_rows`` rows, or two, with a full and with a diagonal metric. Held-out
     training rows choose the path, the round and the ridge, and the path up to there is
     then repeated on all rows. Classes are fitted
@@ -585,9 +585,11 @@ class TabularXRFM(nn.Module):
 
         tried, best, best_guess = [], (math.inf,), None
         for factor in self.bandwidths:
-            todo: list[tuple[Tensor, list[float]]] = [(self._identity(x.device), [])]
+            todo: list[tuple[Tensor, list[float], float]] = [
+                (self._identity(x.device), [], math.inf)
+            ]
             while todo:
-                metric, path = todo.pop()
+                metric, path, previous = todo.pop()
                 bandwidth = factor * self._scale(z, w_z, metric, some)
                 gram, cross = (
                     kernel(distances(rows, z, metric, self.codes), bandwidth, self.exponent)
@@ -608,15 +610,15 @@ class TabularXRFM(nn.Module):
                         least, leader, path_ridge = error, coef, ridge
                     if error < best[0]:
                         best, best_guess = (error, factor, path, ridge, metric), guess
-                if len(path) == self.n_rounds:
+                if len(path) == self.n_rounds or least >= previous:
                     continue
                 found = gradient_metric(
                     z, z, leader, w_z, metric, bandwidth, self.exponent, self.codes)
                 if found is None:  # a constant fit has no direction to learn
                     continue
                 if self.both and not path:  # the first diagonal metric is that of the full one
-                    todo.append((found.diagonal().clone(), [path_ridge]))
-                todo.append((found, [*path, path_ridge]))
+                    todo.append((found.diagonal().clone(), [path_ridge], least))
+                todo.append((found, [*path, path_ridge], least))
             if self.verbose:
                 least = min(row[-1] for row in tried if row[0] == factor)
                 name = "log loss" if by_log_loss else "error"
