@@ -6,8 +6,12 @@ Before you upgrade:
 
 - `xrfm_params()` now tries both `"standard"` and `"midrank"`. Results can change and a
   single fit takes about twice as long. With both scalers, `model_.search` starts with
-  an extra column giving the scaler index. For the old fit and columns, use
+  an extra column giving the scaler index. For the old scaler and columns, use
   `{**xrfm_params(), "numeric_scaler": "standard"}`.
+
+- xRFM stops updating each metric when the held-out error stops falling. `model_.search`
+  can have fewer rows. In a few fits, the chosen setting and predictions can change
+  even with `numeric_scaler="standard"`.
 
 - `realmlp_params("classification")` and `realmlp_td_params("classification")` now leave label
   smoothing off, so training with the same code can give different predictions. Pass

@@ -967,7 +967,7 @@ The shared embedding keys do not apply.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `metric` | `"auto"` | `"full"` learns a matrix, which can also stretch along combinations of columns; `"diag"` learns one factor per input. `"auto"` tries both and keeps the better one, or only `"diag"` with more than 256 inputs. |
-| `n_rounds` | `4` | Metric updates that are tried. `0`: kernel regression with the plain distance. |
+| `n_rounds` | `4` | Maximum number of metric updates per path. A path ends at the first update that does not lower the held-out error. `0`: kernel regression with the plain distance. |
 | `bandwidths` | `(0.5, 1.5, 5.0)` | Kernel widths that are tried, as multiples of the median distance between two rows. One number or a sequence of them; `save_model` needs a list or tuple, not an array. |
 | `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
@@ -1045,8 +1045,9 @@ and by 1.0% on 42 other tables (28 and 13). Leaving `xrfm` out only where its ow
 loss was 10%, 20% or 50% higher gained nothing reliable.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
-its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per scaler, bandwidth,
-metric, round and ridge; `verbose=1` prints a line after each bandwidth. Beyond `max_centers`
+its square: 10,000 rows take 1.2 GB. For each scaler and bandwidth, the search fits each ridge
+once with the plain distance and once per update tried on each path. `verbose=1` prints a
+line after each bandwidth. Beyond `max_centers`
 rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
 metric and carries the coefficients, which are then fitted to all rows; time grows with
 rows × `max_centers`². When a fit takes too long, lower `selection_rows` or try fewer

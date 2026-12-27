@@ -331,6 +331,58 @@ def test_a_solution_that_is_not_finite_is_an_error():
 # --------------------------------------------------------------------- the model
 
 
+@pytest.mark.parametrize("classes", [0, 2, 3])
+@pytest.mark.parametrize("noise", [False, True])
+def test_search_stops_each_path_at_its_first_miss(monkeypatch, table, classes, noise):
+    x, y, _, _ = table
+    if noise:
+        y = np.random.default_rng(2).normal(size=len(x))
+    if classes:
+        y = np.digitize(y, np.quantile(y, np.arange(1, classes) / classes))
+    cls = MasaClassifier if classes else MasaRegressor
+    params = {**SMALL, "n_rounds": 4}
+    errors, score = [], xrfm.squared_error
+    width = len(params["ridges"])
+
+    def improving(*args):
+        # Make every round beat all earlier ones without changing the order of its ridges.
+        group = len(errors) // width
+        errors.append(score(*args))
+        return math.atan(errors[-1]) - 2 * group
+
+    with monkeypatch.context() as patch:
+        patch.setattr(xrfm, "squared_error", improving)
+        full = _est(cls, params).fit(x, y).model_.search
+    full[:, -1] = full.new_tensor(errors)
+    assert len(full) == len(params["bandwidths"]) * (1 + 2 * params["n_rounds"]) * width
+
+    kept = []
+    for factor in params["bandwidths"]:
+        rows = full[full[:, 0] == factor]
+        plain = rows[rows[:, 2] == 0]
+        kept.append(plain)
+        for kind in (1, 0):
+            best = plain[:, -1].min()
+            for step in range(1, params["n_rounds"] + 1):
+                update = rows[(rows[:, 1] == kind) & (rows[:, 2] == step)]
+                kept.append(update)
+                if update[:, -1].min() >= best:
+                    break
+                best = update[:, -1].min()
+    actual = _est(cls, params).fit(x, y).model_.search
+    assert torch.equal(actual, torch.cat(kept))
+
+
+@pytest.mark.parametrize("miss", [math.nan, 1.0])
+def test_a_missing_error_or_tie_ends_only_that_path(monkeypatch, table, miss):
+    x, y, _, _ = table
+    scores = iter([1.0, miss, 0.8, 0.6, 0.4])
+    monkeypatch.setattr(xrfm, "squared_error", lambda *args: next(scores))
+    est = _est(params={**PLAIN, "n_rounds": 2}).fit(x, y)
+    assert est.model_.search[:, 1:3].tolist() == [[1, 0], [1, 1], [0, 1], [0, 2]]
+    assert np.isfinite(est.predict(x)).all()
+
+
 def test_the_learned_metric_finds_the_columns_that_matter(table):
     x, y, x_new, y_new = table
     learned = _est().fit(x, y)
@@ -535,12 +587,12 @@ def test_with_enough_held_out_rows_classes_choose_by_log_loss(monkeypatch, n_cla
     torch.testing.assert_close(seen[-1][0], seen[best][0])
     assert best != int(np.argmin(squares))  # otherwise the test shows nothing
 
+    expected = torch.tensor(squares, dtype=torch.float64)[model.search[:, 2] == 0]
     seen.clear()  # one row less: the map would fit them too closely
     monkeypatch.setattr(xrfm, "_LOG_LOSS_ROWS", 81)
     model = _module(x, truth, **fit)
     assert len(seen) == 1
     first = model.search[:, 2] == 0  # later rounds follow the ridges that were chosen
-    expected = torch.tensor(squares, dtype=torch.float64)[first]
     torch.testing.assert_close(model.search[first, 4].double(), expected, atol=0, rtol=1e-5)
 
 
