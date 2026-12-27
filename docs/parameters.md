@@ -989,8 +989,10 @@ extreme values. The lowest error wins, with ties going to the first scaler. With
 member searches only with that scaler. All use it for prediction. Read its name from
 `est.preprocessor_.numeric_scaler` or use `verbose=1`.
 
-Trying both takes twice as long as a single search. For the old fit, use
-`{**xrfm_params(), "numeric_scaler": "standard"}`. A tuple of one name works like the name alone.
+On 27 public tables, trying both took 1.15 times as long in total as the single search of
+0.18, and 0.6 to 1.7 times on one table: a search now ends sooner (see `n_rounds`). To try
+one scaler only, use `{**xrfm_params(), "numeric_scaler": "standard"}`. A tuple of one
+name works like the name alone.
 
 **How much does scaling matter?** Usually little changes. On some tables with extreme
 values the gain is large. We compared the two-scaler search with standardization alone on
@@ -1002,7 +1004,9 @@ values the gain is large. We compared the two-scaler search with standardization
 | Mean of two RealMLPs and `xrfm` | 0.6% lower | 14 | 6 | 7 | 0.4% |
 
 Three tables account for almost all the gain. Without them the reductions were 0.2%
-and 0.1%, respectively.
+and 0.1%, respectively. In these fits every path ran to `n_rounds`. Ending it sooner, as now,
+gave the same settings in 104 of 108 fits and the same loss on average (0.9% higher on the
+worst table).
 
 **What it does.** A prediction is a weighted sum over the training rows, and near rows
 count more. After a first fit, the model measures along which directions of the input
@@ -1019,8 +1023,9 @@ the networks are better. Every category level counts as one 0/1 input.
 **Beside two RealMLPs.** On the same 27 tables, the equal-weight mean of two RealMLPs
 and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
 on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
-about 2.5 times as long as training a third RealMLP in total, and 1.6 times as long
-on the median table. The RealMLPs used `realmlp_td_params(task)` with `label_smoothing=0.0`.
+about 1.5 times as long as training a third RealMLP in total, about as long on the median
+table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` with
+`label_smoothing=0.0`.
 
 So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
 2/3 for `xrfm`, with the rest shared by the RealMLPs, take the one with the lowest loss.

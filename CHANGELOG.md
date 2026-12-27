@@ -4,10 +4,10 @@
 
 Before you upgrade:
 
-- `xrfm_params()` now tries both `"standard"` and `"midrank"`. Results can change and a
-  single fit takes about twice as long. With both scalers, `model_.search` starts with
-  an extra column giving the scaler index. For the old scaler and columns, use
-  `{**xrfm_params(), "numeric_scaler": "standard"}`.
+- `xrfm_params()` now tries both `"standard"` and `"midrank"`. Results can change. On 27
+  public tables a fit took 1.15 times as long in total, 0.6 to 1.7 times on one table. With
+  both scalers, `model_.search` starts with an extra column giving the scaler index. For the
+  old scaler and columns, use `{**xrfm_params(), "numeric_scaler": "standard"}`.
 
 - xRFM stops updating each metric when the held-out error stops falling. `model_.search`
   can have fewer rows. In a few fits, the chosen setting and predictions can change
