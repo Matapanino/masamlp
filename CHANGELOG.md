@@ -2,6 +2,16 @@
 
 ## 0.19 (unreleased)
 
+Before you upgrade:
+
+- `realmlp_params("classification")` and `realmlp_td_params("classification")` now leave label
+  smoothing off, so training with the same code can give different predictions. Pass
+  `label_smoothing=0.1` to `MasaClassifier` for the old result. The TD preset still sets 0.1
+  with `pytabkit_fidelity=True`. On 15 public tables, the TD preset with smoothing had 3.8%
+  higher test log loss on average, with little change in error rate.
+
+New:
+
 - `validation_folds` gives each classifier or regressor in an ensemble its own hold-out
   for choosing epochs, also with `ens_mode="vectorized"`. After `fit`, `validation_folds_`
   shows which rows each member held out and `oof_prediction_` gives their predictions.

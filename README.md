@@ -36,7 +36,7 @@ from masamlp import MasaClassifier, realmlp_td_params
 X, y = load_breast_cancer(return_X_y=True, as_frame=True)
 X_train, X_test, y_train, y_test = train_test_split(X, y, stratify=y, random_state=0)
 
-params = {**realmlp_td_params("classification"), "label_smoothing": 0.0}
+params = realmlp_td_params("classification")
 model = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
 model.fit(X_train, y_train)
 print(log_loss(y_test, model.predict_proba(X_test)))
@@ -46,8 +46,8 @@ final = MasaClassifier.load_model("my_model")
 ```
 
 - **The recipe.** `realmlp_td_params` follows the RealMLP paper: preprocessing, learning rate
-  and its schedule, 256 epochs. Its label smoothing of 0.1 is good for accuracy, but
-  [a floor for the log loss](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss), so it is off here.
+  and its schedule, 256 epochs. One difference: the paper smooths the labels by 0.1, and the preset
+  [does not](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss).
   For numbers as the target, take `MasaRegressor(**realmlp_td_params("regression"), ...)`.
 - **The validation rows.** `validation_fraction` holds out a share of the training rows, drawn at
   random, and `restore_best` keeps the epoch with the best log loss on them. If rows belong

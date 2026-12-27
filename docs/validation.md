@@ -14,7 +14,7 @@ from masamlp import MasaClassifier, realmlp_td_params
 X_all, y_all = load_breast_cancer(return_X_y=True, as_frame=True)
 X, X_test, y, y_test = train_test_split(X_all, y_all, stratify=y_all, random_state=0)
 X_train, X_valid, y_train, y_valid = train_test_split(X, y, stratify=y, random_state=0)
-params = {**realmlp_td_params("classification"), "label_smoothing": 0.0}
+params = realmlp_td_params("classification")
 ```
 
 ## Refit on all rows
