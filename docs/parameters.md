@@ -153,6 +153,11 @@ An `eval_set` takes precedence. Without epoch selection, all rows train and `fit
 Choose either `validation_folds` or `validation_fraction`. `refit` turns both off.
 After a fit with snapshots, set `snapshots=None` before refitting to the best epochs.
 
+On nine public tables with 50,000 to 900,000 rows, four RealMLPs with a fold each had a lower
+test loss than four that shared a quarter of the rows for validation on eight: 0.7% lower on
+average, 0.2% in the median, for 2% more time. They were 512 wide and trained for 32 epochs
+with batches of 1,024.
+
 For `validation_folds=K`, member `i` holds out fold `i % K` of split `i // K`.
 Each row of `validation_folds_` gives the fold numbers of one split in input order.
 `oof_prediction_` averages `predict_proba` or `predict` over members that held each row out.
@@ -272,8 +277,9 @@ A network makes other mistakes after another cycle of its learning rate. A mean 
 epochs, with weights chosen on `valid_0`, therefore mostly predicts better than the
 best epoch, at no cost in training. On 27 public tables with up to 10,000 training rows, the test
 loss of one RealMLP with `"cycle"` was 2.2% lower on average (0.8% in the median), and lower on 25.
-For the mean of three networks it was 1.3% (0.5%), and 24 tables. With equal weights a mixture is
-often worse. It works with `n_ens`: every member gets a mixture of its own.
+For the mean of three networks it was 1.3% (0.5%), and 24 tables. On nine public tables with
+50,000 to 900,000 rows, the loss of one RealMLP was 1.8% lower on average (0.5% in the median),
+and lower on all nine. With equal weights a mixture is often worse. It works with `n_ens`: every member gets a mixture of its own.
 
 - `snapshots="cycle"` keeps the weights where a cycle of `lr_scheduler` ends (after every
   epoch at which the learning rate is at a local minimum) and after the last epoch that
