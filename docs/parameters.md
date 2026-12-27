@@ -344,7 +344,7 @@ Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1 or count column has its largest value at 5.2 and an imputed value its highest rank; neither of the two ranks one-hot columns), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. |
+| `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1 or count column has its largest value at 5.2 and an imputed value its highest rank; neither of the two ranks one-hot columns), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. For `xrfm`, a tuple of distinct names tries each scaler. |
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
 | `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
@@ -975,6 +975,14 @@ from masamlp import MasaRegressor, xrfm_params
 
 est = MasaRegressor(**xrfm_params()).fit(X, y)
 ```
+
+To try two scalers, set `numeric_scaler=("standard", "midrank")` with `model="xrfm"`.
+Each search uses the same held-out rows. The lowest error wins, with ties going to
+the first scaler. Only the winner runs at prediction time. Read its name from
+`est.preprocessor_.numeric_scaler` or use `verbose=1`. With several scalers,
+`est.model_.search` has an extra first column, the zero-based index in the tuple.
+This requires `n_ens=1`, and two scalers take almost twice the time of one. A tuple of
+one name works like the name alone.
 
 **What it does.** A prediction is a weighted sum over the training rows, and near rows
 count more. After a first fit, the model measures along which directions of the input

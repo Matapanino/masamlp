@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import pickle
 import warnings
 from itertools import accumulate
@@ -764,14 +765,18 @@ def test_members_on_several_devices(monkeypatch, table):
 
 
 @pytest.mark.parametrize("device", ["cuda", "mps"])
-def test_every_device_gives_the_fit_of_the_cpu(mixed, device):
+@pytest.mark.parametrize("scaler", ["standard", ("standard", "midrank")])
+def test_every_device_gives_the_fit_of_the_cpu(mixed, device, scaler):
     if not (torch.cuda.is_available() if device == "cuda" else mps_functional()):
         pytest.skip(f"requires {device}")
     df, y = mixed
     for cls, target in ((MasaRegressor, y), (MasaClassifier, np.digitize(y, [0, 2]))):
         weight = np.random.default_rng(0).random(len(y))
-        cpu, other = (_est(cls, device=name).fit(df, target, weight, eval_set=[(df, target)])
-                      for name in ("cpu", device))
+        cpu, other = (
+            _est(cls, device=name, numeric_scaler=scaler).fit(
+                df, target, weight, eval_set=[(df, target)])
+            for name in ("cpu", device)
+        )
         assert other.model_.centers.device.type == device
         np.testing.assert_allclose(other._predict_transformed(df), cpu._predict_transformed(df),
                                    atol=1e-5)
@@ -833,16 +838,17 @@ def test_the_training_loss_is_estimated_on_a_part_of_the_rows(monkeypatch, table
     assert infos[0].train_loss[0] == pytest.approx(expected, rel=1e-4)
 
 
-def test_a_checkpoint_holds_the_solution(monkeypatch, tmp_path, table):
+@pytest.mark.parametrize("options", [{"n_ens": 2}, {"numeric_scaler": ("standard", "midrank")}])
+def test_a_checkpoint_holds_the_solution(monkeypatch, tmp_path, table, options):
     x, y, x_new, y_new = table
     fit = {"eval_set": [(x_new, y_new)], "checkpoint_dir": tmp_path}
-    first = _est(n_ens=2, restore_best=True).fit(x, y, **fit)
+    first = _est(**options, restore_best=True).fit(x, y, **fit)
 
     def fail(*_):
         raise AssertionError("solved again")
 
     monkeypatch.setattr(xrfm.TabularXRFM, "solve", fail)
-    again = _est(n_ens=2, restore_best=True).fit(x, y, **fit)
+    again = _est(**options, restore_best=True).fit(x, y, **fit)
     np.testing.assert_array_equal(first.predict(x_new), again.predict(x_new))
     assert first.member_evals_results_ == again.member_evals_results_
     assert first.best_scores_ == again.best_scores_
@@ -997,3 +1003,111 @@ def test_threads_are_limited_wherever_the_cpu_computes(table, monkeypatch, devic
             torch.get_num_threads()) or own(*a))
     _est(device=device, n_threads=n_threads).fit(x, y).predict(x_new)
     assert set(seen) == {n_threads} and len(seen) >= 2 and torch.get_num_threads() == before
+
+
+SCALERS = ("standard", "midrank")
+
+
+@pytest.mark.parametrize("classes", [0, 2, 3])
+@pytest.mark.parametrize("seed, winner", [(2, 0), (1, 1)])
+def test_scaler_search_repeats_the_better_fit(classes, seed, winner):
+    x = pd.DataFrame(np.random.default_rng(seed).normal(size=(120, 3)), columns=list("abc"))
+    y = x.a * x.b
+    if classes:
+        y = np.digitize(y, np.arange(1, classes) / classes - 0.5)
+    x.loc[::5, "b"] = np.nan
+    x["d"] = list("xyz") * 40
+
+    def fit(scaler):
+        return _est(MasaClassifier if classes else MasaRegressor,
+                    {**SMALL, "n_rounds": 1, "max_centers": 60, "selection_rows": 50},
+                    numeric_scaler=scaler, numeric_missing="indicator",
+                    cat_encoding="onehot" if seed % 2 else "embedding").fit(x, y)
+
+    singles = [fit(s) for s in SCALERS]
+    assert min(range(2), key=lambda i: singles[i].model_.search[:, -1].min()) == winner
+    est = fit(SCALERS)
+    assert est.preprocessor_.numeric_scaler == SCALERS[winner]
+    search = est.model_.search
+    for i, single in enumerate(singles):
+        assert torch.equal(search[search[:, 0] == i, 1:], single.model_.search)
+    for name, value in singles[winner].model_.named_buffers():
+        if name != "search":
+            assert torch.equal(getattr(est.model_, name), value)
+    np.testing.assert_array_equal(est._predict_transformed(x),
+                                  singles[winner]._predict_transformed(x))
+
+
+@pytest.mark.parametrize("options, message", [
+    ({"numeric_scaler": ()}, "non-empty"),
+    ({"numeric_scaler": ("none", "bad")}, "numeric_scaler"),
+    ({"numeric_scaler": ("none", "none")}, "distinct"),
+    ({"model": "resnet"}, "xrfm"),
+    ({"n_ens": 2}, "n_ens"),
+    ({"estimate_cols": ["a", "b"]}, "estimate_cols"),
+])
+def test_scaler_search_errors(options, message):
+    x = pd.DataFrame(_normal(30, 2).numpy(), columns=["a", "b"])
+    with pytest.raises(ValueError, match=message):
+        _est(**{"numeric_scaler": SCALERS, **options}).fit(x, x.a)
+
+
+def test_scaler_search_tie_and_singleton(mixed, capsys):
+    x, y = mixed
+    est = _est(numeric_scaler=SCALERS[::-1], verbose=1).fit(x, np.ones(len(y)))
+    assert est.preprocessor_.numeric_scaler == "midrank"
+    assert "midrank" in capsys.readouterr().out
+    only = _est(numeric_scaler=["standard"]).fit(x, y)
+    assert torch.equal(only.model_.search, _est().fit(x, y).model_.search)
+
+
+@pytest.mark.parametrize("call", [3, 14])  # one in the search with each scaler
+def test_scaler_search_ignores_an_error_that_is_no_number(monkeypatch, mixed, call):
+    x, y = mixed
+    error, calls = xrfm.squared_error, []
+
+    def broken(*args):
+        calls.append(1)
+        return math.nan if len(calls) == call else error(*args)
+
+    monkeypatch.setattr(xrfm, "squared_error", broken)
+    est = _est(numeric_scaler=SCALERS).fit(x, y)
+    search = est.model_.search
+    assert search[:, -1].isnan().sum() == 1
+    assert int(search[call - 1, 0]) == (call > len(search) // 2)
+    known = search[~search[:, -1].isnan()]
+    winner = SCALERS[int(known[known[:, -1].argmin(), 0])]
+    assert est.preprocessor_.numeric_scaler == winner
+    calls.clear()
+    monkeypatch.setattr(xrfm, "squared_error", error)
+    np.testing.assert_array_equal(est.predict(x), _est(numeric_scaler=winner).fit(x, y).predict(x))
+
+
+def test_scaler_search_round_trip(mixed, tmp_path):
+    from sklearn.base import clone
+    from sklearn.ensemble import BaggingRegressor
+
+    from masamlp import cross_fit
+
+    x, y = mixed
+    base = clone(_est(params=PLAIN).set_params(numeric_scaler=SCALERS))
+    est = clone(base).set_params(restore_best=True).fit(x, y, eval_set=[(x, y)])
+    est.save_model(tmp_path)
+    for other in (MasaRegressor.load_model(tmp_path), pickle.loads(pickle.dumps(est)),
+                  est.refit(x, y)):
+        assert other.get_params()["numeric_scaler"] == SCALERS
+        np.testing.assert_array_equal(other.predict(x), est.predict(x))
+    with pytest.raises(ValueError, match="init_model"):
+        clone(base).fit(x, y, init_model=est)
+    assert np.isfinite(cross_fit(base, x, y, cv=2).oof_prediction_).all()
+    numbers = _normal(60, 3).numpy()
+    bag = BaggingRegressor(base, n_estimators=2, random_state=0).fit(numbers, numbers[:, 0])
+    assert np.isfinite(bag.predict(numbers)).all()
+
+
+def test_scaler_search_keeps_the_centers_of_a_fixed_fit(mixed):
+    x, y = mixed
+    params = {**PLAIN, "max_centers": 40}
+    est = _est(params=params, numeric_scaler=SCALERS).fit(x, y)
+    winner = _est(params=params, numeric_scaler=est.preprocessor_.numeric_scaler).fit(x, y)
+    np.testing.assert_array_equal(est.predict(x), winner.predict(x))

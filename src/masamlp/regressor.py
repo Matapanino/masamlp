@@ -54,7 +54,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         estimate_cols: list[str] | None = None,
         reliability_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
-        numeric_scaler: str = "quantile",
+        numeric_scaler: str | tuple[str, ...] = "quantile",
         numeric_missing: str = "impute",
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",

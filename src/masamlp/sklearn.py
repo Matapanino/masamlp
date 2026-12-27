@@ -210,7 +210,7 @@ class BaseMasaModel(BaseEstimator):
         estimate_cols: list[str] | None = None,
         reliability_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
-        numeric_scaler: str = "quantile",
+        numeric_scaler: str | tuple[str, ...] = "quantile",
         numeric_missing: str = "impute",
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
@@ -668,6 +668,16 @@ class BaseMasaModel(BaseEstimator):
         checkpoint_ignore: Sequence[str],
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None,
     ) -> BaseMasaModel:
+        scalers = (self.numeric_scaler,)
+        if isinstance(self.numeric_scaler, (tuple, list)):
+            scalers = tuple(self.numeric_scaler)
+            if self.model != "xrfm":
+                raise ValueError("a numeric_scaler tuple requires model='xrfm'")
+            if (not scalers or any(not isinstance(s, str) for s in scalers)
+                    or len(set(scalers)) != len(scalers)):
+                raise ValueError("numeric_scaler needs a non-empty tuple of distinct names")
+            if len(scalers) > 1 and self.n_ens != 1:
+                raise ValueError("a search over numeric_scaler needs n_ens=1")
         resolve_epoch_count(self.n_epochs, self.stop_epoch)
         if isinstance(self.early_stopping_rounds, str):
             if self.early_stopping_rounds != "cycle":
@@ -707,14 +717,15 @@ class BaseMasaModel(BaseEstimator):
                 "restore_best and snapshots use validation rows",
             )
 
+        alternatives = []
         if init_model is not None:
             pre: TabularPreprocessor = init_model.preprocessor_
         elif reads_tokens(self.model):
             exact = bool((self.model_params or {}).get("exact_numbers", False))
             pre = FieldTokenizer(self.categorical_features, exact_numbers=exact)
         else:
-            pre = TabularPreprocessor(
-                self.numeric_scaler,
+            preprocessors = [TabularPreprocessor(
+                scaler,
                 self.categorical_features,
                 cat_encoding=self.cat_encoding,
                 onehot_max_categories=self.onehot_max_categories,
@@ -723,9 +734,21 @@ class BaseMasaModel(BaseEstimator):
                 common_scale_cols=(
                     None if self.estimate_cols is None else [str(c) for c in self.estimate_cols]
                 ),
-            )
+            ) for scaler in scalers]
+            pre, *alternatives = preprocessors
         if init_model is None:
             pre.fit(X)
+            for other in alternatives:
+                other.fit(X)
+
+        def transform(data):
+            numbers, codes = pre.transform(data)
+            if alternatives:
+                # Even one-hot columns can differ between scalers. Keep each block intact.
+                blocks = [numbers, *(p.transform(data)[0] for p in alternatives)]
+                numbers = np.concatenate(blocks, axis=1)
+            return numbers, codes
+
         onehot = [] if reads_tokens(self.model) else pre.onehot_pos_
         sizes = [len(pre.categories_[pos]) for pos in onehot]
         onehot_width = sum(1 if size == 2 else size for size in sizes)
@@ -744,8 +767,9 @@ class BaseMasaModel(BaseEstimator):
                 "and model='gnn' connects no rows through those; cat_encoding='hybrid' or "
                 "'embedding' keeps the columns with many categories whole",
             )
-        x_num, x_cat = pre.transform(X)
-        width = x_num.shape[1] + sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
+        x_num, x_cat = transform(X)
+        n_num = x_num.shape[1] // len(scalers)
+        width = n_num + sum(pre.cat_cardinalities_) - len(pre.cat_cardinalities_)
         # The members' settings are checked later on.
         nets = [member.get("model_params") for member in self.member_params or []
                 if isinstance(member, dict)]
@@ -757,7 +781,7 @@ class BaseMasaModel(BaseEstimator):
                 "for each number and each category, and all inputs of every training row; "
                 "'auto' and 'diag' need neither",
             )
-        if self.model == "xrfm" and self.numeric_scaler == "quantile" and x_num.shape[1]:
+        if self.model == "xrfm" and scalers == ("quantile",) and x_num.shape[1]:
             warn(
                 "model='xrfm' measures distances, and the default numeric_scaler='quantile' puts "
                 "the largest value of a column far from all others, even if half of the rows have "
@@ -822,7 +846,7 @@ class BaseMasaModel(BaseEstimator):
                     "eval_set entries must be (X, y) pairs; weighted eval sets are "
                     "not supported yet (metrics are unweighted)"
                 )
-            xe_num, xe_cat = pre.transform(pair[0])
+            xe_num, xe_cat = transform(pair[0])
             ye = self._read_target(pair[1])
             check_consistent_length(xe_num.shape[0], ye)
             eval_sets.append(
@@ -1046,11 +1070,13 @@ class BaseMasaModel(BaseEstimator):
             model = build_model(
                 self.model,
                 member_model_params[member],
-                n_num=x_num.shape[1],
+                n_num=n_num,
                 cat_cardinalities=pre.cat_cardinalities_,
                 out_dim=out_dim,
                 num_embedding=self.num_embedding,
             )
+            if alternatives:
+                model.scalers = scalers
             # A registered factory may declare the corpus only on the instance.
             if splits and (hasattr(model, "set_candidates") or getattr(model, "solved", False)):
                 raise ValueError(f"model={self.model!r} cannot use validation_folds; use cross_fit")
@@ -1357,6 +1383,9 @@ class BaseMasaModel(BaseEstimator):
             )
 
         self.snapshot_weights_, self._snapshot_models = weights, networks
+        if alternatives:
+            pre = preprocessors[members[0].scaler_index()]
+            members[0].scalers = ()
         self.preprocessor_ = pre
         self.models_ = members
         self.model_ = members[0]

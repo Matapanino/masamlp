@@ -311,6 +311,11 @@ def _numbers(name: str, values: object, allowed: str) -> tuple[float, ...]:
     return tuple(map(float, array))
 
 
+def _or_inf(errors: Tensor) -> Tensor:
+    """An error that is no number never wins; a minimum over it would be no number."""
+    return errors.nan_to_num(nan=math.inf, posinf=math.inf)
+
+
 def _thin(rows: Tensor, size: int) -> Tensor:
     """``size`` of the rows, evenly spaced."""
     return rows if len(rows) <= size else rows[torch.arange(size) * len(rows) // size]
@@ -330,6 +335,7 @@ class TabularXRFM(nn.Module):
     embedding_kind = "tokens"  # the raw codes; no trainable embedding is built
     solved = True
     verbose = False
+    scalers: tuple[str, ...] = ()  # only while training on several blocks
 
     def __init__(
         self,
@@ -415,7 +421,14 @@ class TabularXRFM(nn.Module):
         length = float(distances(z, origin, metric, self.codes).square().mean().sqrt())
         return typical_distance(distances(z, z, metric, self.codes), weight[some], length)
 
+    def scaler_index(self) -> int:
+        """The first block with the lowest recorded error, also after a checkpoint."""
+        search = self.search.cpu()
+        return int(search[_or_inf(search[:, -1]).argmin(), 0])
+
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
+        if self.scalers:  # evaluation during fit
+            x_num = x_num.chunk(len(self.scalers), dim=1)[self.scaler_index()]
         x = self._inputs(x_num, x_cat)
         # In two steps: torch 2.14 copies MPS float32 to CPU float64 wrongly in one.
         z, metric = self.centers.to(x.device).double(), self.metric.to(x.device).double()
@@ -432,7 +445,9 @@ class TabularXRFM(nn.Module):
     def solve(self, train: TabularData, generator: torch.Generator) -> None:
         """Fit to the encoded targets in ``train.y``; rows without weight do not exist."""
         kept = slice(None) if train.weight is None else train.weight > 0
-        x = self._inputs(train.x_num[kept], train.x_cat[kept])
+        blocks = train.x_num.chunk(len(self.scalers) or 1, dim=1)
+        cat = train.x_cat[kept]
+        x = self._inputs(blocks[0][kept], cat)
         if len(x) < 10:
             raise ValueError("model='xrfm' needs at least 10 rows with a positive weight")
         truth = train.y[kept].to(x.device)
@@ -444,12 +459,36 @@ class TabularXRFM(nn.Module):
                   if train.weight is None else train.weight[kept].to(x.device).double())
         weight = weight / weight.mean()
 
-        if (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
-                1, 1, 0, "identity"):  # nothing to choose and nothing to calibrate
+        plain = (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
+            1, 1, 0, "identity")
+        if plain and not self.scalers:
             factor, path, ridge = self.bandwidths[0], [], self.ridges[0]
             clean, held, guess = self._identity(x.device), torch.arange(0), None
         else:
-            factor, path, ridge, clean, held, guess = self._select(x, truth, weight, generator)
+            # Draw the split and distance sample once. A fixed regression fit would
+            # skip selection, so leave its generator untouched for the final fit.
+            draw = generator.clone_state() if plain else generator
+            order = self._spread(truth, draw)
+            held_out = torch.arange(len(order)) % 5 == 2
+            test = _thin(order[held_out], _SCORED_ROWS).to(x.device)
+            rows = _thin(order[~held_out], self.selection_rows).to(x.device)
+            some = self._some(rows, draw)
+            searches = []
+            best = math.inf
+            for i, block in enumerate(blocks):
+                candidate = self._inputs(block[kept], cat) if i else x
+                choice = self._select(candidate, truth, weight, rows, test, some)
+                if self.scalers:
+                    index = self.search.new_full((len(self.search), 1), i)
+                    searches.append(torch.cat([index, self.search], dim=1))
+                error = float(_or_inf(self.search[:, -1]).min())
+                if i == 0 or error < best:
+                    best, x = error, candidate
+                    factor, path, ridge, clean, held, guess = choice
+            if self.scalers:
+                self.search = torch.cat(searches)
+                if self.verbose:
+                    print(f"numeric_scaler: {self.scalers[self.scaler_index()]}", flush=True)
             self.metric = clean.to(self.metric)  # full or diagonal
 
         # More rows shrink the predictions less. Where the selection left some out, the
@@ -532,21 +571,16 @@ class TabularXRFM(nn.Module):
         return order[(torch.arange(len(y)) + jitter).argsort()]
 
     def _select(
-        self, x: Tensor, y: Tensor, weight: Tensor, generator: torch.Generator
+        self, x: Tensor, y: Tensor, weight: Tensor, rows: Tensor, test: Tensor, some: Tensor
     ) -> tuple[float, list[float], float, Tensor, Tensor, Tensor]:
         """Bandwidth factor, the ridge of each metric update and the final ridge with the
         least squared error on held-out rows (for classes and enough of these rows, the least
         log loss after :func:`calibrate`), the metric that was reached there, these rows, and
         what was predicted for them."""
-        order = self._spread(y, generator)
-        held = torch.arange(len(order)) % 5 == 2
-        test = _thin(order[held], _SCORED_ROWS).to(x.device)
-        rows = _thin(order[~held], self.selection_rows).to(x.device)
         z, w_z = x[rows].double(), weight[rows]
         level = w_z @ y[rows] / w_z.sum()
         x_test, y_test, w_test = x[test].double(), y[test] - level, weight[test]
         y_z = y[rows] - level
-        some = self._some(z, generator)
         by_log_loss = self.transform_name != "identity" and len(test) >= _LOG_LOSS_ROWS
 
         tried, best, best_guess = [], (math.inf,), None

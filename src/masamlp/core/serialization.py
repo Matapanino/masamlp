@@ -282,6 +282,8 @@ def _load(manifest: dict[str, Any], src: Path, path: str, cls: type) -> Any:
     params = manifest["params"]
     if isinstance(params.get("class_weight"), list):  # a dict in files from before 0.17
         params["class_weight"] = dict(params["class_weight"])
+    if isinstance(params.get("numeric_scaler"), list):
+        params["numeric_scaler"] = tuple(params["numeric_scaler"])
     est = cls(**params)
     fitted = manifest["fitted"]
 
