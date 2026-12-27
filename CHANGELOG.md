@@ -15,7 +15,6 @@ New:
 - With `model="xrfm"`, pass `numeric_scaler=("standard", "midrank")` to try both
   on the same held-out rows. The final fit uses the scaler with the lowest error.
   The default is unchanged.
-
 - `validation_folds` gives each classifier or regressor in an ensemble its own hold-out
   for choosing epochs, also with `ens_mode="vectorized"`. After `fit`, `validation_folds_`
   shows which rows each member held out and `oof_prediction_` gives their predictions.
