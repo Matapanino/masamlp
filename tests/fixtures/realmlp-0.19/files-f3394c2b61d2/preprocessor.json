@@ -1,0 +1,26 @@
+{
+  "numeric_scaler": "standard",
+  "max_quantiles": 1000,
+  "cat_encoding": "embedding",
+  "onehot_max_categories": 9,
+  "numeric_missing": "impute",
+  "cat_missing": "unknown",
+  "missing_pos": [],
+  "common_idx": [],
+  "common_center": 0.0,
+  "common_scale": 1.0,
+  "feature_names_in": [
+    "0",
+    "1"
+  ],
+  "fitted_dataframe": false,
+  "times_in_seconds": true,
+  "onehot_ranked": false,
+  "n_features_in": 2,
+  "numeric_idx": [
+    0,
+    1
+  ],
+  "categorical_idx": [],
+  "categories": []
+}

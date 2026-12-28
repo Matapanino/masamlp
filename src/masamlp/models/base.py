@@ -283,20 +283,27 @@ class PLREmbedding(nn.Module):
         self.weight = nn.Parameter((2.0 * torch.rand(*w_shape) - 1.0) * bound)
         self.bias = nn.Parameter((2.0 * torch.rand(*b_shape) - 1.0) * bound)
 
-    def forward(self, x: Tensor) -> Tensor:
-        angles = 2.0 * math.pi * x.unsqueeze(-1) * self.frequencies
+    def _project(self, x: Tensor, idx: Tensor | None = None) -> Tensor:
+        def select(t: Tensor) -> Tensor:
+            return t if idx is None else t.index_select(0, idx)
+
+        angles = 2.0 * math.pi * x.unsqueeze(-1) * select(self.frequencies)
         if self.cos_bias_param is not None:
-            periodic = torch.cos(angles + self.cos_bias_param)
+            periodic = torch.cos(angles + select(self.cos_bias_param))
         else:
             periodic = torch.cat([torch.cos(angles), torch.sin(angles)], dim=-1)
         if self.lite:
             out = periodic @ self.weight + self.bias
         else:
-            out = torch.einsum("bfk,fkd->bfd", periodic, self.weight) + self.bias
+            out = torch.einsum("bfk,fkd->bfd", periodic, select(self.weight)) + select(self.bias)
         if self.activation == "relu":
             out = torch.relu(out)
         if self.densenet:
             out = torch.cat([out, x.unsqueeze(-1)], dim=-1)
+        return out
+
+    def forward(self, x: Tensor) -> Tensor:
+        out = self._project(x)
         return out.flatten(1) if self.flatten else out
 
 
@@ -520,7 +527,8 @@ class FeatureEmbedding(nn.Module):
             groups.setdefault(group, []).append(coordinate)
         return list(groups.values())
 
-    def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
+    def forward(self, x_num: Tensor, x_cat: Tensor,
+                *, plr_columns: Tensor | None = None) -> Tensor:
         parts: list[Tensor] = []
         # Before the learnable scaling, which would break the common scale.
         mixer = getattr(self, "mixer", None)  # absent from pre-0.16 pickles
@@ -534,8 +542,13 @@ class FeatureEmbedding(nn.Module):
                     if self.num_embedding_idx is None
                     else x_num.index_select(1, self._emb_idx)
                 )
-                num = self.num_embedding(x_emb)
-                parts.append(num.flatten(1) if num.ndim == 3 else num)
+                if plr_columns is None:
+                    num = self.num_embedding(x_emb)
+                    parts.append(num.flatten(1) if num.ndim == 3 else num)
+                elif plr_columns.numel():
+                    # RealMLP handles the remaining columns in its first linear layer.
+                    values = x_emb.index_select(1, plr_columns)
+                    parts.append(self.num_embedding._project(values, plr_columns).flatten(1))
                 if self.n_bypass:
                     parts.append(x_num.index_select(1, self._rest_idx))
             else:
@@ -547,6 +560,8 @@ class FeatureEmbedding(nn.Module):
             parts.append(cat)
         if mixtures is not None:
             parts.append(mixtures)
+        if not parts:
+            return x_num[:, :0]
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
 
 

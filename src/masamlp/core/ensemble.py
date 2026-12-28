@@ -71,6 +71,7 @@ from masamlp.core.trainer import (
     _make_epoch_batches,
     _make_optimizer,
     _may_have_zero_weight_batch,
+    _plr_kwargs,
     _prediction_inputs,
     _resolve_batch_size,
     _warn_overflows,
@@ -427,6 +428,9 @@ def fit_vectorized(
     kept_epochs = [{} if config.snapshots is not None else None for _ in models]
     for model in models:
         model.to(device)
+    kwargs = {}
+    if config.batch_transform is None and not amp_enabled:
+        kwargs = _plr_kwargs(models[0], train.x_num, device)
     train = train.to(device)
     separate = train_rows is not None
     if separate:
@@ -463,8 +467,8 @@ def fit_vectorized(
             if hasattr(module, "plain_attention"):
                 module.plain_attention = True
 
-    def fmodel(p: dict, b: dict, x_num: Tensor, x_cat: Tensor) -> Tensor:
-        return functional_call(base, (p, b), (x_num, x_cat), tie_weights=tied)
+    def fmodel(p: dict, b: dict, x_num: Tensor, x_cat: Tensor, **kw) -> Tensor:
+        return functional_call(base, (p, b), (x_num, x_cat), kw, tie_weights=tied)
 
     # Non-persistent buffers hold no per-member state: they are schedule values
     # (ScheduledDropout's keep probability) and fixed index selectors. Members
@@ -763,7 +767,7 @@ def fit_vectorized(
                 torch.autocast(device.type, dtype=amp_dtype, enabled=amp_enabled),
                 attention_inside_vmap(device),
             ):
-                raw = vmodel(params, buffers, batch.x_num, batch.x_cat)  # (k, n, out)
+                raw = vmodel(params, buffers, batch.x_num, batch.x_cat, **kwargs)
             losses = member_losses(
                 objective if same_objective else objectives, batch.y, raw, batch.weight,
                 member_batches=not config.share_training_batches, separate=separate,

@@ -436,6 +436,65 @@ def eval_rows(model: nn.Module, batch_size: int, device: torch.device) -> int:
     return batch_size
 
 
+def _binary_levels(data: np.ndarray, source: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    # Reject continuous columns cheaply, then verify the survivors over ALL rows,
+    # in bounded blocks. A third value (including an imputed zero) disqualifies.
+    sample = data[:32, source]
+    possible = ((sample == sample.min(0)) | (sample == sample.max(0))).all(0)
+    if not possible.any():
+        return None
+    binary = np.flatnonzero(possible)
+    candidates = source[binary]
+    first = second = data[0, candidates]
+    for start in range(0, len(data), 8192):
+        block = data[start:start + 8192, candidates]
+        different = block != first
+        # Lock in the first distinct value, even if it occurs in a later block.
+        new = block[different.argmax(0), np.arange(len(candidates))]
+        second = np.where(first == second, new, second)
+        possible[binary] &= (~different | (block == second)).all(0)
+    possible[binary] &= (first != second) & np.isfinite(first) & np.isfinite(second)
+    if not possible.any():
+        return None
+    levels = np.stack([first, second])[:, possible[binary]]
+    return possible, levels
+
+
+def _plr_kwargs(model: nn.Module, x: Tensor, device: torch.device) -> dict:
+    """Inspect host rows once, never a device batch. No assumption survives a new table."""
+    from masamlp.models.base import PLREmbedding
+    from masamlp.models.realmlp import BinaryColumns, NTPLinear, RealMLPNet
+
+    if (
+        type(model) is not RealMLPNet
+        or model.towers is not None
+        or not len(model.trunk)
+        or type(model.trunk[0]) is not NTPLinear
+        or not isinstance(model.embedding.num_embedding, PLREmbedding)
+        or x.device.type != "cpu"
+        or x.requires_grad
+        or x.ndim != 2
+        or len(x) < 2
+        or x.dtype not in (torch.float32, torch.float64)
+    ):
+        return {}
+    data = x.numpy()
+    emb = model.embedding
+    idx = emb.num_embedding_idx
+    source = np.arange(data.shape[1]) if idx is None else np.asarray(idx)
+    found = _binary_levels(data, source)
+    if found is None:
+        return {}
+    possible, levels = found
+    binary, other = np.flatnonzero(possible), np.flatnonzero(~possible)
+    width = emb.num_embedding.bias.shape[-1] + int(emb.num_embedding.densenet)
+    rows = np.zeros(emb.d_out, dtype=bool)
+    rows[:len(possible) * width] = np.repeat(possible, width)
+    order = np.concatenate([np.flatnonzero(rows), np.flatnonzero(~rows)])
+    arrays = (source[binary], levels, binary, other, order)
+    return {"binary": BinaryColumns(*(torch.as_tensor(a, device=device) for a in arrays))}
+
+
 def predict_transformed(
     model: nn.Module,
     data: TabularData,
@@ -470,6 +529,7 @@ def predict_transformed(
     no_autograd = torch.no_grad() if device.type == "xla" else torch.inference_mode()
 
     network = getattr(model, "_orig_mod", model)  # inside torch.compile
+    kwargs = _plr_kwargs(network, data.x_num, device) if autocast_dtype is None else {}
 
     def forward(start: int, stop: int) -> Tensor:
         x_num, x_cat = (x.to(device) for x in _prediction_inputs(data, start, stop))
@@ -479,7 +539,7 @@ def predict_transformed(
             with torch.autocast(
                 device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
             ):
-                raw = model(x_num, x_cat)
+                raw = model(x_num, x_cat, **kwargs)
                 return prediction_dtype(transform(raw), raw)
         finally:
             if rows is not None:
@@ -807,6 +867,7 @@ class Trainer:
         for module in extra_modules:
             module.to(device)
         check_zero_weight = _may_have_zero_weight_batch(train.weight)
+        host_num = train.x_num
         train = train.to(device)
         eval_sets = [es.to(device) for es in eval_sets]
         if getattr(model, "solved", False):
@@ -860,6 +921,11 @@ class Trainer:
             objective = copy.copy(objective)  # other members may share the original
 
         amp_enabled, amp_dtype = resolve_amp(config.amp, device, model)
+        # Augmentation can introduce new values. Autocast would round the extra
+        # matrix product in the folded first layer at reduced precision.
+        kwargs = {}
+        if config.batch_transform is None and not amp_enabled:
+            kwargs = _plr_kwargs(model, host_num, device)
         predict_dtype = resolve_predict_amp(config.amp_predict, device)
         # GradScaler only exists for cuda/cpu; fp16 (pre-bf16 GPUs) needs it.
         # XLA is always bf16 or fp32, so the scaler stays a disabled
@@ -982,7 +1048,7 @@ class Trainer:
                     rows = step_model(batch.x_num, batch.x_cat, batch.y).float()
                     loss = _weighted_mean(rows, batch.weight)
                 else:
-                    raw = step_model(batch.x_num, batch.x_cat)
+                    raw = step_model(batch.x_num, batch.x_cat, **kwargs)
                     terms = training_terms(batch, raw) if training_terms is not None else None
                     if terms is not None and not isinstance(terms, TrainingTerms):
                         raise TypeError("model.training_terms must return TrainingTerms or None")

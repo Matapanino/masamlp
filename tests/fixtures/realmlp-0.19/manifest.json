@@ -1,0 +1,123 @@
+{
+  "library": "masamlp",
+  "version": "0.19.0",
+  "estimator": "MasaRegressor",
+  "params": {
+    "amp": "auto",
+    "amp_predict": false,
+    "batch_size": "auto",
+    "batch_transform": null,
+    "candidate_budget": null,
+    "cat_encoding": "embedding",
+    "cat_missing": "unknown",
+    "categorical_features": "auto",
+    "clip_predictions": false,
+    "compile": false,
+    "device": "cpu",
+    "drop_last": false,
+    "early_stopping_rounds": null,
+    "ema_debias": false,
+    "ema_decay": null,
+    "ens_chunk_size": null,
+    "ens_mode": "loop",
+    "epoch_selection": "member",
+    "estimate_cols": null,
+    "eval_batch_size": 8192,
+    "eval_every": 1,
+    "eval_metric": null,
+    "grad_clip": null,
+    "label_smoothing_schedule": "none",
+    "learning_rate": 0.001,
+    "linear_skip_cols": null,
+    "linear_skip_lr_factor": 1.0,
+    "lr_scheduler": "none",
+    "member_params": null,
+    "model": "realmlp",
+    "model_params": {
+      "hidden_sizes": [
+        4
+      ],
+      "d_num_embedding": 4,
+      "n_frequencies": 3,
+      "zero_init_output": false
+    },
+    "n_ens": 1,
+    "n_epochs": 1,
+    "n_threads": 1,
+    "num_embedding": "pbld",
+    "num_embedding_cols": null,
+    "numeric_missing": "impute",
+    "numeric_scaler": "standard",
+    "objective": null,
+    "objective_params": null,
+    "onehot_max_categories": 9,
+    "optimizer": "adamw",
+    "optimizer_betas": null,
+    "optimizer_fused": false,
+    "param_factors": null,
+    "random_state": 7,
+    "reliability_cols": null,
+    "restore_best": false,
+    "share_training_batches": true,
+    "snapshots": null,
+    "stop_epoch": null,
+    "target_standardize": true,
+    "validation_folds": null,
+    "validation_fraction": null,
+    "verbose": 0,
+    "weight_decay": 0.0,
+    "weight_decay_mode": "auto",
+    "weight_decay_schedule": "none",
+    "xla_fuse_steps": 1
+  },
+  "dropped_params": [],
+  "fitted": {
+    "n_features_in": 2,
+    "feature_names_in": [
+      "0",
+      "1"
+    ],
+    "out_dim": 1,
+    "transform_name": "identity",
+    "n_num": 2,
+    "cat_cardinalities": [],
+    "resolved_model_params": {
+      "num_scaling": true,
+      "activation": "mish",
+      "hidden_sizes": [
+        4
+      ],
+      "d_num_embedding": 4,
+      "n_frequencies": 3,
+      "zero_init_output": false
+    },
+    "best_iteration": null,
+    "best_score": null,
+    "evals_result": {},
+    "batch_size": null,
+    "used_init_model": false,
+    "used_sample_weight": false,
+    "used_ple_bins": false,
+    "best_iterations": [
+      null
+    ],
+    "best_scores": [
+      null
+    ],
+    "diverged_at": [
+      null
+    ],
+    "member_evals_results": [
+      {}
+    ],
+    "snapshot_weights": null,
+    "target_mean": [
+      0.0
+    ],
+    "target_std": [
+      2.5495097567963922
+    ],
+    "n_members": 1
+  },
+  "files": "files-f3394c2b61d2"
+}

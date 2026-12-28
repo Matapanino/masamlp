@@ -38,6 +38,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from functools import cached_property
+from typing import NamedTuple
 
 import torch
 from torch import Tensor, nn
@@ -275,6 +276,16 @@ class _RealMLPTower(nn.Module):
         return self.trunk(h.index_select(1, self.indices))
 
 
+class BinaryColumns(NamedTuple):
+    """Valid only for slices of one encoded table, never stored on the model."""
+
+    source: Tensor  # input positions before num_embedding_idx
+    levels: Tensor  # (2, binary features), before learnable scaling
+    binary: Tensor  # positions within the PLR
+    other: Tensor
+    order: Tensor  # first-layer rows, binary first, then all remaining coordinates
+
+
 class RealMLPNet(nn.Module):
     def __init__(
         self,
@@ -452,21 +463,56 @@ class RealMLPNet(nn.Module):
             for module in self._scheduled_dropouts:
                 module.set_factor(factor)
 
-    def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
-        h = self.embedding(x_num, x_cat)
+    def _binary_first(self, x: Tensor, cats: Tensor, cols: BinaryColumns) -> Tensor:
+        """Project both possible embeddings per column through their own weight rows."""
+        emb = self.embedding
+        first = self.trunk[0]
+        levels = cols.levels
+        # Compare before scaling: even at scale zero the two scale gradients differ.
+        indicators = x.index_select(1, cols.source).unsqueeze(-1) == levels.T
+        if emb.scaling is not None:
+            levels = levels * emb.scaling.scale.index_select(0, cols.source)
+        values = emb.num_embedding._project(levels, cols.binary)
+        rest = emb(x, cats, plr_columns=cols.other)
+        n = values.shape[1] * values.shape[2]
         if self.front_scale is not None:
-            h = self.front_scale(h)
-        if self.towers is None:
-            out = self.output_layer(self.trunk(h))
+            gain = self.front_scale.scale.index_select(0, cols.order)
+            values = values * gain[:n].view(values.shape[1:])
+            rest = rest * gain[n:]
+
+        # Keep both contributions instead of subtracting them (cancellation).
+        weights = first.weight.index_select(0, cols.order)
+        binary_w, rest_w = weights.split([n, rest.shape[1]])
+        per_column = binary_w.view(*values.shape[1:], weights.shape[1])
+        projected = torch.bmm(values.transpose(0, 1), per_column).flatten(0, 1)
+        pre = indicators.flatten(1).to(x.dtype) @ projected
+        if rest.shape[1]:
+            pre = torch.addmm(pre, rest, rest_w)
+        return (1.0 / math.sqrt(first.in_features)) * pre + first.bias
+
+    def forward(self, x_num: Tensor, x_cat: Tensor,
+                *, binary: BinaryColumns | None = None) -> Tensor:
+        if binary is not None:
+            h = self._binary_first(x_num, x_cat, binary)
+            for i in range(1, len(self.trunk)):
+                h = self.trunk[i](h)
+            out = self.output_layer(h)
         else:
-            # The packed head's 1/sqrt(G * width) becomes 1/sqrt(width)
-            # for each additive readout, with one shared output bias.
-            out = self.output_layer(
-                math.sqrt(len(self.towers)) * torch.cat([tower(h) for tower in self.towers], dim=1)
-            )
-            remainder = getattr(self, "remainder_layer", None)  # absent from pre-0.16 pickles
-            if remainder is not None:
-                out = out + remainder(self.trunk(h))
+            h = self.embedding(x_num, x_cat)
+            if self.front_scale is not None:
+                h = self.front_scale(h)
+            if self.towers is None:
+                out = self.output_layer(self.trunk(h))
+            else:
+                # The packed head's 1/sqrt(G * width) becomes 1/sqrt(width)
+                # for each additive readout, with one shared output bias.
+                out = self.output_layer(
+                    math.sqrt(len(self.towers))
+                    * torch.cat([tower(h) for tower in self.towers], dim=1)
+                )
+                remainder = getattr(self, "remainder_layer", None)  # absent from pre-0.16 pickles
+                if remainder is not None:
+                    out = out + remainder(self.trunk(h))
         if self.skip_weight is not None:
             # The skip reads the numeric input as the preprocessor produced
             # it — before the learnable scaling layer and before any numeric
