@@ -435,21 +435,23 @@ est = MasaClassifier(**realmlp_td_params("classification"), cat_min_count=20)
   columns. In `categories_`, the first of them stands for the level.
 
 Try it on held-out rows, and also try leaving the column out. The table shows the change in test
-loss against the same model with neither (log loss, for Allstate RMSE), as the mean over two random
-splits with one RealMLP (TD preset) each. "Left out" removes the columns in which most rows
-have a rare value.
+loss (log loss, for Allstate RMSE) against the same model on the same category columns with neither:
+one RealMLP (TD preset, but 32 epochs, batches of 1,024 rows and layers of 512) on each of two
+splits of the training rows, geometric mean of the two ratios. "Left out" removes the columns in
+which most rows have a rare value.
 
 | Table | Training rows | Rows with a rare value | `cat_min_count=20` | Left out |
 |---|---|---|---|---|
-| SDSS17 | 37,500 | 94% in one column | -16.3% | -16.8% |
-| Click_prediction_small | 75,000 | 74% to 87% in six columns | -2.9% | +0.4% |
-| Diabetes130US | 37,500 | 6% to 7% in three columns | -0.3% | |
+| SDSS17 | 37,500 | 93% to 94% in one column | -16.0% | -16.8% |
+| road-safety | 67,500 | 15% to 18% in two columns | -4.7% | |
+| Click_prediction_small | 75,000 | 74% to 87% in six columns | -2.7% | +0.4% |
+| Diabetes130US | 37,500 | 6% to 7% in three columns | -0.2% | |
 | Allstate_Claims_Severity | 75,000 | below 1% in every column | -0.2% | |
 
-On Diabetes130US, one of the two splits got 0.1% worse. We had used Click_prediction_small to choose
-this way of treating rare values among three, so its -2.9% may be too good. On a fifth table,
-road-safety, merging gave -5%, but the same codes read as numbers did better than that by
-another 6%. If your codes are numbers, compare with leaving them out of `categorical_features`.
+We had used road-safety and Click_prediction_small to choose this way of treating rare values among
+three, so their numbers may be too good. The columns of these two are codes with a numeric dtype
+that we named in `categorical_features`. On road-safety, the same codes read as numbers did better
+still: 6% below the loss with `cat_min_count=20`. If your codes are numbers, compare with that too.
 
 ### Ensembling
 
