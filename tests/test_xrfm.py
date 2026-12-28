@@ -1139,6 +1139,21 @@ def test_scaler_search_tie_and_singleton(mixed, capsys):
     assert torch.equal(only.model_.search, _est().fit(x, y).model_.search)
 
 
+@pytest.mark.parametrize("columns, searches", [(["c"], 1), (["c", "flag"], 1), (["a", "c"], 2)])
+def test_scaler_search_runs_once_where_the_scalers_agree(monkeypatch, mixed, columns, searches):
+    x, y = mixed
+    x = x.assign(flag=np.arange(len(x)) % 2 == 0).astype({"flag": object})
+    alone = _est().fit(x[columns], y)
+    select, calls = xrfm.TabularXRFM._select, []
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select",
+                        lambda *args: calls.append(1) or select(*args))
+    est = _est(numeric_scaler=SCALERS).fit(x[columns], y)
+    assert len(calls) == searches
+    if searches == 1:
+        assert est.preprocessor_.numeric_scaler == SCALERS[0]
+        np.testing.assert_array_equal(est.predict(x[columns]), alone.predict(x[columns]))
+
+
 @pytest.mark.parametrize("call", [3, 14])  # one in the search with each scaler
 def test_scaler_search_ignores_an_error_that_is_no_number(monkeypatch, mixed, call):
     x, y = mixed

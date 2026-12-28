@@ -476,6 +476,8 @@ class TabularXRFM(nn.Module):
             some = self._some(rows, draw)
             searches, best, failure = [], None, None
             for i, block in enumerate(blocks):
+                if i and torch.equal(block, blocks[0]):  # no number to scale: the same search
+                    continue
                 candidate = self._inputs(block[kept], cat) if i else x
                 try:
                     choice = self._select(candidate, truth, weight, rows, test, some)
