@@ -537,7 +537,7 @@ took 4% of the time of the second RealMLP, on one CPU core.
 | `compile` | `False` | Opt-in `torch.compile` with eager fallback. Refused (warning) on XLA — the openxla backend trained inaccurately in TPU verification; lazy-tensor mode is the XLA path. |
 | `n_threads` | `None` | Number of torch CPU threads that `fit` and `predict` use on a CPU (`None` = as many as the process uses). Afterwards the process has its former number again. |
 | `verbose` | `0` | `0` is silent; `k > 0` logs the metrics every `k` epochs. |
-| `random_state` | `42` | Seed for init, shuffling, and subsampling; same seed ⇒ same model. A seeded `fit` leaves the global generators of Python, NumPy and torch as it found them. `None` leaves the RNGs unseeded: fits differ and draw from the global generators. |
+| `random_state` | `42` | Seed for init, shuffling, and subsampling; same seed ⇒ same model. A seeded `fit` leaves the global generators of Python, NumPy and torch as it found them. `None` leaves the RNGs unseeded: fits differ and draw from the global generators. Fits that overlap in threads of one process share these generators and the number of threads, so their results vary: use processes, which is joblib's default. |
 
 ### MasaClassifier only
 

@@ -76,6 +76,7 @@ from masamlp.core.device import (
     resolve_device,
     resolve_device_plan,
     resolve_predict_amp,
+    single_precision,
 )
 from masamlp.core.metrics import (
     AUC,
@@ -655,7 +656,8 @@ class BaseMasaModel(BaseEstimator):
         try:
             seeded = self.random_state is not None
             members = any(o and "random_state" in o for o in self.member_params or ())
-            with preserve_rng(seeded or members, move_on=not seeded), preserve_threads():
+            rng = preserve_rng(seeded or members, move_on=not seeded)
+            with rng, preserve_threads(), single_precision():
                 return self._fit_checked(
                     X, y, sample_weight, eval_set, ple_bins, init_model,
                     checkpoint_dir, checkpoint_ignore, callbacks,
@@ -1295,8 +1297,9 @@ class BaseMasaModel(BaseEstimator):
                          for p in module.parameters() if p.requires_grad],
             )
             del begins
+            folder = Path(checkpoint_dir).absolute()  # a callback may change the directory
             checkpoints = [
-                FitCheckpoint(Path(checkpoint_dir) / f"member{i:03d}.pt", mark, checkpoint_ignore)
+                FitCheckpoint(folder / f"member{i:03d}.pt", mark, checkpoint_ignore)
                 for i in range(self.n_ens)
             ]
         results: list[Any] = [None] * self.n_ens

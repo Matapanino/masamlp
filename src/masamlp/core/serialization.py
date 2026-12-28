@@ -24,11 +24,13 @@ from typing import Any
 import numpy as np
 import torch
 
+from masamlp.core.device import single_precision
 from masamlp.core.snapshots import networks
 from masamlp.data.preprocessing import TabularPreprocessor
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import build_model
 from masamlp.utils.notices import warn
+from masamlp.utils.random import preserve_rng
 from masamlp.utils.validation import as_list
 
 _MANIFEST = "manifest.json"
@@ -267,7 +269,8 @@ def former_meaning(params: dict[str, Any], state: dict[str, torch.Tensor]) -> No
 
 
 def load_model_dir(path: str, cls: type) -> Any:
-    return reading(path, lambda manifest, src: _load(manifest, src, path, cls))
+    with preserve_rng(), single_precision():  # a new network draws weights
+        return reading(path, lambda manifest, src: _load(manifest, src, path, cls))
 
 
 def _load(manifest: dict[str, Any], src: Path, path: str, cls: type) -> Any:

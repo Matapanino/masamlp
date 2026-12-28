@@ -199,6 +199,15 @@ def test_a_target_in_another_unit_is_another_fit(tmp_path, data):
             est.fit(x, other, checkpoint_dir=tmp_path / name)
 
 
+def test_the_folder_stays_when_the_program_moves(tmp_path, data, monkeypatch):
+    x, y, xv, yv = data
+    (tmp_path / "other").mkdir()
+    monkeypatch.chdir(tmp_path)
+    move = [lambda info: os.chdir(tmp_path / "other")]
+    MasaClassifier(**_KW).fit(x, y, checkpoint_dir="run", callbacks=move)
+    assert (tmp_path / "run" / "member000.pt").exists() and not os.path.exists("run")
+
+
 def test_a_truncated_file_never_replaces_a_good_one(tmp_path, data, monkeypatch):
     x, y, xv, yv = data
     whole = MasaClassifier(**_KW).fit(x, y)

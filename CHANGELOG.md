@@ -21,6 +21,11 @@ Fixed (models saved by earlier versions predict as before):
   and now gets others, which it could never predict.
 - `refit` after `validation_folds` trained full-batch if the first member had, though others had
   not. It does so only if all had.
+- `fit` and `load_model` work in float32 also where the program has made float64 the default
+  dtype of torch. The fit was a slower one with other results, and `tab_transformer` failed.
+- `load_model` leaves the random generators as it found them, and a relative `checkpoint_dir`
+  stays the same folder when a callback changes the working directory.
+- A pickled `tabr` or `modernnca` no longer holds the training rows encoded for a prediction.
 - `RealPackClassifier` refuses a `MasaRegressor`, and `RealPackRegressor` a `MasaClassifier`.
 
 Changed:

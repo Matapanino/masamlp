@@ -172,6 +172,9 @@ class RetrievalBase(nn.Module):
         self._eval_cache = None
         self._eval_cache_dtype = None
 
+    def __getstate__(self) -> dict[str, Any]:  # what is pickled encodes the rows again
+        return {**self.__dict__, "_eval_cache": None, "_eval_cache_dtype": None}
+
     def _encode_dtype_now(self) -> torch.dtype:
         """The dtype the encoder produces under the ambient autocast state
         (bf16 inside an ``amp_predict`` region, the parameter dtype outside)."""

@@ -287,6 +287,17 @@ def set_threads(n_threads: int | None) -> None:
 
 
 @contextmanager
+def single_precision() -> Iterator[None]:
+    """Make float32 tensors inside, whatever the default dtype of the program is."""
+    before = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float32)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(before)
+
+
+@contextmanager
 def preserve_threads(n_threads: int | None = None) -> Iterator[None]:
     """Use ``n_threads`` CPU threads inside, and whatever the process used before after it."""
     before = torch.get_num_threads()
