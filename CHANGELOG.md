@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.21 (unreleased)
+
+Fixed (models saved by earlier versions predict as before):
+
+- A missing label in a target of type object became a class of its own, once per row. It is an
+  error now, also in `eval_set`.
+- An `eval_set` target with another number of outputs than the training target could give a wrong
+  metric. The error names both numbers.
+- Integers beyond `2**53` in an object array were rounded where another cell of the column was
+  missing, so that one id could take the code of its neighbour.
+- A category such as 1234.015625, fitted in a `Float32` column, was unknown in a `float32` or
+  `float64` one.
+- Durations in nanoseconds keep what is below a microsecond.
+- A table without rows is an error that says so.
+
+Changed:
+
+- xRFM searches once where both scalers give the same inputs: tables with only categories fit in
+  about half the time, with the same predictions.
+
 ## 0.20.0 (2026-12-28)
 
 Before you upgrade:

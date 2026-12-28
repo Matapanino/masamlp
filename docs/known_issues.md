@@ -21,6 +21,8 @@
   dtype (`1`, `1.0`). Integers beyond 2**53 lose digits when pandas turns their
   column into floats, for example because a cell is missing, and are then
   unknown: keep such ids as strings or in an `Int64` column.
+  Dates used as categories are compared by their text, including the UTC offset, so keep one time zone.
+  With `cat_missing="category"`, the text `"__nan__"` is read as missing.
 - **KI-007 — virtualized macOS reports MPS but cannot allocate.** GitHub
   Actions macos-14 runners return `mps.is_available() == True` yet fail on
   the first allocation. `resolve_device` probes with a real allocation
