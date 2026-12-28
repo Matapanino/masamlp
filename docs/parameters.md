@@ -54,6 +54,10 @@ numbers of a matrix). Thus
 the configured validation metric (`auc`, `logloss`, and so on), best-epoch
 selection, and early stopping have exactly their hard-label semantics.
 
+The target of an `eval_set` has the scale of the `y` that `fit` gets. If you train on `log(y)`, pass
+the logarithm there too: scikit-learn's `TransformedTargetRegressor` transforms only `y`, and
+the epoch would be chosen by a meaningless score, without an error.
+
 `sample_weight` is a finite, non-negative 1-D vector aligned with the
 training rows. It multiplies each per-row loss and the trainer normalizes by
 the batch's sum of weights. Weights stay aligned through shuffled batches and
@@ -309,7 +313,10 @@ every kept epoch needs memory on the CPU for a copy of the weights. Afterwards e
 a weight costs what another member costs: a forward pass, its weights and, in a retrieval
 model, its own encoding of the training rows. `models_`, `best_iteration_`, `best_score_` and
 `evals_result_` describe the best epoch, from which a fit with this model as `init_model`
-starts too.
+starts too. To see what the mixture gains, score `predict_proba` on rows of their own.
+
+`fit` keeps the weights of these epochs only if `snapshots` is set before it. Setting it on a fitted
+or loaded model changes nothing until the next `fit`.
 
 On `valid_0` no member's mixture is worse than its best epoch, but the mean of several
 members can be. The weights are fitted to these rows. With less than about a thousand of them
@@ -574,7 +581,9 @@ calibrated.fit(X_calib, y_calib)
 calibrated.predict_proba(X_test)
 ```
 
-The mean of several members (`n_ens`) needs it less.
+The mean of several members (`n_ens`) needs it less. scikit-learn's `log_loss` can warn that these
+probabilities do not sum to one. They do up to the rounding of float32, about 1e-7, which does not
+change the score.
 
 ### MasaRegressor only
 
@@ -994,8 +1003,14 @@ alone on validation rows.
 **Sizing notes.** Defaults follow Joseph & Raj 2022 (arXiv:2207.08548).
 There is no width knob: the GFLU operates in the embedded feature space, so
 capacity scales with `n_stages` and the embedding width (e.g.
-`d_num_embedding` via a PLR `num_embedding`). Exposes
-`feature_importances()` after fitting.
+`d_num_embedding` via a PLR `num_embedding`).
+
+**Which columns matter.** `clf.model_.feature_importances()` is the mass of the masks for each input
+of the network, summed over the stages: numbers first, then one value for each one-hot level or
+each dimension of an embedding. With categories it has another length and order than the columns
+of your table, and it says what the network looks at, not what the prediction would lose. For the
+columns themselves use `permutation_importance` of scikit-learn on rows that did not train the
+model. It works with every classifier and regressor here.
 
 ### `grn` — Gated Residual Network stack
 
@@ -1225,6 +1240,12 @@ from masamlp import tabm_params
 
 recipe = tabm_params()
 clf = MasaClassifier(**{**recipe, "model_params": {**recipe["model_params"], "d": 256}})
+```
+
+A search cannot reach into the dict: `model_params__d` is an error. Give it whole ones:
+
+```python
+grid = {"model_params": [{**recipe["model_params"], "d": d} for d in (256, 512)]}
 ```
 
 ### Hierarchical RealMLP (`model="hierarchical_realmlp"`, WP3 2026-09-05)

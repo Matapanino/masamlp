@@ -51,10 +51,12 @@ final = MasaClassifier.load_model("my_model")
   For numbers as the target, take `MasaRegressor(**realmlp_td_params("regression"), ...)`.
 - **The validation rows.** `validation_fraction` holds out a share of the training rows, drawn at
   random, and `restore_best` keeps the epoch with the best log loss on them. If rows belong
-  together, such as those of one person, or are in time order, pass `eval_set=[(X_valid, y_valid)]`
-  to `fit` instead. Judge the model on other rows, because these chose the epoch.
-- **Without both,** `fit` keeps the last epoch and does not warn. If it fits the training rows too
-  closely, its probabilities can be much worse than those of the best epoch.
+  together, such as those of one person, or are in time order, leave out `validation_fraction`, keep
+  `restore_best=True` and pass `eval_set=[(X_valid, y_valid)]` to `fit`. Judge the model on other
+  rows, because these chose the epoch.
+- **Without `restore_best`,** `fit` keeps the last epoch, also if it gets an `eval_set`. If that one
+  fits the training rows too closely, its probabilities can be much worse than those of the best
+  epoch. `fit` can warn of this only if there is an `eval_set`.
 - **Time** grows with rows × epochs. For a large table begin with `{**params, "n_epochs": 32}`.
   Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.
 - **Dates** come out of `read_csv` as text, and as text every new date is an unknown category.
@@ -63,17 +65,17 @@ final = MasaClassifier.load_model("my_model")
 
 ## Next steps
 
-A suggested order. The numbers are from the docs; a step without one has no published measurement.
+A suggested order: first what costs little. The numbers are from the docs; a step without one has no published measurement.
 
 | Step | Cost | What to expect |
 |---|---|---|
+| [Several epochs of one fit](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#several-epochs-of-one-fit): `snapshots="cycle"` | No further training, but it must be set before the fit, and takes about 1,000 validation rows or more. `refit` cannot repeat it | Better than the best epoch alone on 25 of 27 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average, 0.8% in the median. For the mean of three networks it was 1.3% and 0.5%. |
+| [Trees beside the network](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model): one RealMLP and LightGBM, with the share chosen on validation rows | 4% of the time of a second RealMLP, on one CPU core | Better than two RealMLPs on 33 of 42 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average and 0.7% in the median. |
 | Several seeds: `n_ens=4` | 4 times the training | The mean of four networks that start from different seeds. |
 | Four folds instead: [`cross_fit(..., cv=4)`](#cross-validation) | 4 times the training, but no rows set aside for validation | The mean of four networks that each hold out other rows. Better than four seeds with one validation set on 26 of 35 public tables with up to 10,000 training rows, for narrow networks with 48 epochs. The test loss was 1.1% lower on average. |
 | [RealPack](#realpack-search-and-ensemble-in-one-fit): try 16 settings, keep the best 4 | 16 networks of 32 epochs, together twice the epochs of the first model | With 64 epochs for each network, better than 4 seeds on 23 of 25 public classification tables with up to 10,000 training rows, in 4.5 times their time. The test log loss was 2.6% lower on average, 1.3% in the median. 20 seeds take slightly longer to train: on 42 other public tables RealPack was better on 29, with a test loss 0.8% lower on average and 0.3% in the median. It predicts with 4 networks, not 20. Not compared with 256 epochs. |
-| [A temperature](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss) for the probabilities | Rows that you set aside before the first fit, neither for training nor for the score, and scikit-learn 1.8 or newer. After `refit(X, y)` there are none left | Corrects a network that is too sure of itself. The mean of several needs it less. |
-| [Several epochs of one fit](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#several-epochs-of-one-fit): `snapshots="cycle"` | No training, but about 1,000 validation rows or more. `refit` cannot repeat it | Better than the best epoch alone on 25 of 27 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average, 0.8% in the median. For the mean of three networks it was 1.3% and 0.5%. |
 | [`xrfm`](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) as the third model beside two seeds, up to 10,000 rows | About 1.5 times as long as training a third RealMLP in total on one CPU core, about as long on the median table | With equal weights, two RealMLPs and `xrfm` beat three RealMLPs on 21 of 27 public tables. Test loss was 2.1% lower on average and 10% higher on the worst table. With standardized numbers alone, choosing the weight of `xrfm` on validation rows lowered loss by 1% compared with equal weights. |
-| [Trees beside the network](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model): one RealMLP and LightGBM, with the share chosen on validation rows | 4% of the time of a second RealMLP, on one CPU core | Better than two RealMLPs on 33 of 42 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average and 0.7% in the median. |
+| [A temperature](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss) for the probabilities | Rows that you set aside before the first fit, neither for training nor for the score, and scikit-learn 1.8 or newer. After `refit(X, y)` there are none left | Corrects a network that is too sure of itself. The mean of several needs it less. |
 | A blend with other models, such as `gpt` | The training of that model | Other mistakes, which a mean can cancel. Choose its weights on [out-of-fold predictions](#cross-validation). |
 | Not at first: `epoch_selection="ensemble"`, [mixup](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#batch-transforms) | | Worse than the default on 21, and on 18, of 25 public classification tables. |
 
@@ -92,7 +94,7 @@ there is none. The options of each model are in
 | | `tabm` | 32 networks that share most of their weights. `tabm_params()` | For an ensemble in one fit. The preset stops by patience, so it needs validation rows |
 | | `realm` | `realmlp` with `k` members that share weights. `realm_td_params(task, k=8)` | The same with the recipe of `realmlp`. A step computes about [`k` times as much](https://github.com/Matapanino/masamlp/blob/main/docs/realm.md#cost--read-this-before-raising-k) |
 | | `resnet` | MLP with residual blocks | The default of `model` |
-| | `gandalf` | Learns masks over the columns | To see which columns it reads: `clf.model_.feature_importances()` |
+| | `gandalf` | Learns masks over its inputs | To compare. The masks are [not one number per column](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#gandalf--gandalf) |
 | | `grn`, `danet`, `lnn` | Gated residual blocks; learned groups of columns; a [liquid network](https://github.com/Matapanino/masamlp/blob/main/docs/lnn.md) (experimental) | To compare, or as further members of a blend |
 | **Attention between columns** | `ft_transformer` | Every column is a token | Tables with few columns: the cost grows with the square of their number |
 | | `tab_transformer` | Only the categories are tokens | Tables with many categorical columns |
@@ -131,8 +133,9 @@ fitted.oof_prediction_, fitted.oof_score_   # of every row, by the model that di
 fitted.predict_proba(X_test)                # the mean of the five models
 ```
 
-- The rows that a fold holds out also choose its epoch, so `oof_score_` is slightly too good. With
-  a `validation_fraction`, each fold chooses on a share of its own training rows instead.
+- The rows that a fold holds out also choose its epoch, so `oof_score_` is slightly too good, and
+  each prediction depends a little on the label of its own row. For a stack or a blend give the
+  estimator a `validation_fraction`: each fold then chooses on a share of its own training rows.
 - A column made from the targets of all rows, such as a mean per category, makes the scores far too
   good. Make it [for each fold](https://github.com/Matapanino/masamlp/blob/main/docs/validation.md#one-fit-per-fold), from its training rows alone.
 - `groups=` keeps rows that belong together, such as those of one person, on one side.

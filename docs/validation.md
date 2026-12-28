@@ -26,6 +26,10 @@ search.best_iteration_, search.best_score_      # the best epoch, counted from 0
 final = search.refit(X, y)
 ```
 
+An `eval_set` alone chooses no epoch: without `restore_best`, `early_stopping_rounds` or
+`snapshots`, `fit` only records its scores and keeps the last epoch. It warns if the first metric
+was more than 5% better at an earlier one.
+
 `refit` trains a copy on all rows and stops it at the epoch that validated best,
 member by member for an ensemble. The learning-rate schedule keeps its original
 length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
@@ -63,7 +67,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   same folds, and all regressors do. For any other blend, such as a classifier with a
   regressor, another target or another library, give the others `cv=fitted.splits_`.
 - **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
-  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. It is
+  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are, and a
+  model that learns from `oof_prediction_` meets the labels there in part. Both are
   clean without these, or if the estimator has a `validation_fraction`: every fold then chooses
   on this share of its own training rows, which costs it these rows.
   `sample_weight` counts in the training only, but rows of weight 0 are not scored.
@@ -284,3 +289,25 @@ each later one would stop after its first epoch and still count in the mean. The
 exception instead, and go on with the same call and `checkpoint_dir`. A fit that a callback
 stopped continues with the same call if it had a `checkpoint_dir`. That also holds when the call
 was interrupted later: members stopped before then train on until the callback stops them again.
+
+The deadline above is one for all fits that get this function. In a search, the first of them
+would use it up, and every later one would stop after one epoch. Start the clock with each fit
+there:
+
+```python
+from sklearn.model_selection import GridSearchCV
+
+started = [0.0]
+
+def one_minute(info):
+    if info.epoch == 0:
+        started[0] = monotonic()
+    if monotonic() > started[0] + 60:
+        info.stop()
+
+model = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
+search = GridSearchCV(model, {"weight_decay": [0.0, 0.02]}, cv=3, scoring="neg_log_loss")
+search.fit(X, y, callbacks=[one_minute])
+```
+
+Which epoch such a fit reaches depends on the machine, so its results do not repeat exactly.

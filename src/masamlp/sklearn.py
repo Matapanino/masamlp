@@ -1429,6 +1429,9 @@ class BaseMasaModel(BaseEstimator):
                     "n_ens members makes them differ",
                 )
 
+        if eval_sets and not selects_epoch:
+            _warn_of_a_worse_last_epoch(results, eval_sets[0].name, metrics[0])
+
         weights = networks = None
         if self.snapshots is not None:
             weights, networks = self._mix_epochs(
@@ -2179,6 +2182,25 @@ def _stratified_draw(
     if spare_one and several.sum() <= len(rows) - size:
         place[by_class[(np.cumsum(counts) - 1)[several]]] = 1.0  # the last of its class
     return np.sort(rows[order[np.argsort(place, kind="stable")[:size]]])
+
+
+def _warn_of_a_worse_last_epoch(
+    results: list[TrainResult], valid: str, metric: BaseMetric
+) -> None:
+    """Say so if the first member would have been clearly better at an earlier epoch."""
+    history = next(r for r in results if not r.diverged).evals_result[valid]
+    name, scores = next(iter(history.items()))
+    if not np.isfinite(scores[-1]):
+        return
+    best = np.nanmin(scores) if metric.minimize else np.nanmax(scores)
+    if abs(scores[-1] - best) > 0.05 * abs(best) > 0:
+        warn(
+            f"fit keeps the last epoch, but an earlier one was better on {valid}: {name} was "
+            f"{best:.4g} there and is {scores[-1]:.4g} now. An eval_set alone chooses no epoch: "
+            "restore_best=True keeps the best one",
+            each=True,
+            topic="a worse last epoch",
+        )
 
 
 def _same_training(start: torch.nn.Module, a: torch.nn.Module, b: torch.nn.Module) -> bool:
