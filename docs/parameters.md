@@ -500,11 +500,11 @@ trees = LGBMClassifier(n_estimators=5000, learning_rate=0.05, num_leaves=63,
                        colsample_bytree=0.8, subsample=0.8, subsample_freq=1, n_jobs=1)
 trees.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], callbacks=[early_stopping(200)])
 
-def mixed(X, share):                                  # share of the trees
-    return (1 - share) * net.predict_proba(X) + share * trees.predict_proba(X)
-
-share = min([0, 0.25, 0.5, 0.75, 1], key=lambda s: log_loss(y_valid, mixed(X_valid, s)))
-proba = mixed(X_test, share)
+p_net = net.predict_proba(X_valid)
+p_trees = trees.predict_proba(X_valid).astype("float32")     # like the network's
+share = min([0, 0.25, 0.5, 0.75, 1],                  # share of the trees
+            key=lambda s: log_loss(y_valid, (1 - s) * p_net + s * p_trees))
+proba = (1 - share) * net.predict_proba(X_test) + share * trees.predict_proba(X_test)
 ```
 
 LightGBM needs text columns as pandas categories, with the same categories in all three tables.
