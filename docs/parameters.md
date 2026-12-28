@@ -481,6 +481,50 @@ spread is the usual deep-ensemble uncertainty signal. With
 `clip_predictions=True` members are clipped individually, so the
 mean-equality holds only where clipping does not bind.
 
+#### Trees as the second model
+
+A second network with another seed makes much the same mistakes as the first. Boosted trees make
+others, and on a CPU they take a small part of the time. [LightGBM](https://lightgbm.readthedocs.io)
+is not part of masaMLP: `pip install lightgbm`.
+
+```python
+from masamlp import MasaClassifier, realmlp_td_params    # before lightgbm: see below
+from lightgbm import LGBMClassifier, early_stopping
+from sklearn.metrics import log_loss
+
+net = MasaClassifier(**realmlp_td_params("classification"),
+                     snapshots="cycle", early_stopping_rounds="cycle")
+net.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+
+trees = LGBMClassifier(n_estimators=5000, learning_rate=0.05, num_leaves=63,
+                       colsample_bytree=0.8, subsample=0.8, subsample_freq=1, n_jobs=1)
+trees.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], callbacks=[early_stopping(200)])
+
+def mixed(X, share):                                  # share of the trees
+    return (1 - share) * net.predict_proba(X) + share * trees.predict_proba(X)
+
+share = min([0, 0.25, 0.5, 0.75, 1], key=lambda s: log_loss(y_valid, mixed(X_valid, s)))
+proba = mixed(X_test, share)
+```
+
+LightGBM needs text columns as pandas categories, with the same categories in all three tables.
+For numbers, take the regressors, `predict` and the squared error.
+
+PyTorch and LightGBM each bring an OpenMP library. On a Mac the two crashed the process in our
+tests, unless `masamlp` was imported first and LightGBM had `n_jobs=1`. On Linux you can try
+more threads.
+
+On 42 public tables with 300 to 10,000 training rows (two splits each), this mixture had a test loss
+2.2% lower on average than the mean of two RealMLPs (0.7% in the median), and lower on 33. The trees
+took 4% of the time of the second RealMLP, on one CPU core.
+
+- **Choose the share.** With equal weights the loss was 1.1% higher on average than with the chosen
+  share, and 26% higher on the worst table, where the trees alone were much worse than the network.
+- **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
+  came from two of them, and the worst was 7% worse than two RealMLPs (507 training rows).
+- **`xrfm` in place of the trees** gave 2.9% on average (1.0% in the median), lower on 37 tables, but it
+  took 2.7 times as long as the second RealMLP.
+
 ### Hardware and execution
 
 | Parameter | Default | Meaning |
