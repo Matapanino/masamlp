@@ -66,7 +66,8 @@ class FieldTokenizer(TabularPreprocessor):
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> FieldTokenizer:
         self.times_in_seconds_ = True
-        df = self._as_frame(X)
+        self.exact_values_ = True
+        df = self._as_frame(X, fitting=True)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
@@ -230,7 +231,9 @@ class FieldTokenizer(TabularPreprocessor):
                 and dtype.startswith(("datetime64", "timedelta64"))
             ):
                 convert = pd.to_datetime if dtype.startswith("datetime") else pd.to_timedelta
-                values = pd.Series(convert(values, unit="s")).dt.round("us")
+                values = pd.Series(convert(values, unit="s"))
+                if not self.exact_values_ or dtype != "timedelta64[ns]":
+                    values = values.dt.round("us")
                 if "," in dtype:  # a time zone
                     values = values.dt.tz_localize("UTC")
                 with suppress(TypeError):  # the text of some zones is no name: UTC
@@ -241,7 +244,7 @@ class FieldTokenizer(TabularPreprocessor):
     def _numeric(self, df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
         if col.dtype.kind in "mM" and self.times_in_seconds_:
-            return _seconds(col)
+            return _seconds(col, exact=self.exact_values_)
         values = _as_float(df.iloc[:, [i]])[:, 0]
         dtype = getattr(col.dtype, "numpy_dtype", col.dtype)  # also pandas' Float32
         if dtype in (np.float32, np.float16):
@@ -272,6 +275,7 @@ class FieldTokenizer(TabularPreprocessor):
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "times_in_seconds": self.times_in_seconds_,
+            "exact_values": self.exact_values_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,
@@ -284,6 +288,7 @@ class FieldTokenizer(TabularPreprocessor):
         self.feature_names_in_ = list(meta["feature_names_in"])
         self.fitted_dataframe_ = meta["fitted_dataframe"]
         self.times_in_seconds_ = meta.get("times_in_seconds", False)
+        self.exact_values_ = meta.get("exact_values", False)
         self.n_features_in_ = len(self.feature_names_in_)
         self.columns_ = meta["columns"]
         self.dtypes_ = list(meta["dtypes"])

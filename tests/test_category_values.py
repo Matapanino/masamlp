@@ -43,6 +43,27 @@ def test_one_missing_cell_leaves_the_other_cells_alone():
     assert codes(pd.Series([1, 2]).astype("category"), separate) == [2, 0, 1]
 
 
+@pytest.mark.parametrize("large", [2**53 + 1, -2**53 - 1, 2**63 + 1])
+@pytest.mark.parametrize("kind", [TabularPreprocessor, FieldTokenizer])
+def test_large_ids_with_a_missing_cell(large, kind):
+    other = int(float(large))
+    rows = np.array([[other, 1], [large, 2], [None, None]], dtype=object)
+    pre = kind(categorical_features=[0]).fit(rows[:2])
+    want = pre.transform(rows[:2])[1]
+    assert want[0, 0] != want[1, 0]
+    np.testing.assert_array_equal(pre.transform(rows)[1][:2], want)
+    fitted = kind(categorical_features=[0]).fit(rows)
+    np.testing.assert_array_equal(fitted.transform(rows)[1][:2], want)
+    assert fitted._as_frame(rows).iloc[:, 1].dtype == np.float64
+
+
+def test_large_ids_with_a_fraction_keep_the_column_numeric_unless_listed():
+    rows = np.array([[2**53], [2**53 + 1], [1.5], [None]], dtype=object)
+    assert TabularPreprocessor().fit(rows).numeric_idx_ == [0]
+    pre = TabularPreprocessor(categorical_features=[0]).fit(rows)
+    assert pre.transform(rows)[1][:, 0].tolist() == [2, 3, 1, 0]
+
+
 def test_equal_numbers_in_one_column_are_one_category():
     mixed = pd.Series([1, 1.0, np.int8(1), "a", 2.0, None, np.float32(2)], dtype=object)
     assert codes(mixed, mixed) == [1, 1, 1, 3, 2, 0, 2]
@@ -57,6 +78,24 @@ def test_the_same_fraction_in_single_and_double_precision():
     single = pd.Series([0.1, 0.25, 7.3], dtype="float32")
     assert codes(single, single.astype("float64")) == [1, 2, 3]
     assert codes(single.astype("float64"), single) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("kind", [TabularPreprocessor, FieldTokenizer])
+@pytest.mark.parametrize("dtype", ["Float32", "float32", "float64"])
+def test_fractions_across_the_float_types(kind, dtype):
+    # 1234.015625 is exact in single precision, whose text is 1234.0156.
+    values = pd.Series([1234.015625, 7, 0.5] * 2)
+    fitted = kind(categorical_features=["c"]).fit(pd.DataFrame({"c": values.astype(dtype)}))
+    pre = kind.from_state(*fitted.get_state())
+    for new in ("Float32", "float32", "float64"):
+        got = pre.transform(pd.DataFrame({"c": values.astype(new)}))[1]
+        assert got[:, 0].tolist() == [2, 3, 1] * 2
+
+
+@pytest.mark.parametrize("single", ["float32", "Float32"])
+def test_a_double_column_can_arrive_in_single_precision(single):
+    column = pd.Series([0.1, 0.2, 3.7])
+    assert codes(column, column.astype(single)) == [1, 2, 3]
 
 
 def test_a_close_number_is_another_category():

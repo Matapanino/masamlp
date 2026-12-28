@@ -44,6 +44,31 @@ def test_dates_and_durations_in_seconds(unit, categorical):
     assert numbers(durations, **settings) == [90.5, 60, -30, 60]
 
 
+def test_submicrosecond_durations():
+    long = 86_400_000_000_003_000  # dividing nanoseconds by 1e9 rounds differently
+    ticks = np.array([20, 90, 200, 900, -20, long, -long, 0], dtype="timedelta64[ns]")
+    ticks[-1] = "NaT"
+    frame = pd.DataFrame({"t": ticks})
+    pre = TabularPreprocessor().fit(frame)
+    seconds = pre._numbers(frame)[:, 0]
+    np.testing.assert_array_equal(seconds[:5], np.array([20, 90, 200, 900, -20]) / 1e9)
+    assert np.isnan(seconds[-1])
+    for unit in ("ns", "us"):
+        whole = frame.iloc[5:7].astype(f"timedelta64[{unit}]")
+        expected = np.array([long, -long]) // 1000 / 1e6
+        np.testing.assert_array_equal(pre._numbers(whole)[:, 0], expected)
+    assert len(np.unique(pre.transform(frame)[0][:4])) == 4
+
+
+def test_tokenizer_keeps_nanosecond_durations():
+    frame = pd.DataFrame({"t": pd.to_timedelta([20, 90, -200, 900], unit="ns")})
+    tokens = FieldTokenizer().fit(frame)
+    tokens = FieldTokenizer.from_state(*tokens.get_state())
+    codes = tokens.transform(frame)[1]
+    assert len(np.unique(codes)) == 4
+    pd.testing.assert_frame_equal(tokens.decode(codes, RNG), frame)
+
+
 def test_time_zones_give_the_same_moment():
     here = pd.Series(pd.to_datetime(["1970-01-02 09:00", None, "1970-01-01 09:00"]))
     here = here.dt.tz_localize("Asia/Tokyo")

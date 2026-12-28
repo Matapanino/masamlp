@@ -145,6 +145,10 @@ def _factorize(col: pd.Series) -> tuple[np.ndarray, list[Any]]:
 def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
     """The sorted keys of a column's categories, and whether cells are missing."""
     codes, values = _factorize(col)
+    # The fractions that _same_number does not look up by their float32 text.
+    values = [
+        v.item() if isinstance(v, np.float32) and len(str(v.item())) <= 12 else v for v in values
+    ]
     keys = {_cat_key(v) for v in values} - {_MISSING}
     if not _hash_matches_key(col):  # 1 and 1.0 in one column are one category
         keys = {next((k for k in _same_number(v) if k in keys), _cat_key(v)) for v in values}
@@ -174,11 +178,17 @@ def _as_float(block: pd.DataFrame) -> np.ndarray:
         raise
 
 
-def _seconds(col: pd.Series) -> np.ndarray:
+def _seconds(col: pd.Series, *, exact: bool = True) -> np.ndarray:
     """Dates as seconds since 1970 in UTC, durations as seconds; NaT is NaN."""
     # Microseconds hold every year that pandas can.
     ticks = col.to_numpy(dtype=f"{col.dtype.kind}8[us]")
-    return np.where(np.isnat(ticks), np.nan, ticks.astype(np.int64) / 1e6)
+    seconds = np.where(np.isnat(ticks), np.nan, ticks.astype(np.int64) / 1e6)
+    if exact and col.dtype == np.dtype("timedelta64[ns]"):
+        ns = col.to_numpy().view(np.int64)
+        # Whole microseconds must round as before, even beyond 2**53 ns.
+        finer = (ns % 1000 != 0) & ~np.isnat(ticks)
+        seconds[finer] = ns[finer] / 1e9
+    return seconds
 
 
 def _normal_ppf(u: np.ndarray) -> np.ndarray:
@@ -265,6 +275,8 @@ class TabularPreprocessor:
     unseen_rare_: list[int] = []  # the columns whose merged level takes values not seen in fit
     # Before 0.17, dates were categories, or numbers in the unit of their dtype.
     times_in_seconds_ = False
+    # Before 0.21, large integers next to a missing cell and durations were rounded.
+    exact_values_ = False
     # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
     # of two known ones.
     onehot_ranked_ = True
@@ -311,8 +323,9 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> TabularPreprocessor:
         self.times_in_seconds_ = True
+        self.exact_values_ = True
         self.onehot_ranked_ = False
-        df = self._as_frame(X)
+        df = self._as_frame(X, fitting=True)
         self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
         self.feature_names_in_ = [str(c) for c in df.columns]
         self.n_features_in_ = df.shape[1]
@@ -518,7 +531,7 @@ class TabularPreprocessor:
     # ------------------------------------------------------------------ #
     # Internals
     # ------------------------------------------------------------------ #
-    def _as_frame(self, X: Any) -> pd.DataFrame:
+    def _as_frame(self, X: Any, *, fitting: bool = False) -> pd.DataFrame:
         if isinstance(X, pd.DataFrame):
             return X
         former = not self.times_in_seconds_  # fitted before 0.17, on columns read this way
@@ -528,7 +541,25 @@ class TabularPreprocessor:
         if arr.dtype == object and not former:
             # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
             # pd.NA among numbers would prevent that.
-            return pd.DataFrame(np.where(pd.isna(arr), None, arr)).infer_objects()
+            cells = np.where(pd.isna(arr), None, arr)
+            df = pd.DataFrame(cells).infer_objects()
+            if not self.exact_values_:
+                return df
+            for i, dtype in enumerate(df.dtypes):
+                if dtype.kind != "f" or not df[i].isna().any():
+                    continue
+                # A float cannot hold every integer above 2**53. Restore
+                # just these columns from the cells before inference.
+                values = cells[:, i]
+                if not any(isinstance(v, int | np.integer) and abs(int(v)) > 2**53 for v in values):
+                    continue
+                if pd.api.types.infer_dtype(values) == "integer":
+                    df[i] = pd.array(values)
+                elif not fitting or not isinstance(self.categorical_features, str):
+                    # With fractions too, object is exact but would make
+                    # 'auto' take a numeric column for a category.
+                    df[i] = values
+            return df
         return pd.DataFrame(arr, copy=False)
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
@@ -632,7 +663,7 @@ class TabularPreprocessor:
         rest = [j for j in range(block.shape[1]) if j not in times]
         out[:, rest] = _as_float(block.iloc[:, rest])
         for j in times:
-            out[:, j] = _seconds(block.iloc[:, j])
+            out[:, j] = _seconds(block.iloc[:, j], exact=self.exact_values_)
         return out
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
@@ -704,6 +735,7 @@ class TabularPreprocessor:
             "feature_names_in": self.feature_names_in_,
             "fitted_dataframe": self.fitted_dataframe_,
             "times_in_seconds": self.times_in_seconds_,
+            "exact_values": self.exact_values_,
             "onehot_ranked": self.onehot_ranked_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
@@ -747,6 +779,7 @@ class TabularPreprocessor:
             pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
         )
         pre.times_in_seconds_ = meta.get("times_in_seconds", False)
+        pre.exact_values_ = meta.get("exact_values", False)
         pre.onehot_ranked_ = meta.get("onehot_ranked", True)
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]
