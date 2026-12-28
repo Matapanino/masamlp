@@ -353,9 +353,9 @@ not establish identical preprocessing, optimizer updates or ensemble behavior.
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
 | `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
-| `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics, except by `numeric_scaler="quantile"`), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. |
+| `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics, except by `numeric_scaler="quantile"`), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. With any `cat_encoding`, `cat_min_count` leaves columns with at most this many categories alone. |
 | `cat_missing` | `"unknown"` | `"unknown"` encodes a missing category like one that `fit` never saw, so what the model learned about missing cells it also applies to every new category. `"category"` makes missing a category of its own in the columns that had missing cells in `fit`: the last code, or one more one-hot input. It counts towards `onehot_max_categories`, and a column with two categories and missing cells gets three one-hot inputs instead of one ±1. |
-| `cat_min_count` | `None` | A positive integer merges values seen in fewer than this many fit rows (regardless of weight) in categorical columns with more than `onehot_max_categories` distinct non-missing values. The merged level follows the kept values and takes unseen values too. Without it, unseen stays unknown. Missing stays separate (last if fitted as a category). `"hybrid"` chooses after merging. Unavailable for `gnn` (see `id_min_count`) and `gpt`. |
+| `cat_min_count` | `None` | Values of a category column that fewer than this many rows of `fit` have share one level, if the column has more than `onehot_max_categories` values. See [columns with many rare values](#columns-with-many-rare-values). Not for `gnn`, which has `id_min_count`, and `gpt`. |
 | `num_embedding` | `None` | Numeric-feature embedding: `None` (raw), `"ple"` (quantile-bin PLE-vB from the TabM paper), `"periodic"`, or the Fourier/periodic PLR family `"pl"` / `"plr"` / `"plr-lite"` / `"pbld"` (arXiv:2203.05556 + PBLD per pytabkit). Token models accept `"ple"` and the PLR family, but not `"periodic"`, as their tokenizer. Tune the embedding via the [shared embedding keys](#shared-embedding-keys-inside-model_params). |
 | `num_embedding_cols` | `None` | Input routing: apply `num_embedding` to **these numeric columns only** (a list of column names). Every other numeric column bypasses the embedding and enters the first layer linearly, still under `num_scaling`. `None` embeds all of them. Requires `num_embedding`. On `ft_transformer` (0.9.4) the unlisted columns become plain linear tokens instead — every numeric column still gets exactly one token — since there is no flat first layer to bypass into; on `tab_transformer`, whose numerics never become tokens at all, only `"ple"` accepts it. |
 | `linear_skip_cols` | `None` | Input routing: add a linear map from these (scaled) numeric columns straight onto the output — `raw = trunk(x) + x_skip @ W_skip + b_skip`. `W_skip`/`b_skip` are zero-initialized, so the fit starts exactly where it would without the skip, and they train in their own param group with **zero weight decay**. Available on `realmlp`, `realm` and `tabm`; the last two share one map between their members. |
@@ -411,6 +411,44 @@ token, just via a different tokenizer. `tab_transformer` still rejects it:
 its numerics bypass the transformer as a flat vector and never become
 tokens, so there is nothing to route between. The exception is `"ple"`,
 which embeds the listed columns inside that vector.
+
+#### Columns with many rare values
+
+A model learns something about each value of a category column. From two or three rows, that is
+mostly their noise. Product numbers, accounts or plates can have thousands of such values.
+`cat_min_count=20` reads all values that fewer than 20 rows of `fit` have as one level:
+
+```python
+est = MasaClassifier(**realmlp_td_params("classification"), cat_min_count=20)
+```
+
+- It concerns columns that are read as categories and have more than `onehot_max_categories` values
+  (9 by default). Columns of numbers are categories only if `categorical_features` names them.
+- A value that `fit` never saw takes the same level, if at least `cat_min_count` rows of `fit` are in
+  it. Otherwise it is unknown, as without the setting. Missing cells stay missing.
+- `cat_encoding="hybrid"` chooses between one-hot columns and embeddings after merging.
+- Rows count once, whatever their weight. Rows held out by `validation_fraction` do not count, but
+  those of `validation_folds` do. `cross_fit` counts in each training part, so it can merge more
+  values than a fit on all rows.
+- `est.preprocessor_.rare_keys_` holds the merged values, by the position among the category
+  columns. In `categories_`, the first of them stands for the level.
+
+Try it on held-out rows, and also try leaving the column out. The table shows the change in test
+loss against the same model with neither (log loss, for Allstate RMSE), as the mean over two random
+splits with one RealMLP (TD preset) each. "Left out" removes the columns in which most rows
+have a rare value.
+
+| Table | Training rows | Rows with a rare value | `cat_min_count=20` | Left out |
+|---|---|---|---|---|
+| SDSS17 | 37,500 | 94% in one column | -16.3% | -16.8% |
+| Click_prediction_small | 75,000 | 74% to 87% in six columns | -2.9% | +0.4% |
+| Diabetes130US | 37,500 | 6% to 7% in three columns | -0.3% | |
+| Allstate_Claims_Severity | 75,000 | below 1% in every column | -0.2% | |
+
+On Diabetes130US, one of the two splits got 0.1% worse. We had used Click_prediction_small to choose
+this way of treating rare values among three, so its -2.9% may be too good. On a fifth table,
+road-safety, merging gave -5%, but the same codes read as numbers did better than that by
+another 6%. If your codes are numbers, compare with leaving them out of `categorical_features`.
 
 ### Ensembling
 
@@ -1228,7 +1266,7 @@ inside the training boundary.
   primary input. At inference supply a missing carrier column; its value is ignored.
 - `auxiliary_class_order`: all nonmissing category codes `1..K` in ordinal order.
   Resolve against the fitted preprocessor vocabulary. Code 0 is unknown/missing
-  (keep the default `cat_missing`) and has zero auxiliary row loss, with the ordinary primary-weight denominator.
+  (keep the defaults of `cat_missing` and `cat_min_count`) and has zero auxiliary row loss, with the ordinary primary-weight denominator.
 - `auxiliary_weight` (0.1): nonnegative multiplier of the proper cumulative-logit
   category negative log likelihood. Zero returns empty WP2 terms before auxiliary
   likelihood computation and reproduces the same architecture without the hook.
