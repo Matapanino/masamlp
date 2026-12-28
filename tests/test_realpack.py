@@ -264,3 +264,11 @@ def test_a_member_without_anything_to_retrieve_is_dropped():
                              top_k=1)
     records = pack.fit(x, x[:, 0], eval_set=(x[:9], x[:9, 0])).selection_records_
     assert sorted(record["diverged"] for record in records) == [False, True]
+
+
+@pytest.mark.parametrize("pack, other", [(RealPackClassifier, MasaRegressor),
+                                         (RealPackRegressor, MasaClassifier)])
+def test_the_estimator_has_the_kind_of_the_pack(data, pack, other):
+    x, y, xv, yv = data
+    with pytest.raises(TypeError, match=f"{pack.__name__} has no kind for {other.__name__}"):
+        pack(other(), member_params=_MEMBERS).fit(x, y, eval_set=[(xv, yv)])

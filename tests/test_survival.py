@@ -982,7 +982,7 @@ def test_realpack_has_no_survival_kind():
     X, time, event, _ = table(60)
     alone = MasaSurvival(**STILL)
     for est in (alone, CompetingRisks(alone, causes=[1, 2])):
-        with pytest.raises(TypeError, match=f"RealPack has no kind for {type(est).__name__}"):
+        with pytest.raises(TypeError, match=f"no kind for {type(est).__name__}"):
             RealPackRegressor(est).fit(X, pair(time, event), eval_set=[(X, time)])
     with pytest.raises(ValueError, match="'xrfm' does not work with MasaSurvival.*squared error"):
         MasaSurvival(**{**STILL, "model": "xrfm"}).fit(X, pair(time, event))

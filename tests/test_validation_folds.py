@@ -159,6 +159,13 @@ def test_continue_and_refit(table, mode, tmp_path):
     np.testing.assert_array_equal(refitted.predict_proba(x), again.predict_proba(x))
 
 
+@pytest.mark.parametrize("batch_size, kept", [(30, 30), (31, None)])
+def test_refit_of_folds_on_both_sides_of_the_batch_size(table, batch_size, kept):
+    x, y = table[0][:61], table[1][:61]  # trains on 30 and 31 rows
+    kw = dict(KW, n_ens=2, validation_folds=2, batch_size=batch_size)
+    assert MasaClassifier(**kw).fit(x, y).batch_size_ == kept
+
+
 def test_eval_set_wins_and_unused_folds_warn(table):
     x, y = table
     est = MasaClassifier(**KW).fit(x, y)

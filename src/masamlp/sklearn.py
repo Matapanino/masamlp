@@ -827,6 +827,8 @@ class BaseMasaModel(BaseEstimator):
             self._check_solved(objective, init_model)
         row_weight = None if weight is None else torch.from_numpy(weight)
         weight = self._adjust_weight(weight, y_enc)
+        if weight is not None and not weight.any():
+            raise ValueError("sample_weight times class_weight leaves no row with a weight")
         out_dim = objective.out_dim(y_enc)
         n_targets = 1 if y_enc.ndim == 1 else y_enc.shape[1]
         retrieves = self.model in ("tabr", "modernnca")
@@ -1270,6 +1272,8 @@ class BaseMasaModel(BaseEstimator):
             if self.param_factors:  # the first match wins, so the order counts
                 settings["param_factors"] = list(self.param_factors.items())
             arrays = [train.x_num, train.x_cat, train.y, train.weight]
+            if not is_classifier(self):  # train.y has no unit, unlike the metrics
+                arrays.append(np.asarray(y_arr, dtype=np.float64))
             if splits:
                 arrays.append(folds)
             else:
@@ -1445,7 +1449,7 @@ class BaseMasaModel(BaseEstimator):
         self.used_sample_weight_ = sample_weight is not None
         self.used_ple_bins_ = ple_bins is not None
         self.batch_size_ = self.batch_size
-        if next(result for result in results if not result.diverged).full_batch:
+        if all(result.full_batch for result in results if not result.diverged):
             self.batch_size_ = None  # refit makes one step per epoch too, on more rows
         elif self.batch_size == "auto":
             self.batch_size_ = TrainerConfig.default_batch_size
