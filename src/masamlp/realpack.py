@@ -138,6 +138,8 @@ class _RealPack(BaseEstimator):
             raise ValueError("eval_set needs at least one (X_valid, y_valid) pair")
 
         candidates = self._template()
+        if candidates.validation_folds is not None:
+            raise ValueError("RealPack needs a shared eval_set; use validation_folds=None")
         if candidates.n_epochs < 1:
             raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
         if candidates.snapshots is not None:

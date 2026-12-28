@@ -37,9 +37,11 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
 
     Robust-scale-smooth-clip preprocessing over one-hot categories, the
     coslog4 per-step schedule, Adam with ``betas=(0.9, 0.95)``, base lr 0.04
-    (classification, with label smoothing 0.1) / 0.07 (regression), batch
-    size 256 for 256 epochs. For ``"survival"``, which the paper does not cover, those of
-    classification without the smoothing. Architecture defaults (scaling layer, SELU/Mish,
+    (classification) / 0.07 (regression), batch size 256 for 256 epochs.
+    Classification leaves label smoothing off. Pass ``label_smoothing=0.1``
+    to the classifier to match the paper. Survival uses the classification
+    settings, though the paper does not cover it.
+    Architecture defaults (scaling layer, SELU/Mish,
     zero-init output) come with ``model="realmlp"``. Add
     ``model_params={"num_embedding": "pbld"}`` — via ``num_embedding="pbld"``
     on the estimator — to move toward RealMLP-TD.
@@ -58,8 +60,6 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
         "lr_scheduler": "coslog4",
         "learning_rate": 0.07 if regression else 0.04,
     }
-    if task == "classification":
-        params["label_smoothing"] = 0.1
     if task == "survival":
         params["model_params"] = {"activation": "selu"}  # MasaClassifier has it by default
     return params
@@ -73,7 +73,7 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     hybrid categorical encoding (one-hot up to 9 categories, embeddings of
     size 8 above), lr 0.04 (classification) / 0.2 (regression), and output
     clipping for regression. ``"survival"``, which the paper does not cover, takes the
-    settings of classification without label smoothing.
+    settings of classification.
 
     Every value above matches pytabkit's ``DefaultParams.RealMLP_TD_CLASS``
     /``_REG``. Three *structural* choices did not, up to 0.8.0, and are what
@@ -95,8 +95,9 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     squares its per-parameter lr/wd factors. This preset alone does not
     reproduce that decay rule or guarantee full pytabkit equivalence.
 
-    The default (``pytabkit_fidelity=False``) is unchanged from 0.8.0, so
-    existing results reproduce.
+    Classification leaves label smoothing off by default. Pass
+    ``label_smoothing=0.1`` to the classifier to match the paper.
+    ``pytabkit_fidelity=True`` sets it to 0.1 for classification.
     """
     if task not in ("regression", "classification", "survival"):
         raise ValueError("task must be 'regression', 'classification' or 'survival'")
@@ -128,7 +129,7 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
         "weight_decay": 2e-2,
         "weight_decay_schedule": "flat_cos",
     }
-    if task == "classification":
+    if task == "classification" and pytabkit_fidelity:
         params["label_smoothing"] = 0.1
     elif regression:
         params["clip_predictions"] = True
@@ -152,7 +153,7 @@ def realm_td_params(
     single model replaced by a ``k``-member full BatchEnsemble.
 
     Only the architecture changes — every training knob (coslog4 lr,
-    flat_cos weight decay and dropout, PBLD embeddings, label smoothing,
+    flat_cos weight decay and dropout, PBLD embeddings,
     ``pytabkit_fidelity``) is inherited unchanged, because RealM's members
     train as ordinary predictors on the mean of their per-member losses.
 
@@ -222,9 +223,9 @@ def gpt_params() -> dict[str, Any]:
 
 
 def xrfm_params() -> dict[str, Any]:
-    """Preprocessing for ``model="xrfm"``, whose kernel measures distances. On
-    standardized columns, two rows are on average as far apart as two different
-    categories in the 0/1 columns that the model makes itself. The default quantile
-    scaler would put the two values of a 0/1 column 5 apart or more, and
-    ``cat_encoding="onehot"`` scales the categories too."""
-    return {"model": "xrfm", "numeric_scaler": "standard", "cat_encoding": "embedding"}
+    """Preprocessing for ``model="xrfm"``, whose kernel measures distances. The fit tries
+    standardized numbers and midranks, which keep extreme values from dominating the
+    distances, and takes what is better on held-out rows. For the faster fit of 0.18, use
+    ``{**xrfm_params(), "numeric_scaler": "standard"}``. The model makes 0/1 columns of the
+    categories itself: ``cat_encoding="onehot"`` would scale them too."""
+    return {"model": "xrfm", "numeric_scaler": ("standard", "midrank"), "cat_encoding": "embedding"}

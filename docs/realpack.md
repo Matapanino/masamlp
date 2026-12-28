@@ -27,8 +27,20 @@ On 25 public classification tables with up to 10,000 training rows, 16 configura
 which the best 4 are averaged beat 4 seeds of the preset on 23, with 64 epochs for every
 network and without label smoothing. The test log loss was
 2.6% lower on average and 1.3% in the median, for 4.5 times the training time. Against 8
-seeds it was 1.5% and 0.9% lower (22 tables), for 2.4 times the time. How it compares
-with as many seeds as fit into the same time has not been measured yet.
+seeds it was 1.5% and 0.9% lower (22 tables), for 2.4 times the time.
+
+20 seeds of 64 epochs take slightly longer to train than those 16 configurations. On 42
+other public tables, 28 with classes and 14 with numbers, two seeds each, RealPack was
+better on 29. Its test loss was 0.8% lower on average and 0.3% in the median. Much of that
+comes from a few tables: without the three best ones it was 0.3% lower on average, and on
+the worst table it was 5.5% higher. These tables were tried in two rounds, and the first
+one, with 23 of them, showed no clear difference (0.3% lower on average). So expect a small
+gain over seeds, and prediction with 4 networks instead of 20. Selecting is what makes the
+configurations useful: the mean of all 16 was 5% worse than 20 seeds on average on those 23
+tables, and 44% on the worst.
+
+The search still draws label smoothing, although the preset no longer uses it. Without it,
+the test log loss was not lower: 0.8% higher on average on 11 public tables, lower on 4.
 
 ## The template and the search space
 

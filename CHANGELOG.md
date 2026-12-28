@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.19.0 (2026-12-28)
+
+Before you upgrade:
+
+- `xrfm_params()` now tries both `"standard"` and `"midrank"`. Results can change. On 27
+  public tables a fit took 1.15 times as long in total, 0.6 to 1.7 times on one table. With
+  both scalers, `model_.search` starts with an extra column giving the scaler index. For the
+  old scaler and columns, use `{**xrfm_params(), "numeric_scaler": "standard"}`.
+
+- xRFM stops updating each metric when the held-out error stops falling. `model_.search`
+  can have fewer rows. In a few fits, the chosen setting and predictions can change
+  even with `numeric_scaler="standard"`.
+
+- `realmlp_params("classification")`, `realmlp_td_params("classification")` and
+  `realm_td_params("classification")` now leave label smoothing off, so training with the same
+  code can give different predictions. Pass `label_smoothing=0.1` to `MasaClassifier` for the
+  old result. The same holds for a `RealPackClassifier` without an `estimator` whose
+  `search_space` or `member_params` do not name `label_smoothing`: add it there. The TD presets
+  still set 0.1 with `pytabkit_fidelity=True`. On 15 public tables, the TD preset with
+  smoothing had 3.8% higher test log loss on average, with little change in error rate.
+
+- Finish an interrupted fit with a `checkpoint_dir` before you upgrade: this version does not
+  continue one of 0.18. It reads models saved by 0.18, but 0.18 cannot read those saved by it.
+
+New:
+
+- With `model="xrfm"`, pass `numeric_scaler=("standard", "midrank")` to try both
+  on the same held-out rows. The final fit uses the scaler with the lowest error.
+  With `n_ens > 1`, the first member chooses the scaler for all members.
+- `validation_folds` gives each classifier or regressor in an ensemble its own hold-out
+  for choosing epochs, also with `ens_mode="vectorized"`. After `fit`, `validation_folds_`
+  shows which rows each member held out and `oof_prediction_` gives their predictions.
+
 ## 0.18.0 (2026-12-27)
 
 There was no release of 0.17: everything since 0.16.1 is here.

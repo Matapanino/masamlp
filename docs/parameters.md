@@ -116,10 +116,11 @@ Built-in metrics (string values):
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set` or `validation_fraction`. |
-| `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set` or `validation_fraction`. `early_stopping_rounds` alone already restores the best epoch. |
-| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set` or `validation_fraction`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
+| `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set`, `validation_fraction` or `validation_folds`. |
+| `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set`, `validation_fraction` or `validation_folds`. `early_stopping_rounds` alone already restores the best epoch. |
+| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set`, `validation_fraction` or `validation_folds`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
 | `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds`, `restore_best` or `snapshots` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. In `cross_fit`, each fold holds out this share of its training rows, or of their `groups`, to choose on, so that the rows it predicts choose nothing. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
+| `validation_folds` | `None` | Give each ensemble member [its own validation fold](#a-validation-fold-per-member) for classification or regression. Use an integer of at least 2 that divides `n_ens`. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
 | `eval_every` | `1` | Score each `eval_set` only at epochs 0, `k`, 2`k`, ... and at the last one, also if a callback or a member's `stop_epoch` makes it the last. Saves time where scoring takes as long as training. The best epoch is the best of these, and `evals_result_` has one value for each of them; `best_iteration_` is still the number of the epoch. `early_stopping_rounds` keeps counting epochs: training stops at the first scored epoch that is at least that many after the best one. The epochs that `snapshots` keeps and, with `early_stopping_rounds="cycle"`, the ends of the cycles are always scored. |
 | `n_epochs` | `256` | Nominal epoch budget and schedule horizon; early stopping or `stop_epoch` can end training sooner. Zero retains initialization-only fitting and requires `stop_epoch=None`. |
@@ -142,6 +143,40 @@ Built-in metrics (string values):
 | `grad_clip` | `None` | Global gradient-norm clip; `None` disables. |
 | `ema_decay` | `None` | Exponential moving average (Polyak averaging) of the weights, e.g. `0.999`; evaluation, early stopping, and the final model use the averaged parameters. |
 | `ema_debias` | `False` | Leave the initial weights out of that average. Without it they keep a share of `ema_decay ** steps`: 37% after 1000 steps with `0.999`, so the first epochs of a short fit score too low. |
+
+### A validation fold per member
+
+With `n_ens=4, validation_folds=4, restore_best=True`, each network trains on three folds
+and chooses its epoch and any snapshot weights on the fourth. `random_state` shuffles the
+rows, keeping class proportions, and draws a fresh split for each group of four members.
+An `eval_set` takes precedence. Without epoch selection, all rows train and `fit` warns.
+Choose either `validation_folds` or `validation_fraction`. `refit` turns both off.
+After a fit with snapshots, set `snapshots=None` before refitting to the best epochs.
+
+On nine public tables with 50,000 to 900,000 rows, four RealMLPs with a fold each had a lower
+test loss than four that shared a quarter of the rows for validation on eight: 0.7% lower on
+average, 0.2% in the median, for 2% more time. They were 512 wide and trained for 32 epochs
+with batches of 1,024.
+
+For `validation_folds=K`, member `i` holds out fold `i % K` of split `i // K`.
+Each row of `validation_folds_` gives the fold numbers of one split in input order.
+`oof_prediction_` averages `predict_proba` or `predict` over members that held each row out.
+Rows with a `sample_weight` of 0 train nowhere, and the only row of a class trains everywhere.
+Both get fold `-1` and prediction `NaN`, so score with
+`held = (model.validation_folds_ >= 0).any(axis=0)`, `y[held]` and `oof_prediction_[held]`.
+Neither array is saved. `best_score_` and `evals_result_` describe the first member only.
+An `init_model` that has seen the rows makes these predictions, and the choice of epochs, far too
+good: fit it on other rows.
+
+Preprocessing sees all inputs once, and members share the target mean and deviation,
+class weights and clipping range. The held-out targets choose the epochs, so scores on
+these predictions can be optimistic. Use `cross_fit` for separate preprocessing, groups,
+`tabr`, `modernnca`, `gnn` or `xrfm`. Turn off `validation_folds` for `cross_fit` and RealPack.
+Use hard class labels, `epoch_selection="member"` and a seed with `checkpoint_dir`.
+Keep custom losses and transforms stateless. A loss with parameters of its own (`torch_modules`)
+needs `cross_fit`, too. A registered model has to predict every row by itself: in vectorized mode
+the shorter folds are filled up with rows of zeros.
+In vectorized training, a member with an extra training row skips a random row each epoch.
 
 ### Factors for chosen parameters
 
@@ -223,7 +258,8 @@ The number of rows may change, except for `tabr`, `modernnca` and `gnn`.
 These three exclude a row from what it retrieves by its position in the batch, so the
 rows must also keep their order: re-drawing or shuffling them inside the batch leaks
 targets. With `gnn`, do not mix the targets of different rows (mixup) either.
-With `ens_mode="vectorized"` all members share the changed batch. With
+With `ens_mode="vectorized"` members share the changed batch unless `validation_folds`
+gives each its own. In that case return the same batch size and weight layout for all members. With
 `share_training_batches=False` the tensors have an extra member dimension after
 the rows. The function is not stored by `save_model`; a loaded model predicts
 without it, and `refit` asks for it again.
@@ -241,8 +277,9 @@ A network makes other mistakes after another cycle of its learning rate. A mean 
 epochs, with weights chosen on `valid_0`, therefore mostly predicts better than the
 best epoch, at no cost in training. On 27 public tables with up to 10,000 training rows, the test
 loss of one RealMLP with `"cycle"` was 2.2% lower on average (0.8% in the median), and lower on 25.
-For the mean of three networks it was 1.3% (0.5%), and 24 tables. With equal weights a mixture is
-often worse. It works with `n_ens`: every member gets a mixture of its own.
+For the mean of three networks it was 1.3% (0.5%), and 24 tables. On nine public tables with
+50,000 to 900,000 rows, the loss of one RealMLP was 1.8% lower on average (0.5% in the median),
+and lower on all nine. With equal weights a mixture is often worse. It works with `n_ens`: every member gets a mixture of its own.
 
 - `snapshots="cycle"` keeps the weights where a cycle of `lr_scheduler` ends (after every
   epoch at which the learning rate is at a local minimum) and after the last epoch that
@@ -307,13 +344,12 @@ executed **zero-based** epoch; the default no-stop behavior is unchanged.
 
 `cos_log_15`, `flat_anneal`, `invsqrtp1e-3` and `sqrt_cos` follow pytabkit 1.7.3. Matching these options alone does
 not establish identical preprocessing, optimizer updates or ensemble behavior.
-Existing defaults and the `realmlp_td_params` recipe remain unchanged.
 
 ### Preprocessing and numeric embeddings
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1 or count column has its largest value at 5.2 and an imputed value its highest rank; neither of the two ranks one-hot columns), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. |
+| `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1 or count column has its largest value at 5.2 and an imputed value its highest rank; neither of the two ranks one-hot columns), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. For `xrfm`, a tuple of distinct names tries each scaler. |
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
 | `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
@@ -380,9 +416,9 @@ which embeds the listed columns inside that vector.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `n_ens` | `1` | Seed-ensemble size: members train with seeds `random_state + i` and predictions are averaged on the probability/value scale. |
-| `ens_mode` | `"loop"` | `"loop"` trains members sequentially (sharded across GPUs when several are visible). `"vectorized"` trains all members in one vmapped forward/backward (`torch.func`) — BatchNorm-free models only (`grn`, `realmlp`, `ft_transformer`, `gandalf`, `lnn`). All members of a vectorized fit see the same batches (shuffled by `random_state`). `ema_decay`, `grad_clip` (per member), every `optimizer` and an explicit `amp=True` work in both modes; `amp="auto"` trains vectorized ensembles in float32. In fp16 (GPUs without bf16) the members share one loss scale, so an overflow in one skips that step for all. |
+| `ens_mode` | `"loop"` | `"loop"` trains members sequentially (sharded across GPUs when several are visible). `"vectorized"` trains all members in one vmapped forward/backward (`torch.func`) — BatchNorm-free models only (`grn`, `realmlp`, `ft_transformer`, `gandalf`, `lnn`). Members share batches (shuffled by `random_state`) unless they have separate validation folds. `ema_decay`, `grad_clip` (per member), every `optimizer` and an explicit `amp=True` work in both modes; `amp="auto"` trains vectorized ensembles in float32. In fp16 (GPUs without bf16) the members share one loss scale, so an overflow in one skips that step for all. |
 | `member_params` | `None` | One dict per member (length `n_ens`) of settings that replace the estimator's for that member: `learning_rate`, `weight_decay`, `label_smoothing` (classifier), `stop_epoch`, `random_state` and `model_params` (merged over the shared ones, and so are the `trunk_params` in it unless the member has another `trunk`). In vectorized mode, members whose networks compute the same graph train together and the rest in their own group (`ens_groups_`); learning rate, decay, smoothing and stop epoch never split a group, and neither do `realmlp`'s initialization, optimizer factors and scheduled dropout rate. `best_iterations_`, `best_scores_` and `member_evals_results_` report every member. |
-| `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. The parts see the same batches but draw their own dropout masks, so with dropout the split changes the result. |
+| `ens_chunk_size` | `None` | Upper bound on the members trained together in vectorized mode. Use it when a large ensemble does not fit in memory; `None` trains each group at once. The parts draw their own dropout masks, and with `validation_folds` their own batches, so the split changes the result with either. |
 | `candidate_budget` | `None` | For `tabr` / `modernnca` / `gnn`: bounds the retrieval corpus with a seeded, class-stratified subsample of at most this many training rows (memory/compute control on large data). This also removes those rows from training, for every epoch, to keep self-exclusion indices aligned. No-op for other models. |
 
 `model="tabm"` adds a second, **inner** ensemble axis: `k` weight-shared
@@ -426,9 +462,16 @@ mean-equality holds only where clipping does not bind.
 #### Probabilities for a log loss
 
 With `label_smoothing=s` the training loss is lowest at `(1 - s) * p + s / n_classes`, not at the
-true probability `p`: good for accuracy, but a floor for the log loss where the classes are easy to
-tell apart. `realmlp_td_params("classification")` sets 0.1; pass `label_smoothing=0.0` if the log
-loss counts.
+true probability `p`. This puts a floor on the log loss where the classes are easy to tell apart.
+Both RealMLP presets leave smoothing off for classification. Pass `label_smoothing=0.1` to use
+the paper's setting. The TD preset sets it for you with `pytabkit_fidelity=True`.
+
+On 15 public tables with up to 10,000 training rows, we trained one RealMLP per seed with
+`realmlp_td_params("classification")` for 256 epochs (four seeds, best epoch on validation rows).
+With smoothing at 0.1, test log loss averaged 3.8% higher than without (worse on 10 tables,
+95% interval 0.5% to 7.2%) and 2.8% higher after fitting a temperature on validation rows
+(worse on 11), with similar error rates (18.3% vs 18.5%) and AUC of 0.792 vs 0.800 on the
+12 binary tables.
 
 A fitted network is often too sure of itself. scikit-learn 1.8 or newer corrects that with one
 number, a temperature, fitted on rows that were not used for training. Set them aside before the
@@ -923,7 +966,7 @@ The shared embedding keys do not apply.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `metric` | `"auto"` | `"full"` learns a matrix, which can also stretch along combinations of columns; `"diag"` learns one factor per input. `"auto"` tries both and keeps the better one, or only `"diag"` with more than 256 inputs. |
-| `n_rounds` | `4` | Metric updates that are tried. `0`: kernel regression with the plain distance. |
+| `n_rounds` | `4` | Maximum number of metric updates per path. A path ends at the first update that does not lower the held-out error. `0`: kernel regression with the plain distance. |
 | `bandwidths` | `(0.5, 1.5, 5.0)` | Kernel widths that are tried, as multiples of the median distance between two rows. One number or a sequence of them; `save_model` needs a list or tuple, not an array. |
 | `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
@@ -938,6 +981,32 @@ from masamlp import MasaRegressor, xrfm_params
 est = MasaRegressor(**xrfm_params()).fit(X, y)
 ```
 
+The preset tries `numeric_scaler=("standard", "midrank")` on the same held-out rows.
+Standardization preserves relative distances within a column. Ranks limit the effect of
+extreme values. The lowest error wins, with ties going to the first scaler. With
+`n_ens > 1`, the first member chooses the scaler before the others start. Each later
+member searches only with that scaler. All use it for prediction. Read its name from
+`est.preprocessor_.numeric_scaler` or use `verbose=1`.
+
+On 27 public tables, trying both took 1.15 times as long in total as the single search of
+0.18, and 0.6 to 1.7 times on one table: a search now ends sooner (see `n_rounds`). To try
+one scaler only, use `{**xrfm_params(), "numeric_scaler": "standard"}`. A tuple of one
+name works like the name alone.
+
+**How much does scaling matter?** Usually little changes. On some tables with extreme
+values the gain is large. We compared the two-scaler search with standardization alone on
+27 public tables with up to 10,000 training rows and four seeds.
+
+| Model | Average test loss | Better | Worse | Same | Largest increase |
+|---|---|---|---|---|---|
+| `xrfm` alone | 1.3% lower | 13 | 7 | 7 | 2.5% |
+| Mean of two RealMLPs and `xrfm` | 0.6% lower | 14 | 6 | 7 | 0.4% |
+
+Three tables account for almost all the gain. Without them the reductions were 0.2%
+and 0.1%, respectively. In these fits every path ran to `n_rounds`. Ending it sooner, as now,
+gave the same settings in 104 of 108 fits and the same loss on average (0.9% higher on the
+worst table).
+
 **What it does.** A prediction is a weighted sum over the training rows, and near rows
 count more. After a first fit, the model measures along which directions of the input
 space its predictions change most, stretches the space along them, and fits again. Columns
@@ -950,18 +1019,41 @@ noise: there the learned metric gains most. On a noisy target, `n_rounds=0` is a
 much faster. Where thousands of rows with little noise follow a complicated pattern,
 the networks are better. Every category level counts as one 0/1 input.
 
-**Beside two RealMLPs.** Its errors differ from those of a trained network, so it is a good third
-model. On 27 public tables with up to 10,000 training rows, the mean of two RealMLPs and `xrfm`, with
-equal weights, had a test loss 1.5% lower on average than the mean of three RealMLPs, and was better
-on 21. It took about as long as the third RealMLP on one CPU core: less on most tables, up to 7
-times on one with hundreds of columns. (The RealMLPs were `realmlp_td_params(task)` with `label_smoothing=0.0`.) By itself
-`xrfm` was level with one RealMLP on average and better on 17 tables, but on one its loss was 71%
-higher, and there the mean of the three was 18% worse. So compare the two on validation rows first,
-and leave `xrfm` out where it is far behind.
+**Beside two RealMLPs.** On the same 27 tables, the equal-weight mean of two RealMLPs
+and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
+on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
+about 1.5 times as long as training a third RealMLP in total, about as long on the median
+table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` and
+kept their best epoch on validation rows (`restore_best=True`).
+
+So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
+2/3 for `xrfm`, with the rest shared by the RealMLPs, take the one with the lowest loss.
+
+```python
+import numpy as np
+from masamlp import MasaRegressor, realmlp_td_params, xrfm_params
+
+params = {**realmlp_td_params("regression"), "restore_best": True}
+nets = [MasaRegressor(**params, random_state=s) for s in (0, 1)]
+nets = [net.fit(X_train, y_train, eval_set=[(X_valid, y_valid)]) for net in nets]
+kernel = MasaRegressor(**xrfm_params()).fit(X_train, y_train)
+
+def mix(rows, w):
+    return (1 - w) * np.mean([net.predict(rows) for net in nets], axis=0) + w * kernel.predict(rows)
+
+weight = min((1/3, 1/6, 0, 1/2, 2/3), key=lambda w: np.mean((y_valid - mix(X_valid, w)) ** 2))
+prediction = mix(X_test, weight)
+```
+
+We tested this advice with standardized numbers alone. Against equal weights, choosing the
+weight lowered test loss by 1.1% on average on these 27 tables (better on 21, worse on 5)
+and by 1.0% on 42 other tables (28 and 13). Leaving `xrfm` out only where its own
+loss was 10%, 20% or 50% higher gained nothing reliable.
 
 **What it costs.** Time grows with the cube of the number of training rows and memory with
-its square: 10,000 rows take 1.2 GB. Choosing the settings adds one small fit per bandwidth,
-metric, round and ridge; `verbose=1` prints a line after each bandwidth. Beyond `max_centers`
+its square: 10,000 rows take 1.2 GB. For each scaler and bandwidth, the search fits each ridge
+once with the plain distance and once per update tried on each path. `verbose=1` prints a
+line after each bandwidth. Beyond `max_centers`
 rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
 metric and carries the coefficients, which are then fitted to all rows; time grows with
 rows × `max_centers`². When a fit takes too long, lower `selection_rows` or try fewer
@@ -986,7 +1078,9 @@ balanced over the target. The bandwidth, the kind of metric, the number of round
 ridge with the least squared error on them are used for a fit to all rows; `eval_set` has no
 part in it. With classes and 1,000 held-out rows or more (5,000 training rows), the least log
 loss decides instead, after the map to probabilities that is described below.
-`est.model_.search` lists what was tried: bandwidth, 1 for a full metric, round, ridge, held-out
+With several scalers, `est.model_.search` starts with the zero-based index in the tuple.
+The remaining columns (the only ones for a single scaler and for later members) give
+bandwidth, 1 for a full metric, round, ridge, held-out
 error (in units of the scaled target) or log loss. The rows are drawn one by one, so if several
 rows belong to one person or device, the choice favors settings that recognize them.
 

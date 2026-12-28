@@ -35,6 +35,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         restore_best: bool = False,
         snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
+        validation_folds: int | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
         n_epochs: int = 256,
@@ -53,7 +54,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         estimate_cols: list[str] | None = None,
         reliability_cols: list[str] | None = None,
         linear_skip_lr_factor: float = 1.0,
-        numeric_scaler: str = "quantile",
+        numeric_scaler: str | tuple[str, ...] = "quantile",
         numeric_missing: str = "impute",
         categorical_features: Any = "auto",
         cat_encoding: str = "embedding",
@@ -143,6 +144,7 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
             verbose=verbose,
             random_state=random_state,
         )
+        self.validation_folds = validation_folds
         self.objective_params = objective_params
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions

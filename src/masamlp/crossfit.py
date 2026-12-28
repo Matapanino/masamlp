@@ -198,6 +198,8 @@ def cross_fit(
         )
     if not isinstance(estimator, BaseMasaModel):
         raise TypeError(f"cross_fit needs a masamlp estimator, got {type(estimator).__name__}")
+    if getattr(estimator, "validation_folds", None) is not None:
+        raise ValueError("cross_fit draws its own folds; use validation_folds=None")
     if "eval_set" in fit_params:
         raise TypeError("cross_fit makes the eval_set of every fold itself")
     start = fit_params.get("init_model")

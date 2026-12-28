@@ -4,7 +4,7 @@ All members' parameters are stacked into single tensors and every training
 step runs one vmapped forward/backward for the whole ensemble, sharing the
 batch pipeline. Semantics vs ``ens_mode="loop"``: members still differ by
 initialization (seeded per member) and dropout masks (``randomness=
-"different"``), but they see the *same* batch order; per-member best-epoch
+"different"``), and share batches unless given separate folds; per-member best-epoch
 tracking and restoration are preserved. Total loss is the sum of member
 losses, so each member's gradients match independent training.
 
@@ -128,30 +128,36 @@ def _name_factors(
 
 
 def member_losses(
-    objective: BaseObjective,
+    objective: BaseObjective | list[BaseObjective],
     y: torch.Tensor,
     raw: torch.Tensor,
     weight: torch.Tensor | None,
     member_batches: bool = False,
+    separate: bool = False,
 ) -> torch.Tensor:
     """Each member's weighted loss, shape ``(k,)``, from ``(k, n, ..., out)``.
 
-    Built-in objectives score rows independently, so all members go through
-    one call. Custom objectives may couple the rows of a batch (ranking
-    losses) and inner ensembles have their own reduction; both keep one
+    With ``separate``, y and weight have the outer member axis of raw.
+    Members with the same built-in rowwise objective go through one call.
+    Custom objectives may couple rows (ranking losses) and inner
+    ensembles have their own reduction; both keep one
     :func:`weighted_loss` call per member.
     """
     raw = raw.float()
     if raw.ndim != 3 or type(objective) not in ROWWISE_OBJECTIVES:
-        return torch.stack(
-            [weighted_loss(objective, y, r, weight, member_batches=member_batches) for r in raw]
-        )
+        objectives = _per_member(objective, len(raw), "objective")
+        return torch.stack([
+            weighted_loss(obj, y[j] if separate else y, r,
+                          weight[j] if separate and weight is not None else weight,
+                          member_batches=member_batches)
+            for j, (obj, r) in enumerate(zip(objectives, raw, strict=True))
+        ])
     k, n, out_dim = raw.shape
-    y_rows = y.expand(k, *y.shape).reshape(k * n, *y.shape[1:])
+    y_rows = (y if separate else y.expand(k, *y.shape)).flatten(0, 1)
     loss = objective.per_sample_loss(y_rows, raw.reshape(k * n, out_dim)).reshape(k, n)
     if weight is None:
         return loss.mean(dim=1)
-    total = weight.sum()
+    total = weight.sum(dim=1) if separate else weight.sum()
     return (loss * weight).sum(dim=1) / torch.where(total > 0, total, torch.ones_like(total))
 
 
@@ -300,6 +306,39 @@ def attention_inside_vmap(device: torch.device) -> AbstractContextManager:
     return sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.MATH])
 
 
+def _fold_batches(
+    rows: list[Tensor], n: int, size: int, device: torch.device, gen: torch.Generator,
+    drop_last: bool, inner: int | None,
+) -> list[Tensor]:
+    """Draw only training rows. A side one row longer omits a random row this epoch."""
+    def draw(side: Tensor) -> Tensor:
+        if size >= n and len(side) == n and inner is None:
+            return side
+        return side[torch.randperm(len(side), generator=gen)[:n]]
+
+    order = torch.stack([
+        draw(side) if inner is None else torch.stack([draw(side) for _ in range(inner)], 1)
+        for side in rows
+    ])
+    if drop_last:
+        order = order[:, :n // size * size]
+    return list(order.to(device).split(size, dim=1))
+
+
+def _transform_folds(transform: Callable, batch: TabularData) -> TabularData:
+    # A transform such as mixup must never combine rows of different members.
+    parts = [transform_batch(transform, batch.slice(i), whole=False) for i in range(len(batch))]
+    if len({(len(part), part.weight is None) for part in parts}) > 1:
+        raise ValueError("batch_transform must return the same row count and weight layout "
+                         "for all vectorized members; use ens_mode='loop'")
+
+    def stack(name):
+        return torch.stack([getattr(part, name) for part in parts])
+
+    return TabularData(stack("x_num"), stack("x_cat"), stack("y"),
+                       None if parts[0].weight is None else stack("weight"))
+
+
 def fit_vectorized(
     models: list[nn.Module],
     objective: BaseObjective | list[BaseObjective],
@@ -313,6 +352,7 @@ def fit_vectorized(
     on_epoch: EpochHook | None = None,
     shared_epoch: bool = False,
     batch_seed: int | None = None,
+    train_rows: list[Tensor] | None = None,
 ) -> list[TrainResult]:
     """Train ``k`` models of one architecture together.
 
@@ -320,7 +360,8 @@ def fit_vectorized(
     objectives may then differ in their label smoothing, the configs in
     ``learning_rate``, ``weight_decay`` and ``stop_epoch``, and the models in
     their scheduled dropout rate and optimizer factors. Every member sees the
-    same minibatches; gradients, optimizer moments and clipping stay separate.
+    same minibatches unless given ``train_rows`` and one eval set per member.
+    Gradients, optimizer moments and clipping stay separate.
 
     With ``tolerate_divergence`` a member whose loss becomes non-finite drops
     out (``diverged`` in its result) and falls back to its best epoch, or
@@ -382,11 +423,19 @@ def fit_vectorized(
         raise ValueError(f"ema_decay must be in (0, 1), got {ema_decay!r}")
 
     seed_everything(config.random_state)
-    check_zero_weight = _may_have_zero_weight_batch(train.weight)
+    check_zero_weight = train_rows is None and _may_have_zero_weight_batch(train.weight)
     kept_epochs = [{} if config.snapshots is not None else None for _ in models]
     for model in models:
         model.to(device)
     train = train.to(device)
+    separate = train_rows is not None
+    if separate:
+        # A short fold needs one extra input for vmap, never an extra score.
+        targets = [es.y_metric for es in eval_sets]
+        pad = nn.utils.rnn.pad_sequence
+        data = TabularData(pad([es.data.x_num for es in eval_sets]),
+                           pad([es.data.x_cat for es in eval_sets]))
+        eval_sets = [EvalSet("valid_0", data, targets[0])]
     eval_sets = [es.to(device) for es in eval_sets]
 
     stacked_params, stacked_buffers = stack_module_state(models)
@@ -444,7 +493,8 @@ def fit_vectorized(
         path, _, last = name.rpartition(".")
         places[name] = models[0].get_submodule(path)._buffers, last
     buffer_dims = {name: None if name in shared else 0 for name in buffers}
-    vmodel = torch.vmap(fmodel, in_dims=(0, buffer_dims, None, None), randomness="different")
+    axis = 0 if separate else None
+    vmodel = torch.vmap(fmodel, in_dims=(0, buffer_dims, axis, axis), randomness="different")
 
     optimizer, slices = _member_optimizer(models, params, configs)
     scheduler = None
@@ -471,7 +521,7 @@ def fit_vectorized(
         objectives = [copy.copy(o) for o in objectives]  # callers keep the originals
         objective = objectives[0]
 
-    n = len(train)
+    n = min(map(len, train_rows)) if separate else len(train)
     batch_size = _resolve_batch_size(config, n)
     full_batch = batch_size >= n
     if not config.share_training_batches and not getattr(base, "supports_member_batches", False):
@@ -539,7 +589,11 @@ def fit_vectorized(
         base.eval()
 
         def forward(start: int, stop: int) -> Tensor:
-            return vmodel(final_params, buffers, *_prediction_inputs(data, start, stop))
+            x_num, x_cat = _prediction_inputs(data, start, stop)
+            if separate:
+                # Contiguous, because a model may call view.
+                x_num, x_cat = (x.transpose(0, 1).contiguous() for x in (x_num, x_cat))
+            return vmodel(final_params, buffers, x_num, x_cat)
 
         with torch.inference_mode():
             rows = eval_rows(base, config.eval_batch_size, device)
@@ -547,7 +601,8 @@ def fit_vectorized(
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:
-            pred = prediction_dtype(objective.transform(raw[j]), raw).cpu().numpy()
+            own = raw[j, :len(targets[j])] if separate else raw[j]
+            pred = prediction_dtype(objective.transform(own), raw).cpu().numpy()
             if pred.ndim == 2 and pred.shape[1] == 1:
                 pred = pred[:, 0]
             preds[j] = pred
@@ -602,7 +657,7 @@ def fit_vectorized(
                 pred = to_target(preds[j])
                 for name, metric in zip(metric_names, metrics, strict=True):
                     results[j].evals_result[es.name][name].append(
-                        evaluate_metric(metric, es.y_metric, pred)
+                        evaluate_metric(metric, targets[j] if separate else es.y_metric, pred)
                     )
         if stoppers is not None:
             name0, metric0 = eval_sets[0].name, metrics[0].name
@@ -654,15 +709,19 @@ def fit_vectorized(
         epoch_losses = torch.zeros(k, device=device)
         used_rows = 0
         tried = False
-        batches = _make_epoch_batches(
-            n_rows=n,
-            batch_size=batch_size,
-            device=device,
-            generator=gen,
-            drop_last=drop_last,
-            n_members=inner_k,
-            share_training_batches=config.share_training_batches,
-        )
+        if separate:
+            batches = _fold_batches(train_rows, n, batch_size, device, gen, drop_last,
+                                    None if config.share_training_batches else inner_k)
+        else:
+            batches = _make_epoch_batches(
+                n_rows=n,
+                batch_size=batch_size,
+                device=device,
+                generator=gen,
+                drop_last=drop_last,
+                n_members=inner_k,
+                share_training_batches=config.share_training_batches,
+            )
         for idx in batches:
             batch = train if idx is None else train.slice(idx)
             t = global_step / total_steps
@@ -671,9 +730,12 @@ def fit_vectorized(
             # objective, so skip its optimizer step instead of dividing by 0.
             if check_zero_weight and not torch.any(batch.weight > 0):
                 continue
-            n_batch = len(batch)
+            n_batch = batch.x_num.shape[1] if separate else len(batch)
             if config.batch_transform is not None:
-                batch = transform_batch(config.batch_transform, batch, whole=idx is None)
+                if separate:
+                    batch = _transform_folds(config.batch_transform, batch)
+                else:
+                    batch = transform_batch(config.batch_transform, batch, whole=idx is None)
             if per_step_schedule is not None:
                 factor = per_step_schedule(t)
                 for group in optimizer.param_groups:
@@ -702,18 +764,10 @@ def fit_vectorized(
                 attention_inside_vmap(device),
             ):
                 raw = vmodel(params, buffers, batch.x_num, batch.x_cat)  # (k, n, out)
-            member_batches = not config.share_training_batches
-            if same_objective:
-                losses = member_losses(objective, batch.y, raw, batch.weight, member_batches)
-            else:
-                losses = torch.stack(
-                    [
-                        weighted_loss(
-                            obj, batch.y, r.float(), batch.weight, member_batches=member_batches
-                        )
-                        for obj, r in zip(objectives, raw, strict=True)
-                    ]
-                )
+            losses = member_losses(
+                objective if same_objective else objectives, batch.y, raw, batch.weight,
+                member_batches=not config.share_training_batches, separate=separate,
+            )
             for p in stacked:
                 p.grad = None
             # Sum keeps each member's gradients identical to training alone.

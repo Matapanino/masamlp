@@ -14,7 +14,7 @@ from masamlp import MasaClassifier, realmlp_td_params
 X_all, y_all = load_breast_cancer(return_X_y=True, as_frame=True)
 X, X_test, y, y_test = train_test_split(X_all, y_all, stratify=y_all, random_state=0)
 X_train, X_valid, y_train, y_valid = train_test_split(X, y, stratify=y, random_state=0)
-params = {**realmlp_td_params("classification"), "label_smoothing": 0.0}
+params = realmlp_td_params("classification")
 ```
 
 ## Refit on all rows
@@ -94,6 +94,9 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   `eval_set` as well, by 0.9% on average and on 25 tables, in 0.6 times the time on one thread of a
   CPU. That gain was on tables with up to 4,000 training rows; on the 20 larger ones both were
   level. On a GPU they may save no time.
+  To train the four together in one fit, set `n_ens=4, validation_folds=4, restore_best=True,
+  ens_mode="vectorized"`. They [share preprocessing](parameters.md#a-validation-fold-per-member)
+  and choose their epochs on the rows they predict in `oof_prediction_`.
 - **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
   [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
