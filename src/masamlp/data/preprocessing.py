@@ -262,6 +262,7 @@ class TabularPreprocessor:
     cat_missing = "unknown"
     cat_min_count = None
     rare_keys_: dict[int, list[str]] = {}
+    unseen_rare_: list[int] = []  # the columns whose merged level takes values not seen in fit
     # Before 0.17, dates were categories, or numbers in the unit of their dtype.
     times_in_seconds_ = False
     # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
@@ -325,7 +326,7 @@ class TabularPreprocessor:
             self.numeric_idx_.sort(key=lambda i: kinds[i] in "mM")
 
         self.categories_: list[list[str]] = []
-        self.rare_keys_ = {}
+        self.rare_keys_, self.unseen_rare_ = {}, []
         for pos, i in enumerate(self.categorical_idx_):
             col = df.iloc[:, i]
             keys, missing = _fit_categories(col)
@@ -336,6 +337,15 @@ class TabularPreprocessor:
                 rare = counts < self.cat_min_count
                 if rare.any():
                     self.rare_keys_[pos] = [key for k, key in enumerate(keys) if rare[k]]
+                    if counts[rare].sum() >= self.cat_min_count:  # else a few rows would decide
+                        self.unseen_rare_.append(pos)
+                    if rare.all():
+                        warn(
+                            f"every value of column {str(df.columns[i])!r} has fewer rows of `fit` "
+                            f"than cat_min_count={self.cat_min_count}, so they all are one level "
+                            "and the model cannot tell them apart",
+                            topic=f"one level in {str(df.columns[i])!r}",
+                        )
                     keys = [key for k, key in enumerate(keys) if not rare[k]]
                     keys.append(self.rare_keys_[pos][0])  # represents the merged level
             if missing and self.cat_missing == "category":
@@ -572,8 +582,8 @@ class TabularPreprocessor:
                 if _holds_dates(df.iloc[:, i]):
                     warn(
                         f"column {str(df.columns[i])!r} holds dates that are not of a date "
-                        "dtype: each is a category, and those to come are unknown. Convert it "
-                        "with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
+                        "dtype: each is a category, which says nothing of those to come. Convert "
+                        "it with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
                         "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
                         "categorical_features together with all others",
                     )
@@ -643,9 +653,11 @@ class TabularPreprocessor:
         if pos in self.rare_keys_:
             # Exact keys must win over numeric aliases (e.g. 1 and True).
             rare = self.rare_keys_[pos]
-            default = mapping[rare[0]]
+            merged = mapping[rare[0]]
             for key in rare:
-                mapping[key] = default
+                mapping[key] = merged
+            if pos in self.unseen_rare_:
+                default = merged
             mapping.setdefault(_MISSING, 0)
         col = df.iloc[:, self.categorical_idx_[pos]]
         return _lookup_codes(col, mapping, default=default)
@@ -684,6 +696,7 @@ class TabularPreprocessor:
             "cat_missing": self.cat_missing,
             "cat_min_count": self.cat_min_count,
             "rare_keys": self.rare_keys_,
+            "unseen_rare": self.unseen_rare_,
             "missing_pos": self.missing_pos_,
             "common_idx": self.common_idx_,
             "common_center": self.common_center_ if self.common_idx_ else 0.0,
@@ -723,6 +736,7 @@ class TabularPreprocessor:
             cat_min_count=meta.get("cat_min_count"),
         )
         pre.rare_keys_ = {int(k): v for k, v in meta.get("rare_keys", {}).items()}
+        pre.unseen_rare_ = [int(i) for i in meta.get("unseen_rare", [])]
         pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
         pre.common_idx_ = [int(i) for i in meta.get("common_idx", [])]
         pre.common_center_ = float(meta.get("common_center", 0.0))

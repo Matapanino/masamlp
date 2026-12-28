@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import warnings
 
 import numpy as np
@@ -118,3 +119,26 @@ def test_a_column_in_another_spelling_still_warns():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         pre.transform(pd.DataFrame({"k": ["r2"] + [f"V{i}" for i in range(30)]}))
+
+
+@pytest.mark.parametrize("rows, code", [(4, 0), (5, 3)])
+@pytest.mark.parametrize("encoding", ["embedding", "onehot"])
+def test_unseen_values_do_not_rest_on_a_few_rows(rows, code, encoding):
+    """One outlying row would otherwise decide the predictions of all values to come."""
+    frame = pd.DataFrame({"k": list("a" * 9 + "b" * 9) + [f"r{i}" for i in range(rows)]})
+    pre = TabularPreprocessor("none", cat_encoding=encoding, onehot_max_categories=2,
+                              cat_min_count=5).fit(frame)
+    meta, arrays = pre.get_state()
+    for p in (pre, TabularPreprocessor.from_state(json.loads(json.dumps(meta)), arrays)):
+        num, cat = p.transform(pd.DataFrame({"k": ["a", "b", "r0", "new", None]}))
+        got = cat[:, 0] if encoding == "embedding" else num @ [1, 2, 3]
+        np.testing.assert_array_equal(got, [1, 2, 3, code, 0])
+
+
+def test_a_column_that_becomes_one_level_warns():
+    frame = pd.DataFrame({"k": list("abcdefghijkl") * 5, "x": np.arange(60)})
+    with pytest.warns(UserWarning, match="every value of column 'k'.*cat_min_count=6"):
+        TabularPreprocessor("none", cat_min_count=6).fit(frame)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        TabularPreprocessor("none", cat_min_count=5).fit(frame)

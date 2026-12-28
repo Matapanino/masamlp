@@ -1249,8 +1249,6 @@ class BaseMasaModel(BaseEstimator):
 
             settings = {k: v for k, v in self.get_params(deep=False).items()
                         if k not in NEUTRAL_PARAMS}
-            if self.cat_min_count is None:
-                settings.pop("cat_min_count", None)  # existing checkpoints
             names = [metric.name for metric in metrics]
             if isinstance(self.eval_metric, list | tuple):
                 settings["eval_metric"] = {
