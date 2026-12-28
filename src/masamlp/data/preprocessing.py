@@ -245,6 +245,13 @@ def _holds_dates(col: pd.Series) -> bool:
     )
 
 
+def check_cat_min_count(value: int | None) -> None:
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, int | np.integer) or value < 1
+    ):
+        raise ValueError("cat_min_count must be a positive integer or None")
+
+
 class TabularPreprocessor:
     """Fit on train data; transform any split to ``(x_num, x_cat)`` arrays."""
 
@@ -253,6 +260,8 @@ class TabularPreprocessor:
     fitted_dataframe_ = False
     numeric_missing = "impute"
     cat_missing = "unknown"
+    cat_min_count = None
+    rare_keys_: dict[int, list[str]] = {}
     # Before 0.17, dates were categories, or numbers in the unit of their dtype.
     times_in_seconds_ = False
     # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
@@ -271,6 +280,7 @@ class TabularPreprocessor:
         numeric_missing: str = "impute",
         common_scale_cols: list[str] | None = None,
         cat_missing: str = "unknown",
+        cat_min_count: int | None = None,
     ) -> None:
         if numeric_missing not in ("impute", "indicator"):
             raise ValueError(
@@ -282,6 +292,7 @@ class TabularPreprocessor:
             raise ValueError(f"cat_encoding must be one of {_CAT_ENCODINGS}")
         if cat_missing not in _CAT_MISSING:
             raise ValueError(f"cat_missing must be one of {_CAT_MISSING}, got {cat_missing!r}")
+        check_cat_min_count(cat_min_count)
         self.numeric_scaler = numeric_scaler
         self.categorical_features = categorical_features
         self.max_quantiles = max_quantiles
@@ -292,6 +303,7 @@ class TabularPreprocessor:
         # all of them keeps their differences meaningful.
         self.common_scale_cols = common_scale_cols
         self.cat_missing = cat_missing
+        self.cat_min_count = None if cat_min_count is None else int(cat_min_count)
 
     # ------------------------------------------------------------------ #
     # Fitting
@@ -313,8 +325,19 @@ class TabularPreprocessor:
             self.numeric_idx_.sort(key=lambda i: kinds[i] in "mM")
 
         self.categories_: list[list[str]] = []
-        for i in self.categorical_idx_:
-            keys, missing = _fit_categories(df.iloc[:, i])
+        self.rare_keys_ = {}
+        for pos, i in enumerate(self.categorical_idx_):
+            col = df.iloc[:, i]
+            keys, missing = _fit_categories(col)
+            if self.cat_min_count is not None and len(keys) > self.onehot_max_categories:
+                mapping = {key: k + 1 for k, key in enumerate(keys)}
+                codes = _lookup_codes(col, mapping, default=0)
+                counts = np.bincount(codes, minlength=len(keys) + 1)[1:]
+                rare = counts < self.cat_min_count
+                if rare.any():
+                    self.rare_keys_[pos] = [key for k, key in enumerate(keys) if rare[k]]
+                    keys = [key for k, key in enumerate(keys) if not rare[k]]
+                    keys.append(self.rare_keys_[pos][0])  # represents the merged level
             if missing and self.cat_missing == "category":
                 keys.append(_MISSING)  # last, so that the other codes stay the same
             self.categories_.append(keys)
@@ -422,9 +445,7 @@ class TabularPreprocessor:
 
         x_cat = np.zeros((df.shape[0], len(self.embed_pos_)), dtype=np.int64)
         for out_col, pos in enumerate(self.embed_pos_):
-            mapping = {key: k + 1 for k, key in enumerate(self.categories_[pos])}
-            col = df.iloc[:, self.categorical_idx_[pos]]
-            x_cat[:, out_col] = _lookup_codes(col, mapping, default=0)
+            x_cat[:, out_col] = self._category_codes(df, pos)
         return num.astype(np.float32), x_cat
 
     def fit_transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -509,7 +530,8 @@ class TabularPreprocessor:
                 f"X has {df.shape[1]} features, expected {self.n_features_in_}"
             )
         if len(df) >= _ENOUGH_ROWS:
-            for i, keys in self._categories():
+            for pos, (i, keys) in enumerate(self._categories()):
+                keys = keys + self.rare_keys_.get(pos, [])
                 self._check_categories(df.iloc[:, i], self.feature_names_in_[i], keys)
 
     def _categories(self) -> Iterator[tuple[int, list[str]]]:
@@ -615,14 +637,25 @@ class TabularPreprocessor:
             return np.zeros((df.shape[0], 0), dtype=np.float64)
         return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
 
+    def _category_codes(self, df: pd.DataFrame, pos: int) -> np.ndarray:
+        mapping = {key: k + 1 for k, key in enumerate(self.categories_[pos])}
+        default = 0
+        if pos in self.rare_keys_:
+            # Exact keys must win over numeric aliases (e.g. 1 and True).
+            rare = self.rare_keys_[pos]
+            default = mapping[rare[0]]
+            for key in rare:
+                mapping[key] = default
+            mapping.setdefault(_MISSING, 0)
+        col = df.iloc[:, self.categorical_idx_[pos]]
+        return _lookup_codes(col, mapping, default=default)
+
     def _onehot_block(self, df: pd.DataFrame) -> np.ndarray:
         n = df.shape[0]
         blocks: list[np.ndarray] = []
         for pos in self.onehot_pos_:
-            i = self.categorical_idx_[pos]
             cats = self.categories_[pos]
-            mapping = {key: k for k, key in enumerate(cats)}
-            idx = _lookup_codes(df.iloc[:, i], mapping, default=-1)
+            idx = self._category_codes(df, pos) - 1
             onehot = np.zeros((n, len(cats)), dtype=np.float64)
             known = idx >= 0  # the rest stays all-zeros
             onehot[np.nonzero(known)[0], idx[known]] = 1.0
@@ -649,6 +682,8 @@ class TabularPreprocessor:
             "onehot_max_categories": self.onehot_max_categories,
             "numeric_missing": self.numeric_missing,
             "cat_missing": self.cat_missing,
+            "cat_min_count": self.cat_min_count,
+            "rare_keys": self.rare_keys_,
             "missing_pos": self.missing_pos_,
             "common_idx": self.common_idx_,
             "common_center": self.common_center_ if self.common_idx_ else 0.0,
@@ -685,7 +720,9 @@ class TabularPreprocessor:
             onehot_max_categories=meta.get("onehot_max_categories", 9),
             numeric_missing=meta.get("numeric_missing", "impute"),
             cat_missing=meta.get("cat_missing", "unknown"),
+            cat_min_count=meta.get("cat_min_count"),
         )
+        pre.rare_keys_ = {int(k): v for k, v in meta.get("rare_keys", {}).items()}
         pre.missing_pos_ = [int(i) for i in meta.get("missing_pos", [])]
         pre.common_idx_ = [int(i) for i in meta.get("common_idx", [])]
         pre.common_center_ = float(meta.get("common_center", 0.0))
