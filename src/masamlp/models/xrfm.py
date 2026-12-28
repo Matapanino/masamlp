@@ -23,6 +23,8 @@ from masamlp.data.dataset import TabularData
 # metric="auto" also tries the full matrix up to this many inputs. With more of them and a
 # diagonal metric, categories stay codes: their 0/1 inputs are not written out for all rows.
 FULL_METRIC_WIDTH = 256
+_DENSE_LEVELS = 100
+_DENSE_ENTRIES = 8_000_000  # 64 MB in float64
 # Entries of a kernel matrix held at once by a prediction or the normal equations (float64).
 BLOCK = 2**24
 _COLUMNS = 1024  # of the normal equations that are computed at once
@@ -48,14 +50,33 @@ def distances(x: Tensor, z: Tensor, metric: Tensor, sizes: Sequence[int] = ()) -
     squared = (x @ stretched.T).mul_(-2)
     squared.add_((stretch(x) * x).sum(1, keepdim=True)).add_((stretched * z).sum(1))
     size = max(1, BLOCK // len(z))
+    width = min(sum(n for n in sizes if n <= _DENSE_LEVELS),
+                _DENSE_ENTRIES // (len(x) + len(z)) - 1)
+    used = 0
+    if width > 0:
+        hot, cost = x.new_zeros(len(x), width), z.new_empty(len(z), width)
     for factor, of_x, of_z in zip(factors, codes_x, codes_z, strict=True):
         factor = F.pad(factor, (1, 0))
+        if (n := len(factor)) <= min(width, _DENSE_LEVELS):
+            if used + n > width:
+                squared.addmm_(hot[:, :used], cost[:, :used].T)
+                hot.zero_()
+                used = 0
+            # One column per code (including unknown). Equal codes cost exactly zero.
+            part = slice(used, used + n)
+            hot[:, part].scatter_(1, of_x[:, None], 1)
+            torch.add(factor[of_z, None], factor, out=cost[:, part])
+            cost[:, part].scatter_(1, of_z[:, None], 0)
+            used += n
+            continue
         own = factor[of_x]
         squared.add_(own[:, None]).add_(factor[of_z])
         for part, code, twice in zip(
             squared.split(size), of_x.split(size), (2 * own).split(size), strict=True
         ):
             part.sub_((code[:, None] == of_z) * twice[:, None])
+    if used:
+        squared.addmm_(hot[:, :used], cost[:, :used].T)
     return squared.clamp_min_(0).sqrt_()
 
 
@@ -122,12 +143,18 @@ def gradient_metric(
             level = (slope @ column)[:, None]
             gradient = level * numbers - slope @ (column[:, None] * numbers_z)
             if codes:  # of the 0/1 inputs, a row changes only the one of its own code
-                each = slope * column
-                gradient = torch.cat([gradient, *(
-                    torch.zeros(len(rows), count, dtype=z.dtype, device=z.device)
-                    .index_add_(1, of_z, each, alpha=-1).scatter_add_(1, own[:, None], level)[:, 1:]
-                    for own, of_z, count in zip(codes, codes_z, sizes, strict=True)
-                )], dim=1)
+                limit = min(_DENSE_LEVELS, _DENSE_ENTRIES // len(z))
+                each = slope * column if max(sizes) > limit else None
+                parts = [gradient]
+                for own, of_z, count in zip(codes, codes_z, sizes, strict=True):
+                    if count <= limit:
+                        change = (slope @ z.new_zeros(len(z), count).scatter_(
+                            1, of_z[:, None], column[:, None])).neg_()
+                    else:
+                        change = z.new_zeros(len(rows), count).index_add_(1, of_z, each, alpha=-1)
+                    parts.append(change.scatter_add_(1, own[:, None], level)[:, 1:])
+                gradient = torch.cat(parts, dim=1)
+                del parts, change
             if metric.ndim == 1:
                 total += w @ (gradient * metric).square()
             else:

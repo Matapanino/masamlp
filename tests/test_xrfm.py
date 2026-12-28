@@ -304,6 +304,34 @@ def test_wide_tables_keep_the_codes_of_their_categories(monkeypatch, max_centers
     torch.testing.assert_close(coded(x.float(), new), written(x.float(), new), atol=1e-4, rtol=0)
 
 
+def test_small_categories_skip_pairwise_comparisons(monkeypatch):
+    codes = (torch.arange(500)[:, None] % torch.tensor([5, 1, 10])).double()
+    equal = torch.Tensor.__eq__
+
+    def compare(x, z):
+        assert x.shape != (len(codes), 1) or z.shape != (len(codes),)
+        return equal(x, z)
+
+    monkeypatch.setattr(torch.Tensor, "__eq__", compare)
+    xrfm.distances(codes, codes, torch.ones(13).double(), [5, 1, 10])
+
+
+def test_mixed_codes_match_written_inputs(monkeypatch):
+    monkeypatch.setattr(xrfm, "_DENSE_ENTRIES", 11_000)  # two blocks of small columns
+    sizes = [5, 300, 1, 10]
+    codes = torch.arange(500)[:, None] % torch.tensor(sizes)
+    numbers = _normal(500, 2)
+    x = torch.cat([numbers, codes], 1)
+    dense = torch.cat([numbers, *(F.one_hot(c, n)[:, 1:] for c, n in
+                                  zip(codes.T, sizes, strict=True))], 1)
+    metric = _normal(dense.shape[1]).abs()
+    args = _normal(500, 3), _normal(500).abs(), metric, 2.0, 1.5
+    torch.testing.assert_close(xrfm.distances(x, x, metric, sizes),
+                               xrfm.distances(dense, dense, metric))
+    torch.testing.assert_close(xrfm.gradient_metric(x, x, *args, sizes),
+                               xrfm.gradient_metric(dense, dense, *args))
+
+
 def test_gradients_are_taken_in_blocks_that_suit_wide_tables(monkeypatch):
     """Of 0/1 inputs there is a gradient for each, also where the rows are kept as codes."""
     monkeypatch.setattr(xrfm, "BLOCK", 2**14)

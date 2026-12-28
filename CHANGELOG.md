@@ -34,6 +34,9 @@ Changed:
   `eval_set` at an earlier one. An `eval_set` alone never chose an epoch: pass `restore_best=True`.
 - xRFM searches once where both scalers give the same inputs: tables with only categories fit in
   about half the time, with the same predictions.
+- xRFM is faster on tables with more than 256 inputs and many columns of categories: 2 to 5 times in
+  our tests on tables with 45 to 60 of them. This holds for columns with up to 99 categories.
+  The predictions are the same up to rounding.
 
 ## 0.20.0 (2026-12-28)
 
