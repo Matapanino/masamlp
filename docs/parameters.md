@@ -532,6 +532,16 @@ took 4% of the time of the second RealMLP, on one CPU core.
   came from two of them, and the worst was 7% worse than two RealMLPs (507 training rows).
 - **`xrfm` in place of the trees** gave 2.9% on average (1.0% in the median), lower on 37 tables, but it
   took 2.7 times as long as the second RealMLP.
+- **The next model on a small table** is an [`xrfm`](#xrfm--kernel-regression-with-a-learned-metric), not
+  another seed. On 22 other public tables, cut to 3,000 training rows (four splits each), two RealMLPs,
+  LightGBM and `xrfm_params()` had a test loss 4.4% lower on average than three RealMLPs and
+  LightGBM (1.1% in the median, 1.7% without the three best tables). It was lower on 20 tables and at
+  most 0.2% higher. Mix it in last, with a share chosen on the validation rows as above. On one CPU core
+  it took 1.6 times as long as a RealMLP on the median table, and 13 times on the slowest, which has
+  61 columns of categories. With more than 4,000 training rows we have not confirmed a gain.
+- **`xrfm` in place of the second RealMLP**, beside trees, is not confirmed: on nine tables with
+  1,000 to 4,000 training rows the loss was 2.7% lower on average, but 0.7% higher without the two
+  best tables.
 
 ### Hardware and execution
 
