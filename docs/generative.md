@@ -56,7 +56,7 @@ for net in model.models_:
     net.n_orders = 2          # 1 or an even number
 ```
 
-With `snapshots`, this reaches the networks of the best epochs only.
+With `snapshots`, this reaches one network of each member, not the others in its mixture.
 
 `log p(y)` comes from the weighted class frequencies of the training rows; a class without
 any weight counts as half an average row, but `sample` never draws it. If the classes are

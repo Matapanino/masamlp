@@ -34,6 +34,9 @@ class MasaClassifier(ClassifierMixin, BaseMasaModel):
     reduction. Custom objectives receive raw logits (one column for binary,
     ``n_classes`` for multiclass) plus integer hard labels or float32 soft
     targets, respectively.
+
+    With ``snapshots``, each member mixes probabilities from several epochs.
+    :meth:`refit` trains on all given rows with the same epochs and weights.
     """
 
     def __init__(

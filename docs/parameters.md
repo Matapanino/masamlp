@@ -123,7 +123,7 @@ Built-in metrics (string values):
 |---|---|---|
 | `early_stopping_rounds` | `None` | Patience in epochs on the first metric of `valid_0`; restores the best epoch's weights. `"cycle"` stops after the first cycle of `lr_scheduler` that brought no better epoch, for a learning rate that falls and rises again (`"coslog4"`, `"cos_log_15"`, `"sqrt_cos"`): while the rate is high the scores get worse for a while, which a number of epochs can take for the end. The first cycle never stops the fit. Another schedule is an error. Requires `eval_set`, `validation_fraction` or `validation_folds`. |
 | `restore_best` | `False` | Keep the best epoch's weights without stopping early: every epoch of the schedule runs, then the best one on `valid_0` is restored. Requires `eval_set`, `validation_fraction` or `validation_folds`. `early_stopping_rounds` alone already restores the best epoch. |
-| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). Requires `eval_set`, `validation_fraction` or `validation_folds`, and includes `restore_best`. Not for `MasaSurvival` and `model="xrfm"`. |
+| `snapshots` | `None` | Mix the predictions after several epochs of one fit, with weights chosen on `valid_0`: `"cycle"`, or a list of epochs such as `[10, 20, 30]`. See [Several epochs of one fit](#several-epochs-of-one-fit). `fit` needs `eval_set`, `validation_fraction` or `validation_folds` and includes `restore_best`. `refit` repeats the mixture without validation rows. Not for `MasaSurvival` and `model="xrfm"`. |
 | `validation_fraction` | `None` | Share of the training rows, between 0 and 1, that `fit` holds out as `valid_0` when `early_stopping_rounds`, `restore_best` or `snapshots` needs validation rows and no `eval_set` is given. Tools that call `fit(X, y)`, such as `cross_val_score`, work with early stopping this way. `random_state` draws the rows, for a classifier in proportion to the classes, with a row of every class that has several; rows of weight 0 are never drawn. They do not train the model; `refit` trains on every row. In `cross_fit`, each fold holds out this share of its training rows, or of their `groups`, to choose on, so that the rows it predicts choose nothing. Rows that belong together (one person, one period) can end up on both sides: pass an `eval_set` for those, and with soft class targets. `None` holds out nothing. Without an option that needs validation rows, every row trains and `fit` warns. |
 | `validation_folds` | `None` | Give each ensemble member [its own validation fold](#a-validation-fold-per-member) for classification or regression. Use an integer of at least 2 that divides `n_ens`. |
 | `epoch_selection` | `"member"` | Which epoch an ensemble keeps with `early_stopping_rounds` or `restore_best`. `"member"` picks the best epoch of each member. `"ensemble"` picks the one epoch at which the members' averaged prediction is best and gives it to all of them. Averaging cancels part of the overfitting, so this epoch is often later. `best_scores_` then holds the score of the average. On 25 public classification tables it was worse than the default on 21, by 1% on average and 0.3% in the median. Needs `ens_mode="vectorized"` and members that all train together. |
@@ -156,7 +156,7 @@ and chooses its epoch and any snapshot weights on the fourth. `random_state` shu
 rows, keeping class proportions, and draws a fresh split for each group of four members.
 An `eval_set` takes precedence. Without epoch selection, all rows train and `fit` warns.
 Choose either `validation_folds` or `validation_fraction`. `refit` turns both off.
-After a fit with snapshots, set `snapshots=None` before refitting to the best epochs.
+Every member then trains on all given rows and keeps its own choice of epochs and weights.
 
 On nine public tables with 50,000 to 900,000 rows, four RealMLPs with a fold each had a lower
 test loss than four that shared a quarter of the rows for validation on eight: 0.7% lower on
@@ -276,6 +276,7 @@ params = realmlp_td_params("classification")          # lr_scheduler="coslog4"
 model = MasaClassifier(**params, snapshots="cycle", early_stopping_rounds="cycle")
 model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
 model.snapshot_weights_                               # such as [{51: 0.3, 119: 0.7}]
+final = model.refit(X, y)                             # training and validation rows together
 ```
 
 A network makes other mistakes after another cycle of its learning rate. A mean of a few
@@ -303,8 +304,8 @@ training table), and get weights by greedy selection: ten times, the epoch that 
 the first metric of the mean joins it, and the best mean on the way is taken. An epoch that
 does not help gets no weight. This calls the metric up to ten times for each of these
 epochs, which counts for a slow one. `snapshot_weights_` holds the result, one dict per
-member. Its keys count finished epochs, as `n_epochs` and `stop_epoch` do: the best epoch has
-the key `best_iteration_ + 1`. The scores of the fit, and so the best epoch and `best_score_`, can
+member. Its keys count finished epochs, as `stop_epoch` does. The best epoch of the first
+member, `best_iteration_ + 1`, need not be among them. The scores and the best epoch can
 come from other predictions than these: `model="gpt"` takes fewer column orders during the
 fit, and a vectorized one ignores `amp_predict`.
 
@@ -315,8 +316,8 @@ model, its own encoding of the training rows. `models_`, `best_iteration_`, `bes
 `evals_result_` describe the best epoch, from which a fit with this model as `init_model`
 starts too. To see what the mixture gains, score `predict_proba` on rows of their own.
 
-`fit` keeps the weights of these epochs only if `snapshots` is set before it. Setting it on a fitted
-or loaded model changes nothing until the next `fit`.
+Set `snapshots` before `fit`. If you set it only afterwards, `refit` has no mixture to repeat.
+Fit again with validation rows or set `snapshots=None` to refit to the best epoch alone.
 
 On `valid_0` no member's mixture is worse than its best epoch, but the mean of several
 members can be. The weights are fitted to these rows. With less than about a thousand of them
@@ -326,9 +327,42 @@ mixture can fit their noise and be worse than the best epoch on new rows. Predic
 For the out-of-fold predictions of `cross_fit` that feed a stack or a blend, give the estimator
 a `validation_fraction`: each fold then chooses on rows of its own.
 
-`refit` cannot choose weights without validation rows. `model.set_params(snapshots=None)`
-before `refit` trains on all rows to the best epoch. RealPack, `xrfm`, a model that you
-registered and, with several members, `epoch_selection="ensemble"` do not work with `snapshots`.
+RealPack, `xrfm`, a model that you registered and, with several members,
+`epoch_selection="ensemble"` do not work with `snapshots`.
+
+#### Repeating the mixture on all rows
+
+`refit` trains each member once. In the example above it keeps the network after 51 epochs,
+stops after 119 and gives their predictions the same weights as before, 0.3 and 0.7.
+The copy's `models_` and `best_iterations_` refer to the last epoch of each mixture.
+It keeps `snapshots` and `snapshot_weights_` even after saving and loading, so you can refit
+it again. To use only the best epoch of the original fit, call
+`model.set_params(snapshots=None)` before `model.refit(X, y)`.
+
+**If you can train twice**, average the first fit with its refit on all rows or with a
+second fit that holds out other rows. Both beat changing only the seed in the comparison
+below. Neither had a clear advantage over the other. Set aside test rows first.
+A refit on all rows leaves none to score it.
+
+We compared RealMLP-TD with `snapshots="cycle"` and `early_stopping_rounds="cycle"` on
+42 public tables with up to 10,000 training rows, two splits each. Validation took 25% to
+29% of the training and validation rows together. Test loss was log loss on 28 classification
+tables and RMSE on 14 regression tables. Averages are geometric means of loss ratios across
+tables. These two comparisons were planned in advance.
+
+| Prediction | Compared with | Lower test loss on | Average reduction | Median reduction |
+|---|---|---:|---:|---:|
+| Refit with the mixture | Refit to the best epoch alone | 41 of 42 (one tie) | 3.9% | 1.3% |
+| Mean of the first fit and its refit with the mixture | Mean of two seeds with the same validation rows | 33 of 42 | 2.1% | 0.3% |
+
+We also looked at the results in two other ways.
+
+- **Which pair?** Holding out other rows for the second seed lowered the loss of the mean
+  by 1.8% on average compared with keeping the validation rows the same (0.9% in the median,
+  lower on 38 tables). The first fit and its refit beat that new pair on 19 of 42 tables.
+- **Which single model?** Against the first fit, the refit with the mixture lowered loss
+  by 3.1% on average and won on 30 tables. Refitting to the best epoch alone raised loss
+  by 0.9% and won on 15.
 
 ### Shared per-step schedules
 
@@ -515,6 +549,9 @@ share = min([0, 0.25, 0.5, 0.75, 1],                  # share of the trees
 proba = (1 - share) * net.predict_proba(X_test) + share * trees.predict_proba(X_test)
 ```
 
+Choose the share with the original network. The copy from `net.refit(X, y)` has trained
+on the validation rows too, so its predictions there cannot tell you how much to give the trees.
+
 LightGBM needs text columns as pandas categories, with the same categories in all three tables.
 For numbers, take the regressors, `predict` and the squared error.
 
@@ -578,8 +615,8 @@ With smoothing at 0.1, test log loss averaged 3.8% higher than without (worse on
 
 A fitted network is often too sure of itself. scikit-learn 1.8 or newer corrects that with one
 number, a temperature, fitted on rows that were not used for training. Set them aside before the
-first `fit`: `X_calib` here has rows that neither `fit` nor the test score has seen, and a model
-from `refit(X, y)` with all rows has none left. The order of the classes in a row stays the same:
+first `fit` and leave them out of `refit` too. A refit on all rows leaves none for calibration
+or scoring. Keep `X_calib` separate from the test rows. The class order in each row stays the same.
 
 ```python
 from sklearn.calibration import CalibratedClassifierCV

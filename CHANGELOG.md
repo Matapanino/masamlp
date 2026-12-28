@@ -30,6 +30,9 @@ Fixed (models saved by earlier versions predict as before):
 
 Changed:
 
+- After a fit with `snapshots`, `refit` trains each member on all given rows and repeats its
+  mixture of epochs with the same weights. Set `snapshots=None` before `refit` for the best
+  epoch alone.
 - `fit` warns if it keeps the last epoch though the first metric was more than 5% better on the
   `eval_set` at an earlier one. An `eval_set` alone never chose an epoch: pass `restore_best=True`.
 - xRFM searches once where both scalers give the same inputs: tables with only categories fit in

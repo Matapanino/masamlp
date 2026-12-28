@@ -99,6 +99,7 @@ from masamlp.core.schedules import cycle_ends, resolve_epoch_count, resolve_snap
 from masamlp.core.snapshots import (
     is_built_in,
     mix_epochs,
+    networks,
     state_now,
 )
 from masamlp.core.trainer import (
@@ -718,7 +719,9 @@ class BaseMasaModel(BaseEstimator):
         seed_everything(self.random_state)
         check_rows(X)
         y_arr = self._read_target(y)
-        selects_epoch = self._selects_epoch()
+        # Only this call to fit repeats a mixture. A later fit chooses its own.
+        refit_weights = vars(self).pop("_refit_weights", None)
+        selects_epoch = refit_weights is None and self._selects_epoch()
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
                 raise ValueError(
@@ -943,7 +946,7 @@ class BaseMasaModel(BaseEstimator):
         overrides = self._member_overrides(objective)
         if shared_epoch and len({o.get("stop_epoch", self.stop_epoch) for o in overrides}) > 1:
             raise ValueError("epoch_selection='ensemble' needs the same stop_epoch for all members")
-        if self.snapshots is not None and not isinstance(self.snapshots, str):
+        if selects_epoch and self.snapshots is not None and not isinstance(self.snapshots, str):
             for member, override in enumerate(overrides):
                 stop = override.get("stop_epoch", self.stop_epoch)
                 if stop is not None and min(self.snapshots) > stop:
@@ -1222,9 +1225,10 @@ class BaseMasaModel(BaseEstimator):
             seed_scope: str = "global",
         ) -> TrainerConfig:
             override = overrides[member]
+            stop = override.get("stop_epoch", self.stop_epoch)
             return TrainerConfig(
                 n_epochs=self.n_epochs,
-                stop_epoch=override.get("stop_epoch", self.stop_epoch),
+                stop_epoch=stop,
                 batch_size=batch_size,
                 eval_batch_size=self.eval_batch_size,
                 learning_rate=override.get("learning_rate", self.learning_rate),
@@ -1250,6 +1254,9 @@ class BaseMasaModel(BaseEstimator):
                 compile=self.compile,
                 early_stopping_rounds=patience,
                 snapshots=as_list(self.snapshots),  # members are compared by their settings
+                refit_epochs=None if refit_weights is None else tuple(
+                    e for e in refit_weights[member] if e != stop
+                ),
                 eval_every=self.eval_every,
                 random_state=seed,
                 seed_scope=seed_scope,
@@ -1265,6 +1272,8 @@ class BaseMasaModel(BaseEstimator):
 
             settings = {k: v for k, v in self.get_params(deep=False).items()
                         if k not in NEUTRAL_PARAMS}
+            if refit_weights is not None:
+                settings["refit_epochs"] = [sorted(w) for w in refit_weights]
             names = [metric.name for metric in metrics]
             if isinstance(self.eval_metric, list | tuple):
                 settings["eval_metric"] = {
@@ -1432,14 +1441,19 @@ class BaseMasaModel(BaseEstimator):
         if eval_sets and not selects_epoch:
             _warn_of_a_worse_last_epoch(results, eval_sets[0].name, metrics[0])
 
-        weights = networks = None
-        if self.snapshots is not None:
-            weights, networks = self._mix_epochs(
+        weights, others = refit_weights, None
+        if refit_weights is not None:
+            others = []
+            for model, result in zip(members, results, strict=True):
+                others.append(networks(model, result.kept))
+                result.kept = None
+        elif self.snapshots is not None:
+            weights, others = self._mix_epochs(
                 members, results, objective, eval_sets if splits else [eval_sets[0]] * self.n_ens,
                 metrics[0], inverse
             )
 
-        self.snapshot_weights_, self._snapshot_models = weights, networks
+        self.snapshot_weights_, self._snapshot_models = weights, others
         self.preprocessor_ = pre
         self.models_ = members
         self.model_ = members[0]
@@ -1541,22 +1555,26 @@ class BaseMasaModel(BaseEstimator):
         checkpoint_dir: str | os.PathLike[str] | None = None,
         checkpoint_ignore: Sequence[str] = (),
     ) -> BaseMasaModel:
-        """Train a copy on ``X``, stopping every member at its best epoch.
+        """Train a copy on all given rows, with the epochs chosen by ``fit``.
 
-        For the usual last step: choose the epoch on validation rows, then train
-        on all of them. The copy keeps every setting, seed and schedule and needs
-        no ``eval_set``. ``batch_size="auto"`` keeps the size it chose in the original
+        Each member stops at its best epoch. With ``snapshots``, it repeats its
+        mixture with the same weights and stops at the last epoch in it.
+        ``models_`` and ``best_iterations_`` then refer to those last epochs.
+        Set ``snapshots=None`` before refitting for the best epoch alone.
+
+        The copy keeps the seeds and schedules. It uses no ``eval_set`` and
+        leaves no rows to score it. ``batch_size="auto"`` keeps the size from the original
         fit, and a fit that made one step per epoch, all rows in one batch, is refit
         that way. Otherwise more rows mean more optimizer steps per epoch. The other
         arguments of ``fit`` have to be given again, such as ``sample_weight``.
         """
         check_is_fitted(self, "models_")
-        if self.snapshots is not None:
+        weights = getattr(self, "snapshot_weights_", None) if self.snapshots is not None else None
+        if self.snapshots is not None and weights is None:
             raise ValueError(
-                "refit cannot repeat snapshots: their weights were chosen on validation rows, "
-                "and all rows leave none. To train every member to its best epoch, call "
-                "model.set_params(snapshots=None) first, or set model.snapshots = None if the "
-                "class does not take the option"
+                "this model was fitted without snapshots. To choose weights, fit again with "
+                "snapshots and validation rows. To repeat the best epoch alone, set "
+                "snapshots=None before refit"
             )
         best = getattr(self, "best_iterations_", None)
         if best is None:  # fitted before 0.16
@@ -1593,9 +1611,10 @@ class BaseMasaModel(BaseEstimator):
                  if at is not None}
         if ended:
             who = f" of the members {list(ended)}" if self.n_ens > 1 else ""
+            until = "the best epoch before" if weights is None else "the last epoch in the mixture"
             warn(
                 f"the training{who} diverged at epoch {', '.join(map(str, ended.values()))} of "
-                "the fit. The refit trains until the best epoch before, with more steps if there "
+                f"the fit. The refit trains until {until}, with more steps if there "
                 "are more rows, so it may diverge as well, or end just before. Better fit again "
                 "with a lower learning_rate or grad_clip. "
                 "If training used float16, try amp=False",
@@ -1607,18 +1626,22 @@ class BaseMasaModel(BaseEstimator):
             **self._refit_params(),
         )
         # A subclass need not list these among its arguments.
-        copied.validation_fraction = copied.snapshots = None
+        copied.validation_fraction = None
+        copied.snapshots = copy.deepcopy(self.snapshots)
+        if weights is not None:
+            copied._refit_weights = copy.deepcopy(weights)
+        stops = [max(w) for w in weights] if weights is not None else [e + 1 for e in best]
         if hasattr(copied, "validation_folds"):
             copied.validation_folds = None
         if self.n_ens == 1 and self.member_params is None:
-            copied.set_params(stop_epoch=best[0] + 1)
+            copied.set_params(stop_epoch=stops[0])
         else:
             members = self.member_params or [{}] * self.n_ens
             copied.set_params(
                 stop_epoch=None,
                 member_params=[
-                    {**copy.deepcopy(member), "stop_epoch": epoch + 1}
-                    for member, epoch in zip(members, best, strict=True)
+                    {**copy.deepcopy(member), "stop_epoch": stop}
+                    for member, stop in zip(members, stops, strict=True)
                 ],
             )
         start = {} if init_model is None else {"init_model": init_model}
@@ -1952,8 +1975,7 @@ class BaseMasaModel(BaseEstimator):
         ]
 
     def _mixtures(self) -> list[list[tuple[torch.nn.Module, float]]]:
-        """The networks that make each member's prediction, with their weights: the one of
-        its best epoch, and those that ``snapshots`` mixes with it."""
+        """The networks and weights for each member, in the order of its mixture."""
         members = getattr(self, "models_", None) or [self.model_]
         if getattr(self, "snapshot_weights_", None) is None:
             return [[(model, 1.0)] for model in members]

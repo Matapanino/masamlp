@@ -37,6 +37,17 @@ length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 all rows were one batch in the original fit: then they are in `refit` too.
 `batch_size="auto"` keeps the size it chose for the original fit.
 
+With [`snapshots`](parameters.md#several-epochs-of-one-fit), the copy repeats the mixture.
+For example, with `snapshot_weights_ == [{51: 0.3, 119: 0.7}]` it trains once for 119 epochs.
+It gives the prediction after 51 epochs a weight of 0.3 and the last one 0.7. Each member
+keeps its own epochs and weights, also after `validation_folds`. To repeat only the best
+epoch, call `search.set_params(snapshots=None)` before `refit`.
+
+A refit on all rows leaves none to score it. Keep test rows separate, as above.
+If you can train twice with snapshots, average the first fit with its refit or with a fit
+that holds out other rows. [Both averages](parameters.md#repeating-the-mixture-on-all-rows)
+beat the mean of two seeds with the same validation rows. Neither clearly beat the other.
+
 With a `validation_fraction` the `eval_set` is not needed: `fit` then holds out this share of its
 rows, drawn at random, and `refit` trains on them too. Rows that belong together, or are in time
 order, need an `eval_set` that keeps them apart.
@@ -107,7 +118,7 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
   that are not in the table.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
-  `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
+  `i` chose. Without `restore_best`, `early_stopping_rounds` or `snapshots` no epoch was chosen: use
   `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. Give either one what `cross_fit`
   got for the fit, such as `sample_weight`, `ple_bins` and `init_model`; `refit` takes no
   `callbacks`.

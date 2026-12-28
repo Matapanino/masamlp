@@ -22,6 +22,9 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
     ``predict`` always live on the original scale. Standardization is skipped
     for objectives whose raw output is not on the target scale (e.g.
     Poisson's log rate).
+
+    With ``snapshots``, each member mixes predictions from several epochs.
+    :meth:`refit` trains on all given rows with the same epochs and weights.
     """
 
     def __init__(

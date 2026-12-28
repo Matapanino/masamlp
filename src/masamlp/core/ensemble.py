@@ -837,7 +837,9 @@ def fit_vectorized(
         if stoppers is not None:
             training = [j for j in training if not stoppers[j].should_stop]
         training = [j for j in training if epoch + 1 < stop_epochs[j]]
-        if epoch + 1 in keep_after:
+        if config.refit_epochs is not None:
+            keep_epoch([j for j in training if epoch + 1 in configs[j].refit_epochs], epoch)
+        elif epoch + 1 in keep_after:
             keep_epoch(due, epoch)
         elif keep_last:
             keep_epoch([j for j in due if j not in training], epoch)
