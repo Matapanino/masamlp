@@ -63,7 +63,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.base import BaseEstimator, clone, is_classifier
+from sklearn.base import BaseEstimator, clone, is_classifier, is_regressor
 from sklearn.exceptions import NotFittedError
 from sklearn.utils import check_random_state
 from sklearn.utils.validation import check_is_fitted
@@ -136,6 +136,7 @@ from masamlp.utils.validation import (
     as_sample_weight,
     as_target,
     check_consistent_length,
+    check_rows,
 )
 
 #: Settings that change how a fit runs but not what it learns: a checkpoint
@@ -713,6 +714,7 @@ class BaseMasaModel(BaseEstimator):
             if ple_bins is not None:
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
+        check_rows(X)
         y_arr = self._read_target(y)
         selects_epoch = self._selects_epoch()
         if selects_epoch and not eval_set and self.validation_fraction is not None:
@@ -862,9 +864,19 @@ class BaseMasaModel(BaseEstimator):
                     "eval_set entries must be (X, y) pairs; weighted eval sets are "
                     "not supported yet (metrics are unweighted)"
                 )
+            check_rows(pair[0])
             xe_num, xe_cat = transform(pair[0])
             ye = self._read_target(pair[1])
             check_consistent_length(xe_num.shape[0], ye)
+            # A vector of hard labels is valid even after training on a class matrix.
+            if is_regressor(self) or (ye.ndim == 2 and is_classifier(self)):
+                expected = len(self.classes_) if is_classifier(self) else n_targets
+                actual = 1 if ye.ndim == 1 else ye.shape[1]
+                if actual != expected:
+                    unit = "output" if actual == 1 else "outputs"
+                    raise ValueError(
+                        f"eval_set[{i}] has {actual} {unit} per row but training has {expected}"
+                    )
             eval_sets.append(
                 EvalSet(
                     name=f"valid_{i}",
@@ -1912,6 +1924,7 @@ class BaseMasaModel(BaseEstimator):
         predictions, ``transform_members`` for the per-member API. ``snapshots`` average
         what it returns."""
         self._check_fitted()
+        check_rows(X)
         mixtures = self._mixtures()
         networks = [network for nets in mixtures for network, _ in nets]
         x_num, x_cat = self.preprocessor_.transform(X)

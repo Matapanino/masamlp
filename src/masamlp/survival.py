@@ -39,6 +39,7 @@ from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel
 from masamlp.utils.notices import warn
+from masamlp.utils.validation import check_missing_labels
 
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
@@ -927,11 +928,15 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
                 "y must be a tuple (time, event) or (start, time, event), an array or DataFrame "
                 f"with these columns, or a structured array, got shape {y.shape}"
             )
+    for column in (*start, time, event):
+        check_missing_labels(np.asarray(column))
     order = "the start comes first, then the time" if start else "the time comes first"
     try:
         time = np.asarray(time, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as err:
         raise ValueError(f"times must be numbers: {err}") from err
+    if not len(time):
+        raise ValueError("y has 0 rows, expected at least one row")
     if not (np.isfinite(time) & (time >= 0)).all():
         raise ValueError(f"times must be finite and not negative, and {order} in y")
     known = "1" if tuple(causes) == (1,) else f"one of causes={list(causes)}"

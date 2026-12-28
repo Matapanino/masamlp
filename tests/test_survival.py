@@ -897,6 +897,20 @@ def test_every_form_of_the_target_gives_the_same_model():
         np.testing.assert_array_equal(fit, fits[0])
 
 
+@pytest.mark.parametrize("column", [0, 1, 2])
+@pytest.mark.parametrize("validation", [False, True])
+def test_missing_object_target(column, validation):
+    X, time, event, _ = table()
+    bad = np.column_stack([np.zeros(len(X)), time, event]).astype(object)
+    bad[0, column] = pd.NA
+    model = MasaSurvival(**UNTRAINED)
+    with pytest.raises(ValueError, match="y.*missing"):
+        if validation:
+            model.fit(X, (time, event), eval_set=[(X, bad)])
+        else:
+            model.fit(X, bad)
+
+
 @pytest.mark.parametrize("y, message", [
     (np.arange(1.0, 7), "a tuple .time, event."),
     (np.ones((6, 4)), "a tuple .time, event."),

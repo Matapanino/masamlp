@@ -48,6 +48,12 @@ def three(y):
     return np.array(["low", "mid", "top"])[np.digitize(y, np.quantile(y, [0.4, 0.8]))]
 
 
+def test_zero_rows(table):
+    X, y = table
+    with pytest.raises(ValueError, match="at least one row"):
+        cross_fit(MasaRegressor(**KW), X[:0], y[:0])
+
+
 def test_every_fold_is_the_fit_with_its_rows_as_eval_set(table):
     X, y = table
     est = MasaRegressor(**KW, restore_best=True, n_ens=2)

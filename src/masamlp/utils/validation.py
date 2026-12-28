@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 
 def as_list(value: Any) -> Any:
@@ -40,6 +41,17 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     return w
 
 
+def check_rows(X: Any) -> None:
+    # What is no table, such as a sparse matrix, gets its error where it is read.
+    if not X if isinstance(X, list | tuple) else 0 in getattr(X, "shape", ())[:1]:
+        raise ValueError("X has 0 rows, expected at least one row")
+
+
+def check_missing_labels(arr: np.ndarray) -> None:
+    if arr.dtype == object and pd.isna(arr).any():
+        raise ValueError("y contains missing labels")
+
+
 def as_target(y: Any) -> np.ndarray:
     """Validate a target: numeric ndarray, 1-D or 2-D, no NaN."""
     arr = np.asarray(y)
@@ -47,9 +59,7 @@ def as_target(y: Any) -> np.ndarray:
         arr = arr[:, 0]
     if arr.ndim not in (1, 2):
         raise ValueError(f"y must be 1-D or 2-D, got shape {arr.shape}")
-    if arr.dtype == object:
-        # Class labels may legitimately be strings; numeric checks happen later.
-        return arr
+    check_missing_labels(arr)
     if np.issubdtype(arr.dtype, np.floating) and not np.all(np.isfinite(arr)):
         raise ValueError("y contains NaN or infinite values")
     return arr
