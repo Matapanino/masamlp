@@ -57,6 +57,13 @@ def test_large_ids_with_a_missing_cell(large, kind):
     assert fitted._as_frame(rows).iloc[:, 1].dtype == np.float64
 
 
+@pytest.mark.parametrize("cells", [[2**63 + 1, -5], [10**30, 5], [-(2**63), 5], [2**53 + 1, True]])
+def test_large_ids_of_any_size(cells):
+    rows = np.array([[c] for c in [*cells, None]], dtype=object)
+    pre = TabularPreprocessor(categorical_features=[0]).fit(rows)
+    assert sorted(pre.transform(rows)[1][:, 0].tolist()) == [0, 1, 2]
+
+
 def test_large_ids_with_a_fraction_keep_the_column_numeric_unless_listed():
     rows = np.array([[2**53], [2**53 + 1], [1.5], [None]], dtype=object)
     assert TabularPreprocessor().fit(rows).numeric_idx_ == [0]

@@ -54,7 +54,7 @@ def test_submicrosecond_durations():
     np.testing.assert_array_equal(seconds[:5], np.array([20, 90, 200, 900, -20]) / 1e9)
     assert np.isnan(seconds[-1])
     for unit in ("ns", "us"):
-        whole = frame.iloc[5:7].astype(f"timedelta64[{unit}]")
+        whole = pd.DataFrame({"t": ticks[5:7].astype(f"timedelta64[{unit}]")})
         expected = np.array([long, -long]) // 1000 / 1e6
         np.testing.assert_array_equal(pre._numbers(whole)[:, 0], expected)
     assert len(np.unique(pre.transform(frame)[0][:4])) == 4

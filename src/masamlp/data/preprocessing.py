@@ -551,10 +551,11 @@ class TabularPreprocessor:
                 # A float cannot hold every integer above 2**53. Restore
                 # just these columns from the cells before inference.
                 values = cells[:, i]
-                if not any(isinstance(v, int | np.integer) and abs(int(v)) > 2**53 for v in values):
+                whole = [int(v) for v in values if isinstance(v, int | np.integer)]
+                if max(map(abs, whole), default=0) <= 2**53:
                     continue
                 if pd.api.types.infer_dtype(values) == "integer":
-                    df[i] = pd.array(values)
+                    df[i] = pd.array(values, dtype="UInt64" if max(whole) >= 2**63 else "Int64")
                 elif not fitting or not isinstance(self.categorical_features, str):
                     # With fractions too, object is exact but would make
                     # 'auto' take a numeric column for a category.
