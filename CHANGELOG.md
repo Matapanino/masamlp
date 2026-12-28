@@ -14,6 +14,14 @@ Fixed (models saved by earlier versions predict as before):
   `float64` one.
 - Durations in nanoseconds keep what is below a microsecond.
 - A table without rows is an error that says so.
+- A fit with a `checkpoint_dir` went on after the target of a regression or the times of a
+  `MasaSurvival` had moved to another unit, with the old scores in its history. It is another fit.
+- `sample_weight` and `class_weight` that together leave no row with a weight gave predictions of
+  NaN. They are an error, as is an `init_model` of `gpt` that was fitted on one value of the label
+  and now gets others, which it could never predict.
+- `refit` after `validation_folds` trained full-batch if the first member had, though others had
+  not. It does so only if all had.
+- `RealPackClassifier` refuses a `MasaRegressor`, and `RealPackRegressor` a `MasaClassifier`.
 
 Changed:
 
