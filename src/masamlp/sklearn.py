@@ -108,7 +108,12 @@ from masamlp.core.trainer import (
     predict_transformed,
 )
 from masamlp.data.dataset import TabularData
-from masamlp.data.preprocessing import TabularPreprocessor, as_matrix, check_one_column
+from masamlp.data.preprocessing import (
+    TabularPreprocessor,
+    as_matrix,
+    check_cat_min_count,
+    check_one_column,
+)
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models import (
     _EMBEDDING_KEYS,
@@ -149,6 +154,7 @@ INIT_MODEL_PARAMS = (
     "cat_encoding",
     "onehot_max_categories",
     "cat_missing",
+    "cat_min_count",
     "estimate_cols",
 )
 #: One-hot inputs above which the expansion is worth a warning.
@@ -216,6 +222,7 @@ class BaseMasaModel(BaseEstimator):
         cat_encoding: str = "embedding",
         onehot_max_categories: int = 9,
         cat_missing: str = "unknown",
+        cat_min_count: int | None = None,
         optimizer_betas: tuple[float, float] | None = None,
         n_ens: int = 1,
         ens_mode: str = "loop",
@@ -272,6 +279,7 @@ class BaseMasaModel(BaseEstimator):
         self.cat_encoding = cat_encoding
         self.onehot_max_categories = onehot_max_categories
         self.cat_missing = cat_missing
+        self.cat_min_count = cat_min_count
         self.optimizer_betas = optimizer_betas
         self.n_ens = n_ens
         self.ens_mode = ens_mode
@@ -668,6 +676,12 @@ class BaseMasaModel(BaseEstimator):
         checkpoint_ignore: Sequence[str],
         callbacks: Sequence[Callable[[EpochInfo], Any]] | None,
     ) -> BaseMasaModel:
+        if self.cat_min_count is not None:
+            if self.model == "gnn":
+                raise ValueError("cat_min_count would join unrelated gnn rows; use "
+                                 "model_params['id_min_count'] instead")
+            if reads_tokens(self.model):
+                raise ValueError("gpt cannot generate a merged category; use cat_min_count=None")
         scalers = (self.numeric_scaler,)
         if isinstance(self.numeric_scaler, (tuple, list)):
             scalers = tuple(self.numeric_scaler)
@@ -694,6 +708,7 @@ class BaseMasaModel(BaseEstimator):
         if ple_bins is not None and self.num_embedding != "ple":
             raise ValueError("ple_bins requires num_embedding='ple'")
         if init_model is not None:
+            check_cat_min_count(self.cat_min_count)
             self._check_init_model(init_model)
             if ple_bins is not None:
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
@@ -729,6 +744,7 @@ class BaseMasaModel(BaseEstimator):
                 onehot_max_categories=self.onehot_max_categories,
                 numeric_missing=self.numeric_missing,
                 cat_missing=self.cat_missing,
+                cat_min_count=self.cat_min_count,
                 common_scale_cols=(
                     None if self.estimate_cols is None else [str(c) for c in self.estimate_cols]
                 ),
