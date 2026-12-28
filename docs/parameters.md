@@ -353,8 +353,8 @@ not establish identical preprocessing, optimizer updates or ensemble behavior.
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
 | `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
-| `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics, except by `numeric_scaler="quantile"`), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. With any `cat_encoding`, `cat_min_count` leaves columns with at most this many categories alone. |
-| `cat_missing` | `"unknown"` | `"unknown"` encodes a missing category like one that `fit` never saw, so what the model learned about missing cells it also applies to every new category. `"category"` makes missing a category of its own in the columns that had missing cells in `fit`: the last code, or one more one-hot input. It counts towards `onehot_max_categories`, and a column with two categories and missing cells gets three one-hot inputs instead of one ±1. |
+| `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics, except by `numeric_scaler="quantile"` or `"midrank"`), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. With any `cat_encoding`, `cat_min_count` leaves columns with at most this many categories alone. |
+| `cat_missing` | `"unknown"` | `"unknown"` encodes a missing category like one that `fit` never saw, so what the model learned about missing cells it also applies to every new category (but for columns in which `cat_min_count` gives those a level). `"category"` makes missing a category of its own in the columns that had missing cells in `fit`: the last code, or one more one-hot input. It counts towards `onehot_max_categories`, and a column with two categories and missing cells gets three one-hot inputs instead of one ±1. |
 | `cat_min_count` | `None` | Values of a category column that fewer than this many rows of `fit` have share one level, if the column has more than `onehot_max_categories` values. See [columns with many rare values](#columns-with-many-rare-values). Not for `gnn`, which has `id_min_count`, and `gpt`. |
 | `num_embedding` | `None` | Numeric-feature embedding: `None` (raw), `"ple"` (quantile-bin PLE-vB from the TabM paper), `"periodic"`, or the Fourier/periodic PLR family `"pl"` / `"plr"` / `"plr-lite"` / `"pbld"` (arXiv:2203.05556 + PBLD per pytabkit). Token models accept `"ple"` and the PLR family, but not `"periodic"`, as their tokenizer. Tune the embedding via the [shared embedding keys](#shared-embedding-keys-inside-model_params). |
 | `num_embedding_cols` | `None` | Input routing: apply `num_embedding` to **these numeric columns only** (a list of column names). Every other numeric column bypasses the embedding and enters the first layer linearly, still under `num_scaling`. `None` embeds all of them. Requires `num_embedding`. On `ft_transformer` (0.9.4) the unlisted columns become plain linear tokens instead — every numeric column still gets exactly one token — since there is no flat first layer to bypass into; on `tab_transformer`, whose numerics never become tokens at all, only `"ple"` accepts it. |
@@ -414,8 +414,8 @@ which embeds the listed columns inside that vector.
 
 #### Columns with many rare values
 
-A model learns something about each value of a category column. From two or three rows, that is
-mostly their noise. Product numbers, accounts or plates can have thousands of such values.
+A model learns something about each value of a category column. From two or three rows, it can
+learn their noise as well. Product numbers, accounts or plates can have thousands of such values.
 `cat_min_count=20` reads all values that fewer than 20 rows of `fit` have as one level:
 
 ```python
@@ -423,7 +423,8 @@ est = MasaClassifier(**realmlp_td_params("classification"), cat_min_count=20)
 ```
 
 - It concerns columns that are read as categories and have more than `onehot_max_categories` values
-  (9 by default). Columns of numbers are categories only if `categorical_features` names them.
+  (9 by default). Columns with a numeric dtype are categories only if `categorical_features` names
+  them.
 - A value that `fit` never saw takes the same level, if at least `cat_min_count` rows of `fit` are in
   it. Otherwise it is unknown, as without the setting. Missing cells stay missing.
 - `cat_encoding="hybrid"` chooses between one-hot columns and embeddings after merging.

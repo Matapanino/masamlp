@@ -10,9 +10,11 @@ Before you upgrade:
 New:
 
 - `cat_min_count=20` reads all values of a category column that fewer than 20 rows of `fit` have
-  as one level, which values that `fit` never saw take too. It is off by default. It can help where
-  most rows have such a value. [The guide](docs/parameters.md#columns-with-many-rare-values) has
-  measurements on public tables, also against leaving the column out.
+  as one level, in columns with more than `onehot_max_categories` values. Values that `fit` never
+  saw take that level too, if at least 20 rows of `fit` are in it. The setting is off by default.
+  It can help where most rows have a rare value.
+  [The guide](docs/parameters.md#columns-with-many-rare-values) has measurements on public tables,
+  also against leaving the column out.
 
 ## 0.19.0 (2026-12-28)
 

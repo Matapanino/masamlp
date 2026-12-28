@@ -66,7 +66,7 @@ def test_clone(cls):
 def test_old_state():
     pre = TabularPreprocessor().fit(pd.DataFrame({"k": list("abc")}))
     meta, arrays = pre.get_state()
-    del meta["cat_min_count"], meta["rare_keys"]
+    del meta["cat_min_count"], meta["rare_keys"], meta["unseen_rare"]
     old = TabularPreprocessor.from_state(meta, arrays)
     assert old.cat_min_count is None
     np.testing.assert_array_equal(old.transform(pd.DataFrame({"k": ["new"]}))[1], [[0]])
@@ -112,8 +112,9 @@ def test_invalid_even_when_equal_to_init_setting():
 
 def test_a_column_in_another_spelling_still_warns():
     """All its rows get the merged code, which tells as little as unknown does."""
-    frame = pd.DataFrame({"k": [f"v{i % 30}" for i in range(300)] + ["r1", "r2"]})
+    frame = pd.DataFrame({"k": [f"v{i % 30}" for i in range(300)] + ["r1"] * 3 + ["r2"] * 2})
     pre = TabularPreprocessor("none", cat_min_count=5).fit(frame)
+    assert pre.unseen_rare_ == [0]
     with pytest.warns(UserWarning, match="no row of column 'k' has a category"):
         pre.transform(pd.DataFrame({"k": [f"V{i}" for i in range(30)]}))
     with warnings.catch_warnings():

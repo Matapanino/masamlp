@@ -193,8 +193,9 @@ The second fit starts from the weights of the first one. It also keeps its scale
 categories, bins, class order and target scale, because the weights depend on them, and with
 `gnn` the columns that connect rows. (`MasaSurvival` takes the curve of the new rows instead:
 see [survival.md](survival.md#starting-from-a-fitted-model).)
-A category that only the second table has is treated as unknown, or as a rare one with
-`cat_min_count`. Training settings
+A category that only the second table has is treated as unknown, however many rows it has there.
+With `cat_min_count`, it is a rare one in the columns where the first fit had a level for those (see
+[columns with many rare values](parameters.md#columns-with-many-rare-values)). Training settings
 such as the learning rate, dropout or number of epochs may differ. Compare the result
 with a model trained on your own rows alone, and with one trained on both tables at once. Do so on
 rows that no part of the first fit has seen: `cross_fit(..., init_model=first)` on a table with rows
