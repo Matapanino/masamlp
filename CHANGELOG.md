@@ -41,7 +41,7 @@ Changed:
   times on three public tables with 17 to 61 columns of categories. The predictions are the same up
   to rounding.
 
-## 0.20.0 (2026-12-28)
+## 0.20.0 (2026-12-29)
 
 Before you upgrade:
 
