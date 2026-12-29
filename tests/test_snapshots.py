@@ -1187,3 +1187,31 @@ def test_several_devices(data, monkeypatch):
     sharded.device = "auto"
     np.testing.assert_allclose(sharded.predict_proba(xv), alone.predict_proba(xv), atol=1e-6)
     assert seen == [sum(map(len, alone.snapshot_weights_))]
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_refit_keeps_the_epochs_of_the_mixture_if_a_subclass_adds_an_eval_set(monkeypatch, mode):
+    class Watched(MasaRegressor):
+        def fit(self, X, y, sample_weight=None, eval_set=None, **kw):
+            return super().fit(X, y, sample_weight, eval_set or [(X[:40], y[:40])], **kw)
+
+    X = np.random.default_rng(3).normal(size=(120, 4)).astype(np.float32)
+    y = X[:, 0] - X[:, 1] * X[:, 2]
+    # Epoch 7 is not among the snapshots, like a best epoch.
+    monkeypatch.setattr(snapshots_mod, "choose_weights", lambda *args: {3: 0.25, 7: 0.5, 9: 0.25})
+    kw = {**_KW, "n_epochs": 12, "snapshots": [3, 7, 9], "n_ens": 2, "ens_mode": mode}
+    refits = []
+    for kind in (MasaRegressor, Watched):
+        fitted = kind(**kw).fit(X[:90], y[:90], eval_set=[(X[90:], y[90:])])
+        fitted.snapshots = [3, 6, 9]
+        refits.append(fitted.refit(X, y).predict(X))
+    np.testing.assert_allclose(refits[1], refits[0], atol=1e-6)
+
+
+@pytest.mark.parametrize("n_ens", [1, 3])
+def test_refit_after_another_n_ens_is_an_error(n_ens):
+    X = np.random.default_rng(3).normal(size=(60, 3))
+    model = MasaRegressor(**{**_KW, "n_epochs": 6}, snapshots=[2, 4], n_ens=2)
+    model.fit(X[:40], X[:40, 0], eval_set=[(X[40:], X[40:, 0])])
+    with pytest.raises(ValueError, match=f"2 members.*n_ens is {n_ens}"):
+        model.set_params(n_ens=n_ens).refit(X, X[:, 0])

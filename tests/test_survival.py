@@ -2078,7 +2078,55 @@ def test_snapshots_set_after_fit():
         model.refit(X, (time, event))
 
 
-@pytest.mark.parametrize("metric", ["survival_nll", "ibs", "c_index"])
+def test_exact_snapshot_likelihood_of_an_epoch_with_large_hazards(monkeypatch):
+    rng = np.random.default_rng(39)
+    X = rng.normal(size=(2300, 4))
+    failure = rng.exponential(np.exp(-X[:, 0] + 0.5 * X[:, 1]))
+    censor = rng.exponential(2, len(X))
+    y = pair(np.minimum(failure, censor), failure <= censor)
+    valid = X[200:300], y[200:300]
+    kw = dict(model="realmlp", n_epochs=8, learning_rate=0.2, random_state=39,
+              device="cpu", n_intervals=1)
+    scored = {}
+
+    def choose(preds, score, minimize):
+        scored.update({e: score(pred) for e, pred in preds.items()})
+        return choose_weights(preds, score, minimize)
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+    best = MasaSurvival(**kw, restore_best=True).fit(X[:200], y[:200], eval_set=[valid])
+    mixed = MasaSurvival(**kw, snapshots=list(range(1, 9))).fit(X[:200], y[:200], eval_set=[valid])
+    assert mixed.evals_result_ == best.evals_result_
+    assert mixed.best_iteration_ == best.best_iteration_
+    assert mixed.evaluate(*valid) <= best.evaluate(*valid) + 1e-9
+    assert len(scored) == 8 and np.isfinite(list(scored.values())).all()
+    assert scored[1] == pytest.approx(best.evals_result_["valid_0"]["survival_nll"][0])
+    second = MasaSurvival(**kw, stop_epoch=2).fit(X[:200], y[:200])
+    assert scored[2] == pytest.approx(second.evaluate(*valid))
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_exact_snapshot_likelihood_with_inner_members(monkeypatch, late):
+    X, time, event, _ = table()
+    y = pair(time, event)
+    if late:
+        y = np.column_stack([0.4 * time, y])
+    valid = X[180:], y[180:]
+    scores = []
+
+    def choose(preds, score, minimize):
+        scores.append(score(0.3 * preds[1] + 0.7 * preds[5]))
+        return {1: 0.3, 5: 0.7}
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+    model = MasaSurvival(
+        model="tabm", model_params={"k": 3, "d": 16, "n_blocks": 1}, device="cpu",
+        n_epochs=5, learning_rate=0.03, snapshots=[1, 5],
+    ).fit(X[:180], y[:180], eval_set=[valid])
+    assert scores == pytest.approx([model.evaluate(*valid)], abs=1e-12)
+
+
+@pytest.mark.parametrize("metric", ["ibs", "c_index"])
 def test_snapshot_weights_use_the_probabilities_scored_during_fit(metric, monkeypatch):
     X, time, event, _ = table()
     y = pair(time, event)

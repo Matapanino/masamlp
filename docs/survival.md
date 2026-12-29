@@ -79,8 +79,11 @@ forest were about 1% worse than it.
 
 With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
 and at the ends of the learning-rate cycles. A network trains once, as without it, and chooses
-its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows. `objective="cox"`
-refuses it: every epoch would need a baseline curve of its own.
+its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows. With
+`"survival_nll"` it scores each mixture as `evaluate` does, including the inner members of
+TabM. The training history still uses the curve at the interval cuts, so its score for TabM
+can differ. `objective="cox"` refuses snapshots because every epoch would need a baseline
+curve of its own.
 
 ```python
 from masamlp import realmlp_td_params

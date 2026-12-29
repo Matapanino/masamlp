@@ -1187,7 +1187,8 @@ class Trainer:
             if due:
                 if not evaluate(epoch):
                     break
-                keep = epoch + 1 in keep_after or (keep_last and (last or should_stop))
+                if config.refit_epochs is None:
+                    keep = epoch + 1 in keep_after or (keep_last and (last or should_stop))
             if keep:
                 kept[epoch + 1] = on_cpu(current_state())
 
