@@ -101,10 +101,10 @@ class CompetingRisks(BaseEstimator):
         If the ``estimator`` chooses its epoch (``restore_best`` or ``early_stopping_rounds``) or
         mixes several (``snapshots``), every cause chooses its own on the ``eval_set``.
         ``validation_fraction`` holds out one set of rows for all causes, with the share of each.
-        ``init_model`` is a fitted ``CompetingRisks`` with the same causes. Every cause has its
-        own folder in ``checkpoint_dir``. The causes are trained one after the other. ``callbacks`` is a list,
-        which gets the epochs of all of them, or a dict with a list for each cause. The other
-        arguments go to every ``fit``."""
+        ``init_model`` is a fitted ``CompetingRisks`` with the same causes. Every cause has its own
+        folder in ``checkpoint_dir``. The causes are trained one after the other. ``callbacks`` is
+        a list, which gets the epochs of all of them, or a dict with a list for each cause. The
+        other arguments go to every ``fit``."""
         estimator = self.estimator
         if not isinstance(estimator, MasaSurvival):
             raise TypeError(f"CompetingRisks needs a MasaSurvival, got {type(estimator).__name__}")
@@ -179,9 +179,10 @@ class CompetingRisks(BaseEstimator):
         """Train a copy on ``X``, stopping every cause at its best epoch or repeating its mixture
         of epochs: the usual last step, on all rows, after the epochs were chosen on validation
         rows. Settings of ``estimator`` that were changed since then count, such as another
-        ``random_state``. But the epochs need the ``n_epochs``, ``stop_epoch``, ``lr_scheduler``, members and first
-        ``eval_metric`` with which they were chosen, and with another ``learning_rate`` or
-        ``batch_size`` others may be the best. The other arguments go to every ``refit``."""
+        ``random_state``. But the epochs need the ``n_epochs``, ``stop_epoch``, ``lr_scheduler``,
+        members and first ``eval_metric`` with which they were chosen, and with another
+        ``learning_rate`` or ``batch_size`` others may be the best. The other arguments go to every
+        ``refit``."""
         check_is_fitted(self, "estimators_")
         causes = self.causes_
         self._check_init_model(init_model, causes)
