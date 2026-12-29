@@ -1,6 +1,6 @@
 """``candidate_budget`` bounds the retrieval corpus (and the aligned training
-rows) of tabr/modernnca with a seeded, class-stratified subsample — the S6E7
-field report P2 fix for modernnca OOM / tabr superlinearity at scale."""
+rows) of tabr/modernnca with a seeded, class-stratified subsample — the
+fix for modernnca OOM / tabr superlinearity at scale."""
 
 from __future__ import annotations
 

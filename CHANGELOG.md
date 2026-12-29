@@ -1125,8 +1125,8 @@ multi-GPU ensemble training.
 
 ## 0.2.0 (2026-07-03)
 
-Field-report follow-up from running the 0.1.0 model zoo in production on a
-large, imbalanced Kaggle task (`docs/s6e7-field-report.md`).
+Follow-up from running the models of 0.1.0 on a large, imbalanced classification
+task.
 
 - **DANet stability fix.** `danet` could diverge to a non-finite training
   trajectory and crash inside `entmax15` (`gather(-1)` IndexError / CUDA

@@ -31,7 +31,7 @@ predict pass and stream scoring in `candidate_chunk_size` blocks.
 
 ## Colab L4 (22.5 GB) — `gpu_speed.py --retrieval-scale`
 
-The S6E7 failure scale (docs/s6e7-field-report.md P2: ModernNCA OOM'd on a
+The scale at which 0.1.0 failed (ModernNCA OOM'd on a
 single 8.4 GiB eval allocation at 345k rows; TabR's eval matrix would be
 ~11 GB at eval_batch 8192).
 
@@ -58,7 +58,7 @@ policy.)
   would have needed a ~11 GB (8192 x 276k) distance matrix per batch.
 - `candidate_budget=131_072` remains the recommended speed/quality knob at
   this scale (3x faster fits; rmse differences reflect the smaller training
-  set, matching the field-report finding that the accuracy cost is ≈ 0 on
+  set, matching the earlier finding that the accuracy cost is ≈ 0 on
   real data).
 
 ## Multi-GPU (Kaggle 2xT4, torch 2.10.0+cu128)

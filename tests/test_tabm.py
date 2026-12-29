@@ -1,5 +1,5 @@
 """TabM (BatchEnsemble MLP) and the (n, k, out) inner-ensemble contract
-(ADR 0005). Quality-of-ensembling is measured at scale in the S6E7 campaign,
+(ADR 0005). Quality-of-ensembling is measured at scale elsewhere,
 not asserted on toy data; here we pin the masaMLP contracts: registration,
 shapes, k=1/k>1, determinism, head-bias broadcast across members,
 serialization, adapter diversity — and the contract's reach: every task

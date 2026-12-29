@@ -108,8 +108,8 @@ model on synthetic; the mini structure did not.
    custom-objective / vectorized×tabm / multiclass loss+eval equivalence
    pinned numerically), `docs/parameters.md` tabm section (fixes the red
    gate), CHANGELOG, this ADR, `register_model` docstring. PR2
-   (`feat/ftt-k` → 0.7.0): decision 4, merged only if an S6E7-style Colab
-   measurement shows ftt `k>1` is not worse than single FTT (precedent:
+   (`feat/ftt-k` → 0.7.0): decision 4, merged only if a Colab
+   measurement on a large table shows ftt `k>1` is not worse than single FTT (precedent:
    naive BE was rejected on measurement).
 
 ## Verification (this session, 2026-07-16, CPU)

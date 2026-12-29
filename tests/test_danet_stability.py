@@ -1,5 +1,5 @@
 """DANet's ``entmax15`` mask path must not produce a non-finite training
-trajectory or crash (S6E7 field report P0).
+trajectory or crash.
 
 Two independent guards are exercised:
 
