@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.22 (unreleased)
+
+New:
+
+- [`FittedMean`](docs/parameters.md#keep-the-first-fit-or-refit) saves fitted classifiers or
+  regressors together as one model. It averages their probabilities or predictions with equal
+  weights or weights you give it.
+
+Fixed:
+
+- A loaded classifier has the labels in the type that they had before saving. Integers of another
+  type came back as `int64`, and labels above 2**63 as rounded decimal numbers.
+
 ## 0.21 (unreleased)
 
 Before you upgrade:

@@ -344,11 +344,23 @@ fit before `model.refit(X, y)`. On a refitted copy this gives the last epoch of 
 #### Keep the first fit, or refit?
 
 Average the two if you can. A refit has seen the validation rows too, but nothing checks it any more.
-Here `X_new` are rows that neither has seen:
+With `FittedMean` you can save both fits as one model. Here `final` is the refit above and
+`X_new` holds rows that neither fit has seen.
 
 ```python
-proba = (model.predict_proba(X_new) + final.predict_proba(X_new)) / 2
+from masamlp import FittedMean
+
+mean = FittedMean([model, final])
+mean.save_model("mean")
+mean = FittedMean.load_model("mean")
+proba = mean.predict_proba(X_new)
 ```
+
+`FittedMean` averages the probabilities of fitted `MasaClassifier` models with the same
+classes in the same order. `predict` returns the class with the largest mean probability.
+For fitted `MasaRegressor` models it averages the predictions on the original target scale.
+Each model counts equally by default. Use `FittedMean([model, final], weights=[1, 3])` to
+give the refit three times the weight of the first fit.
 
 The test loss on 42 public tables with up to 10,000 training rows. Each column compares with its own
 first fit; the one with `snapshots` was itself 2.9% better than the best epoch alone.

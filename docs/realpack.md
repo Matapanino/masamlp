@@ -122,6 +122,8 @@ more optimizer steps per epoch.
 
 `pack.estimator_` holds the selected members as an ordinary estimator, which you
 can save, and `pack.candidates_` holds all of them.
+To save the mean of the selected models and their refit, use
+[`FittedMean([pack.estimator_, final])`](parameters.md#keep-the-first-fit-or-refit).
 
 Refitting lowered test loss by 2.4% on average with the best epochs and 2.7% with
 mixtures. After refitting, mixtures lowered loss by 0.6% compared with the best
