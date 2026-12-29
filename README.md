@@ -228,7 +228,9 @@ If a row can end in one of several ways, such as a relapse or a death without on
 
 CUDA trains most models in mixed precision, a CPU and Apple GPUs in float32. With several GPUs,
 the members of `n_ens` train at the same time, one per GPU. TPUs are experimental and need
-`torch_xla`. Same seed, device and threads, same result. More in [docs/devices.md](https://github.com/Matapanino/masamlp/blob/main/docs/devices.md).
+`torch_xla`. On a Mac, `device="auto"` uses the Apple GPU (MPS) when available. Fits can then
+differ even with the same seed. For repeatable results use `device="cpu"` with the same seed
+and thread settings. More in [docs/devices.md](https://github.com/Matapanino/masamlp/blob/main/docs/devices.md).
 
 ## Development and license
 

@@ -181,10 +181,19 @@ def _as_float(block: pd.DataFrame) -> np.ndarray:
 def _seconds(col: pd.Series, *, exact: bool = True) -> np.ndarray:
     """Dates as seconds since 1970 in UTC, durations as seconds; NaT is NaN."""
     # Microseconds hold every year that pandas can.
-    ticks = col.to_numpy(dtype=f"{col.dtype.kind}8[us]")
-    seconds = np.where(np.isnat(ticks), np.nan, ticks.astype(np.int64) / 1e6)
-    if exact and col.dtype == np.dtype("timedelta64[ns]"):
-        ns = col.to_numpy().view(np.int64)
+    unit = f"{col.dtype.kind}8[us]"
+    # Arrow turns missing dates and durations into NaT. Pandas can pass pd.NA
+    # to NumPy instead, or round a duration through a Python timedelta.
+    if isinstance(col.dtype, pd.ArrowDtype) and (exact or col.dtype.kind == "M"):
+        ticks = col.array.__arrow_array__().to_numpy()
+    elif exact and col.dtype == np.dtype("timedelta64[ns]"):
+        ticks = col.to_numpy()
+    else:
+        ticks = col.to_numpy(dtype=unit)
+    micros = ticks.astype(unit, copy=False)
+    seconds = np.where(np.isnat(micros), np.nan, micros.astype(np.int64) / 1e6)
+    if exact and ticks.dtype == np.dtype("timedelta64[ns]"):
+        ns = ticks.view(np.int64)
         # Whole microseconds must round as before, even beyond 2**53 ns.
         finer = (ns % 1000 != 0) & ~np.isnat(ticks)
         seconds[finer] = ns[finer] / 1e9

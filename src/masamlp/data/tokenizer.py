@@ -81,6 +81,11 @@ class FieldTokenizer(TabularPreprocessor):
             else self._fit_numeric(self._numeric(df, i))
             for i in range(df.shape[1])
         ]
+        for i in self.numeric_idx_:
+            if self.dtypes_[i] == "timedelta64[ns]":
+                ticks = df.iloc[:, i].to_numpy()
+                if (ticks[~np.isnat(ticks)].view(np.int64) % 1000).any():
+                    self.columns_[i]["nanoseconds"] = True
         self._set_sizes()
         return self
 
@@ -232,7 +237,7 @@ class FieldTokenizer(TabularPreprocessor):
             ):
                 convert = pd.to_datetime if dtype.startswith("datetime") else pd.to_timedelta
                 values = pd.Series(convert(values, unit="s"))
-                if not self.exact_values_ or dtype != "timedelta64[ns]":
+                if not spec.get("nanoseconds", False):
                     values = values.dt.round("us")
                 if "," in dtype:  # a time zone
                     values = values.dt.tz_localize("UTC")

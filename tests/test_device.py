@@ -325,3 +325,22 @@ def test_mps_smoke(reg_data):
     rmse = float(np.sqrt(np.mean((m.predict(X_test) - y_test) ** 2)))
     baseline = float(np.sqrt(np.mean((y_test - y.mean()) ** 2)))
     assert rmse < baseline
+
+
+def test_overlapping_single_precision_restores_first_dtype():
+    # The first fit exits while the second is still inside the context.
+    from masamlp.core.device import single_precision
+
+    before = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        first, second = single_precision(), single_precision()
+        first.__enter__()
+        second.__enter__()
+        first.__exit__(None, None, None)
+        during = torch.get_default_dtype()
+        second.__exit__(None, None, None)
+        assert during == torch.float32
+        assert torch.get_default_dtype() == torch.float64
+    finally:
+        torch.set_default_dtype(before)

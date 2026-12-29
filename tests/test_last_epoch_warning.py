@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 
-from masamlp import MasaClassifier, MasaRegressor, cross_fit, make_metric
+from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, cross_fit, make_metric
 
 SMALL = dict(model_params={"d": 32, "n_blocks": 1}, device="cpu", random_state=0)
 
@@ -83,3 +83,24 @@ def test_a_regression_and_a_perfect_best_score(noise):
     metric = make_metric(lambda y, p: next(left), minimize=True, name="zero")
     model = MasaRegressor(n_epochs=2, eval_metric=metric, **SMALL)
     assert not said(lambda: model.fit(X, y.astype(float), eval_set=[(Xv, yv.astype(float))]))
+
+
+@pytest.mark.parametrize("kind", [MasaClassifier, MasaRegressor, MasaSurvival])
+def test_zero_epochs_with_eval_set(noise, kind):
+    X, y, Xv, yv = noise
+    if kind is MasaSurvival:
+        y = np.column_stack([np.arange(len(y)) + 1, y])
+        yv = np.column_stack([np.arange(len(yv)) + 1, yv])
+    model = kind(n_epochs=0, **SMALL)
+    assert not said(lambda: model.fit(X, y, eval_set=[(Xv, yv)]))
+    assert np.isfinite(model.predict(Xv)).all()
+
+
+@pytest.mark.parametrize("kind", [MasaClassifier, MasaRegressor, MasaSurvival])
+def test_few_rows_warning_names_snapshots(noise, kind):
+    X, y, Xv, yv = noise
+    if kind is MasaSurvival:
+        y = np.column_stack([np.arange(len(y)) + 1, y])
+        yv = np.column_stack([np.arange(len(yv)) + 1, yv])
+    with pytest.warns(UserWarning, match="too few to choose.*snapshots"):
+        kind(n_epochs=2, snapshots=[1, 2], **SMALL).fit(X, y, eval_set=[(Xv[:5], yv[:5])])

@@ -12,7 +12,11 @@ Fixed (models saved by earlier versions predict as before):
   missing, so that one id could take the code of its neighbour.
 - A category such as 1234.015625, fitted in a `Float32` column, was unknown in a `float32` or
   `float64` one.
-- Durations in nanoseconds keep what is below a microsecond.
+- Durations in nanoseconds keep what is below a microsecond in both NumPy and Arrow columns.
+- An Arrow `date32` column with missing dates now works in `fit` and `predict`.
+- Overlapping fits in separate threads restore the program's default torch dtype when the
+  last fit ends.
+- xRFM can fit a table whose only column is a category with every value missing.
 - A table without rows is an error that says so.
 - A fit with a `checkpoint_dir` went on after the target of a regression or the times of a
   `MasaSurvival` had moved to another unit, with the old scores in its history. It is another fit.

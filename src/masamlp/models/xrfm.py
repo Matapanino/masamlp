@@ -130,6 +130,8 @@ def gradient_metric(
     """Weighted sum over the rows ``x`` of the outer products of the gradients of
     ``kernel(x, z) @ coef`` (of their squares for a diagonal metric), divided by its
     largest entry. ``None`` for a constant fit."""
+    if not metric.numel():  # only category columns with no observed level
+        return None
     total = torch.zeros_like(metric)
     size = max(1, BLOCK // max(len(z), len(metric)))
     numbers_z, codes_z = _with_codes(z, sizes)

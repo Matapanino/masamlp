@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -286,15 +287,28 @@ def set_threads(n_threads: int | None) -> None:
         torch.set_num_threads(int(n_threads))
 
 
+_dtype_lock = threading.Lock()
+_dtype_users = 0
+_previous_dtype: torch.dtype
+
+
 @contextmanager
 def single_precision() -> Iterator[None]:
     """Make float32 tensors inside, whatever the default dtype of the program is."""
-    before = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float32)
+    global _dtype_users, _previous_dtype
+    # The default belongs to the process. Overlapping fits can exit in either order.
+    with _dtype_lock:
+        if _dtype_users == 0:
+            _previous_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+        _dtype_users += 1
     try:
         yield
     finally:
-        torch.set_default_dtype(before)
+        with _dtype_lock:
+            _dtype_users -= 1
+            if _dtype_users == 0:
+                torch.set_default_dtype(_previous_dtype)
 
 
 @contextmanager

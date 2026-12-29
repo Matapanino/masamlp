@@ -1296,3 +1296,10 @@ def test_two_scalers_give_a_warning_once():
         given.append(sorted(str(w.message) for w in said))
     assert any("dates" in m for m in given[0]) and given[0] == given[1]
 
+
+
+def test_only_an_all_missing_category():
+    X = pd.DataFrame({"a": pd.Series([None] * 60, dtype=object)})
+    model = MasaClassifier(**xrfm_params(), device="cpu", random_state=0)
+    model.fit(X, np.arange(len(X)) % 2)
+    np.testing.assert_allclose(model.predict_proba(X), 0.5)

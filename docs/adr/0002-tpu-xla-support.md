@@ -56,8 +56,9 @@ Decisions from the 2026-07-10/11 design interview (grilling session):
    "auto"` resolves identically on every device (full-batch ≤ 4096, else
    1024) — no TPU-specific convergence behavior. The TPU large-batch story
    is documentation plus benchmark tables (auto vs tuned), never a silent
-   default switch. The existing promise stands: same seed + same device =
-   same result; across devices results are close, not bitwise.
+   default switch. On XLA the same seed and settings give the same result.
+   See [device limits](../devices.md#reproducibility) for the MPS exception and
+   when to use `device="cpu"`.
    *Rejected:* device-aware auto batch sizes (same code + same seed would
    change model quality across devices).
 

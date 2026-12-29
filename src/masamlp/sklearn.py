@@ -395,8 +395,8 @@ class BaseMasaModel(BaseEstimator):
         if n >= 10:
             return None
         return (
-            f"only {n} {what}{once}: too few to choose an epoch by. Leave out restore_best and "
-            "early_stopping_rounds"
+            f"only {n} {what}{once}: too few to choose an epoch by. Leave out "
+            "restore_best, early_stopping_rounds and snapshots"
         )
 
     def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
@@ -1514,6 +1514,14 @@ class BaseMasaModel(BaseEstimator):
             rows=valid.rows,
         )
 
+    def _snapshot_scoring(self, valid, objective, metric, inverse, count):
+        predict = partial(self._predict_valid, valid=valid, objective=objective)
+
+        def score(pred: np.ndarray) -> float:
+            return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
+
+        return predict, score
+
     def _mix_epochs(
         self,
         members: list[torch.nn.Module],
@@ -1529,13 +1537,11 @@ class BaseMasaModel(BaseEstimator):
 
         mixtures = []
         for model, result, valid in zip(members, results, validation, strict=True):
-            predict = partial(self._predict_valid, valid=valid, objective=objective)
-
-            def score(pred: np.ndarray, valid=valid) -> float:
-                return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
-
             mixture = {}, {}  # of a member that diverged at once
             if result.kept is not None and result.best_iteration is not None:
+                predict, score = self._snapshot_scoring(
+                    valid, objective, metric, inverse, len(result.kept) + 1
+                )
                 mixture = mix_epochs(
                     model, result.best_iteration + 1, result.kept, predict, score, metric.minimize
                 )
@@ -1575,6 +1581,11 @@ class BaseMasaModel(BaseEstimator):
                 "this model was fitted without snapshots. To choose weights, fit again with "
                 "snapshots and validation rows. To repeat the best epoch alone, set "
                 "snapshots=None before refit"
+            )
+        if weights is not None and len(weights) != self.n_ens:
+            raise ValueError(
+                f"this model has snapshot weights for {len(weights)} members, but n_ens is "
+                f"{self.n_ens} now: set it back, or fit again"
             )
         best = getattr(self, "best_iterations_", None)
         if best is None:  # fitted before 0.16
@@ -2212,7 +2223,7 @@ def _warn_of_a_worse_last_epoch(
     """Say so if the first member would have been clearly better at an earlier epoch."""
     history = next(r for r in results if not r.diverged).evals_result[valid]
     name, scores = next(iter(history.items()))
-    if not np.isfinite(scores[-1]):
+    if not scores or not np.isfinite(scores[-1]):
         return
     best = np.nanmin(scores) if metric.minimize else np.nanmax(scores)
     if abs(scores[-1] - best) > 0.05 * abs(best) > 0:
