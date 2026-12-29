@@ -646,50 +646,69 @@ took 4% of the time of the second RealMLP, on one CPU core.
   LightGBM and `xrfm_params()` had a test loss 4.4% lower on average than three RealMLPs and
   LightGBM (1.1% in the median, 1.7% without the three best tables). It was lower on 20 tables and at
   most 0.2% higher. Mix it in last, with a share chosen on the validation rows as above. On one CPU core
-  it took 1.5 times as long as a RealMLP that stopped early on the median table and 4.7 times on the slowest. With more than 4,000 training rows we have not confirmed a gain.
+  it took 1.5 times as long as a RealMLP that stopped early on the median table and 4.7 times on the slowest.
+  With more than 4,000 training rows it [gained less](#after-a-refit).
 - **`xrfm` in place of the second RealMLP**, beside trees, is not confirmed: on nine tables with
   1,000 to 4,000 training rows the loss was 2.7% lower on average, but 0.7% higher without the two
   best tables.
 
 ##### After a refit
 
-With the share chosen, train both models again on the training and validation rows together, here
-`X` and `y`, and average each with its first fit. `X_new` are rows that none of them has seen:
+With the share of the trees chosen, add an `xrfm` and choose its share in the same way. Then train all
+three again on the training and validation rows together, here `X` and `y`. `X_new` are rows that
+none of the models has seen:
 
 ```python
-net_all = net.refit(X, y)
-trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": trees.best_iteration_})
-trees_all.fit(X, y)
+from math import ceil
+from masamlp import xrfm_params
 
-p_net = (net.predict_proba(X_new) + net_all.predict_proba(X_new)) / 2
-p_trees = (trees.predict_proba(X_new) + trees_all.predict_proba(X_new)) / 2
+kernel = MasaClassifier(**xrfm_params()).fit(X_train, y_train)
+p_two = (1 - share) * p_net + share * p_trees
+p_kernel = kernel.predict_proba(X_valid)
+share_kernel = min([0, 0.25, 0.5, 0.75, 1],
+                   key=lambda s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel))
+
+net_all = net.refit(X, y)
+rounds = ceil(trees.best_iteration_ * len(X) / len(X_train))      # more rows, more trees
+trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": rounds}).fit(X, y)
+kernel_all = MasaClassifier(**xrfm_params()).fit(X, y)
+
+r = 0.75 if len(X_train) > 3000 else 0.5                          # share of the refits
+p_net = (1 - r) * net.predict_proba(X_new) + r * net_all.predict_proba(X_new)
+p_trees = (1 - r) * trees.predict_proba(X_new) + r * trees_all.predict_proba(X_new)
 proba = (1 - share) * p_net + share * p_trees
+proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_new)
 ```
 
-On 42 public tables with up to 10,000 training rows (four splits each), all with
-`snapshots="cycle"`, against the first network alone:
+Of the `xrfm` only the second fit predicts, and with a share of 0 you need not train it.
 
-| Prediction | Test loss, average | Median | Lower on |
-|---|---:|---:|---:|
-| The network and its refit | 3.1% lower | 1.6% | 41 of 42 |
-| The network and the trees | 3.4% lower | 1.5% | 37 |
-| The network, its refit and the trees | 5.2% lower | 2.8% | 42 |
-| All four, as above | 5.9% lower | 3.2% | 42 |
+On 42 public tables with up to 10,000 training rows, all with `snapshots="cycle"`, against the first
+network alone. Two pairs of tables have the same rows and count once each:
 
-- **Each part helps beside the others.** Three comparisons were planned in advance: the trees beside
-  the two networks, the refit of the network beside the trees, and the refit of the trees. They
-  lowered the loss by 2.1%, 1.8% and 0.8% on average, on 32, 39 and 37 tables.
-- **The time** is that of a second training of the network. On one CPU core the trees took 4 seconds
-  on average, and 2 for the refit.
-- **On a table with up to some 4,000 training rows, add an `xrfm`.** A fixed quarter of
-  `xrfm_params()` in this mixture (two of the splits) lowered the loss by another 4.1% on average on the
-  twelve tables of that size (1.4% in the median, 0.8% without the three best), on ten of them. On the
-  30 larger tables it raised it by 0.4%, and by 18% on
-  the worst, where the `xrfm` alone was much worse than the network. So choose its share on the
-  validation rows, as for the trees: in another comparison, beside two networks and trees, no table
-  then lost more than 0.1%.
-- **Only the two refits** are less to keep and as good on average (6.2% lower, 2.7% in the median),
-  but higher than the first network on four tables, by up to 10%.
+| Prediction | Test loss, average | Median | Lower on | Up to 4,000 training rows (12 tables) | More rows (28) |
+|---|---:|---:|---:|---:|---:|
+| The network and the trees | 3.8% lower | 1.3% | 36 of 40 | 5.6% | 3.0% |
+| Both and their refits | 6.4% lower | 3.7% | 39 | 8.8% | 5.4% |
+| With the `xrfm`, as above | 8.5% lower | 3.8% | 39 | 13.6% | 6.2% |
+
+A few tables gain far more than the rest: without the three best, the last row is 6.0%.
+
+- **What each part adds**, by rules that were fixed before the fits: the refits of network and trees
+  lowered the loss by 1.8% and 0.8%, the `xrfm` with a chosen share by 1.3% and its second fit by
+  another 1.0%. More rounds for the refit of the trees were worth 0.1%.
+- **Three quarters for the refits** instead of one half gave 0.4% on average with more than 3,000
+  training rows (0.1% in the median, lower on 22 of 31 tables). With fewer rows one half was better.
+- **The `xrfm` is for small tables first.** With up to 4,000 training rows it lowered the loss of the
+  mixture by 5.3% on average (1.8% in the median), on 11 of 12 tables. With more rows it was 0.9% and
+  0.2%, on 20 of 28; six more gave it no share, and none lost more than 0.2%.
+- **The time**, on one CPU core and on average: with more than 4,000 training rows the network took
+  127 seconds, its refit 122, the trees 5 and 3, but the `xrfm` 287 and 395. On the smaller tables
+  these were 28, 27, 3, 1, 35 and 68.
+- **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
+  where the `xrfm` alone was much worse than the network.
+- **Only the refits** are less to keep. With more than 3,000 training rows the mixture was as good
+  on average without the first fits. With fewer rows its loss was 1.2% higher on average, and 10% on
+  the worst table.
 
 ### Hardware and execution
 

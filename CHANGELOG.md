@@ -7,6 +7,9 @@ New:
 - [`FittedMean`](docs/parameters.md#keep-the-first-fit-or-refit) saves fitted classifiers or
   regressors together as one model. It averages their probabilities or predictions with equal
   weights or weights you give it.
+- The guide to [a mixture with trees](docs/parameters.md#after-a-refit) weighs the refits, trains the
+  trees again for more rounds and adds an `xrfm`. On 42 public tables this lowered the test loss by
+  another 2.7% on average (0.8% in the median).
 
 Fixed:
 
