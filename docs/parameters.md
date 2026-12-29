@@ -663,6 +663,12 @@ On 42 public tables with up to 10,000 training rows (four splits each), all with
   lowered the loss by 2.1%, 1.8% and 0.8% on average, on 32, 39 and 37 tables.
 - **The time** is that of a second training of the network. On one CPU core the trees took 4 seconds
   on average, and 2 for the refit.
+- **On a table with up to some 4,000 training rows, add an `xrfm`.** A fixed quarter of
+  `xrfm_params()` in this mixture (two of the splits) lowered the loss by another 4.1% on average on the
+  twelve tables of that size, on ten of them. On the 30 larger tables it raised it by 0.4%, and by 18% on
+  the worst, where the `xrfm` alone was much worse than the network. So choose its share on the
+  validation rows, as for the trees: in another comparison, beside two networks and trees, no table
+  then lost more than 0.1%.
 - **Only the two refits** are less to keep and as good on average (6.2% lower, 2.7% in the median),
   but higher than the first network on four tables, by up to 10%.
 
