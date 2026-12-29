@@ -237,3 +237,37 @@ def test_generated_rows_have_dates():
     rows = sample(model.fit(frame, frame["a"] > 0), 20, random_state=0)
     assert rows.dtypes[["t", "d"]].tolist() == frame.dtypes[["t", "d"]].tolist()
     assert rows["t"].dt.year.between(2019, 2021).all()
+
+
+def test_arrow_duration_matches_numpy_with_missing_cells():
+    pa = pytest.importorskip("pyarrow")
+    ticks = np.array([20, 90, -200, 900, "NaT"], dtype="m8[ns]")
+    frame = pd.DataFrame({"t": ticks})
+    arrow = pd.DataFrame({"t": pd.Series(ticks, dtype=pd.ArrowDtype(pa.duration("ns")))})
+    for pre in (TabularPreprocessor(), FieldTokenizer()):
+        pre.fit(frame)
+        for a, b in zip(pre.transform(frame), pre.transform(arrow), strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_arrow_date32_with_missing_cells():
+    pa = pytest.importorskip("pyarrow")
+    dates = pd.Series(pd.to_datetime(["1970-01-02", None, "1970-01-04"]))
+    frame = pd.DataFrame({"t": dates.dt.date.astype(pd.ArrowDtype(pa.date32()))})
+    expected = pd.DataFrame({"t": dates})
+    for pre in (TabularPreprocessor(), FieldTokenizer()):
+        pre.fit(frame)
+        for a, b in zip(pre.transform(expected), pre.transform(frame), strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert frame["t"].isna().tolist() == [False, True, False]
+
+
+def test_sample_keeps_whole_milliseconds():
+    rng = np.random.default_rng(0)
+    ms = rng.integers(0, 400 * 86400 * 1000, 600)
+    X = pd.DataFrame({"tenure": pd.to_timedelta(ms, unit="ms").astype("timedelta64[ns]"),
+                      "g": rng.choice(list("ab"), len(ms))})
+    model = MasaClassifier(model="gpt", n_epochs=2, device="cpu", random_state=0)
+    model.fit(X, (ms > np.median(ms)).astype(int))
+    t = sample(model, 500, random_state=0)["tenure"]
+    assert (t.dt.floor("ms") == t).all()
