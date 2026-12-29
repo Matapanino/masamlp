@@ -83,7 +83,7 @@ activation `alpha` — is a single tensor.
 Parameter memory stays near one backbone, but **compute is ~k
 member-forwards** and every hidden activation carries the member axis.
 
-Measured at the s6e9 shape (41 numeric inputs, PBLD `d_num_embedding=8`,
+Measured on a CPU (41 numeric inputs, PBLD `d_num_embedding=8`,
 `hidden_sizes=(384, 384, 384)`, one output):
 
 | | parameters | fwd+bwd @ B=2048, 1 CPU thread |

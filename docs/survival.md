@@ -75,6 +75,10 @@ Over all 52 tables neither the network nor boosted trees with the Cox loss nor a
 forest could be told apart from the regression. With fewer than 1,000 events the trees and the
 forest were about 1% worse than it.
 
+For the mean, ask both models for the same times and average the probabilities:
+`(net.predict_survival_function(new, times) + cox) / 2`, where `cox` holds the curves of the
+regression as an array with a row for each row of `new` and a column for each time.
+
 ## Several epochs of one fit
 
 With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
@@ -89,6 +93,8 @@ mixed = MasaSurvival(**realmlp_td_params("survival"), snapshots="cycle", validat
 mixed.fit(X[:800], (time[:800], event[:800]))
 mixed.predict_survival_function(new, [0.5, 1])
 ```
+
+`refit` repeats the mixture on all rows, with the same epochs and weights.
 
 Compared with the best epoch alone, on 52 public tables in 46 groups (five folds, RealMLP-TD,
 at least 48 epochs), the integrated Brier score was
@@ -217,7 +223,7 @@ both = CompetingRisks(one, causes=[1, 2]).fit(X[:800], y[:800])
 both.score(X[800:], y[800:])                          # to compare settings: larger is better
 both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # the error by cause: smaller is better
 both.evaluate(X[800:], y[800:], "auc", times=1)       # who has it until 1: larger is better
-final = both.refit(X, y)                              # all rows, each cause to its best epoch
+final = both.refit(X, y)                              # all rows, each cause to its best epoch(s)
 risk = final.predict_cumulative_incidence(X, [0.5, 1])  # (rows, causes, times)
 risk[:, 0, 1]                                         # a relapse until 1: the first cause
 final.predict_survival_function(X, [0.5, 1])          # neither until then
@@ -253,8 +259,8 @@ own. For a rare cause that may be nothing: in made-up tables with about 28 event
 curves were no better than one curve for all rows, and with about 140 events (and 14 intervals)
 12 % better.
 
-**Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
-these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
+**Settings.** Every cause gets its own best epoch, or with `snapshots` its own mixture of epochs,
+on the same validation rows. `refit` keeps these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
 `stop_epoch`, `lr_scheduler`, `n_ens` or first `eval_metric` is an error, because the epochs were
 chosen with the old one. Another `learning_rate` or `batch_size` is not, but other epochs may be
 the best with it: fit again after a large change. The causes are trained one after the other: a

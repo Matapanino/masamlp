@@ -11,8 +11,9 @@ Sample weights, a loss or metrics of your own, and early stopping on any metric 
 - **Input:** a DataFrame or an array with numbers, categories, dates and missing cells. `fit`
   scales and encodes them. The training rows have to fit into the memory of the device.
 - **Target:** two or more classes, one or several numbers, or survival times.
-- **Compared with gradient boosting:** there is no systematic comparison yet. Train both on the
-  same folds, and see which of them, or their mean, is better on your table.
+- **Compared with gradient boosting:** train both. On 42 public tables with up to 10,000 training rows,
+  RealMLP had the lower test loss on 22 and LightGBM on 20, both with fixed settings. [A mixture of the
+  two](#next-steps) was better than the one with the lower validation loss on 34.
 
 > **Status: alpha.** Built with heavy use of [Claude Code](https://claude.com/claude-code). A
 > sibling of [repleafgbm](https://github.com/Matapanino/repleafgbm), with the same API philosophy.
@@ -54,10 +55,13 @@ final = MasaClassifier.load_model("my_model")
   together, such as those of one person, or are in time order, leave out `validation_fraction`, keep
   `restore_best=True` and pass `eval_set=[(X_valid, y_valid)]` to `fit`. Judge the model on other
   rows, because these chose the epoch.
-- **Without `restore_best`,** `fit` keeps the last epoch, also if it gets an `eval_set`. If that one
-  fits the training rows too closely, its probabilities can be much worse than those of the best
-  epoch. `fit` can warn of this only if there is an `eval_set`.
-- **Time** grows with rows × epochs. For a large table begin with `{**params, "n_epochs": 32}`.
+- **The refit** has seen more rows, and mostly predicts a little better than the first fit, but not on
+  every table. [The mean of both](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#keep-the-first-fit-or-refit) is safer than either.
+- **Without `restore_best`,** `fit` keeps the last epoch, also if it gets an `eval_set`. If the last
+  epoch is overfitted, its probabilities can be much worse than those of the best one. `fit` can warn of
+  this only if there is an `eval_set`, and hardly ever does for the AUC, which seldom falls by 5%.
+- **Time** grows with rows × epochs. For tens of thousands of rows begin with [32 epochs and larger
+  batches](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables).
   Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.
 - **Dates** come out of `read_csv` as text, and as text every new date is an unknown category.
   [Convert them](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#preprocessing-and-numeric-embeddings) with `pd.to_datetime`, and
@@ -65,16 +69,18 @@ final = MasaClassifier.load_model("my_model")
 
 ## Next steps
 
-A suggested order: first what costs little. The numbers are from the docs; a step without one has no published measurement.
+Roughly from cheap to expensive. The temperature comes late because it corrects the probabilities of what you chose before,
+but set its rows aside first. The numbers are from the docs; a step without one has no published measurement.
 
 | Step | Cost | What to expect |
 |---|---|---|
-| [Several epochs of one fit](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#several-epochs-of-one-fit): `snapshots="cycle"` | No extra training. Set it before the fit, with about 1,000 validation rows or more. `refit` repeats the mixture on all rows. | Better than the best epoch alone on 25 of 27 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average, 0.8% in the median. For the mean of three networks it was 1.3% and 0.5%. A refit with the mixture beat one to the best epoch on 41 of 42 tables, with a loss 3.9% lower on average. |
-| [Trees beside the network](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model): one RealMLP and LightGBM, with the share chosen on validation rows | 4% of the time of a second RealMLP, on one CPU core | Better than two RealMLPs on 33 of 42 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average and 0.7% in the median. |
-| Several seeds: `n_ens=4` | 4 times the training | This averages four networks. If you can train twice, [average the first fit with its refit or a fit that holds out other rows](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#repeating-the-mixture-on-all-rows). On 42 tables with snapshots, these averages had a test loss 2.1% and 1.8% lower on average (0.3% and 0.9% in the median) than two seeds with the same validation rows. Neither clearly beat the other. |
+| [Several epochs of one fit](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#several-epochs-of-one-fit): `snapshots="cycle"` | No extra training. Set it before the fit: it averages the predictions after several epochs. `refit` repeats this mixture on all rows. | Better than the best epoch alone on 25 of 27 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average, 0.8% in the median. For the mean of three networks it was 1.3% and 0.5%. A refit with the mixture beat one to the best epoch on 41 of 42 tables, with a loss 3.9% lower on average. |
+| [Trees beside the network](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model): one RealMLP and LightGBM, with the share chosen on validation rows | 4% of the time of a second RealMLP, on one CPU core | Better than two RealMLPs on 33 of 42 public tables with up to 10,000 training rows. The test loss was 2.2% lower on average and 0.7% in the median. With fewer than 3,000 training rows it is less certain: most of the gain on those nine tables came from two, and the worst was 7% worse. |
+| [Average the first fit with its refit](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#keep-the-first-fit-or-refit) | One more training, on all rows | With `snapshots`, better than the first fit alone on 41 of 42 public tables with up to 10,000 training rows. The test loss was 3.1% lower on average and 1.6% in the median. The refit alone was better than the first fit on 30, and up to 15% worse. |
+| [`xrfm`](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) as the third model beside two seeds, up to 10,000 rows | On one CPU core about as long as a third RealMLP on the median table, 1.5 times in total and 10 times on the slowest | With equal weights, two RealMLPs and `xrfm` beat three RealMLPs on 21 of 27 public tables. Test loss was 2.1% lower on average and 10% higher on the worst table. Choose its weight on validation rows. Beside trees too: with 3,000 training rows, two RealMLPs, LightGBM and `xrfm` beat three RealMLPs and LightGBM on 20 of 22 other tables, with a loss 4.4% lower on average, 1.1% in the median and 1.7% without the three best tables. Beside trees no gain is confirmed above 4,000 rows. |
+| Several seeds: `n_ens=4` | 4 times the training | The mean of four networks that share their validation rows. |
 | Four folds instead: [`cross_fit(..., cv=4)`](#cross-validation) | 4 times the training, but no rows set aside for validation | The mean of four networks that each hold out other rows. Better than four seeds with one validation set on 26 of 35 public tables with up to 10,000 training rows, for narrow networks with 48 epochs. The test loss was 1.1% lower on average. |
 | [RealPack](#realpack-search-and-ensemble-in-one-fit): try 16 settings, keep the best 4 | 16 networks of 32 epochs, together twice the epochs of the first model | With 64 epochs for each network, better than 4 seeds on 23 of 25 public classification tables with up to 10,000 training rows, in 4.5 times their time. The test log loss was 2.6% lower on average, 1.3% in the median. 20 seeds take slightly longer to train: on 42 other public tables RealPack was better on 29, with a test loss 0.8% lower on average and 0.3% in the median. It predicts with 4 networks, not 20. Not compared with 256 epochs. |
-| [`xrfm`](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) as the third model beside two seeds, up to 10,000 rows | About 1.5 times as long as training a third RealMLP in total on one CPU core, about as long on the median table | With equal weights, two RealMLPs and `xrfm` beat three RealMLPs on 21 of 27 public tables. Test loss was 2.1% lower on average and 10% higher on the worst table. With standardized numbers alone, choosing the weight of `xrfm` on validation rows lowered loss by 1% compared with equal weights. Beside trees too: with 3,000 training rows, two RealMLPs, LightGBM and `xrfm` beat three RealMLPs and LightGBM on 20 of 22 other tables, with a loss 4.4% lower on average and 1.1% in the median. |
 | [A temperature](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss) for the probabilities | Rows that you set aside before the first fit, neither for training nor for the score, and scikit-learn 1.8 or newer. After `refit(X, y)` there are none left | Corrects a network that is too sure of itself. The mean of several needs it less. |
 | A blend with other models, such as `gpt` | The training of that model | Other mistakes, which a mean can cancel. Choose its weights on [out-of-fold predictions](#cross-validation). |
 | Not at first: `epoch_selection="ensemble"`, [mixup](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#batch-transforms) | | Worse than the default on 21, and on 18, of 25 public classification tables. |

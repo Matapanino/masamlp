@@ -40,8 +40,8 @@ New:
 Changed:
 
 - After a fit with `snapshots`, `refit` trains each member on all given rows and repeats its
-  mixture of epochs with the same weights. Set `snapshots=None` before `refit` for the best
-  epoch alone.
+  mixture of epochs with the same weights. Set `snapshots=None` on the original fit before
+  `refit` for the best epoch alone.
 - `fit` warns if it keeps the last epoch though the first metric was more than 5% better on the
   `eval_set` at an earlier one. An `eval_set` alone never chose an epoch: pass `restore_best=True`.
 - xRFM searches once where both scalers give the same inputs: tables with only categories fit in
@@ -747,8 +747,7 @@ ResNet fits of 200,000 rows on a T4 take 10-19% less time than with 0.15.0:
   (`tests/test_ftt_inner_k.py::test_chunked_predict_matches_unchunked_at_k8`
   / `test_chunked_per_epoch_eval_matches_unchunked_at_k8`, plus the XLA:CPU
   CI smoke in `tests/test_xla.py`). This is confirmed as the fix for the
-  `mp_k=8` TPU v5e-8 HBM OOM measured in s6e9/ftt's TPU smoke
-  (`s6e9/ftt/findings/FINDINGS.md` "TPU smoke", 2026-09-04): the per-epoch
+  `mp_k=8` TPU v5e-8 HBM OOM that we measured: the per-epoch
   eval split (4,800 rows) was smaller than the default `eval_batch_size`
   (8,192), so no chunking occurred and the whole split folded `×8` into the
   attention batch dim in one call — lower `eval_batch_size` below the eval
@@ -1078,7 +1077,7 @@ multi-GPU ensemble training.
   B x N distance matrix (~11 GB at 345k rows before).
 - **ModernNCA chunked eval scoring.** The soft-nearest-neighbor aggregation
   streams over the corpus with a numerically stable running softmax and a
-  cached encoded corpus, fixing the 8.4 GiB eval OOM at S6E7 scale
+  cached encoded corpus, fixing an 8.4 GiB eval OOM at 345k rows
   (`candidate_chunk_size` constructor kwarg, default 8192).
 - **Per-model `amp="auto"` policy (KI-010).** Models can qualify the auto
   policy via a class attribute: `amp_auto = False` opts out entirely — the

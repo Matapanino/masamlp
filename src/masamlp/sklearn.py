@@ -1560,7 +1560,7 @@ class BaseMasaModel(BaseEstimator):
         Each member stops at its best epoch. With ``snapshots``, it repeats its
         mixture with the same weights and stops at the last epoch in it.
         ``models_`` and ``best_iterations_`` then refer to those last epochs.
-        Set ``snapshots=None`` before refitting for the best epoch alone.
+        Set ``snapshots=None`` on the original fit before refitting for the best epoch alone.
 
         The copy keeps the seeds and schedules. It uses no ``eval_set`` and
         leaves no rows to score it. ``batch_size="auto"`` keeps the size from the original

@@ -1,7 +1,7 @@
 # Known issues
 
 - **KI-001 — eval_set does not accept weights.** `eval_set=[(X, y, w)]`
-  raises; metrics are unweighted in 0.1.x. Roadmap: weighted metric
+  raises; metrics are unweighted. Roadmap: weighted metric
   contract.
 - **KI-002 — torch.compile on hosts without a working C++ toolchain.**
   Inductor fails lazily at the first training step; masaMLP catches this and

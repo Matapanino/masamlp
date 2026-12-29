@@ -24,8 +24,8 @@ is optimistic: compare models on rows that `fit` never saw.
 ## What it buys
 
 On 25 public classification tables with up to 10,000 training rows, 16 configurations of
-which the best 4 are averaged beat 4 seeds of the preset on 23, with 64 epochs for every
-network and without label smoothing. The test log loss was
+which the best 4 are averaged beat 4 seeds of the preset on 23. Every network had 64 epochs; the
+defaults are 8 configurations and 32 epochs. The seeds had no label smoothing. The test log loss was
 2.6% lower on average and 1.3% in the median, for 4.5 times the training time. Against 8
 seeds it was 1.5% and 0.9% lower (22 tables), for 2.4 times the time.
 
@@ -125,8 +125,8 @@ can save, and `pack.candidates_` holds all of them.
 
 Refitting lowered test loss by 2.4% on average with the best epochs and 2.7% with
 mixtures. After refitting, mixtures lowered loss by 0.6% compared with the best
-epochs. Before refitting, the gain from mixing fell just short of the 0.3% we set
-in advance. It was too small to count on.
+epochs. Before refitting, mixing gained 0.3%, too little to count on. We have not
+measured the mean of a pack and its refit.
 
 We tried two splits of each of 42 public tables with up to 10,000 training rows.
 We trained 16 configurations for 32 epochs and kept the best 4. The refit used

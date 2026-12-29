@@ -28,7 +28,7 @@ final = search.refit(X, y)
 
 An `eval_set` alone chooses no epoch: without `restore_best`, `early_stopping_rounds` or
 `snapshots`, `fit` only records its scores and keeps the last epoch. It warns if the first metric
-was more than 5% better at an earlier one.
+was more than 5% better at an earlier one. The AUC seldom falls that far, so silence says little there.
 
 `refit` trains a copy on all rows and stops it at the epoch that validated best,
 member by member for an ensemble. The learning-rate schedule keeps its original
@@ -43,12 +43,12 @@ With [`snapshots`](parameters.md#several-epochs-of-one-fit), the copy repeats th
 For example, with `snapshot_weights_ == [{51: 0.3, 119: 0.7}]` it trains once for 119 epochs.
 It gives the prediction after 51 epochs a weight of 0.3 and the last one 0.7. Each member
 keeps its own epochs and weights, also after `validation_folds`. To repeat only the best
-epoch, call `search.set_params(snapshots=None)` before `refit`.
+epoch, call `search.set_params(snapshots=None)` before `refit`, on the original fit.
 
 A refit on all rows leaves none to score it. Keep test rows separate, as above.
-If you can train twice with snapshots, average the first fit with its refit or with a fit
-that holds out other rows. [Both averages](parameters.md#repeating-the-mixture-on-all-rows)
-beat the mean of two seeds with the same validation rows. Neither clearly beat the other.
+[Average the first fit with its refit](parameters.md#keep-the-first-fit-or-refit) if you can keep
+both: on 42 public tables the mean was better than the first fit alone on 41 with `snapshots`, the
+refit alone on 30.
 
 With a `validation_fraction` the `eval_set` is not needed: `fit` then holds out this share of its
 rows, drawn at random, and `refit` trains on them too. Rows that belong together, or are in time
@@ -81,8 +81,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   regressor, another target or another library, give the others `cv=fitted.splits_`.
 - **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
   choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are, and a
-  model that learns from `oof_prediction_` meets the labels there in part. Both are
-  clean without these, or if the estimator has a `validation_fraction`: every fold then chooses
+  model that learns from `oof_prediction_` meets the labels there in part. Neither happens
+  without these options, nor with a `validation_fraction` on the estimator: every fold then chooses
   on this share of its own training rows, which costs it these rows.
   `sample_weight` counts in the training only, but rows of weight 0 are not scored.
 - **Columns made from targets.** In all these cases a column of `X` must not be made from the

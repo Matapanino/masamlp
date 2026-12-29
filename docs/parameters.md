@@ -320,9 +320,10 @@ Set `snapshots` before `fit`. If you set it only afterwards, `refit` has no mixt
 Fit again with validation rows or set `snapshots=None` to refit to the best epoch alone.
 
 On `valid_0` no member's mixture is worse than its best epoch, but the mean of several
-members can be. The weights are fitted to these rows. With less than about a thousand of them
-a gain can drown in their noise; with very few (some dozens, or a class with a handful of rows) the
-mixture can fit their noise and be worse than the best epoch on new rows. Predictions for
+members can be. The weights are fitted to these rows. Of nine public tables with 100 to 1,000
+validation rows, the mixture had a lower test loss on eight and the same on the ninth (four splits
+each). With some dozens of them, or a class with a handful of rows, it can fit their noise and be
+worse than the best epoch on new rows. Predictions for
 `valid_0` know its labels, more so than with the best epoch alone: compare models on other rows.
 For the out-of-fold predictions of `cross_fit` that feed a stack or a blend, give the estimator
 a `validation_fraction`: each fold then chooses on rows of its own.
@@ -337,13 +338,38 @@ For RealPack, set [`snapshots` on the template](realpack.md#mixing-epochs).
 stops after 119 and gives their predictions the same weights as before, 0.3 and 0.7.
 The copy's `models_` and `best_iterations_` refer to the last epoch of each mixture.
 It keeps `snapshots` and `snapshot_weights_` even after saving and loading, so you can refit
-it again. To use only the best epoch of the original fit, call
-`model.set_params(snapshots=None)` before `model.refit(X, y)`.
+it again. To use only the best epoch, call `model.set_params(snapshots=None)` on the original
+fit before `model.refit(X, y)`. On a refitted copy this gives the last epoch of the mixture.
 
-**If you can train twice**, average the first fit with its refit on all rows or with a
-second fit that holds out other rows. Both beat changing only the seed in the comparison
-below. Neither had a clear advantage over the other. Set aside test rows first.
-A refit on all rows leaves none to score it.
+#### Keep the first fit, or refit?
+
+Average the two if you can. A refit has seen the validation rows too, but nothing checks it any more.
+
+```python
+proba = (model.predict_proba(X_test) + final.predict_proba(X_test)) / 2
+```
+
+The test loss on 42 public tables with up to 10,000 training rows. Each column compares with its own
+first fit; the one with `snapshots` was itself 2.9% better than the best epoch alone.
+
+| Prediction | With `snapshots="cycle"` (four splits) | With the best epoch alone (two splits) |
+|---|---|---|
+| The refit | 2.5% lower on average, 0.8% in the median. Lower on 30 tables, up to 15% higher | 2.2% lower on average, 0.3% in the median. Lower on 25 tables, up to 9% higher |
+| The mean of the first fit and its refit | 3.1% lower on average, 1.6% in the median. Lower on 41 tables, up to 1% higher | 4.0% lower on average, 1.8% in the median. Lower on 38 tables, up to 1% higher |
+
+The nine tables with fewer than 1,000 validation rows are where the refit alone is a gamble: with
+`snapshots` it was better than the first fit on four of them. The mean was better on eight.
+
+A second fit that holds out other rows does as well as the refit:
+
+```python
+fits = [MasaClassifier(**params, snapshots="cycle", validation_fraction=0.25, random_state=seed)
+        .fit(X, y) for seed in (0, 1)]
+```
+
+Both beat a second seed with the same validation rows, and neither clearly beat the other.
+[Trees](#trees-as-the-second-model) as the second model take less time. We have not measured whether
+their gain adds to this one. Set aside test rows first: a refit on all rows leaves none to score it.
 
 We compared RealMLP-TD with `snapshots="cycle"` and `early_stopping_rounds="cycle"` on
 42 public tables with up to 10,000 training rows, two splits each. Validation took 25% to
@@ -356,18 +382,29 @@ tables. These two comparisons were planned in advance.
 | Refit with the mixture | Refit to the best epoch alone | 41 of 42 (one tie) | 3.9% | 1.3% |
 | Mean of the first fit and its refit with the mixture | Mean of two seeds with the same validation rows | 33 of 42 | 2.1% | 0.3% |
 
-We also looked at the results in two other ways.
+We also looked at the results in another way.
 
 - **Which pair?** Holding out other rows for the second seed lowered the loss of the mean
   by 1.8% on average compared with keeping the validation rows the same (0.9% in the median,
   lower on 38 tables). The first fit and its refit beat that new pair on 19 of 42 tables.
-- **Which single model?** Against the first fit, the refit with the mixture lowered loss
-  by 3.1% on average and won on 30 tables. Refitting to the best epoch alone raised loss
-  by 0.9% and won on 15.
-- **Keep the first fit.** On its own, the refit can be worse: by up to 21% in a second experiment
-  on two other splits, where it won on 31 of the 42 tables. The mean of the first fit and its
-  refit beat the first fit on 38 tables in both experiments, by 3.5% and 2.7% on average. At
-  worst it was 5% worse.
+- **Do not drop the mixture.** After a fit with `snapshots`, refitting to the best epoch alone raised
+  loss by 0.9% on average compared with keeping the first fit, and won on 15 tables.
+
+### Large tables
+
+Our measurements on public tables with 50,000 to 900,000 rows used 32 epochs, batches of 1,024 rows
+and layers of 512:
+
+```python
+params = realmlp_td_params("classification")
+params.update(n_epochs=32, batch_size=1024, snapshots="cycle",
+              model_params={**params["model_params"], "hidden_sizes": (512, 512, 512)})
+```
+
+With these settings `snapshots` lowered the test loss on all nine tables
+([1.8% on average](#several-epochs-of-one-fit)), and [a validation fold per member](#a-validation-fold-per-member)
+on eight (0.7%). For columns with many rare values try [`cat_min_count`](#columns-with-many-rare-values).
+We have not compared them with 256 epochs, which take much longer.
 
 ### Shared per-step schedules
 
@@ -544,7 +581,8 @@ net = MasaClassifier(**realmlp_td_params("classification"),
 net.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
 
 trees = LGBMClassifier(n_estimators=5000, learning_rate=0.05, num_leaves=63,
-                       colsample_bytree=0.8, subsample=0.8, subsample_freq=1, n_jobs=1)
+                       colsample_bytree=0.8, subsample=0.8, subsample_freq=1, n_jobs=1,
+                       verbose=-1)
 trees.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], callbacks=[early_stopping(200)])
 
 p_net = net.predict_proba(X_valid)
@@ -556,8 +594,12 @@ proba = (1 - share) * net.predict_proba(X_test) + share * trees.predict_proba(X_
 
 Choose the share with the original network. The copy from `net.refit(X, y)` has trained
 on the validation rows too, so its predictions there cannot tell you how much to give the trees.
+Here the same rows also choose the epochs and the number of trees, which favors both models a
+little. The gain below was measured this way, on separate test rows. For a stack that learns
+more than one share, use [out-of-fold predictions](validation.md#one-fit-per-fold).
 
 LightGBM needs text columns as pandas categories, with the same categories in all three tables.
+Version 4.7 warns that `eval_set` is deprecated, but still takes it.
 For numbers, take the regressors, `predict` and the squared error.
 
 PyTorch and LightGBM each bring an OpenMP library. On a Mac the two crashed the process in our
@@ -568,12 +610,15 @@ On 42 public tables with 300 to 10,000 training rows (two splits each), this mix
 2.2% lower on average than the mean of two RealMLPs (0.7% in the median), and lower on 33. The trees
 took 4% of the time of the second RealMLP, on one CPU core.
 
+- **Against one model alone,** the mixture had a loss 1.8% lower on average than whichever of the two
+  was better on the validation rows, and lower on 34 tables. Alone, the RealMLP was better on 22 tables and
+  LightGBM on 20. Neither was tuned to the table.
 - **Choose the share.** With equal weights the loss was 1.1% higher on average than with the chosen
   share, and 26% higher on the worst table, where the trees alone were much worse than the network.
 - **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
   came from two of them, and the worst was 7% worse than two RealMLPs (507 training rows).
 - **`xrfm` in place of the trees** gave 2.9% on average (1.0% in the median), lower on 37 tables, but it
-  took 2.7 times as long as the second RealMLP.
+  took 2.7 times as long as the second RealMLP, which stopped early (`early_stopping_rounds="cycle"`).
 - **The next model on a small table** is an [`xrfm`](#xrfm--kernel-regression-with-a-learned-metric), not
   another seed. On 22 other public tables, cut to 3,000 training rows (four splits each), two RealMLPs,
   LightGBM and `xrfm_params()` had a test loss 4.4% lower on average than three RealMLPs and
@@ -872,12 +917,10 @@ MLP-backbone `tabm`, where `k=32` is cheap) — and ~k× the *memory* per
 forward call, since every chunk `predict_transformed` runs (per-epoch eval,
 `predict_proba`/`predict_members`) effectively becomes `chunk_size * k` rows
 through attention at once. `eval_batch_size` is the mitigation: it is a
-pure memory knob (identical predictions at any value, tests/test_ftt_inner_k.py
-`test_chunked_predict_matches_unchunked_at_k8` / `test_chunked_per_epoch_eval_matches_unchunked_at_k8`)
+pure memory knob (identical predictions at any value)
 already applied to every prediction path, so lower it when `k` is large and
-the device is memory-constrained (e.g. a TPU v5e-8 chip's 15.75 GB HBM) —
-confirmed as the fix for a `k=8` HBM OOM measured at the default `8192`
-(s6e9/ftt `findings/FINDINGS.md` "TPU smoke", 2026-09-04).
+the device is memory-constrained: on a TPU v5e-8 chip with 15.75 GB, `k=8` ran
+out of memory at the default `8192` and fitted with a smaller one.
 
 ### `tab_transformer` — TabTransformer
 
@@ -1141,8 +1184,8 @@ extreme values. The lowest error wins, with ties going to the first scaler. With
 member searches only with that scaler. All use it for prediction. Read its name from
 `est.preprocessor_.numeric_scaler` or use `verbose=1`.
 
-On 27 public tables, trying both took 1.15 times as long in total as the single search of
-0.18, and 0.6 to 1.7 times on one table: a search now ends sooner (see `n_rounds`). To try
+On 27 public tables, trying both took 1.15 times as long in total as searching one scaler did
+in 0.18, and 0.6 to 1.7 times on one table: a search now ends sooner (see `n_rounds`). To try
 one scaler only, use `{**xrfm_params(), "numeric_scaler": "standard"}`. A tuple of one
 name works like the name alone.
 
@@ -1176,7 +1219,7 @@ the networks are better. Every category level counts as one 0/1 input.
 and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
 on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
 about 1.5 times as long as training a third RealMLP in total, about as long on the median
-table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` and
+table, and 10 times as long on the slowest. It takes the longer the more rows there are. The RealMLPs used `realmlp_td_params(task)` and
 kept their best epoch on validation rows (`restore_best=True`).
 
 So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
@@ -1299,7 +1342,7 @@ A search cannot reach into the dict: `model_params__d` is an error. Give it whol
 grid = {"model_params": [{**recipe["model_params"], "d": d} for d in (256, 512)]}
 ```
 
-### Hierarchical RealMLP (`model="hierarchical_realmlp"`, WP3 2026-09-05)
+### Hierarchical RealMLP (`model="hierarchical_realmlp"`)
 
 The smooth root is the existing numeric embedding (`num_embedding="pbld"`,
 `"plr"`, etc.). Zero-initialized residual tables add coarse-to-fine deviations
@@ -1348,7 +1391,7 @@ trajectory. Residual tables use zero optimizer weight decay, so this penalty
 is their only explicit regularization; backbone optimizer groups are preserved.
 See [training terms](training-terms.md) for loop/EMA/compile support and the
 explicit rejection of vectorized outer ensembles.
-### Explicit fitted PLE knots (2026-09-05 WP5)
+### Explicit fitted PLE knots
 
 `fit(X, y, ..., ple_bins={"income": [0., 10., 25., 100.]})` accepts
 raw-coordinate **edges including endpoints**, with `num_embedding="ple"`.
@@ -1367,7 +1410,7 @@ so loaded predictions need no knot builder. A subsequent `fit` must receive
 `ple_bins` again; omitting it recomputes quantiles. Supervised edge selection
 is the caller's responsibility and must exclude scoring and validation labels.
 
-## Masked ordinal auxiliary model (`auxiliary_ordinal`, WP4, 2026-09-05)
+## Masked ordinal auxiliary model (`auxiliary_ordinal`)
 
 The primary output is a single binary logit; ordinary `MasaClassifier.predict_proba`
 and directory save/load keep their usual two-column probability contract. Set
@@ -1388,7 +1431,7 @@ inside the training boundary.
   Resolve against the fitted preprocessor vocabulary. Code 0 is unknown/missing
   (keep the defaults of `cat_missing` and `cat_min_count`) and has zero auxiliary row loss, with the ordinary primary-weight denominator.
 - `auxiliary_weight` (0.1): nonnegative multiplier of the proper cumulative-logit
-  category negative log likelihood. Zero returns empty WP2 terms before auxiliary
+  category negative log likelihood. Zero returns empty training terms before auxiliary
   likelihood computation and reproduces the same architecture without the hook.
 - `latent_dim` (8), `auxiliary_hidden_sizes` ((32, 32)): auxiliary RealMLP dimensions.
   The deterministic auxiliary branch uses SELU, learnable scaling and a nonzero
@@ -1400,10 +1443,10 @@ inside the training boundary.
   options configure the primary branch; the auxiliary branch embeds only parents.
 
 The ordinal head uses increasing softplus-spaced cutpoints and FP32 stable log
-probabilities. It returns one unreduced row loss via WP2, so sample weighting
+probabilities. It returns one unreduced row loss as a [training term](training-terms.md), so sample weighting
 remains the Trainer's responsibility. This is an opt-in research architecture;
 no causal claim or competition gain is implied. Vectorized outer ensembles are
-unsupported under the WP2 hook contract. Auxiliary-only pretraining can use the
+unsupported with training terms. Auxiliary-only pretraining can use the
 ordinary Trainer with a zero primary objective, then a fresh binary Trainer over
 the same module with `auxiliary_weight=0`; optimizer state is reset between stages.
 
