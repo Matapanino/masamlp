@@ -11,12 +11,14 @@ import numpy as np
 import pandas as pd
 import torch
 
+from masamlp.core.device import module_device, resolve_predict_amp
 from masamlp.core.metrics import BaseMetric, UndefinedMetricError, evaluate_metric
 from masamlp.core.objectives import (
     _MAX_LOG,
     BaseObjective,
     CoxPartialLikelihood,
     GroupedHazard,
+    transform_members,
 )
 from masamlp.core.survival import (
     _TINY,
@@ -34,12 +36,12 @@ from masamlp.core.survival import (
     mean_log_odds,
     read_steps,
 )
-from masamlp.core.trainer import predict_transformed
+from masamlp.core.trainer import EvalSet, predict_transformed
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import check_missing_labels
+from masamlp.utils.validation import check_missing_labels, check_rows
 
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
@@ -88,7 +90,9 @@ class MasaSurvival(BaseMasaModel):
     well.
 
     Several members (``n_ens``, or the inner ones of ``tabm``) average their survival
-    curves. See ``docs/survival.md``.
+    curves. With ``objective="hazard"``, ``snapshots`` (``"cycle"`` or a list of epochs) mixes
+    those of several epochs of each member, with weights chosen on the validation rows. See
+    ``docs/survival.md``.
     """
 
     def __init__(
@@ -102,6 +106,7 @@ class MasaSurvival(BaseMasaModel):
         eval_metric: Any = None,
         early_stopping_rounds: int | None = None,
         restore_best: bool = False,
+        snapshots: str | Sequence[int] | None = None,
         validation_fraction: float | None = None,
         epoch_selection: str = "member",
         eval_every: int = 1,
@@ -159,6 +164,7 @@ class MasaSurvival(BaseMasaModel):
             eval_metric=eval_metric,
             early_stopping_rounds=early_stopping_rounds,
             restore_best=restore_best,
+            snapshots=snapshots,
             validation_fraction=validation_fraction,
             epoch_selection=epoch_selection,
             eval_every=eval_every,
@@ -255,6 +261,11 @@ class MasaSurvival(BaseMasaModel):
     ) -> tuple[BaseObjective, np.ndarray]:
         if self.objective not in OBJECTIVES:
             raise ValueError(f"objective must be one of {OBJECTIVES}, got {self.objective!r}")
+        if self.objective == "cox" and self.snapshots is not None:
+            raise ValueError(
+                'snapshots needs objective="hazard": with "cox" every epoch would need a baseline '
+                "curve of its own"
+            )
         n_intervals = self.n_intervals
         if self.times is not None:
             check_rising(self.times)
@@ -264,8 +275,6 @@ class MasaSurvival(BaseMasaModel):
             or n_intervals < 1
         ):
             raise ValueError(f"n_intervals must be None or a positive int, got {n_intervals!r}")
-        if self.snapshots is not None:  # no option of this class, but it can be set
-            raise ValueError("MasaSurvival does not work with snapshots")
         builder = _MODEL_REGISTRY.get(self.model)
         if any(hasattr(builder, name) for name in ("set_candidates", "computes_loss", "solve")):
             raise ValueError(
@@ -504,12 +513,42 @@ class MasaSurvival(BaseMasaModel):
             params["n_intervals"] = self._n_intervals
         return params
 
+    def _predict_valid(
+        self, model: torch.nn.Module, valid: EvalSet, objective: BaseObjective
+    ) -> np.ndarray:
+        # The probabilities of the intervals, which the metrics read. ``predict`` has factors.
+        return predict_transformed(
+            model, valid.data, objective.transform, self.eval_batch_size,
+            autocast_dtype=resolve_predict_amp(self.amp_predict, module_device(model)),
+            rows=valid.rows,
+        )
+
     def _inverse_target(self) -> Callable[[np.ndarray], np.ndarray] | None:
         return None if self.objective == "cox" else hazard_from_probabilities
 
     # ------------------------------------------------------------------ #
     # Prediction
     # ------------------------------------------------------------------ #
+    def _outputs(self, X: Any) -> tuple[np.ndarray, np.ndarray | None]:
+        """Factors of every epoch and inner member, and their weights on the log scale.
+        Without snapshots keep the original arithmetic for equal weights."""
+        if getattr(self, "snapshot_weights_", None) is None:
+            return self._predict_members_transformed(X), None
+        check_rows(X)
+        mixtures = self._mixtures()
+        nets = [pair for member in mixtures for pair in member]
+        data = TabularData(*map(torch.from_numpy, self.preprocessor_.transform(X)))
+        preds = self._network_predictions(
+            [net for net, _ in nets], data,
+            lambda raw: transform_members(raw, self.transform_name_), None,
+        )
+        blocks = [pred.reshape(len(X), -1, self.out_dim_) for pred in preds]
+        weights = [
+            np.full(block.shape[1], w / (len(mixtures) * block.shape[1]))
+            for block, (_, w) in zip(blocks, nets, strict=True)
+        ]
+        return np.concatenate(blocks, axis=1), np.log(np.concatenate(weights))
+
     def _hazard(self, output: np.ndarray, steps: np.ndarray) -> np.ndarray:
         """The cumulative hazard of every member after that many of the event times, from
         ``output`` ``(n, m, outputs)``. ``(n, m, t)``, for steps ``(t,)`` or ``(n, t)``."""
@@ -522,12 +561,14 @@ class MasaSurvival(BaseMasaModel):
         """How many of the event times come up to each of ``times``."""
         return np.searchsorted(self._curve.times, times, side="right")
 
-    def _read_alive_at(self, alive_at: Any, output: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _read_alive_at(
+        self, alive_at: Any, output: np.ndarray, log_weights: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray]:
         """The times, and the cumulative hazard of each row up to its own, both ``(n,)``."""
         alive_at = self._check_alive_at(alive_at, len(output))
         # At 0 the row is alive before the events there.
         steps = np.where(alive_at > 0, self._steps(alive_at), 0)
-        return alive_at, self._mean_hazard(output, steps[:, None])[:, 0]
+        return alive_at, self._mean_hazard(output, steps[:, None], log_weights)[:, 0]
 
     def _check_alive_at(self, alive_at: Any, n_rows: int) -> np.ndarray:
         alive_at = np.asarray(alive_at, dtype=np.float64)
@@ -542,9 +583,13 @@ class MasaSurvival(BaseMasaModel):
         """Which rows have outlived all training rows: nothing is known of them."""
         return alive_at > self._curve.seen
 
-    def _mean_hazard(self, output: np.ndarray, steps: np.ndarray) -> np.ndarray:
+    def _mean_hazard(
+        self, output: np.ndarray, steps: np.ndarray, log_weights: np.ndarray | None
+    ) -> np.ndarray:
         """That of the mean of the members' survival curves, ``(n, t)``."""
         hazard = self._hazard(output, steps)
+        if log_weights is not None:
+            return -np.logaddexp.reduce(log_weights[:, None] - hazard, axis=1)
         return np.log(hazard.shape[1]) - np.logaddexp.reduce(-hazard, axis=1)
 
     def predict_cumulative_hazard(
@@ -608,12 +653,15 @@ class MasaSurvival(BaseMasaModel):
         )
 
     def _cumulative_hazard(self, X: Any, times: Any = None, alive_at: Any = 0.0) -> np.ndarray:
-        output = self._predict_members_transformed(X).astype(np.float64)
-        return self._hazard_since(output, self._read_times(times, len(output)), alive_at)
+        output, log_weights = self._outputs(X)
+        grid = self._read_times(times, len(output))
+        return self._hazard_since(output.astype(np.float64), log_weights, grid, alive_at)
 
-    def _hazard_since(self, output: np.ndarray, times: np.ndarray, alive_at: Any) -> np.ndarray:
-        start, past = self._read_alive_at(alive_at, output)
-        hazard = self._mean_hazard(output, self._steps(times)) - past[:, None]
+    def _hazard_since(
+        self, output: np.ndarray, log_weights: np.ndarray | None, times: np.ndarray, alive_at: Any
+    ) -> np.ndarray:
+        start, past = self._read_alive_at(alive_at, output, log_weights)
+        hazard = self._mean_hazard(output, self._steps(times), log_weights) - past[:, None]
         over = times <= np.where(start > 0, start, -1.0)[:, None]
         hazard = np.where(over, 0.0, hazard.clip(0.0))
         return np.where(self._unknown(start)[:, None], np.nan, hazard)
@@ -640,11 +688,12 @@ class MasaSurvival(BaseMasaModel):
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")
         self._check_fitted()
-        output = self._predict_members_transformed(X).astype(np.float64)
-        enough = self._read_alive_at(alive_at, output)[1] - np.log1p(-q)
+        output, log_weights = self._outputs(X)
+        output = output.astype(np.float64)
+        enough = self._read_alive_at(alive_at, output, log_weights)[1] - np.log1p(-q)
 
         def reached(steps: np.ndarray) -> np.ndarray:
-            return self._mean_hazard(output, steps[:, None])[:, 0] >= enough
+            return self._mean_hazard(output, steps[:, None], log_weights)[:, 0] >= enough
 
         times = self._curve.times
         before, by = np.zeros(len(output), dtype=np.int64), np.full(len(output), len(times))
@@ -673,8 +722,9 @@ class MasaSurvival(BaseMasaModel):
                 f"until must be a number above 0 and at most {known!r}, how long the curves are "
                 f"known, got {until!r}"
             )
-        output = self._predict_members_transformed(X).astype(np.float64)
-        start, past = self._read_alive_at(alive_at, output)
+        output, log_weights = self._outputs(X)
+        output = output.astype(np.float64)
+        start, past = self._read_alive_at(alive_at, output, log_weights)
         start, times = np.minimum(start, until), self._curve.times
         ends = np.r_[0.0, times[times < until], until]  # of what follows 0, 1, ... event times
         area = np.zeros(len(output))
@@ -683,8 +733,12 @@ class MasaSurvival(BaseMasaModel):
             steps = np.arange(first, min(first + size, len(ends) - 1))
             # The share of S(start) that is left. Before the start, where it may be anything, the
             # width is 0.
-            log_share = past[:, None, None] - self._hazard(output, steps)
-            survival = np.exp(np.minimum(log_share, 50.0)).mean(axis=1)
+            if log_weights is None:
+                log_share = past[:, None, None] - self._hazard(output, steps)
+                survival = np.exp(np.minimum(log_share, 50.0)).mean(axis=1)
+            else:
+                log_share = past[:, None] - self._mean_hazard(output, steps, log_weights)
+                survival = np.exp(np.minimum(log_share, 0.0))
             width = ends[steps + 1] - np.clip(start[:, None], ends[steps], ends[steps + 1])
             area += (survival * width).sum(axis=1)
         self._warn_of_times(len(X), until, alive_at)
@@ -773,7 +827,8 @@ class MasaSurvival(BaseMasaModel):
                 )
             return 1.0 - error / reference
         (time, event), entry = y.T[:2], entries(y)
-        output = self._predict_members_transformed(X).astype(np.float64)
+        output, log_weights = self._outputs(X)
+        output = output.astype(np.float64)
         first = np.searchsorted(self._curve.times, time)
         died = (event > 0) & (first < len(self._curve.times))  # after the last, nothing is known
         if (late := int((event > 0).sum() - died.sum())) > max(2, 0.1 * event.sum()):
@@ -790,9 +845,12 @@ class MasaSurvival(BaseMasaModel):
         share = -np.expm1(hazard[:, :, 0] - hazard[:, :, 1]) / step[:, None]
         log_share = np.log(np.maximum(share, _TINY))
         log_likelihood = log_before + np.where(died[:, None], log_share, 0.0)
-        loss = np.log(output.shape[1]) - np.logaddexp.reduce(log_likelihood, axis=1)
+        if log_weights is None:
+            loss = np.log(output.shape[1]) - np.logaddexp.reduce(log_likelihood, axis=1)
+        else:
+            loss = -np.logaddexp.reduce(log_likelihood + log_weights, axis=1)
         if entry is not None:
-            loss -= self._mean_hazard(output, self._steps(entry)[:, None])[:, 0]
+            loss -= self._mean_hazard(output, self._steps(entry)[:, None], log_weights)[:, 0]
         return float(loss.mean())
 
     # ------------------------------------------------------------------ #

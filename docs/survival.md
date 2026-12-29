@@ -75,6 +75,32 @@ Over all 52 tables neither the network nor boosted trees with the Cox loss nor a
 forest could be told apart from the regression. With fewer than 1,000 events the trees and the
 forest were about 1% worse than it.
 
+## Several epochs of one fit
+
+With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
+and at the ends of the learning-rate cycles. A network trains once, as without it, and chooses
+its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows. `objective="cox"`
+refuses it: every epoch would need a baseline curve of its own.
+
+```python
+from masamlp import realmlp_td_params
+
+mixed = MasaSurvival(**realmlp_td_params("survival"), snapshots="cycle", validation_fraction=0.25)
+mixed.fit(X[:800], (time[:800], event[:800]))
+mixed.predict_survival_function(new, [0.5, 1])
+```
+
+Compared with the best epoch alone, on 52 public tables in 46 groups (five folds, RealMLP-TD,
+at least 48 epochs), the integrated Brier score was
+
+- 0.7% lower for one network, and lower in 45 of the 46 groups;
+- 0.3% lower for the mean of four networks, and lower in 43.
+
+The gain was larger where events are few: 0.9% for one network on tables with less than 200, and
+0.4% on those with 1,000 or more. No table got worse by more than 0.1%. The weights matter: a
+plain mean of the same epochs was 1.0% worse than the best epoch alone. One network that mixes
+its epochs is still 0.7% behind the mean of four that do not.
+
 ## Limits
 
 - A curve knows only what happened to training rows while they were watched. `n_at_risk(times)`
@@ -92,8 +118,8 @@ forest were about 1% worse than it.
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
   known to lie between two visits.
-- The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the option
-  `snapshots` and the `RealPack` estimators.
+- The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the
+  `RealPack` estimators.
 
 ## Rows that enter late
 

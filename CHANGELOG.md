@@ -28,6 +28,12 @@ Fixed (models saved by earlier versions predict as before):
 - A pickled `tabr` or `modernnca` no longer holds the training rows encoded for a prediction.
 - `RealPackClassifier` refuses a `MasaRegressor`, and `RealPackRegressor` a `MasaClassifier`.
 
+New:
+
+- [`MasaSurvival(objective="hazard")`](docs/survival.md#several-epochs-of-one-fit) accepts
+  `snapshots="cycle"` or a list of epochs: a network mixes the survival curves of several epochs
+  of its fit, with weights chosen on the validation rows. In `CompetingRisks` each cause does so.
+
 Changed:
 
 - After a fit with `snapshots`, `refit` trains each member on all given rows and repeats its
