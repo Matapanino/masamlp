@@ -344,9 +344,10 @@ fit before `model.refit(X, y)`. On a refitted copy this gives the last epoch of 
 #### Keep the first fit, or refit?
 
 Average the two if you can. A refit has seen the validation rows too, but nothing checks it any more.
+Here `X_new` are rows that neither has seen:
 
 ```python
-proba = (model.predict_proba(X_test) + final.predict_proba(X_test)) / 2
+proba = (model.predict_proba(X_new) + final.predict_proba(X_new)) / 2
 ```
 
 The test loss on 42 public tables with up to 10,000 training rows. Each column compares with its own
@@ -360,14 +361,14 @@ first fit; the one with `snapshots` was itself 2.9% better than the best epoch a
 The nine tables with fewer than 1,000 validation rows are where the refit alone is a gamble: with
 `snapshots` it was better than the first fit on four of them. The mean was better on eight.
 
-A second fit that holds out other rows does as well as the refit:
+The mean of two fits that hold out different rows is as good as the mean of a fit and its refit:
 
 ```python
 fits = [MasaClassifier(**params, snapshots="cycle", validation_fraction=0.25, random_state=seed)
         .fit(X, y) for seed in (0, 1)]
 ```
 
-Both beat a second seed with the same validation rows, and neither clearly beat the other.
+Both beat two seeds with the same validation rows, and neither clearly beat the other.
 [Trees](#trees-as-the-second-model) as the second model take less time. We have not measured whether
 their gain adds to this one. Set aside test rows first: a refit on all rows leaves none to score it.
 
@@ -375,7 +376,8 @@ We compared RealMLP-TD with `snapshots="cycle"` and `early_stopping_rounds="cycl
 42 public tables with up to 10,000 training rows, two splits each. Validation took 25% to
 29% of the training and validation rows together. Test loss was log loss on 28 classification
 tables and RMSE on 14 regression tables. Averages are geometric means of loss ratios across
-tables. These two comparisons were planned in advance.
+tables. These two comparisons were planned in advance. They use two of the four splits above, so the
+figures differ a little.
 
 | Prediction | Compared with | Lower test loss on | Average reduction | Median reduction |
 |---|---|---:|---:|---:|
@@ -404,7 +406,9 @@ params.update(n_epochs=32, batch_size=1024, snapshots="cycle",
 With these settings `snapshots` lowered the test loss on all nine tables
 ([1.8% on average](#several-epochs-of-one-fit)), and [a validation fold per member](#a-validation-fold-per-member)
 on eight (0.7%). For columns with many rare values try [`cat_min_count`](#columns-with-many-rare-values).
-We have not compared them with 256 epochs, which take much longer.
+On a T4 one such network took 15 to 22 seconds with 75,000 training rows and about two minutes with
+675,000. We have not compared them with 256 epochs, which take eight times as long. Trees, refits
+and `xrfm` beside the networks were measured only with up to 10,000 training rows.
 
 ### Shared per-step schedules
 
@@ -519,10 +523,9 @@ est = MasaClassifier(**realmlp_td_params("classification"), cat_min_count=20)
   columns. In `categories_`, the first of them stands for the level.
 
 Try it on held-out rows, and also try leaving the column out. The table shows the change in test
-loss (log loss, for Allstate RMSE) against the same model on the same category columns with neither:
-one RealMLP (TD preset, but 32 epochs, batches of 1,024 rows and layers of 512) on each of two
-splits of the training rows, geometric mean of the two ratios. "Left out" removes the columns in
-which most rows have a rare value.
+loss (log loss, for Allstate RMSE) against the same model with all columns and without
+`cat_min_count`. Each figure is the mean over two splits of one RealMLP with the settings for
+[large tables](#large-tables). "Left out" removes the columns in which most rows have a rare value.
 
 | Table | Training rows | Rows with a rare value | `cat_min_count=20` | Left out |
 |---|---|---|---|---|
@@ -594,11 +597,13 @@ proba = (1 - share) * net.predict_proba(X_test) + share * trees.predict_proba(X_
 
 Choose the share with the original network. The copy from `net.refit(X, y)` has trained
 on the validation rows too, so its predictions there cannot tell you how much to give the trees.
+We have not measured the mixture after a refit, nor with trees that are fitted again on all rows.
 Here the same rows also choose the epochs and the number of trees, which favors both models a
 little. The gain below was measured this way, on separate test rows. For a stack that learns
 more than one share, use [out-of-fold predictions](validation.md#one-fit-per-fold).
 
-LightGBM needs text columns as pandas categories, with the same categories in all three tables.
+LightGBM needs text columns as pandas categories, with the same categories in all three tables, and
+dates as numbers, such as `(X[c] - pd.Timestamp("1970-01-01")).dt.total_seconds()`.
 Version 4.7 warns that `eval_set` is deprecated, but still takes it.
 For numbers, take the regressors, `predict` and the squared error.
 
@@ -618,13 +623,13 @@ took 4% of the time of the second RealMLP, on one CPU core.
 - **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
   came from two of them, and the worst was 7% worse than two RealMLPs (507 training rows).
 - **`xrfm` in place of the trees** gave 2.9% on average (1.0% in the median), lower on 37 tables, but it
-  took 2.7 times as long as the second RealMLP, which stopped early (`early_stopping_rounds="cycle"`).
+  took 2.7 times as long in total as the second RealMLP, which stopped early (`early_stopping_rounds="cycle"`).
 - **The next model on a small table** is an [`xrfm`](#xrfm--kernel-regression-with-a-learned-metric), not
   another seed. On 22 other public tables, cut to 3,000 training rows (four splits each), two RealMLPs,
   LightGBM and `xrfm_params()` had a test loss 4.4% lower on average than three RealMLPs and
   LightGBM (1.1% in the median, 1.7% without the three best tables). It was lower on 20 tables and at
   most 0.2% higher. Mix it in last, with a share chosen on the validation rows as above. On one CPU core
-  it took 1.5 times as long as a RealMLP on the median table and 4.7 times on the slowest. With more than 4,000 training rows we have not confirmed a gain.
+  it took 1.5 times as long as a RealMLP that stopped early on the median table and 4.7 times on the slowest. With more than 4,000 training rows we have not confirmed a gain.
 - **`xrfm` in place of the second RealMLP**, beside trees, is not confirmed: on nine tables with
   1,000 to 4,000 training rows the loss was 2.7% lower on average, but 0.7% higher without the two
   best tables.
@@ -1184,8 +1189,8 @@ extreme values. The lowest error wins, with ties going to the first scaler. With
 member searches only with that scaler. All use it for prediction. Read its name from
 `est.preprocessor_.numeric_scaler` or use `verbose=1`.
 
-On 27 public tables, trying both took 1.15 times as long in total as searching one scaler did
-in 0.18, and 0.6 to 1.7 times on one table: a search now ends sooner (see `n_rounds`). To try
+On 27 public tables, trying both took 1.15 times as long in total as one scaler took in version 0.18,
+and 0.6 to 1.7 times on one table: a search now ends sooner (see `n_rounds`). To try
 one scaler only, use `{**xrfm_params(), "numeric_scaler": "standard"}`. A tuple of one
 name works like the name alone.
 
@@ -1218,8 +1223,8 @@ the networks are better. Every category level counts as one 0/1 input.
 **Beside two RealMLPs.** On the same 27 tables, the equal-weight mean of two RealMLPs
 and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
 on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
-about 1.5 times as long as training a third RealMLP in total, about as long on the median
-table, and 10 times as long on the slowest. It takes the longer the more rows there are. The RealMLPs used `realmlp_td_params(task)` and
+about 1.5 times as long as training a third RealMLP for all 256 epochs in total, about as long on the
+median table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` and
 kept their best epoch on validation rows (`restore_best=True`).
 
 So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
@@ -1246,8 +1251,9 @@ weight lowered test loss by 1.1% on average on these 27 tables (better on 21, wo
 and by 1.0% on 42 other tables (28 and 13). Leaving `xrfm` out only where its own
 loss was 10%, 20% or 50% higher gained nothing reliable.
 
-**What it costs.** Time grows with the cube of the number of training rows and memory with
-its square: 10,000 rows take 1.2 GB. For each scaler and bandwidth, the search fits each ridge
+**What it costs.** Up to some 5,000 training rows the time grows fast. From there to 10,000 it grows
+much less, because at most `selection_rows` choose the settings: in one test on one CPU core, 2,000 rows
+took 5 seconds, 5,000 took 38 and 10,000 took 36. Memory grows with the square of the rows: 10,000 take 1.2 GB. For each scaler and bandwidth, the search fits each ridge
 once with the plain distance and once per update tried on each path. `verbose=1` prints a
 line after each bandwidth. Beyond `max_centers`
 rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
@@ -1262,7 +1268,8 @@ the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoc
 `batch_size`, `drop_last`, `share_training_batches`, `learning_rate`, `weight_decay`,
 `optimizer`, `lr_scheduler` and their variants, `label_smoothing_schedule`, `grad_clip`,
 `amp`, `compile`, `eval_every` and `xla_fuse_steps`. `early_stopping_rounds` and `restore_best`
-choose nothing, so a `validation_fraction` for them only takes rows away. The training loss
+choose nothing, so a `validation_fraction` for them only takes rows away. For a model of all rows, fit a
+new one: there is nothing for `refit` to repeat. The training loss
 of `callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the
 table; a fit that finds its solution in `checkpoint_dir` does not report it again.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,

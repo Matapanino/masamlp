@@ -47,8 +47,7 @@ epoch, call `search.set_params(snapshots=None)` before `refit`, on the original 
 
 A refit on all rows leaves none to score it. Keep test rows separate, as above.
 [Average the first fit with its refit](parameters.md#keep-the-first-fit-or-refit) if you can keep
-both: on 42 public tables the mean was better than the first fit alone on 41 with `snapshots`, the
-refit alone on 30.
+both. With `snapshots`, the mean beat the first fit on 41 of 42 public tables, the refit alone on 30.
 
 With a `validation_fraction` the `eval_set` is not needed: `fit` then holds out this share of its
 rows, drawn at random, and `refit` trains on them too. Rows that belong together, or are in time

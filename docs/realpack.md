@@ -13,7 +13,7 @@ pack.fit(X_train, y_train, eval_set=(X_valid, y_valid))
 pack.predict_proba(X_test)      # average of the selected members
 pack.selection_records_         # settings, seed, best epoch, score and rank per member
 
-final = pack.refit(X_all, y_all)   # an ordinary MasaClassifier
+final = pack.refit(X, y)        # on training and validation rows: an ordinary MasaClassifier
 final.save_model("model")
 ```
 
@@ -105,7 +105,7 @@ params = realmlp_td_params("classification")
 params.update(n_epochs=32, ens_mode="vectorized", snapshots="cycle")
 pack = RealPackClassifier(estimator=MasaClassifier(**params), n_members=16, top_k=4)
 pack.fit(X_train, y_train, eval_set=(X_valid, y_valid))
-final = pack.refit(X_all, y_all)
+final = pack.refit(X, y)
 ```
 
 The validation rows set the weights of the epochs for each member. The pack averages

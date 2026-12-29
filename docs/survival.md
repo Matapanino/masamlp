@@ -49,21 +49,23 @@ not negative. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give
 form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
-estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, and
-its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
+estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, mixes
+several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
 warn. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
 of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
-classification without label smoothing. They are a starting point, not a tuned setting.
+classification. They are a starting point, not a tuned setting.
 
 ## Next to a Cox regression
 
 Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. On held-out
 rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
 such a regression, whose penalty was chosen within the training rows. The networks were those of
-`realmlp_td_params("survival")` with 48 epochs or more, each with another quarter of the rows to
-choose its epoch. One that no epoch made better on them than the curve of all rows was replaced by
-that curve.
+`realmlp_td_params("survival")`, each with another quarter of the rows to choose its epoch, as from
+[`cross_fit(..., cv=4)`](#one-fit-per-fold). They had `n_epochs=48`, and more on small tables, so that
+each trained for at least 384 batches of 32 to 256 rows. If no epoch of a network was better on its
+validation rows than the Kaplan-Meier curve of its training rows, we took that curve instead: there
+`evaluate(X_valid, y_valid, "ipa")` is not above 0.
 
 | Events in the table | Tables | Network against regression | Mean of both curves against regression |
 |---|---|---|---|
@@ -77,17 +79,17 @@ forest were about 1% worse than it.
 
 For the mean, ask both models for the same times and average the probabilities:
 `(net.predict_survival_function(new, times) + cox) / 2`, where `cox` holds the curves of the
-regression as an array with a row for each row of `new` and a column for each time.
+regression as an array with a row for each row of `new` and a column for each time. `evaluate` scores
+only a fitted model. For the mean, `integrated_brier_score` of scikit-survival takes such an array.
 
 ## Several epochs of one fit
 
 With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
 and at the ends of the learning-rate cycles. A network trains once, as without it, and chooses
-its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows. With
-`"survival_nll"` it scores each mixture as `evaluate` does, including the inner members of
-TabM. The training history still uses the curve at the interval cuts, so its score for TabM
-can differ. `objective="cox"` refuses snapshots because every epoch would need a baseline
-curve of its own.
+its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows, by the score that
+`evaluate` gives the mixture. The scores in `evals_result_` can differ from `evaluate` for TabM and for
+a network that is far too sure of itself. `objective="cox"` refuses `snapshots`, because every epoch
+would need a baseline curve of its own.
 
 ```python
 from masamlp import realmlp_td_params
@@ -447,7 +449,7 @@ event in the first year. The option does not change the training, and
 `n_intervals=None` takes a tenth of the number of events, at least 2 and at most 6. The intervals
 end at event times and hold the same share of the events, because the events of an interval decide
 how well its factor can be learned. With up to 30 of them the `"ibs"` was 0.8% higher on average over
-52 public tables, lower on 5 and higher on 41. Ends on the same time are merged, so with few
+52 public tables: lower on 5, higher on 41 and the same on 6. Ends on the same time are merged, so with few
 distinct times there are fewer intervals. After a start from an `init_model` with `"hazard"` they are its
 intervals, up to the end of the last one, and hold other shares of the events. If you set no
 `times`, `times_` holds the ends up to `watched_until_`, and that time instead of those after it.

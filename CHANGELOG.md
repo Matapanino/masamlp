@@ -2,6 +2,11 @@
 
 ## 0.21 (unreleased)
 
+Before you upgrade:
+
+- Finish an interrupted fit with a `checkpoint_dir` first: this version does not continue one of
+  0.20. Each of the two versions reads the models that the other saved.
+
 Fixed (models saved by earlier versions predict as before):
 
 - A missing label in a target of type object became a class of its own, once per row. It is an
@@ -15,7 +20,11 @@ Fixed (models saved by earlier versions predict as before):
 - Durations in nanoseconds keep what is below a microsecond in both NumPy and Arrow columns.
 - An Arrow `date32` column with missing dates now works in `fit` and `predict`.
 - Overlapping fits in separate threads restore the program's default torch dtype when the
-  last fit ends.
+  last fit ends, and train in float32 also if the program changed the default meanwhile.
+- `refit` after `n_ens` was changed is an error that says so. With a smaller `n_ens` it trained
+  the first members only.
+- `MasaSurvival.evaluate` with `"survival_nll"` was too high for a network that is far too sure of
+  itself: it lost a small hazard that follows a very large one.
 - xRFM can fit a table whose only column is a category with every value missing.
 - A table without rows is an error that says so.
 - A fit with a `checkpoint_dir` went on after the target of a regression or the times of a
