@@ -330,3 +330,17 @@ def test_a_pickle_does_not_hold_the_encoded_training_rows(name):
     before, p = len(pickle.dumps(est)), est.predict_proba(X)
     assert len(pickle.dumps(est)) == before
     np.testing.assert_array_equal(pickle.loads(pickle.dumps(est)).predict_proba(X), p)
+
+
+@pytest.mark.parametrize("dtype", ["int16", "uint64", "U5", "object"])
+def test_a_loaded_classifier_keeps_the_type_of_its_labels(dtype, tmp_path):
+    X = np.random.default_rng(0).normal(size=(60, 3)).astype("float32")
+    labels = {"int16": [3, 7], "uint64": [0, 2**63 + 1]}.get(dtype, ["no", "yes"])
+    y = np.array(labels, dtype=dtype)[(X[:, 0] > 0).astype(int)]
+    est = MasaClassifier(
+        model="realmlp", model_params={"hidden_sizes": [8]}, n_epochs=1, device="cpu"
+    ).fit(X, y)
+    est.save_model(tmp_path)
+    loaded = MasaClassifier.load_model(tmp_path)
+    assert loaded.classes_.dtype == est.classes_.dtype
+    assert loaded.classes_.tolist() == labels
