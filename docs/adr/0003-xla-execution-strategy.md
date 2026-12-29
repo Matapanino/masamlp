@@ -95,8 +95,9 @@ are functions of batch shape only; sparsemax/entmax sort compiles fine
 6. **Seeding and RNG.** `seed_everything` gains the XLA generator
    (torch_xla RNG seed) under the same `seed_scope` contract; shuffling
    permutations remain CPU-drawn from the seeded generator (already
-   device-independent by design). Same seed + same device ⇒ same result
-   extends to XLA.
+   device-independent by design). On XLA the same seed and settings give the same
+   result. See [device limits](../devices.md#reproducibility) for the MPS
+   exception and when to use `device="cpu"`.
 
 7. **Serialization normalizes to CPU at save.** `save()` moves state_dict
    tensors to CPU before `torch.save` on every device (today's save writes
