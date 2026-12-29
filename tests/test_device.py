@@ -363,3 +363,28 @@ def test_single_precision_after_the_program_changed_the_default():
         assert torch.get_default_dtype() == torch.float64
     finally:
         torch.set_default_dtype(before)
+
+
+@pytest.mark.parametrize("outer_ends_first", [False, True])
+def test_a_block_in_double_precision_during_a_fit(outer_ends_first):
+    from masamlp.core.device import single_precision
+
+    before = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        outer, inner = single_precision(), single_precision()
+        outer.__enter__()
+        torch.set_default_dtype(torch.float64)  # the program, for a while
+        inner.__enter__()
+        assert torch.get_default_dtype() == torch.float32
+        if outer_ends_first:
+            outer.__exit__(None, None, None)
+            assert torch.get_default_dtype() == torch.float32
+        inner.__exit__(None, None, None)
+        assert torch.get_default_dtype() == torch.float64  # the block goes on
+        torch.set_default_dtype(torch.float32)
+        if not outer_ends_first:
+            outer.__exit__(None, None, None)
+        assert torch.get_default_dtype() == torch.float32
+    finally:
+        torch.set_default_dtype(before)

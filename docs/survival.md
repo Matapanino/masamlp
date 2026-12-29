@@ -87,10 +87,12 @@ only a fitted model. For the mean, `integrated_brier_score` of scikit-survival t
 
 With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
 and at the ends of the learning-rate cycles. A network trains once, as without it, and chooses
-its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows, by the score that
-`evaluate` gives the mixture. The scores in `evals_result_` can differ from `evaluate` for TabM and for
-a network that is far too sure of itself. `objective="cox"` refuses `snapshots`, because every epoch
-would need a baseline curve of its own.
+its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows by the first
+`eval_metric`. For `"survival_nll"`, the default, this is the score that `evaluate` gives the mixture;
+[the other metrics](#metrics) are computed in another way during the fit, so by `evaluate` the mixture can be worse
+than the best epoch. Scores in `evals_result_` can differ from `evaluate` even for `"survival_nll"`,
+with TabM and with a network that is far too sure of itself. `objective="cox"` refuses `snapshots`,
+because every epoch would need a baseline curve of its own.
 
 ```python
 from masamlp import realmlp_td_params
@@ -100,18 +102,24 @@ mixed.fit(X[:800], (time[:800], event[:800]))
 mixed.predict_survival_function(new, [0.5, 1])
 ```
 
-`refit` repeats the mixture on all rows, with the same epochs and weights.
-
 Compared with the best epoch alone, on 52 public tables in 46 groups (five folds, RealMLP-TD,
 at least 48 epochs), the integrated Brier score was
 
-- 0.7% lower for one network, and lower in 45 of the 46 groups;
-- 0.3% lower for the mean of four networks, and lower in 43.
+- 0.6% lower for one network, and lower in 44 of the 46 groups;
+- 0.3% lower for the mean of four networks, and lower in 40.
 
-The gain was larger where events are few: 0.9% for one network on tables with less than 200, and
-0.4% on those with 1,000 or more. No table got worse by more than 0.1%. The weights matter: a
-plain mean of the same epochs was 1.0% worse than the best epoch alone. One network that mixes
-its epochs is still 0.7% behind the mean of four that do not.
+The gain was larger where events are few: 0.9% for one network on tables with less than 200, 0.6% up
+to 999, and 0.4% on those with 1,000 or more. For one network no table got worse by more than 0.1%,
+and for the mean of four the worst one by 0.2%. The weights matter: in an earlier run on these tables
+a plain mean of the same epochs was 1.0% worse than the best epoch alone. One network that mixes its
+epochs is still 0.8% behind the mean of four that do not.
+
+**Refit, or more networks?** `refit` repeats the mixture on all rows, with the same epochs and
+weights. For classes and numbers that is [mostly a gain](parameters.md#keep-the-first-fit-or-refit).
+Here it was none: the score of the refit was 0.1% higher than that of the first fit for one network,
+lower in only 19 of the 46 groups, and the same for the mean of four. Spend the time on networks that
+hold out different rows instead, as from [`cross_fit`](#one-fit-per-fold), and average their curves:
+with `snapshots`, two of them were 0.7% better than one and four were 1.0% better, on all 52 tables.
 
 ## Limits
 

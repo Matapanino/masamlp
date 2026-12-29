@@ -234,8 +234,8 @@ If a row can end in one of several ways, such as a relapse or a death without on
 
 ## Devices
 
-Recent CUDA cards, such as an A100, L4 or RTX 30, train in mixed precision, older ones only some of the
-models, and a CPU and Apple GPUs none. With several GPUs,
+Recent CUDA cards, such as an A100, L4 or RTX 30, train most models in mixed precision, older ones only
+some, and a CPU and Apple GPUs none. With several GPUs,
 the members of `n_ens` train at the same time, one per GPU. TPUs are experimental and need
 `torch_xla`. On a Mac, `device="auto"` uses the Apple GPU (MPS) when available. Fits can then
 differ even with the same seed. For repeatable results use `device="cpu"` with the same seed

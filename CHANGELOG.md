@@ -13,12 +13,14 @@ Fixed:
 - A loaded classifier has the labels in the type that they had before saving. Integers of another
   type came back as `int64`, and labels above 2**63 as rounded decimal numbers.
 
-## 0.21 (unreleased)
+## 0.21.0 (2026-12-29)
 
 Before you upgrade:
 
 - Finish an interrupted fit with a `checkpoint_dir` first: this version does not continue one of
-  0.20. Each of the two versions reads the models that the other saved.
+  0.20.
+- Models saved by 0.20 load and predict as before. 0.20 reads the classifiers and regressors that
+  this version saves, but no `MasaSurvival` or `CompetingRisks`.
 
 Fixed (models saved by earlier versions predict as before):
 
@@ -33,7 +35,8 @@ Fixed (models saved by earlier versions predict as before):
 - Durations in nanoseconds keep what is below a microsecond in both NumPy and Arrow columns.
 - An Arrow `date32` column with missing dates now works in `fit` and `predict`.
 - Overlapping fits in separate threads restore the program's default torch dtype when the
-  last fit ends, and train in float32 also if the program changed the default meanwhile.
+  last fit ends. A fit or `load_model` that starts after the program changed the default during
+  another fit works in float32, too, and gives the new default back.
 - `refit` after `n_ens` was changed is an error that says so. With a smaller `n_ens` it trained
   the first members only.
 - `MasaSurvival.evaluate` with `"survival_nll"` was too high for a network that is far too sure of
