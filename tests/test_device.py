@@ -344,3 +344,22 @@ def test_overlapping_single_precision_restores_first_dtype():
         assert torch.get_default_dtype() == torch.float64
     finally:
         torch.set_default_dtype(before)
+
+
+def test_single_precision_after_the_program_changed_the_default():
+    from masamlp.core.device import single_precision
+
+    before = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        with single_precision():
+            torch.set_default_dtype(torch.float64)
+            with single_precision():  # a second fit, in another thread
+                assert torch.get_default_dtype() == torch.float32
+        assert torch.get_default_dtype() == torch.float64
+        torch.set_default_dtype(torch.float32)
+        with single_precision():
+            torch.set_default_dtype(torch.float64)
+        assert torch.get_default_dtype() == torch.float64
+    finally:
+        torch.set_default_dtype(before)

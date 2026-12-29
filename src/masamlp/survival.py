@@ -889,11 +889,18 @@ class MasaSurvival(BaseMasaModel):
                 each=True,
             )
         before = np.where(died, first, np.searchsorted(self._curve.times, time, side="right"))
-        hazard = self._hazard(output, np.column_stack([before, before + died]))
+        steps = np.column_stack([before, before + died])
+        hazard = self._hazard(output, steps)
         log_before = -hazard[:, :, 0]
+        if self._log_base is None:
+            # The difference of two sums would lose a small hazard that follows a large one.
+            gained = np.diff(self._curve.within(np.r_[0.0, self._curve.total][steps]), axis=1)
+            own = (output @ np.swapaxes(gained, 1, 2))[:, :, 0]
+        else:
+            own = hazard[:, :, 1] - hazard[:, :, 0]
         # As in the loss, over the step of the curve of all training rows.
         step = np.diff(self._curve.total, prepend=0.0, append=np.inf)[first]
-        share = -np.expm1(hazard[:, :, 0] - hazard[:, :, 1]) / step[:, None]
+        share = -np.expm1(-own) / step[:, None]
         log_share = np.log(np.maximum(share, _TINY))
         return log_before + np.where(died[:, None], log_share, 0.0)
 

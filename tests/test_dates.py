@@ -262,11 +262,13 @@ def test_arrow_date32_with_missing_cells():
         assert frame["t"].isna().tolist() == [False, True, False]
 
 
-def test_sample_keeps_whole_milliseconds():
+@pytest.mark.parametrize("off", [0, 1])
+def test_sample_keeps_whole_milliseconds(off):
     rng = np.random.default_rng(0)
     ms = rng.integers(0, 400 * 86400 * 1000, 600)
-    X = pd.DataFrame({"tenure": pd.to_timedelta(ms, unit="ms").astype("timedelta64[ns]"),
-                      "g": rng.choice(list("ab"), len(ms))})
+    tenure = pd.Series(pd.to_timedelta(ms, unit="ms").astype("timedelta64[ns]"))
+    tenure[0] += pd.Timedelta(off, "ns")  # as from seconds in floats
+    X = pd.DataFrame({"tenure": tenure, "g": rng.choice(list("ab"), len(ms))})
     model = MasaClassifier(model="gpt", n_epochs=2, device="cpu", random_state=0)
     model.fit(X, (ms > np.median(ms)).astype(int))
     t = sample(model, 500, random_state=0)["tenure"]

@@ -2797,3 +2797,16 @@ def test_few_validation_events_choose_an_epoch_by_chance(events, found):
         MasaSurvival(**kw).fit(X, (time, event), eval_set=[held])  # it chooses none
         MasaSurvival(**kw, restore_best=True).fit(
             X, (time, event), eval_set=[(X, (time, event)), held])
+
+
+def test_score_of_an_event_in_a_quiet_interval_after_a_large_hazard():
+    X, time, event, _ = table()
+    model = MasaSurvival(model="resnet", n_epochs=2, device="cpu", n_intervals=2)
+    model.fit(X, (time, event))
+    y = pair([model._curve.times[-1]], [1.0])  # an event at the last step
+    output = np.array([[[90.0, 1e-17]]])  # beside 90, the hazard of the last interval rounds to 0
+    before, step = model._curve.total[[-2, -1]]
+    at = model._curve.within(np.array([0.0, before, before + (step - before)]))
+    lived, own = output[0, 0] @ at[1], output[0, 0] @ (at[2] - at[1])
+    expected = -lived + np.log(own / (step - before))
+    np.testing.assert_allclose(model._log_likelihood(y, output, warn_late=False), expected)

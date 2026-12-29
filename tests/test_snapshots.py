@@ -1213,5 +1213,7 @@ def test_refit_after_another_n_ens_is_an_error(n_ens):
     X = np.random.default_rng(3).normal(size=(60, 3))
     model = MasaRegressor(**{**_KW, "n_epochs": 6}, snapshots=[2, 4], n_ens=2)
     model.fit(X[:40], X[:40, 0], eval_set=[(X[40:], X[40:, 0])])
-    with pytest.raises(ValueError, match=f"2 members.*n_ens is {n_ens}"):
+    with pytest.raises(ValueError, match=f"n_ens=2, and it is {n_ens}"):
         model.set_params(n_ens=n_ens).refit(X, X[:, 0])
+    with pytest.raises(ValueError, match=f"n_ens=2, and it is {n_ens}"):
+        model.set_params(snapshots=None).refit(X, X[:, 0])

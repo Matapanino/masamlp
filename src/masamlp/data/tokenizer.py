@@ -82,7 +82,8 @@ class FieldTokenizer(TabularPreprocessor):
             for i in range(df.shape[1])
         ]
         for i in self.numeric_idx_:
-            if self.dtypes_[i] == "timedelta64[ns]":
+            # Digits hold at most four decimals of a second.
+            if self.dtypes_[i] == "timedelta64[ns]" and self.columns_[i]["kind"] != "digits":
                 ticks = df.iloc[:, i].to_numpy()
                 if (ticks[~np.isnat(ticks)].view(np.int64) % 1000).any():
                     self.columns_[i]["nanoseconds"] = True

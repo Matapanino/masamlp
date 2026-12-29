@@ -1582,11 +1582,6 @@ class BaseMasaModel(BaseEstimator):
                 "snapshots and validation rows. To repeat the best epoch alone, set "
                 "snapshots=None before refit"
             )
-        if weights is not None and len(weights) != self.n_ens:
-            raise ValueError(
-                f"this model has snapshot weights for {len(weights)} members, but n_ens is "
-                f"{self.n_ens} now: set it back, or fit again"
-            )
         best = getattr(self, "best_iterations_", None)
         if best is None:  # fitted before 0.16
             if self.n_ens > 1:
@@ -1595,7 +1590,17 @@ class BaseMasaModel(BaseEstimator):
                     "of its first member only; fit it again before refit"
                 )
             best = [self.best_iteration_]
+        if len(best) != self.n_ens:
+            raise ValueError(
+                f"this model was fitted with n_ens={len(best)}, and it is {self.n_ens} now: set "
+                "it back, or fit again"
+            )
         if any(epoch is None for epoch in best):
+            if is_solved(self.model):
+                raise ValueError(
+                    f"{self.model!r} has no epochs to repeat: for a model of all rows, "
+                    "fit a new one on them"
+                )
             raise ValueError(
                 "refit needs a best epoch: fit with eval_set and restore_best=True "
                 "or early_stopping_rounds"

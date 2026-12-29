@@ -296,9 +296,10 @@ _previous_dtype: torch.dtype
 def single_precision() -> Iterator[None]:
     """Make float32 tensors inside, whatever the default dtype of the program is."""
     global _dtype_users, _previous_dtype
-    # The default belongs to the process. Overlapping fits can exit in either order.
+    # The default belongs to the process. Overlapping fits can exit in either order, and the
+    # program can change it meanwhile: then its new choice is the one to go back to.
     with _dtype_lock:
-        if _dtype_users == 0:
+        if _dtype_users == 0 or torch.get_default_dtype() != torch.float32:
             _previous_dtype = torch.get_default_dtype()
             torch.set_default_dtype(torch.float32)
         _dtype_users += 1
@@ -307,7 +308,7 @@ def single_precision() -> Iterator[None]:
     finally:
         with _dtype_lock:
             _dtype_users -= 1
-            if _dtype_users == 0:
+            if _dtype_users == 0 and torch.get_default_dtype() == torch.float32:
                 torch.set_default_dtype(_previous_dtype)
 
 

@@ -1303,3 +1303,10 @@ def test_only_an_all_missing_category():
     model = MasaClassifier(**xrfm_params(), device="cpu", random_state=0)
     model.fit(X, np.arange(len(X)) % 2)
     np.testing.assert_allclose(model.predict_proba(X), 0.5)
+
+
+def test_refit_says_that_there_are_no_epochs():
+    X = np.random.default_rng(0).normal(size=(60, 2))
+    model = MasaRegressor(**xrfm_params(), device="cpu").fit(X, X[:, 0])
+    with pytest.raises(ValueError, match="no epochs"):
+        model.refit(X, X[:, 0])

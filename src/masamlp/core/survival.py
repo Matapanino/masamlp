@@ -425,7 +425,8 @@ class SurvivalNLL(BaseMetric):
     Of a mean of several curves only the values at the cuts are known. In between it is taken
     to rise like the curve of all training rows. During a fit no cumulative hazard is above
     708. A row that entered when it should be higher counts as if watched from the start: the
-    curve said that nobody lives until then."""
+    curve said that nobody lives until then. The values at the cuts also lose a small hazard
+    that follows a very large one, which ``MasaSurvival.evaluate`` keeps."""
 
     name = "survival_nll"
 
