@@ -63,9 +63,10 @@ rows of 52 public tables, this is how the `"ibs"` of the mean of four networks c
 such a regression, whose penalty was chosen within the training rows. The networks were those of
 `realmlp_td_params("survival")`, each with another quarter of the rows to choose its epoch, as from
 [`cross_fit(..., cv=4)`](#one-fit-per-fold). They had `n_epochs=48`, and more on small tables, so that
-each trained for at least 384 batches of 32 to 256 rows. If no epoch of a network was better on its
-validation rows than the Kaplan-Meier curve of its training rows, we took that curve instead: there
-`evaluate(X_valid, y_valid, "ipa")` is not above 0.
+each trained for at least 384 batches of 32 to 256 rows. If no epoch of a network had a better
+`"survival_nll"` on its validation rows than the Kaplan-Meier curve of its training rows, we took
+that curve instead. `evaluate(X_valid, y_valid, "ipa")` tells you much the same: at 0 or below, the
+network predicts no better than that curve.
 
 | Events in the table | Tables | Network against regression | Mean of both curves against regression |
 |---|---|---|---|
