@@ -90,13 +90,58 @@ Without `early_stopping_rounds` on the template, every member runs the whole
 schedule and keeps its best epoch. A member that diverges, or whose metric is
 never finite, is recorded
 (`"diverged": True`) and never selected; if fewer than `top_k` are left, `fit` warns and
-takes these. The template cannot use `snapshots`.
+takes these.
+
+## Mixing epochs
+
+By default each member predicts with its best epoch alone. To mix predictions from
+several epochs with the usual 32-epoch recipe, set [`snapshots`](parameters.md#several-epochs-of-one-fit)
+on the template.
+
+```python
+from masamlp import MasaClassifier, RealPackClassifier, realmlp_td_params
+
+params = realmlp_td_params("classification")
+params.update(n_epochs=32, ens_mode="vectorized", snapshots="cycle")
+pack = RealPackClassifier(estimator=MasaClassifier(**params), n_members=16, top_k=4)
+pack.fit(X_train, y_train, eval_set=(X_valid, y_valid))
+final = pack.refit(X_all, y_all)
+```
+
+The validation rows set the weights of the epochs for each member. The pack averages
+the selected members' mixtures. `selection="top-k"` still ranks members by the score
+of their best epoch. `selection="greedy"` tries each mixture in the average.
+`selection_records_` gives the best epoch and its score in both cases.
 
 ## Refit
 
-`refit` keeps each member's settings and seed, and stops it at its selected epoch
-of the original schedule. It fits a new preprocessor and takes no validation data.
-With more rows, an epoch has more optimizer steps than during selection.
+`refit` keeps each member's settings, seed and schedule. It stops at the best epoch
+or, with `snapshots`, repeats the mixture with the same epochs and weights. It fits a
+new preprocessor and takes no validation data. With minibatches, more rows can mean
+more optimizer steps per epoch.
 
 `pack.estimator_` holds the selected members as an ordinary estimator, which you
 can save, and `pack.candidates_` holds all of them.
+
+Refitting lowered test loss by 2.4% on average with the best epochs and 2.7% with
+mixtures. After refitting, mixtures lowered loss by 0.6% compared with the best
+epochs. Before refitting, the gain from mixing fell just short of the 0.3% we set
+in advance. It was too small to count on.
+
+We tried two splits of each of 42 public tables with up to 10,000 training rows.
+We trained 16 configurations for 32 epochs and kept the best 4. The refit used
+both training and validation rows. We measured log loss for classification and
+RMSE for regression on separate test rows.
+
+The ratios below divide the first loss by the second. Lower is better. We grouped
+related tables together and took geometric means within and across the 40 groups.
+
+| Comparison | Mean ratio | Median | Lower in | Worst table |
+| --- | ---: | ---: | ---: | --- |
+| Refit vs. pack, both at the best epochs | 0.9761 | 0.9914 | 28 of 40 | APSFailure (1.022) |
+| Refit vs. pack, both with mixtures | 0.9734 | 0.9889 | 30 of 40 | dresses (1.022) |
+| Mixtures vs. best epochs, after refit | 0.9944 | 0.9970 | 31 of 40 | phoneme (1.024) |
+| Mixtures vs. best epochs, before refit | 0.9971 | 0.9986 | 29 of 40 | phoneme (1.017) |
+
+Ranking members by their mixtures helped in at most 22 of 40 groups, with or without
+a refit. We kept the best epoch as the basis for the ranking.

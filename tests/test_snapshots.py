@@ -970,9 +970,6 @@ def test_what_does_not_work_says_so(data):
                           (dict(n_ens=2, member_params=[{}, {"stop_epoch": 9}]), 1)):
         with pytest.raises(ValueError, match=f"snapshots.*member {member} .*stop_epoch=9"):
             MasaClassifier(**_KW, **stops, snapshots=[10, 20]).fit(x, y, **fit)
-    with pytest.raises(ValueError, match="RealPack.*snapshots=None"):
-        RealPackClassifier(MasaClassifier(**_KW, snapshots="cycle"), n_members=2, top_k=1).fit(
-            x, y, **fit)
 
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])

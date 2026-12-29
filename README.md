@@ -167,7 +167,9 @@ final = pack.refit(X, y)                # an ordinary MasaClassifier with 4 memb
 ```
 
 It trains settings of `realmlp` together, 32 epochs each, and keeps those that validate best. The
-validation rows choose the epochs and the settings: judge it on others. [Guide](https://github.com/Matapanino/masamlp/blob/main/docs/realpack.md).
+validation rows choose the epochs and the settings: judge it on others.
+On 42 public tables, training the four members again with `pack.refit(X, y)` lowered test loss
+by 2.4% on average compared with the original pack. [Guide and example with snapshots](https://github.com/Matapanino/masamlp/blob/main/docs/realpack.md#mixing-epochs).
 
 ## Weights, losses and metrics
 

@@ -80,6 +80,92 @@ def test_metric_direction_and_greedy_selection(data):
     assert pack.selected_indices_ == chosen
 
 
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+@pytest.mark.parametrize("selection", ["top-k", "greedy"])
+def test_selected_mixtures_and_their_refit(data, tmp_path, mode, selection):
+    x, _, xv, _ = data
+    y, yv = 10 + 3 * x[:, 0], 10 + 3 * xv[:, 0]
+    small = {"hidden_sizes": [8]}
+    members = [
+        dict(learning_rate=0.08, weight_decay=0.0),
+        dict(learning_rate=0.2, weight_decay=0.03, model_params=small),
+        dict(learning_rate=0.04, model_params=small),
+        dict(learning_rate=0.12, random_state=99),
+    ]
+    template = _estimator(MasaRegressor, ens_mode=mode, n_epochs=16, snapshots="cycle")
+    pack = _pack(template, RealPackRegressor, selection=selection, member_params=members)
+    pack.fit(x, y, eval_set=(xv, yv))
+    all_four = clone(template).set_params(
+        n_ens=4, member_params=members, random_state=7, restore_best=True
+    ).fit(x, y, eval_set=[(xv, yv)])
+    preds = all_four.predict_members(xv)
+    assert pack.candidates_.snapshot_weights_ == all_four.snapshot_weights_
+    np.testing.assert_array_equal(pack.candidates_.predict_members(xv), preds)
+    assert [r["score"] for r in pack.selection_records_] == all_four.best_scores_
+
+    # Here the best single epoch and the best mixture belong to different members.
+    best = np.argsort(all_four.best_scores_)[:2].tolist()
+    first = int(np.argmin(np.mean((yv[:, None] - preds) ** 2, axis=0)))
+    rest = [j for j in range(4) if j != first]
+    second = min(rest, key=lambda j: np.mean((yv - preds[:, [first, j]].mean(axis=1)) ** 2))
+    assert best == [3, 1] and [first, second] == [1, 0]
+    chosen = best if selection == "top-k" else [first, second]
+    assert pack.selected_indices_ == chosen
+    weights = [all_four.snapshot_weights_[j] for j in chosen]
+    assert all(len(w) > 1 for w in weights)
+    kept = pack.estimator_
+    assert kept.best_scores_ == [all_four.best_scores_[j] for j in chosen]
+    assert kept.evals_result_ == all_four.member_evals_results_[chosen[0]]
+    kept.save_model(str(tmp_path / "model"))
+    loaded = MasaRegressor.load_model(str(tmp_path / "model"))
+    for est in (kept, loaded):
+        assert est.snapshot_weights_ == weights
+        np.testing.assert_array_equal(est.predict_members(xv), preds[:, chosen])
+    np.testing.assert_allclose(pack.predict(xv), preds[:, chosen].mean(axis=1), atol=1e-6)
+    assert pack.score(xv, yv) == loaded.score(xv, yv)
+
+    # Train the selected configurations from scratch and mix their predictions by hand.
+    full = np.concatenate([x, xv]), np.concatenate([y, yv])
+    params = [{"random_state": 7 + j, **members[j]} for j in chosen]
+    plain = clone(template).set_params(n_ens=2, member_params=params, random_state=7,
+                                       snapshots=None)
+    stops = {e: clone(plain).set_params(stop_epoch=e).fit(*full).predict_members(xv)
+             for e in set().union(*weights)}
+    refit = pack.refit(*full)
+    assert refit.snapshot_weights_ == weights
+    got = refit.predict_members(xv)
+    for i, mix in enumerate(weights):
+        want = sum(w * stops[e][:, i] for e, w in mix.items())
+        np.testing.assert_allclose(got[:, i], want, atol=2e-5)
+    np.testing.assert_array_equal(loaded.refit(*full).predict_members(xv), got)
+    np.testing.assert_array_equal(pack.candidates_.predict_members(xv), preds)
+
+
+def test_resumed_pack_keeps_the_best_epoch_alone_or_in_a_mixture(data, tmp_path, monkeypatch):
+    monkeypatch.setattr("masamlp.core.checkpoint.MAX_SAVE_SHARE", float("inf"))
+    x, y, xv, yv = data
+    pack = _pack(_estimator(n_epochs=16, snapshots=[2, 4, 8, 16]))
+    whole = clone(pack).fit(x, y, eval_set=(xv, yv))
+    seen = []
+
+    def pause(info):
+        if info.epoch == 8:
+            info.stop()
+
+    pack.fit(x, y, eval_set=(xv, yv), checkpoint_dir=tmp_path, callbacks=[pause])
+    pack.fit(x, y, eval_set=(xv, yv), checkpoint_dir=tmp_path,
+             callbacks=[lambda info: seen.append(info.epoch)])
+    assert min(seen) == 9
+    assert pack.selection_records_ == whole.selection_records_
+    assert pack.selected_indices_ == [3, 1]
+    first, second = pack.estimator_.snapshot_weights_
+    assert first == {pack.estimator_.best_iteration_ + 1: 1.0} and len(second) > 1
+    assert [first, second] == whole.estimator_.snapshot_weights_
+    want = whole.candidates_.predict_proba_members(xv)[:, [3, 1]]
+    np.testing.assert_array_equal(pack.predict_proba_members(xv), want)
+    np.testing.assert_allclose(pack.predict_proba(xv), want.mean(axis=1), atol=1e-7)
+
+
 @pytest.mark.parametrize("mode", ["vectorized", "loop"])
 def test_refit_trains_the_selected_configurations_for_their_epochs(data, mode):
     x, y, xv, yv = data
@@ -126,11 +212,19 @@ def test_diverging_members_are_dropped_not_fatal(data):
 
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
-def test_what_is_known_of_a_diverged_member(data, mode):
+@pytest.mark.parametrize("snapshots", [None, [1, 4, 8]])
+def test_what_is_known_of_a_diverged_member(data, mode, snapshots):
     x, y, xv, yv = data
     members = [dict(learning_rate=1e30), *_MEMBERS[:3]]
     est = _estimator(optimizer="sgd", ens_mode=mode, lr_scheduler="none", batch_size="auto")
-    pack = _pack(est, member_params=members).fit(x, y, eval_set=(xv, yv))
+    pack = _pack(est.set_params(snapshots=snapshots), member_params=members,
+                 selection="greedy" if snapshots else "top-k").fit(x, y, eval_set=(xv, yv))
+    if snapshots:
+        assert 0 not in pack.selected_indices_
+        if mode == "loop":
+            assert pack.candidates_.snapshot_weights_[0] == {}
+        assert all(pack.estimator_.snapshot_weights_)
+        assert np.isfinite(pack.refit(x, y).predict_proba(xv)).all()
     ended = pack.candidates_.diverged_at_
     assert isinstance(ended[0], int) and ended[1:] == [None] * 3
     # All rows were one batch, so they are in the refit as well, also if member 0 diverged.
@@ -162,6 +256,7 @@ def test_default_recipe_and_regression(data):
     x, _, xv, _ = data
     pack = RealPackRegressor(n_members=3, top_k=2)
     template = pack._template()
+    assert template.snapshots is None
     assert template.model == "realmlp" and template.ens_mode == "vectorized"
     assert len(pack._sample(template)) == 3
     small = _estimator(MasaRegressor, clip_predictions=True)

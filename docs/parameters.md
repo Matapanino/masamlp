@@ -327,7 +327,8 @@ mixture can fit their noise and be worse than the best epoch on new rows. Predic
 For the out-of-fold predictions of `cross_fit` that feed a stack or a blend, give the estimator
 a `validation_fraction`: each fold then chooses on rows of its own.
 
-RealPack, `xrfm`, a model that you registered and, with several members,
+For RealPack, set [`snapshots` on the template](realpack.md#mixing-epochs).
+`xrfm`, a model that you registered and, with several members,
 `epoch_selection="ensemble"` do not work with `snapshots`.
 
 #### Repeating the mixture on all rows
@@ -363,6 +364,10 @@ We also looked at the results in two other ways.
 - **Which single model?** Against the first fit, the refit with the mixture lowered loss
   by 3.1% on average and won on 30 tables. Refitting to the best epoch alone raised loss
   by 0.9% and won on 15.
+- **Keep the first fit.** On its own, the refit can be worse: by up to 21% in a second experiment
+  on two other splits, where it won on 31 of the 42 tables. The mean of the first fit and its
+  refit beat the first fit on 38 tables in both experiments, by 3.5% and 2.7% on average. At
+  worst it was 5% worse.
 
 ### Shared per-step schedules
 

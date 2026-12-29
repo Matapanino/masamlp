@@ -30,6 +30,9 @@ Fixed (models saved by earlier versions predict as before):
 
 New:
 
+- [RealPack](docs/realpack.md#mixing-epochs) accepts a template with `snapshots`.
+  The pack averages the selected members' mixtures of epochs. `refit` repeats each
+  mixture on all rows with the same weights.
 - [`MasaSurvival(objective="hazard")`](docs/survival.md#several-epochs-of-one-fit) accepts
   `snapshots="cycle"` or a list of epochs: a network mixes the survival curves of several epochs
   of its fit, with weights chosen on the validation rows. In `CompetingRisks` each cause does so.
