@@ -298,6 +298,12 @@ The cycles of `"coslog4"` end after 1/15, 1/5 and 7/15 of `n_epochs` (17, 51 and
 3, 10 and 22 of 48). `early_stopping_rounds="cycle"` can stop only at the second or third of
 them: the last cycle, once begun, runs to its end.
 
+Longer schedules gave nothing in our measurements. On 33 public tables with 3,000 to 10,000 training
+rows (two splits each), RealMLP-TD with about 341 or with 512 epochs in place of 256, all with
+`snapshots="cycle"` and `early_stopping_rounds="cycle"`, had a test loss 0.1% and 0.5% higher on
+average. More rows did help: a [refit](#after-a-refit) on the training and validation rows, shortened
+to the same number of steps, lowered it by 2.4% (1.1% in the median).
+
 After the training, the kept epochs and the best one predict `valid_0` once more, as
 `predict` does (a retrieval model leaves a row out of its own neighbors if `valid_0` is the
 training table), and get weights by greedy selection: ten times, the epoch that most improves
