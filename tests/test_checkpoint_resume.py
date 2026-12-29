@@ -20,7 +20,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier, make_metric
+from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackClassifier, make_metric
 from masamlp.core.checkpoint import FitCheckpoint, fingerprint
 
 
@@ -182,6 +182,30 @@ def test_another_fit_does_not_reuse_the_folder(tmp_path, data):
     same = MasaRegressor(**{**_KW, "verbose": 0, "eval_batch_size": 16})
     same.fit(x, x[:, 0], checkpoint_dir=tmp_path)
     np.testing.assert_array_equal(same.predict(xv), est.predict(xv))
+
+
+def test_a_target_in_another_unit_is_another_fit(tmp_path, data):
+    """The network learns from the scaled target, which is the same for y and y + 4."""
+    x, y, xv, yv = data
+    time = np.arange(1.0, len(y) + 1)
+    survival = {k: v for k, v in _KW.items() if k != "batch_size"}
+    for name, est, target, other in [
+        ("mean", MasaRegressor(**_KW), y, y + 4),
+        ("unit", MasaRegressor(**_KW), x[:, :2], 3 * x[:, :2]),
+        ("time", MasaSurvival(**survival), (time, y), (time + 100, y)),
+    ]:
+        est.fit(x, target, checkpoint_dir=tmp_path / name)
+        with pytest.raises(ValueError, match="another fit"):
+            est.fit(x, other, checkpoint_dir=tmp_path / name)
+
+
+def test_the_folder_stays_when_the_program_moves(tmp_path, data, monkeypatch):
+    x, y, xv, yv = data
+    (tmp_path / "other").mkdir()
+    monkeypatch.chdir(tmp_path)
+    move = [lambda info: os.chdir(tmp_path / "other")]
+    MasaClassifier(**_KW).fit(x, y, checkpoint_dir="run", callbacks=move)
+    assert (tmp_path / "run" / "member000.pt").exists() and not os.path.exists("run")
 
 
 def test_a_truncated_file_never_replaces_a_good_one(tmp_path, data, monkeypatch):

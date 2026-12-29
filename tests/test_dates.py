@@ -44,6 +44,31 @@ def test_dates_and_durations_in_seconds(unit, categorical):
     assert numbers(durations, **settings) == [90.5, 60, -30, 60]
 
 
+def test_submicrosecond_durations():
+    long = 86_400_000_000_003_000  # dividing nanoseconds by 1e9 rounds differently
+    ticks = np.array([20, 90, 200, 900, -20, long, -long, 0], dtype="timedelta64[ns]")
+    ticks[-1] = "NaT"
+    frame = pd.DataFrame({"t": ticks})
+    pre = TabularPreprocessor().fit(frame)
+    seconds = pre._numbers(frame)[:, 0]
+    np.testing.assert_array_equal(seconds[:5], np.array([20, 90, 200, 900, -20]) / 1e9)
+    assert np.isnan(seconds[-1])
+    for unit in ("ns", "us"):
+        whole = pd.DataFrame({"t": ticks[5:7].astype(f"timedelta64[{unit}]")})
+        expected = np.array([long, -long]) // 1000 / 1e6
+        np.testing.assert_array_equal(pre._numbers(whole)[:, 0], expected)
+    assert len(np.unique(pre.transform(frame)[0][:4])) == 4
+
+
+def test_tokenizer_keeps_nanosecond_durations():
+    frame = pd.DataFrame({"t": pd.to_timedelta([20, 90, -200, 900], unit="ns")})
+    tokens = FieldTokenizer().fit(frame)
+    tokens = FieldTokenizer.from_state(*tokens.get_state())
+    codes = tokens.transform(frame)[1]
+    assert len(np.unique(codes)) == 4
+    pd.testing.assert_frame_equal(tokens.decode(codes, RNG), frame)
+
+
 def test_time_zones_give_the_same_moment():
     here = pd.Series(pd.to_datetime(["1970-01-02 09:00", None, "1970-01-01 09:00"]))
     here = here.dt.tz_localize("Asia/Tokyo")
@@ -212,3 +237,39 @@ def test_generated_rows_have_dates():
     rows = sample(model.fit(frame, frame["a"] > 0), 20, random_state=0)
     assert rows.dtypes[["t", "d"]].tolist() == frame.dtypes[["t", "d"]].tolist()
     assert rows["t"].dt.year.between(2019, 2021).all()
+
+
+def test_arrow_duration_matches_numpy_with_missing_cells():
+    pa = pytest.importorskip("pyarrow")
+    ticks = np.array([20, 90, -200, 900, "NaT"], dtype="m8[ns]")
+    frame = pd.DataFrame({"t": ticks})
+    arrow = pd.DataFrame({"t": pd.Series(ticks, dtype=pd.ArrowDtype(pa.duration("ns")))})
+    for pre in (TabularPreprocessor(), FieldTokenizer()):
+        pre.fit(frame)
+        for a, b in zip(pre.transform(frame), pre.transform(arrow), strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_arrow_date32_with_missing_cells():
+    pa = pytest.importorskip("pyarrow")
+    dates = pd.Series(pd.to_datetime(["1970-01-02", None, "1970-01-04"]))
+    frame = pd.DataFrame({"t": dates.dt.date.astype(pd.ArrowDtype(pa.date32()))})
+    expected = pd.DataFrame({"t": dates})
+    for pre in (TabularPreprocessor(), FieldTokenizer()):
+        pre.fit(frame)
+        for a, b in zip(pre.transform(expected), pre.transform(frame), strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert frame["t"].isna().tolist() == [False, True, False]
+
+
+@pytest.mark.parametrize("off", [0, 1])
+def test_sample_keeps_whole_milliseconds(off):
+    rng = np.random.default_rng(0)
+    ms = rng.integers(0, 400 * 86400 * 1000, 600)
+    tenure = pd.Series(pd.to_timedelta(ms, unit="ms").astype("timedelta64[ns]"))
+    tenure[0] += pd.Timedelta(off, "ns")  # as from seconds in floats
+    X = pd.DataFrame({"tenure": tenure, "g": rng.choice(list("ab"), len(ms))})
+    model = MasaClassifier(model="gpt", n_epochs=2, device="cpu", random_state=0)
+    model.fit(X, (ms > np.median(ms)).astype(int))
+    t = sample(model, 500, random_state=0)["tenure"]
+    assert (t.dt.floor("ms") == t).all()

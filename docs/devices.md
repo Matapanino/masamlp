@@ -179,8 +179,10 @@ enough. Design record: ADR 0002/0003/0004; survey:
 
 ## Reproducibility
 
-Same seed + same device + same thread settings => same result. Results
-across devices are close but not bitwise equal.
+On a Mac, `device="auto"` selects the Apple GPU (MPS) when available. Even with the same seed
+and thread settings, fits can differ. In five fits with a categorical embedding, one predicted
+probability varied by up to 0.13. For repeatable results use `device="cpu"` with the same seed
+and thread settings. Results can differ across devices.
 
 Sharded (multi-GPU) fits are reproducible for a fixed GPU topology: member
 weight init is unchanged (seeded sequentially on the main thread), and each

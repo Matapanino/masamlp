@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.21.0 (2026-12-29)
+
+Before you upgrade:
+
+- Finish an interrupted fit with a `checkpoint_dir` first: this version does not continue one of
+  0.20.
+- Models saved by 0.20 load and predict as before. 0.20 reads the classifiers and regressors that
+  this version saves, but no `MasaSurvival` or `CompetingRisks`.
+
+Fixed (models saved by earlier versions predict as before):
+
+- A missing label in a target of type object became a class of its own, once per row. It is an
+  error now, also in `eval_set`.
+- An `eval_set` target with another number of outputs than the training target could give a wrong
+  metric. The error names both numbers.
+- Integers beyond `2**53` in an object array were rounded where another cell of the column was
+  missing, so that one id could take the code of its neighbour.
+- A category such as 1234.015625, fitted in a `Float32` column, was unknown in a `float32` or
+  `float64` one.
+- Durations in nanoseconds keep what is below a microsecond in both NumPy and Arrow columns.
+- An Arrow `date32` column with missing dates now works in `fit` and `predict`.
+- Overlapping fits in separate threads restore the program's default torch dtype when the
+  last fit ends. A fit or `load_model` that starts after the program changed the default during
+  another fit works in float32, too, and gives the new default back.
+- `refit` after `n_ens` was changed is an error that says so. With a smaller `n_ens` it trained
+  the first members only.
+- `MasaSurvival.evaluate` with `"survival_nll"` was too high for a network that is far too sure of
+  itself: it lost a small hazard that follows a very large one.
+- xRFM can fit a table whose only column is a category with every value missing.
+- A table without rows is an error that says so.
+- A fit with a `checkpoint_dir` went on after the target of a regression or the times of a
+  `MasaSurvival` had moved to another unit, with the old scores in its history. It is another fit.
+- `sample_weight` and `class_weight` that together leave no row with a weight gave predictions of
+  NaN. They are an error, as is an `init_model` of `gpt` that was fitted on one value of the label
+  and now gets others, which it could never predict.
+- `refit` after `validation_folds` trained full-batch if the first member had, though others had
+  not. It does so only if all had.
+- `fit` and `load_model` work in float32 also where the program has made float64 the default
+  dtype of torch. The fit was a slower one with other results, and `tab_transformer` failed.
+- `load_model` leaves the random generators as it found them, and a relative `checkpoint_dir`
+  stays the same folder when a callback changes the working directory.
+- A pickled `tabr` or `modernnca` no longer holds the training rows encoded for a prediction.
+- `RealPackClassifier` refuses a `MasaRegressor`, and `RealPackRegressor` a `MasaClassifier`.
+
+New:
+
+- [RealPack](docs/realpack.md#mixing-epochs) accepts a template with `snapshots`.
+  The pack averages the selected members' mixtures of epochs. `refit` repeats each
+  mixture on all rows with the same weights.
+- [`MasaSurvival(objective="hazard")`](docs/survival.md#several-epochs-of-one-fit) accepts
+  `snapshots="cycle"` or a list of epochs: a network mixes the survival curves of several epochs
+  of its fit, with weights chosen on the validation rows. In `CompetingRisks` each cause does so.
+
+Changed:
+
+- After a fit with `snapshots`, `refit` trains each member on all given rows and repeats its
+  mixture of epochs with the same weights. Set `snapshots=None` on the original fit before
+  `refit` for the best epoch alone.
+- `fit` warns if it keeps the last epoch though the first metric was more than 5% better on the
+  `eval_set` at an earlier one. An `eval_set` alone never chose an epoch: pass `restore_best=True`.
+- xRFM searches once where both scalers give the same inputs: tables with only categories fit in
+  about half the time, with the same predictions.
+- xRFM is faster on tables with more than 256 inputs and many columns of up to 99 categories: 2 to 9
+  times on three public tables with 17 to 61 columns of categories. The predictions are the same up
+  to rounding.
+
 ## 0.20.0 (2026-12-29)
 
 Before you upgrade:
@@ -697,8 +763,7 @@ ResNet fits of 200,000 rows on a T4 take 10-19% less time than with 0.15.0:
   (`tests/test_ftt_inner_k.py::test_chunked_predict_matches_unchunked_at_k8`
   / `test_chunked_per_epoch_eval_matches_unchunked_at_k8`, plus the XLA:CPU
   CI smoke in `tests/test_xla.py`). This is confirmed as the fix for the
-  `mp_k=8` TPU v5e-8 HBM OOM measured in s6e9/ftt's TPU smoke
-  (`s6e9/ftt/findings/FINDINGS.md` "TPU smoke", 2026-09-04): the per-epoch
+  `mp_k=8` TPU v5e-8 HBM OOM that we measured: the per-epoch
   eval split (4,800 rows) was smaller than the default `eval_batch_size`
   (8,192), so no chunking occurred and the whole split folded `×8` into the
   attention batch dim in one call — lower `eval_batch_size` below the eval
@@ -1028,7 +1093,7 @@ multi-GPU ensemble training.
   B x N distance matrix (~11 GB at 345k rows before).
 - **ModernNCA chunked eval scoring.** The soft-nearest-neighbor aggregation
   streams over the corpus with a numerically stable running softmax and a
-  cached encoded corpus, fixing the 8.4 GiB eval OOM at S6E7 scale
+  cached encoded corpus, fixing an 8.4 GiB eval OOM at 345k rows
   (`candidate_chunk_size` constructor kwarg, default 8192).
 - **Per-model `amp="auto"` policy (KI-010).** Models can qualify the auto
   policy via a class attribute: `amp_auto = False` opts out entirely — the

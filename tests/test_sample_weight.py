@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import torch
 
+from masamlp.classifier import MasaClassifier
 from masamlp.core.objectives import SquaredError
 from masamlp.core.trainer import weighted_loss
 from masamlp.regressor import MasaRegressor
@@ -130,3 +131,11 @@ def test_all_zero_weight_minibatch_is_skipped(monkeypatch):
     )
 
     assert np.isfinite(fitted.predict(X)).all()
+
+
+@pytest.mark.parametrize("folds", [{}, dict(validation_folds=2, n_ens=2, restore_best=True)])
+def test_sample_weight_and_class_weight_leave_no_row(folds):
+    X, y = np.arange(48.0)[:, None], np.arange(48) % 2
+    model = MasaClassifier(class_weight={0: 0}, n_epochs=1, device="cpu", **folds)
+    with pytest.raises(ValueError, match="class_weight.*no row"):
+        model.fit(X, y, sample_weight=1 - y)

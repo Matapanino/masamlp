@@ -70,9 +70,11 @@ class _RealPack(BaseEstimator):
 
     def _template(self) -> BaseMasaModel:
         if self.estimator is not None:
-            kinds = MasaClassifier, MasaRegressor
-            if not isinstance(self.estimator, kinds):
-                raise TypeError(f"RealPack has no kind for {type(self.estimator).__name__}")
+            kind = MasaClassifier if self._task == "classification" else MasaRegressor
+            if not isinstance(self.estimator, kind):
+                raise TypeError(
+                    f"{type(self).__name__} has no kind for {type(self.estimator).__name__}"
+                )
             return clone(self.estimator)
         params = {**realmlp_td_params(self._task), "n_epochs": 32, "ens_mode": "vectorized"}
         return (MasaClassifier if self._task == "classification" else MasaRegressor)(**params)
@@ -142,11 +144,6 @@ class _RealPack(BaseEstimator):
             raise ValueError("RealPack needs a shared eval_set; use validation_folds=None")
         if candidates.n_epochs < 1:
             raise ValueError("RealPack selects a best epoch, so the estimator needs n_epochs >= 1")
-        if candidates.snapshots is not None:
-            raise ValueError(
-                "RealPack ranks and refits members by their best epoch; its estimator needs "
-                "snapshots=None"
-            )
         if candidates.epoch_selection != "member":
             raise ValueError("RealPack ranks members one by one; use epoch_selection='member'")
         members = self._sample(candidates)
@@ -243,8 +240,9 @@ class _RealPack(BaseEstimator):
         """Train the selected members on ``X``, without validation data.
 
         Returns a new, ordinary estimator. Every member keeps its seed and its
-        settings and stops at its selected epoch of the same schedule. More
-        rows still mean more optimizer steps per epoch.
+        settings and stops at its selected epoch of the same schedule. With
+        ``snapshots``, it repeats its mixture with the same weights and stops
+        at the last epoch in it.
         """
         check_is_fitted(self, "estimator_")
         return self.estimator_.refit(
@@ -270,6 +268,9 @@ def _keep_members(est: BaseMasaModel, chosen: list[int]) -> BaseMasaModel:
         "_member_results",
     ):
         setattr(result, name, [getattr(est, name)[j] for j in chosen])
+    if est.snapshot_weights_ is not None:
+        result.snapshot_weights_ = [est.snapshot_weights_[j] for j in chosen]
+        result._snapshot_models = [est._snapshot_models[j] for j in chosen]
     result.model_ = result.models_[0]
     result.resolved_model_params_ = result.resolved_member_model_params_[0]
     result.evals_result_ = result.member_evals_results_[0]
@@ -299,9 +300,10 @@ class RealPackClassifier(ClassifierMixin, _RealPack):
             RealMLP-TD recipe with 32 epochs, trained vectorized.
         n_members: Configurations to train.
         top_k: Members kept for prediction and :meth:`refit`.
-        selection: ``"top-k"`` ranks members by their own validation score;
+        selection: ``"top-k"`` ranks members by the score of their best epoch;
             ``"greedy"`` adds the member that helps the averaged prediction
-            most, ``top_k`` times, without repeats.
+            most, ``top_k`` times, without repeats. With ``snapshots``, that
+            prediction averages the members' mixtures of epochs.
         search_space: Setting name to a list of choices or a scipy
             distribution. Names in ``MEMBER_PARAM_KEYS`` are training settings,
             all others go to ``model_params``. ``None`` uses

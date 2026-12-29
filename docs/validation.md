@@ -26,12 +26,28 @@ search.best_iteration_, search.best_score_      # the best epoch, counted from 0
 final = search.refit(X, y)
 ```
 
+An `eval_set` alone chooses no epoch: without `restore_best`, `early_stopping_rounds` or
+`snapshots`, `fit` only records its scores and keeps the last epoch. It warns if the first metric
+was more than 5% better at an earlier one. The AUC seldom falls that far, so silence says little there.
+
 `refit` trains a copy on all rows and stops it at the epoch that validated best,
 member by member for an ensemble. The learning-rate schedule keeps its original
 length: if epoch 40 of 100 was best, `refit` runs the first 40 epochs of the
 100-epoch schedule. With more rows, each epoch has more optimizer steps, unless
 all rows were one batch in the original fit: then they are in `refit` too.
+Leave it so: on 42 public tables, a larger batch that brought the number of steps back to that
+of the first fit raised test loss by 0.9% on average, and lowered it in only 18 of 40 groups of tables.
 `batch_size="auto"` keeps the size it chose for the original fit.
+
+With [`snapshots`](parameters.md#several-epochs-of-one-fit), the copy repeats the mixture.
+For example, with `snapshot_weights_ == [{51: 0.3, 119: 0.7}]` it trains once for 119 epochs.
+It gives the prediction after 51 epochs a weight of 0.3 and the last one 0.7. Each member
+keeps its own epochs and weights, also after `validation_folds`. To repeat only the best
+epoch, call `search.set_params(snapshots=None)` before `refit`, on the original fit.
+
+A refit on all rows leaves none to score it. Keep test rows separate, as above.
+[Average the first fit with its refit](parameters.md#keep-the-first-fit-or-refit) if you can keep
+both. With `snapshots`, the mean beat the first fit on 41 of 42 public tables, the refit alone on 30.
 
 With a `validation_fraction` the `eval_set` is not needed: `fit` then holds out this share of its
 rows, drawn at random, and `refit` trains on them too. Rows that belong together, or are in time
@@ -63,8 +79,9 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   same folds, and all regressors do. For any other blend, such as a classifier with a
   regressor, another target or another library, give the others `cv=fitted.splits_`.
 - **Scores.** With `restore_best`, `early_stopping_rounds` or `snapshots` the held-out rows also
-  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are. It is
-  clean without these, or if the estimator has a `validation_fraction`: every fold then chooses
+  choose the epochs, so `oof_score_` is slightly too good, the more so the fewer they are, and a
+  model that learns from `oof_prediction_` meets the labels there in part. Neither happens
+  without these options, nor with a `validation_fraction` on the estimator: every fold then chooses
   on this share of its own training rows, which costs it these rows.
   `sample_weight` counts in the training only, but rows of weight 0 are not scored.
 - **Columns made from targets.** In all these cases a column of `X` must not be made from the
@@ -102,7 +119,7 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
   that are not in the table.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
-  `i` chose. Without `restore_best` or `early_stopping_rounds` no epoch was chosen: use
+  `i` chose. Without `restore_best`, `early_stopping_rounds` or `snapshots` no epoch was chosen: use
   `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. Give either one what `cross_fit`
   got for the fit, such as `sample_weight`, `ple_bins` and `init_model`; `refit` takes no
   `callbacks`.
@@ -222,10 +239,12 @@ model.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], checkpoint_dir="run1"
 ```
 
 If the machine goes away, run the same lines again. The fit continues after the
-last saved epoch and ends at the same model as a fit that was never interrupted;
-members that had finished are loaded. This needs the same data, settings and
-masamlp version. Otherwise you get an error that names what differs, instead of the
-old model. On another kind of device the fit goes on without an error, but with other
+last saved epoch and loads members that had finished. With `device="cpu"` it ends at the same
+model as a fit that was never interrupted. On an Apple GPU, which `device="auto"` takes on a Mac,
+even two uninterrupted fits [can differ](devices.md#reproducibility).
+
+Continuing needs the same data, settings and masamlp version. Otherwise you get an error that
+names what differs, instead of the old model. On another kind of device the fit goes on without an error, but with other
 dropout masks and rounding.
 
 A custom objective, metric or `batch_transform` is compared too: its code, the
@@ -284,3 +303,25 @@ each later one would stop after its first epoch and still count in the mean. The
 exception instead, and go on with the same call and `checkpoint_dir`. A fit that a callback
 stopped continues with the same call if it had a `checkpoint_dir`. That also holds when the call
 was interrupted later: members stopped before then train on until the callback stops them again.
+
+The deadline above is one for all fits that get this function. In a search, the first of them
+would use it up, and every later one would stop after one epoch. Start the clock with each fit
+there:
+
+```python
+from sklearn.model_selection import GridSearchCV
+
+started = [0.0]
+
+def one_minute(info):
+    if info.epoch == 0:
+        started[0] = monotonic()
+    if monotonic() > started[0] + 60:
+        info.stop()
+
+model = MasaClassifier(**params, validation_fraction=0.2, restore_best=True)
+search = GridSearchCV(model, {"weight_decay": [0.0, 0.02]}, cv=3, scoring="neg_log_loss")
+search.fit(X, y, callbacks=[one_minute])
+```
+
+Which epoch such a fit reaches depends on the machine, so its results do not repeat exactly.

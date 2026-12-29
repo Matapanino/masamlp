@@ -970,16 +970,123 @@ def test_what_does_not_work_says_so(data):
                           (dict(n_ens=2, member_params=[{}, {"stop_epoch": 9}]), 1)):
         with pytest.raises(ValueError, match=f"snapshots.*member {member} .*stop_epoch=9"):
             MasaClassifier(**_KW, **stops, snapshots=[10, 20]).fit(x, y, **fit)
-    with pytest.raises(ValueError, match="RealPack.*snapshots=None"):
-        RealPackClassifier(MasaClassifier(**_KW, snapshots="cycle"), n_members=2, top_k=1).fit(
-            x, y, **fit)
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_refit_mixes_separate_stops_on_all_rows(data, monkeypatch, mode):
+    x, y, xv, _ = data
+    w = np.linspace(1, 3, len(y))
+    # Each fold gives its member different epochs. No best epoch has to count.
+    weights = [{2: 0.3, 4: 0.7}, {3: 0.8, 5: 0.2}]
+    choices = iter(weights)
+    monkeypatch.setattr(snapshots_mod, "choose_weights", lambda *args: next(choices))
+    metric = make_metric(lambda y, p: 0.0, name="constant", minimize=True)
+    kw = dict(**_KW, n_ens=2, ens_mode=mode, ema_decay=0.8, eval_every=7, eval_metric=metric)
+    est = MasaClassifier(**kw, snapshots=[2, 3, 4, 5], validation_folds=2).fit(x, y, w)
+    assert est.snapshot_weights_ == weights and est.best_iterations_ == [0, 0]
+    again = est.refit(x, y, w)
+    assert again.validation_folds is None and not again.evals_result_
+    assert again.best_iterations_ == [3, 4] and again.best_scores_ == [None, None]
+    assert again.snapshot_weights_ == weights
+    assert [set(nets) for nets in again._snapshot_models] == [{2}, {3}]
+    stops = {e: MasaClassifier(**kw, stop_epoch=e).fit(x, y, w) for e in (2, 3, 4, 5)}
+    for i, mix in enumerate(weights):
+        want = sum(weight * stops[e].predict_proba_members(xv)[:, i, 1].astype(np.float64)
+                   for e, weight in mix.items())
+        np.testing.assert_array_equal(again.predict_proba_members(xv)[:, i, 1],
+                                      want.astype(np.float32))
+        last = stops[max(mix)].models_[i].state_dict()
+        for name, value in again.models_[i].state_dict().items():
+            assert torch.equal(value, last[name])
+
+
+def test_refit_shares_the_new_retrieval_rows(data, monkeypatch):
+    x, y, xv, yv = data
+    kw = {**_KW, "model": "tabr", "model_params": _RETRIEVAL["tabr"], "n_epochs": 5,
+          "learning_rate": 0.01, "ema_decay": 0.8}
+    monkeypatch.setattr(snapshots_mod, "choose_weights", lambda *args: {1: 0.4, 3: 0.6})
+    est = MasaClassifier(**kw, snapshots=[1, 3]).fit(x[:60], y[:60], eval_set=[(xv, yv)])
+    again = est.refit(x, y)
+    assert len(again.model_.cand_x_num) == len(x)
+    assert again._snapshot_models[0][1].cand_x_num is again.model_.cand_x_num
+    stops = {e: MasaClassifier(**kw, stop_epoch=e).fit(x, y) for e in (1, 3)}
+    want = sum(weight * stops[e].predict_proba(xv)[:, 1].astype(np.float64)
+               for e, weight in est.snapshot_weights_[0].items())
+    np.testing.assert_array_equal(again.predict_proba(xv)[:, 1], want.astype(np.float32))
+
+
+def test_refit_can_stop_before_the_first_named_snapshot(numbers):
+    x, y, xv, yv = numbers
+    metric = make_metric(lambda y, p: 0.0, name="constant", minimize=True)
+    est = MasaRegressor(**_KW, snapshots=[3, 5], eval_metric=metric).fit(
+        x, y, eval_set=[(xv, yv)])
+    assert est.snapshot_weights_ == [{1: 1.0}]
+    again = est.refit(x, y)
+    assert again.stop_epoch == 1 and again._snapshot_models == [{}]
+    plain = MasaRegressor(**_KW, stop_epoch=1).fit(x, y)
+    np.testing.assert_array_equal(again.predict(xv), plain.predict(xv))
+
+
+def test_refit_repeats_after_saving_and_loading(data, tmp_path, three_epochs):
+    x, y, xv, yv = data
+    est = MasaClassifier(**_KW, snapshots="cycle").fit(x, y, eval_set=[(xv, yv)])
+    again = est.refit(x, y)
+    again.save_model(str(tmp_path))
+    loaded = MasaClassifier.load_model(str(tmp_path))
+    for model in (again, loaded):
+        assert model.snapshots == "cycle"
+        repeated = model.refit(x, y)
+        assert repeated.snapshot_weights_ == est.snapshot_weights_
+        np.testing.assert_array_equal(repeated.predict_proba(xv), again.predict_proba(xv))
+        with pytest.raises(ValueError, match="snapshots requires eval_set"):
+            model.fit(x, y)
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_refit_resumes_only_with_the_same_epochs(data, tmp_path, monkeypatch, mode):
+    x, y, xv, yv = data
+    kw = dict(**_KW, n_ens=2, ens_mode=mode, snapshots="cycle", ema_decay=0.8)
+    est = MasaClassifier(**kw).fit(x, y, eval_set=[(xv, yv)])
+    est.snapshot_weights_ = [{2: 0.4, 5: 0.6}, {5: 0.3, 11: 0.7}]
+    whole = est.refit(x, y)
+    save = sklearn_mod.FitCheckpoint.save
+
+    def interrupt(checkpoint, state):
+        save(checkpoint, state)
+        if state["epochs"] == 3:
+            raise _Interrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sklearn_mod.FitCheckpoint, "due", lambda self: True)
+        patch.setattr(sklearn_mod.FitCheckpoint, "save", interrupt)
+        with pytest.raises(_Interrupt):
+            est.refit(x, y, checkpoint_dir=tmp_path)
+    for _ in range(2):
+        resumed = est.refit(x, y, checkpoint_dir=tmp_path)
+        np.testing.assert_array_equal(resumed.predict_proba_members(xv),
+                                      whole.predict_proba_members(xv))
+    state = torch.load(tmp_path / "member000.pt", weights_only=True)
+    kept = state["snapshots"]
+    if mode == "vectorized":
+        assert [set(s) for s in kept] == [{2}, {5}]
+    else:
+        assert set(kept) == {2}
+    est.snapshot_weights_[1] = {2: 0.3, 11: 0.7}  # same stops, other intermediate epoch
+    with pytest.raises(ValueError, match="another fit"):
+        est.refit(x, y, checkpoint_dir=tmp_path)
+
+
+def test_refit_needs_a_fit_that_chose_snapshot_weights(data):
+    x, y, xv, yv = data
+    est = MasaClassifier(**_KW, restore_best=True).fit(x, y, eval_set=[(xv, yv)])
+    est.set_params(snapshots="cycle")
+    with pytest.raises(ValueError, match="fitted without snapshots.*fit again.*snapshots=None"):
+        est.refit(x, y)
 
 
 def test_refit_repeats_the_best_epoch_only(data):
     x, y, xv, yv = data
     est = MasaClassifier(**_KW, snapshots="cycle").fit(x, y, eval_set=[(xv, yv)])
-    with pytest.raises(ValueError, match="snapshots=None"):
-        est.refit(x, y)
     want = MasaClassifier(**_KW, stop_epoch=est.best_iteration_ + 1).fit(x, y).predict_proba(xv)
     mixture = est.predict_proba(xv)
     again = est.set_params(snapshots=None).refit(x, y)
@@ -1000,8 +1107,9 @@ def test_a_subclass_that_fixes_the_option_can_be_refit(data):
 
     x, y, xv, _ = data
     est = Mixed().fit(x, y)
-    with pytest.raises(ValueError, match=r"set_params\(snapshots=None\).*model\.snapshots = None"):
-        est.refit(x, y)
+    mixed = est.refit(x, y)
+    assert isinstance(mixed, Mixed) and mixed.snapshots == "cycle"
+    assert mixed.snapshot_weights_ == est.snapshot_weights_ and mixed.validation_fraction is None
     est.snapshots = None
     want = MasaClassifier(**_KW, stop_epoch=est.best_iteration_ + 1).fit(x, y)
     np.testing.assert_array_equal(est.refit(x, y).predict_proba(xv), want.predict_proba(xv))
@@ -1079,3 +1187,33 @@ def test_several_devices(data, monkeypatch):
     sharded.device = "auto"
     np.testing.assert_allclose(sharded.predict_proba(xv), alone.predict_proba(xv), atol=1e-6)
     assert seen == [sum(map(len, alone.snapshot_weights_))]
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_refit_keeps_the_epochs_of_the_mixture_if_a_subclass_adds_an_eval_set(monkeypatch, mode):
+    class Watched(MasaRegressor):
+        def fit(self, X, y, sample_weight=None, eval_set=None, **kw):
+            return super().fit(X, y, sample_weight, eval_set or [(X[:40], y[:40])], **kw)
+
+    X = np.random.default_rng(3).normal(size=(120, 4)).astype(np.float32)
+    y = X[:, 0] - X[:, 1] * X[:, 2]
+    # Epoch 7 is not among the snapshots, like a best epoch.
+    monkeypatch.setattr(snapshots_mod, "choose_weights", lambda *args: {3: 0.25, 7: 0.5, 9: 0.25})
+    kw = {**_KW, "n_epochs": 12, "snapshots": [3, 7, 9], "n_ens": 2, "ens_mode": mode}
+    refits = []
+    for kind in (MasaRegressor, Watched):
+        fitted = kind(**kw).fit(X[:90], y[:90], eval_set=[(X[90:], y[90:])])
+        fitted.snapshots = [3, 6, 9]
+        refits.append(fitted.refit(X, y).predict(X))
+    np.testing.assert_allclose(refits[1], refits[0], atol=1e-6)
+
+
+@pytest.mark.parametrize("n_ens", [1, 3])
+def test_refit_after_another_n_ens_is_an_error(n_ens):
+    X = np.random.default_rng(3).normal(size=(60, 3))
+    model = MasaRegressor(**{**_KW, "n_epochs": 6}, snapshots=[2, 4], n_ens=2)
+    model.fit(X[:40], X[:40, 0], eval_set=[(X[40:], X[40:, 0])])
+    with pytest.raises(ValueError, match=f"n_ens=2, and it is {n_ens}"):
+        model.set_params(n_ens=n_ens).refit(X, X[:, 0])
+    with pytest.raises(ValueError, match=f"n_ens=2, and it is {n_ens}"):
+        model.set_params(snapshots=None).refit(X, X[:, 0])

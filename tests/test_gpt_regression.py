@@ -100,6 +100,15 @@ def test_init_model_reaches_new_labels():
         assert [edges, points] == before  # all else belongs to the network
 
 
+def test_init_model_that_knows_one_label():
+    X, _ = _table(60)
+    first = MasaRegressor(**{**_KW, "n_epochs": 1}).fit(X, np.full(60, 2.5))
+    again = MasaRegressor(**{**_KW, "n_epochs": 1}).fit(X, np.full(60, 2.5), init_model=first)
+    np.testing.assert_allclose(again.predict(X), 2.5)
+    with pytest.raises(ValueError, match="init_model.*one value"):
+        MasaRegressor(**_KW).fit(X, np.arange(60.0), init_model=first)
+
+
 def test_one_value_of_the_label():
     X, _ = _table(60)
     model = MasaRegressor(**{**_KW, "n_epochs": 1}).fit(X, np.full(60, 2.5))

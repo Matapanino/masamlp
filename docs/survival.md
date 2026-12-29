@@ -49,21 +49,24 @@ not negative. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give
 form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
-estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, and
-its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
+estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, mixes
+several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
 warn. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
 of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
-classification without label smoothing. They are a starting point, not a tuned setting.
+classification. They are a starting point, not a tuned setting.
 
 ## Next to a Cox regression
 
 Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. On held-out
 rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
 such a regression, whose penalty was chosen within the training rows. The networks were those of
-`realmlp_td_params("survival")` with 48 epochs or more, each with another quarter of the rows to
-choose its epoch. One that no epoch made better on them than the curve of all rows was replaced by
-that curve.
+`realmlp_td_params("survival")`, each with another quarter of the rows to choose its epoch, as from
+[`cross_fit(..., cv=4)`](#one-fit-per-fold). They had `n_epochs=48`, and more on small tables, so that
+each trained for at least 384 batches of 32 to 256 rows. If no epoch of a network had a better
+`"survival_nll"` on its validation rows than the Kaplan-Meier curve of its training rows, we took
+that curve instead. `evaluate(X_valid, y_valid, "ipa")` tells you much the same: at 0 or below, the
+network predicts no better than that curve.
 
 | Events in the table | Tables | Network against regression | Mean of both curves against regression |
 |---|---|---|---|
@@ -74,6 +77,49 @@ In the second row one table, check times of software packages, makes about half 
 Over all 52 tables neither the network nor boosted trees with the Cox loss nor a random survival
 forest could be told apart from the regression. With fewer than 1,000 events the trees and the
 forest were about 1% worse than it.
+
+For the mean, ask both models for the same times and average the probabilities:
+`(net.predict_survival_function(new, times) + cox) / 2`, where `cox` holds the curves of the
+regression as an array with a row for each row of `new` and a column for each time. `evaluate` scores
+only a fitted model. For the mean, `integrated_brier_score` of scikit-survival takes such an array.
+
+## Several epochs of one fit
+
+With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
+and at the ends of the learning-rate cycles. A network trains once, as without it, and chooses
+its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows by the first
+`eval_metric`. For `"survival_nll"`, the default, this is the score that `evaluate` gives the mixture;
+[the other metrics](#metrics) are computed in another way during the fit, so by `evaluate` the mixture can be worse
+than the best epoch. Scores in `evals_result_` can differ from `evaluate` even for `"survival_nll"`,
+with TabM and with a network that is far too sure of itself. `objective="cox"` refuses `snapshots`,
+because every epoch would need a baseline curve of its own.
+
+```python
+from masamlp import realmlp_td_params
+
+mixed = MasaSurvival(**realmlp_td_params("survival"), snapshots="cycle", validation_fraction=0.25)
+mixed.fit(X[:800], (time[:800], event[:800]))
+mixed.predict_survival_function(new, [0.5, 1])
+```
+
+Compared with the best epoch alone, on 52 public tables in 46 groups (five folds, RealMLP-TD,
+at least 48 epochs), the integrated Brier score was
+
+- 0.6% lower for one network, and lower in 44 of the 46 groups;
+- 0.3% lower for the mean of four networks, and lower in 40.
+
+The gain was larger where events are few: 0.9% for one network on tables with less than 200, 0.6% up
+to 999, and 0.4% on those with 1,000 or more. For one network no table got worse by more than 0.1%,
+and for the mean of four the worst one by 0.2%. The weights matter: in an earlier run on these tables
+a plain mean of the same epochs was 1.0% worse than the best epoch alone. One network that mixes its
+epochs is still 0.8% behind the mean of four that do not.
+
+**Refit, or more networks?** `refit` repeats the mixture on all rows, with the same epochs and
+weights. For classes and numbers that is [mostly a gain](parameters.md#keep-the-first-fit-or-refit).
+Here it was none: the score of the refit was 0.1% higher than that of the first fit for one network,
+lower in only 19 of the 46 groups, and the same for the mean of four. Spend the time on networks that
+hold out different rows instead, as from [`cross_fit`](#one-fit-per-fold), and average their curves:
+with `snapshots`, two of them were 0.7% better than one and four were 1.0% better, on all 52 tables.
 
 ## Limits
 
@@ -92,8 +138,8 @@ forest were about 1% worse than it.
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported, nor are times that are only
   known to lie between two visits.
-- The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the option
-  `snapshots` and the `RealPack` estimators.
+- The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the
+  `RealPack` estimators.
 
 ## Rows that enter late
 
@@ -191,7 +237,7 @@ both = CompetingRisks(one, causes=[1, 2]).fit(X[:800], y[:800])
 both.score(X[800:], y[800:])                          # to compare settings: larger is better
 both.evaluate(X[800:], y[800:], times=[0.5, 1, 2])    # the error by cause: smaller is better
 both.evaluate(X[800:], y[800:], "auc", times=1)       # who has it until 1: larger is better
-final = both.refit(X, y)                              # all rows, each cause to its best epoch
+final = both.refit(X, y)                              # all rows, each cause to its best epoch(s)
 risk = final.predict_cumulative_incidence(X, [0.5, 1])  # (rows, causes, times)
 risk[:, 0, 1]                                         # a relapse until 1: the first cause
 final.predict_survival_function(X, [0.5, 1])          # neither until then
@@ -227,8 +273,8 @@ own. For a rare cause that may be nothing: in made-up tables with about 28 event
 curves were no better than one curve for all rows, and with about 140 events (and 14 intervals)
 12 % better.
 
-**Settings.** Every cause gets its own best epoch, on the same validation rows. `refit` keeps
-these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
+**Settings.** Every cause gets its own best epoch, or with `snapshots` its own mixture of epochs,
+on the same validation rows. `refit` keeps these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
 `stop_epoch`, `lr_scheduler`, `n_ens` or first `eval_metric` is an error, because the epochs were
 chosen with the old one. Another `learning_rate` or `batch_size` is not, but other epochs may be
 the best with it: fit again after a large change. The causes are trained one after the other: a
@@ -412,7 +458,7 @@ event in the first year. The option does not change the training, and
 `n_intervals=None` takes a tenth of the number of events, at least 2 and at most 6. The intervals
 end at event times and hold the same share of the events, because the events of an interval decide
 how well its factor can be learned. With up to 30 of them the `"ibs"` was 0.8% higher on average over
-52 public tables, lower on 5 and higher on 41. Ends on the same time are merged, so with few
+52 public tables: lower on 5, higher on 41 and the same on 6. Ends on the same time are merged, so with few
 distinct times there are fewer intervals. After a start from an `init_model` with `"hazard"` they are its
 intervals, up to the end of the last one, and hold other shares of the events. If you set no
 `times`, `times_` holds the ends up to `watched_until_`, and that time instead of those after it.

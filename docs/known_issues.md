@@ -1,7 +1,7 @@
 # Known issues
 
 - **KI-001 — eval_set does not accept weights.** `eval_set=[(X, y, w)]`
-  raises; metrics are unweighted in 0.1.x. Roadmap: weighted metric
+  raises; metrics are unweighted. Roadmap: weighted metric
   contract.
 - **KI-002 — torch.compile on hosts without a working C++ toolchain.**
   Inductor fails lazily at the first training step; masaMLP catches this and
@@ -10,17 +10,21 @@
   images).
 - **KI-003 — MPS trains in float32 only.** AMP and `torch.compile` are
   gated off on MPS; requesting `amp=True` on MPS warns and runs float32.
-- **KI-004 — cross-device reproducibility.** Same seed on the same device
-  is reproducible; CPU vs CUDA vs MPS results differ by accumulated float
-  error (documented, not fixable). The same applies to multi-GPU sharded
-  ensembles (0.3.0): reproducible for a fixed GPU topology, expected — but
-  not guaranteed — to match a single-device run on identical GPU models.
+- **KI-004 — cross-device reproducibility.** On a Mac, `device="auto"` can select
+  the Apple GPU (MPS), where fits can differ even with the same seed.
+  Use `device="cpu"` with the same seed and thread settings for repeatable results.
+  Results differ across devices. Multi-GPU sharded ensembles (0.3.0) are
+  reproducible for a fixed GPU topology. They are expected but not guaranteed
+  to match a single-device run on identical GPU models.
 - **KI-005 — a number and its text are one category.** `1` and `"1"` in the
   same column collide. Consistent across fit and transform, but a semantic
   surprise for mixed-type columns. Equal numbers are one category whatever the
-  dtype (`1`, `1.0`). Integers beyond 2**53 lose digits when pandas turns their
-  column into floats, for example because a cell is missing, and are then
-  unknown: keep such ids as strings or in an `Int64` column.
+  dtype (`1`, `1.0`). Integers beyond `2**53` can lose digits when pandas turns
+  their column into floats, for example because a cell is missing. A rounded id can
+  take the code of its neighbour or be unknown. Keep such ids as strings or in an
+  `Int64` column.
+  Dates used as categories are compared by their text, including the UTC offset, so keep one time zone.
+  With `cat_missing="category"`, the text `"__nan__"` is read as missing.
 - **KI-007 — virtualized macOS reports MPS but cannot allocate.** GitHub
   Actions macos-14 runners return `mps.is_available() == True` yet fail on
   the first allocation. `resolve_device` probes with a real allocation

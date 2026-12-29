@@ -1,5 +1,6 @@
 import json
 import os
+import pickle
 import shutil
 import warnings
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from sklearn.base import clone
 
 from masamlp import CompetingRisks, MasaSurvival
 from masamlp.classifier import MasaClassifier
@@ -290,3 +292,41 @@ def test_competing_risks_of_another_class_say_so_before_they_are_saved(tmp_path,
     with pytest.raises(TypeError, match="Mine.*estimators_"):
         model.save_model(tmp_path / "m")
     assert not (tmp_path / "m").exists()
+
+
+@pytest.mark.parametrize("name", ["resnet", "tab_transformer"])
+def test_a_program_with_another_default_dtype(tmp_path, name):
+    X = np.random.default_rng(0).normal(size=(40, 3))
+    X[:, 2] = np.arange(40) % 3
+    y = np.arange(40) % 2
+    new = MasaClassifier(model=name, n_epochs=2, device="cpu", categorical_features=[2])
+    est = clone(new).fit(X, y)
+    est.save_model(tmp_path)
+    torch.set_default_dtype(torch.float64)
+    try:
+        loaded = MasaClassifier.load_model(tmp_path)
+        again = clone(new).fit(X, y)
+        assert torch.get_default_dtype() == torch.float64
+    finally:
+        torch.set_default_dtype(torch.float32)
+    for other in (loaded, again):
+        np.testing.assert_array_equal(other.predict_proba(X), est.predict_proba(X))
+
+
+def test_loading_leaves_the_random_numbers_alone(tmp_path):
+    X = np.arange(40.0)[:, None]
+    MasaRegressor(n_epochs=1, device="cpu").fit(X, X[:, 0]).save_model(tmp_path)
+    torch.manual_seed(5)
+    want = torch.rand(3)
+    torch.manual_seed(5)
+    MasaRegressor.load_model(tmp_path)
+    assert torch.equal(torch.rand(3), want)
+
+
+@pytest.mark.parametrize("name", ["modernnca", "tabr"])
+def test_a_pickle_does_not_hold_the_encoded_training_rows(name):
+    X = np.random.default_rng(0).normal(size=(200, 4))
+    est = MasaClassifier(model=name, n_epochs=1, device="cpu").fit(X, np.arange(200) % 2)
+    before, p = len(pickle.dumps(est)), est.predict_proba(X)
+    assert len(pickle.dumps(est)) == before
+    np.testing.assert_array_equal(pickle.loads(pickle.dumps(est)).predict_proba(X), p)

@@ -135,9 +135,10 @@ class TrainerConfig:
     optimizer_fused: bool = False
     # Optional executed-epoch count; n_epochs remains the schedule horizon.
     stop_epoch: int | None = None
-    # Epochs whose predictions are mixed with the best one's: "cycle" (of lr_scheduler), or
-    # numbers of finished epochs. Only with early_stopping_rounds, which finds the best one.
+    # Candidate epochs for a mixture: "cycle" (of lr_scheduler), or finished epoch counts.
     snapshots: str | Sequence[int] | None = None
+    # A refit keeps these earlier epochs per member. Its last one stays in the model.
+    refit_epochs: tuple[int, ...] | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -1180,13 +1181,16 @@ class Trainer:
                 epoch % config.eval_every == 0 or last or epoch + 1 in always_due
             )
             saved_params = None
-            if ema_params is not None and (due or on_epoch is not None):
+            keep = config.refit_epochs is not None and epoch + 1 in config.refit_epochs
+            if ema_params is not None and (due or keep or on_epoch is not None):
                 saved_params = _swap_in_params(model, ema_params)
             if due:
                 if not evaluate(epoch):
                     break
-                if epoch + 1 in keep_after or (keep_last and (last or should_stop)):
-                    kept[epoch + 1] = on_cpu(current_state())
+                if config.refit_epochs is None:
+                    keep = epoch + 1 in keep_after or (keep_last and (last or should_stop))
+            if keep:
+                kept[epoch + 1] = on_cpu(current_state())
 
             if config.verbose > 0 and (epoch % config.verbose == 0 or last):
                 parts = [f"[{epoch}] train_loss: {epoch_loss_val:.5f}"]

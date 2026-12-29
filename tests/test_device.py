@@ -325,3 +325,66 @@ def test_mps_smoke(reg_data):
     rmse = float(np.sqrt(np.mean((m.predict(X_test) - y_test) ** 2)))
     baseline = float(np.sqrt(np.mean((y_test - y.mean()) ** 2)))
     assert rmse < baseline
+
+
+def test_overlapping_single_precision_restores_first_dtype():
+    # The first fit exits while the second is still inside the context.
+    from masamlp.core.device import single_precision
+
+    before = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        first, second = single_precision(), single_precision()
+        first.__enter__()
+        second.__enter__()
+        first.__exit__(None, None, None)
+        during = torch.get_default_dtype()
+        second.__exit__(None, None, None)
+        assert during == torch.float32
+        assert torch.get_default_dtype() == torch.float64
+    finally:
+        torch.set_default_dtype(before)
+
+
+def test_single_precision_after_the_program_changed_the_default():
+    from masamlp.core.device import single_precision
+
+    before = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        with single_precision():
+            torch.set_default_dtype(torch.float64)
+            with single_precision():  # a second fit, in another thread
+                assert torch.get_default_dtype() == torch.float32
+        assert torch.get_default_dtype() == torch.float64
+        torch.set_default_dtype(torch.float32)
+        with single_precision():
+            torch.set_default_dtype(torch.float64)
+        assert torch.get_default_dtype() == torch.float64
+    finally:
+        torch.set_default_dtype(before)
+
+
+@pytest.mark.parametrize("outer_ends_first", [False, True])
+def test_a_block_in_double_precision_during_a_fit(outer_ends_first):
+    from masamlp.core.device import single_precision
+
+    before = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        outer, inner = single_precision(), single_precision()
+        outer.__enter__()
+        torch.set_default_dtype(torch.float64)  # the program, for a while
+        inner.__enter__()
+        assert torch.get_default_dtype() == torch.float32
+        if outer_ends_first:
+            outer.__exit__(None, None, None)
+            assert torch.get_default_dtype() == torch.float32
+        inner.__exit__(None, None, None)
+        assert torch.get_default_dtype() == torch.float64  # the block goes on
+        torch.set_default_dtype(torch.float32)
+        if not outer_ends_first:
+            outer.__exit__(None, None, None)
+        assert torch.get_default_dtype() == torch.float32
+    finally:
+        torch.set_default_dtype(before)

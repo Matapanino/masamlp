@@ -49,9 +49,11 @@ def find_label_bins(
     y, w = y.numpy()[w > 0, 0], w[w > 0]
     if start is not None:
         edges, points = start
+        low, high = float(y.min()), float(y.max())
         if len(points) > 1:
-            low, high = float(y.min()), float(y.max())
             points = [min(points[0], low), *points[1:-1], max(points[-1], high)]
+        elif not np.allclose([low, high], points):
+            raise ValueError("init_model knows one value of the label, so it cannot learn others")
         return [edges, points]
     n_bins = int(np.clip(np.sqrt(len(y)), 16, _LABEL_BINS))
     distinct, order = np.unique(y), np.argsort(y)

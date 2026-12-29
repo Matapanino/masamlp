@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import pickle
 import warnings
@@ -21,10 +22,12 @@ from masamlp import (
     MasaRegressor,
     MasaSurvival,
     RealPackRegressor,
+    cross_fit,
     make_metric,
 )
 from masamlp.core.metrics import UndefinedMetricError, get_metric
 from masamlp.core.objectives import CoxPartialLikelihood, GroupedHazard
+from masamlp.core.snapshots import choose_weights
 from masamlp.core.survival import (
     ConcordanceIndex,
     IntegratedBrier,
@@ -897,6 +900,20 @@ def test_every_form_of_the_target_gives_the_same_model():
         np.testing.assert_array_equal(fit, fits[0])
 
 
+@pytest.mark.parametrize("column", [0, 1, 2])
+@pytest.mark.parametrize("validation", [False, True])
+def test_missing_object_target(column, validation):
+    X, time, event, _ = table()
+    bad = np.column_stack([np.zeros(len(X)), time, event]).astype(object)
+    bad[0, column] = pd.NA
+    model = MasaSurvival(**UNTRAINED)
+    with pytest.raises(ValueError, match="y.*missing"):
+        if validation:
+            model.fit(X, (time, event), eval_set=[(X, bad)])
+        else:
+            model.fit(X, bad)
+
+
 @pytest.mark.parametrize("y, message", [
     (np.arange(1.0, 7), "a tuple .time, event."),
     (np.ones((6, 4)), "a tuple .time, event."),
@@ -968,7 +985,7 @@ def test_realpack_has_no_survival_kind():
     X, time, event, _ = table(60)
     alone = MasaSurvival(**STILL)
     for est in (alone, CompetingRisks(alone, causes=[1, 2])):
-        with pytest.raises(TypeError, match=f"RealPack has no kind for {type(est).__name__}"):
+        with pytest.raises(TypeError, match=f"no kind for {type(est).__name__}"):
             RealPackRegressor(est).fit(X, pair(time, event), eval_set=[(X, time)])
     with pytest.raises(ValueError, match="'xrfm' does not work with MasaSurvival.*squared error"):
         MasaSurvival(**{**STILL, "model": "xrfm"}).fit(X, pair(time, event))
@@ -2042,12 +2059,284 @@ def test_the_mean_time_of_rows_that_are_under_way():
     assert len(g) == 1
 
 
-def test_snapshots_as_an_attribute():
+@pytest.mark.parametrize("snapshots", [[1, 2], "cycle"])
+def test_cox_refuses_snapshots_before_training(snapshots):
     X, time, event, _ = table(80)
-    model = MasaSurvival(**{**UNTRAINED, "n_epochs": 3})
-    model.snapshots = [1, 2]
-    with pytest.raises(ValueError, match="does not work with snapshots"):
-        model.fit(X, (time, event))
+    model = MasaSurvival(**STILL, objective="cox", snapshots=snapshots, lr_scheduler="coslog4")
+    with pytest.raises(ValueError, match="snapshots needs objective=.hazard.*baseline"):
+        model.fit(X, (time, event), callbacks=[lambda info: pytest.fail("trained")])
+
+
+def test_snapshots_set_after_fit():
+    X, time, event, _ = table(80)
+    model = MasaSurvival(**STILL, validation_fraction=0.25, restore_best=True).fit(X, (time, event))
+    before = model.predict(X)
+    model.set_params(snapshots=[1, 2])
+    assert clone(model).get_params()["snapshots"] == [1, 2]
+    np.testing.assert_array_equal(before, model.predict(X))
+    with pytest.raises(ValueError, match="fitted without snapshots"):
+        model.refit(X, (time, event))
+
+
+def test_exact_snapshot_likelihood_of_an_epoch_with_large_hazards(monkeypatch):
+    rng = np.random.default_rng(39)
+    X = rng.normal(size=(2300, 4))
+    failure = rng.exponential(np.exp(-X[:, 0] + 0.5 * X[:, 1]))
+    censor = rng.exponential(2, len(X))
+    y = pair(np.minimum(failure, censor), failure <= censor)
+    valid = X[200:300], y[200:300]
+    kw = dict(model="realmlp", n_epochs=8, learning_rate=0.2, random_state=39,
+              device="cpu", n_intervals=1)
+    scored = {}
+
+    def choose(preds, score, minimize):
+        scored.update({e: score(pred) for e, pred in preds.items()})
+        return choose_weights(preds, score, minimize)
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+    best = MasaSurvival(**kw, restore_best=True).fit(X[:200], y[:200], eval_set=[valid])
+    mixed = MasaSurvival(**kw, snapshots=list(range(1, 9))).fit(X[:200], y[:200], eval_set=[valid])
+    assert mixed.evals_result_ == best.evals_result_
+    assert mixed.best_iteration_ == best.best_iteration_
+    assert mixed.evaluate(*valid) <= best.evaluate(*valid) + 1e-9
+    assert len(scored) == 8 and np.isfinite(list(scored.values())).all()
+    assert scored[1] == pytest.approx(best.evals_result_["valid_0"]["survival_nll"][0])
+    second = MasaSurvival(**kw, stop_epoch=2).fit(X[:200], y[:200])
+    assert scored[2] == pytest.approx(second.evaluate(*valid))
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_exact_snapshot_likelihood_with_inner_members(monkeypatch, late):
+    X, time, event, _ = table()
+    y = pair(time, event)
+    if late:
+        y = np.column_stack([0.4 * time, y])
+    valid = X[180:], y[180:]
+    scores = []
+
+    def choose(preds, score, minimize):
+        scores.append(score(0.3 * preds[1] + 0.7 * preds[5]))
+        return {1: 0.3, 5: 0.7}
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+    model = MasaSurvival(
+        model="tabm", model_params={"k": 3, "d": 16, "n_blocks": 1}, device="cpu",
+        n_epochs=5, learning_rate=0.03, snapshots=[1, 5],
+    ).fit(X[:180], y[:180], eval_set=[valid])
+    assert scores == pytest.approx([model.evaluate(*valid)], abs=1e-12)
+
+
+@pytest.mark.parametrize("metric", ["ibs", "c_index"])
+def test_snapshot_weights_use_the_probabilities_scored_during_fit(metric, monkeypatch):
+    X, time, event, _ = table()
+    y = pair(time, event)
+    states, scored = {}, []
+
+    def record(info):
+        assert info.epoch == len(states)  # one pass through the epochs
+        states[info.epoch + 1] = info.state_dict(0)
+
+    def choose(preds, score, minimize):
+        scored.append({e: score(pred) for e, pred in preds.items()})
+        return choose_weights(preds, score, minimize)
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+    model = MasaSurvival(
+        model="tabm", model_params={"k": 3, "d": 16, "n_blocks": 1}, device="cpu",
+        n_epochs=6, learning_rate=0.03, snapshots=list(range(1, 7)), eval_metric=metric,
+    ).fit(X[:180], y[:180], eval_set=[(X[180:], y[180:])], callbacks=[record])
+    history = model.evals_result_["valid_0"][metric]
+    assert len(states) == len(history) == 6
+    assert scored == [{e: history[e - 1] for e in states}]
+    net = copy.deepcopy(model.model_).eval()
+    inputs = tuple(map(torch.from_numpy, model.preprocessor_.transform(X[180:])))
+    best = model.best_iteration_ + 1
+    preds = {}
+    with torch.no_grad():
+        for e in [best, *sorted(states.keys() - {best})]:
+            net.load_state_dict(states[e])
+            preds[e] = model.objective_.transform(net(*inputs)).numpy()
+    measure = model._get_metric(metric)
+
+    def score(probabilities):
+        return measure(y[180:], hazard_from_probabilities(probabilities))
+
+    assert model.snapshot_weights_ == [choose_weights(preds, score, measure.minimize)]
+
+
+@pytest.fixture
+def two_epochs(monkeypatch):
+    # Keep both even where the best epoch alone wins, and give them different weights.
+    def choose(preds, score, minimize):
+        return {1: 0.3, 5: 0.7} if 5 in preds else {1: 1.0}
+
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", choose)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_snapshots_mix_curves_before_conditioning_or_scoring(monkeypatch, late, tmp_path):
+    weights = [{1: 0.3, 5: 0.7}, {1: 0.8, 5: 0.2}]
+    choices = iter(weights)
+    monkeypatch.setattr("masamlp.core.snapshots.choose_weights", lambda *args: next(choices))
+    X, time, event, _ = table(240, grid=10)
+    y = pair(time, event)
+    if late:
+        y = np.column_stack([np.where(np.arange(len(X)) % 2, time * 0.4, 0), y])
+    w = np.linspace(0.5, 2, 180)
+    kw = dict(model="tabm", model_params={"k": 3, "d": 16, "n_blocks": 1}, n_ens=2,
+              n_epochs=5, learning_rate=0.03, device="cpu", times=[0.3, 0.6, 0.9])
+    model = MasaSurvival(**kw, snapshots=[1, 5]).fit(
+        X[:180], y[:180], w, eval_set=[(X[180:], y[180:])]
+    )
+    assert model.snapshot_weights_ == weights
+    stops = {e: MasaSurvival(**kw, stop_epoch=e).fit(X[:180], y[:180], w) for e in (1, 5)}
+    X, y = X[:180], y[:180]
+    steps = model._curve.times
+    start = np.linspace(0.1, 0.4, len(X))
+    grid = start[:, None] + [0.1, 0.3]
+    S = np.zeros((len(X), len(steps)))
+    for member, mixture in enumerate(weights):
+        for epoch, weight in mixture.items():
+            single = copy.copy(stops[epoch])
+            single.models_ = [single.models_[member]]  # still averages its three inner curves
+            S += weight * np.exp(-single._cumulative_hazard(X, steps)) / len(weights)
+    S = np.column_stack([np.ones(len(X)), S])
+
+    def at(t):
+        return S[np.arange(len(X))[:, None], np.searchsorted(steps, t, side="right")]
+
+    conditional = np.minimum(1, S / at(start[:, None]))
+    want = at(grid) / at(start[:, None])
+    np.testing.assert_allclose(model.predict_survival_function(X, grid, alive_at=start), want)
+    np.testing.assert_allclose(model.predict_cumulative_hazard(X, grid, alive_at=start),
+                               -np.log(want), atol=1e-14)
+    median = np.where(conditional[:, 1:] <= 0.5, steps, np.inf).min(axis=1)
+    np.testing.assert_array_equal(model.predict_quantile(X, alive_at=start), median)
+    widths = np.diff(np.minimum(np.r_[0, steps, np.inf], 1.0))
+    np.testing.assert_allclose(model.predict_mean_time(X, 1, alive_at=start), conditional @ widths)
+    curve = at(model.times_)
+    risk = 1 - curve.mean(axis=1)
+    np.testing.assert_allclose(model.predict(X), risk)
+    target = as_survival_target(y)
+    t, d = target.T[:2]
+    c = concordance_index(t, d, risk, entries(target))
+    assert model.score(X, y) == model.evaluate(X, y, "c_index") == c
+    before = np.searchsorted(steps, t)
+    left = S[np.arange(len(X)), before]
+    right = at(t[:, None])[:, 0]
+    size = np.diff(model._curve.total, prepend=0, append=np.inf)[before]
+    likelihood = np.where(d, (left - right) / size, right)
+    if late:
+        likelihood /= at(y[:, :1])[:, 0]
+    else:
+        brier = IntegratedBrier(model.times_)
+        error = brier(y, -np.log(curve))
+        base = np.r_[0, model._curve.total][np.searchsorted(steps, model.times_, side="right")]
+        assert model.evaluate(X, y, "ibs") == pytest.approx(error)
+        assert model.evaluate(X, y, "ipa") == pytest.approx(1 - error / brier(y, base + 0 * curve))
+        assert model.evaluate(X, y, "auc", 0.6) == event_auc(y, 1 - curve[:, 1], 0.6)
+    assert model.evaluate(X, y) == pytest.approx(-np.log(likelihood).mean())
+    model.save_model(tmp_path)
+    loaded = MasaSurvival.load_model(tmp_path)
+    assert loaded.snapshot_weights_ == model.snapshot_weights_
+    np.testing.assert_array_equal(loaded.predict(X), model.predict(X))
+    loaded.set_params(snapshots=None)
+    np.testing.assert_array_equal(loaded.predict(X), model.predict(X))
+    assert loaded.refit(X, y, w).snapshot_weights_ is None
+
+
+def test_snapshot_refit_on_new_times_and_start_from_the_best(two_epochs, tmp_path):
+    X, time, event, _ = table()
+    y = pair(time, event)
+    model = MasaSurvival(**STILL, snapshots=[1, 5], validation_fraction=0.25).fit(X, y)
+    model.save_model(tmp_path)
+    loaded = MasaSurvival.load_model(tmp_path)
+    new = pair(time * 2, event)
+    again = loaded.refit(X, new)
+    assert again.snapshot_weights_ == [{1: 0.3, 5: 0.7}]
+    assert again.best_iteration_ == 4 and not again.evals_result_
+    stops = [MasaSurvival(**STILL, stop_epoch=e).fit(X, new) for e in (1, 5)]
+    np.testing.assert_array_equal(again._curve.times, stops[0]._curve.times)
+    want = 0.3 * stops[0].predict(X) + 0.7 * stops[1].predict(X)
+    np.testing.assert_allclose(again.predict(X), want)
+    best = clone(model).set_params(snapshots=None, restore_best=True).fit(X, y)
+    continued = clone(model).fit(X, y, init_model=loaded)
+    expected = clone(model).fit(X, y, init_model=best)
+    np.testing.assert_array_equal(continued.predict(X), expected.predict(X))
+
+
+def test_snapshots_do_not_repeat_training(monkeypatch):
+    X, time, event, _ = table()
+    steps = []
+    step = torch.optim.AdamW.step
+
+    def count(self, *args, **kwargs):
+        steps.append(1)
+        return step(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.optim.AdamW, "step", count)
+    for snapshots in (None, [1, 5]):
+        steps.clear()
+        est = MasaSurvival(**STILL, snapshots=snapshots, restore_best=True, validation_fraction=0.2)
+        est.fit(X, (time, event))
+        assert len(steps) == est.n_epochs  # full batches
+
+
+def test_snapshot_checkpoint_keeps_earlier_epochs(two_epochs, tmp_path):
+    X, time, event, _ = table()
+    y = pair(time, event)
+    model = MasaSurvival(**STILL, snapshots=[1, 5], validation_fraction=0.25)
+    once = clone(model).fit(X, y)
+    model.fit(X, y, checkpoint_dir=tmp_path,
+              callbacks=[lambda info: info.stop() if info.epoch == 2 else None])
+    ran = []
+    model.fit(X, y, checkpoint_dir=tmp_path, callbacks=[lambda info: ran.append(info.epoch)])
+    assert ran == list(range(3, model.n_epochs))
+    assert model.snapshot_weights_ == once.snapshot_weights_ == [{1: 0.3, 5: 0.7}]
+    np.testing.assert_array_equal(model.predict(X), once.predict(X))
+
+
+def test_snapshot_cross_fit_with_validation_fraction():
+    X, time, event, _ = table()
+
+    def average(y, hazard):
+        return hazard.mean()
+
+    model = MasaSurvival(**STILL, snapshots="cycle", lr_scheduler="coslog4",
+                         validation_fraction=0.2, eval_metric=make_metric(average, minimize=True))
+    result = cross_fit(model, X, pair(time, event), cv=3)
+    for est, (train, held), score in zip(
+        result.estimators_, result.splits_, result.fold_scores_, strict=True
+    ):
+        assert est.snapshot_weights_[0] and est.n_at_risk([0])[0] < len(train)
+        np.testing.assert_allclose(result.oof_prediction_[held], est.predict(X[held]))
+        assert score == pytest.approx(est._cumulative_hazard(X[held], est._curve.cuts).mean())
+
+
+def test_competing_snapshot_curves(two_epochs, tmp_path):
+    X, time, event, _ = table(400)
+    y = pair(time, event * (1 + (np.arange(len(X)) % 2)))
+    est = MasaSurvival(**STILL, snapshots=np.array([1, 5]), validation_fraction=0.25)
+    model = CompetingRisks(est, [1, 2]).fit(X, y)
+    grid = [0.2, 0.5, 0.8]
+    alive = model.predict_survival_function(X, grid)
+    incidence = model.predict_cumulative_incidence(X, grid)
+    np.testing.assert_allclose(incidence.sum(axis=1) + alive, 1)
+    # No tied events: survival is the product of the two cause-specific mixtures.
+    a, b = model.estimators_
+    np.testing.assert_allclose(alive, a.predict_survival_function(X, grid)
+                               * b.predict_survival_function(X, grid))
+    model.save_model(tmp_path)
+    loaded = CompetingRisks.load_model(tmp_path)
+    np.testing.assert_array_equal(incidence, loaded.predict_cumulative_incidence(X, grid))
+    assert loaded.estimator.snapshots == [1, 5]
+    for cause in loaded.refit(X, y).estimators_:
+        assert cause.snapshot_weights_ == [{1: 0.3, 5: 0.7}]
+    model.set_params(estimator__snapshots=None)
+    model.save_model(tmp_path)
+    loaded = CompetingRisks.load_model(tmp_path)
+    np.testing.assert_array_equal(incidence, loaded.predict_cumulative_incidence(X, grid))
+    assert loaded.estimator.snapshots is None
 
 
 def test_what_is_known_before_alive_at_is_not_unsure():
@@ -2508,3 +2797,16 @@ def test_few_validation_events_choose_an_epoch_by_chance(events, found):
         MasaSurvival(**kw).fit(X, (time, event), eval_set=[held])  # it chooses none
         MasaSurvival(**kw, restore_best=True).fit(
             X, (time, event), eval_set=[(X, (time, event)), held])
+
+
+def test_score_of_an_event_in_a_quiet_interval_after_a_large_hazard():
+    X, time, event, _ = table()
+    model = MasaSurvival(model="resnet", n_epochs=2, device="cpu", n_intervals=2)
+    model.fit(X, (time, event))
+    y = pair([model._curve.times[-1]], [1.0])  # an event at the last step
+    output = np.array([[[90.0, 1e-17]]])  # beside 90, the hazard of the last interval rounds to 0
+    before, step = model._curve.total[[-2, -1]]
+    at = model._curve.within(np.array([0.0, before, before + (step - before)]))
+    lived, own = output[0, 0] @ at[1], output[0, 0] @ (at[2] - at[1])
+    expected = -lived + np.log(own / (step - before))
+    np.testing.assert_allclose(model._log_likelihood(y, output, warn_late=False), expected)

@@ -1,7 +1,7 @@
-# Model training terms — WP2 interface, 2026-09-05
+# Model training terms
 
-This opt-in research interface supports joint auxiliary tasks (WP4 / Card 2)
-and final-parameter shrinkage (WP3 / Card 1). Existing models need no changes.
+This opt-in research interface supports joint auxiliary tasks
+(`auxiliary_ordinal`) and final-parameter shrinkage (`hierarchical_realmlp`). Existing models need no changes.
 `forward(x_num, x_cat)` still returns ordinary raw predictions. A model may add:
 
 ```python
@@ -25,8 +25,8 @@ input columns, or model-owned buffers indexed by the existing
 `wants_batch_indices = True` / `current_batch_indices` protocol. Full shared
 batches use `arange(n)`; independent member batches use indices shaped `(b, k)`.
 Keep auxiliary labels inside the fitting boundary and prevent their identity
-or descendant features from entering a branch that predicts them. WP4 owns
-that routing; this interface does not infer masks or fit auxiliary targets.
+or descendant features from entering a branch that predicts them. `auxiliary_ordinal`
+owns that routing; this interface does not infer masks or fit auxiliary targets.
 
 ## Reduction and scaling
 
@@ -64,7 +64,7 @@ parameter shapes. Do not extract a device tensor into Python each step.
 ## TabM independent-member weights: intentional contract correction
 
 For independent member batches, let `L_ij` include primary and auxiliary
-losses and `W_j = sum_i w_ij`. WP2 implements:
+losses and `W_j = sum_i w_ij`. The Trainer computes:
 
 ```
 member_loss_j = sum_i(w_ij * L_ij) / W_j  if W_j > 0, else 0
@@ -75,7 +75,7 @@ The mean always divides by `k`, including zero-total members. Their direct data
 gradients are zero; shared parameters, regularizers, optimizer momentum and
 weight decay may still update them. An entirely zero-weight batch is skipped
 by the Trainer, including regularizers, optimizer and EMA updates, preserving
-the pre-WP2 skip policy. Calling `weighted_loss` directly returns zero data
+the earlier skip policy. Calling `weighted_loss` directly returns zero data
 risk for all-zero weights; supplied regularizers still contribute there.
 
 For losses `[[1, 4], [9, 16]]` and weights `[[1, 1], [1, 3]]`, the member
@@ -91,7 +91,7 @@ called once per member with `(b, out)`. Prediction remains the member mean on th
 
 This minimal registered model uses numeric column 0 as an auxiliary target
 and columns 1 onward as its predictors. It illustrates the interface, not the
-WP4 architecture or its required full descendant mask. The primary branch
+`auxiliary_ordinal` architecture or its required full descendant mask. The primary branch
 may use all input columns.
 
 ```python

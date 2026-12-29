@@ -38,7 +38,7 @@ from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads, _stratified_draw
 from masamlp.survival import GAPS
 from masamlp.utils.notices import once, warn
-from masamlp.utils.validation import as_sample_weight, check_consistent_length
+from masamlp.utils.validation import as_sample_weight, check_consistent_length, check_rows
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
 _NEVER = np.iinfo(np.int64).max  # the day of a target that is not complete yet
@@ -205,6 +205,7 @@ def cross_fit(
     start = fit_params.get("init_model")
     if start is not None:
         estimator._check_init_model(start)
+    check_rows(X)
     given, (y, missing) = (y, groups), _read_target(estimator, y)
     X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)
     check_consistent_length(len(X), y)

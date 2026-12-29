@@ -207,6 +207,17 @@ def test_a_class_without_rows_keeps_its_column(binary_data):
     assert fitted.predict_proba(X).shape == (len(X), 3)
 
 
+@pytest.mark.parametrize("soft", [False, True])
+def test_eval_output_count_for_class_probabilities(soft):
+    X, y = np.arange(12)[:, None], np.arange(12) % 3
+    target = np.eye(3)[y]
+    if soft:
+        target = 0.7 * target + 0.1
+    pairs = [(X, y[:, None]), (X[:2], np.eye(2))]
+    with pytest.raises(ValueError, match="eval_set.*2 output.*3"):
+        _estimator("resnet").fit(X, target, eval_set=pairs)
+
+
 @pytest.mark.parametrize("rows", [3, 30])
 def test_a_matrix_of_eval_labels_is_an_error(rows):
     X, y = np.random.default_rng(0).normal(size=(30, 2)), np.arange(30) % 3

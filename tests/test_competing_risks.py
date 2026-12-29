@@ -113,8 +113,8 @@ def test_steps_of_two_causes_that_do_not_fit_together(monkeypatch):
     X, time, event = table()
     model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, event))
     for est in model.estimators_:  # every row at a risk of nearly 1 by both
-        monkeypatch.setattr(est, "_mean_hazard", lambda output, steps: 5.0 * np.broadcast_to(
-            steps, (len(output), steps.shape[-1])))
+        monkeypatch.setattr(est, "_mean_hazard", lambda out, steps, w: 5.0 * np.broadcast_to(
+            steps, (len(out), steps.shape[-1])))
     each = model.predict_cumulative_incidence(X[:3])
     left = model.predict_survival_function(X[:3])
     assert (each >= 0).all() and (left > 0).all() and (left < 0.01).all()
@@ -933,8 +933,8 @@ def test_every_network_runs_once_for_each_prediction(monkeypatch):
         run, mean = est._predict_members_transformed, est._mean_hazard
         monkeypatch.setattr(est, "_predict_members_transformed",
                             lambda X, run=run: runs.append(len(X)) or run(X))
-        monkeypatch.setattr(est, "_mean_hazard", lambda output, steps, mean=mean: sizes.append(
-            output.shape[0] * output.shape[1] * steps.shape[-1]) or mean(output, steps))
+        monkeypatch.setattr(est, "_mean_hazard", lambda out, steps, w, mean=mean: sizes.append(
+            out.shape[0] * out.shape[1] * steps.shape[-1]) or mean(out, steps, w))
     np.testing.assert_allclose(model.predict_cumulative_incidence(X, [0.5]), whole, rtol=1e-12)
     assert runs == [400, 400]
     assert max(sizes) <= 500  # rows x members x the two steps until 0.5

@@ -304,6 +304,34 @@ def test_wide_tables_keep_the_codes_of_their_categories(monkeypatch, max_centers
     torch.testing.assert_close(coded(x.float(), new), written(x.float(), new), atol=1e-4, rtol=0)
 
 
+def test_small_categories_skip_pairwise_comparisons(monkeypatch):
+    codes = (torch.arange(500)[:, None] % torch.tensor([5, 1, 10])).double()
+    equal = torch.Tensor.__eq__
+
+    def compare(x, z):
+        assert x.shape != (len(codes), 1) or z.shape != (len(codes),)
+        return equal(x, z)
+
+    monkeypatch.setattr(torch.Tensor, "__eq__", compare)
+    xrfm.distances(codes, codes, torch.ones(13).double(), [5, 1, 10])
+
+
+def test_mixed_codes_match_written_inputs(monkeypatch):
+    monkeypatch.setattr(xrfm, "_DENSE_ENTRIES", 11_000)  # two blocks of small columns
+    sizes = [5, 300, 1, 10]
+    codes = torch.arange(500)[:, None] % torch.tensor(sizes)
+    numbers = _normal(500, 2)
+    x = torch.cat([numbers, codes], 1)
+    dense = torch.cat([numbers, *(F.one_hot(c, n)[:, 1:] for c, n in
+                                  zip(codes.T, sizes, strict=True))], 1)
+    metric = _normal(dense.shape[1]).abs()
+    args = _normal(500, 3), _normal(500).abs(), metric, 2.0, 1.5
+    torch.testing.assert_close(xrfm.distances(x, x, metric, sizes),
+                               xrfm.distances(dense, dense, metric))
+    torch.testing.assert_close(xrfm.gradient_metric(x, x, *args, sizes),
+                               xrfm.gradient_metric(dense, dense, *args))
+
+
 def test_gradients_are_taken_in_blocks_that_suit_wide_tables(monkeypatch):
     """Of 0/1 inputs there is a gradient for each, also where the rows are kept as codes."""
     monkeypatch.setattr(xrfm, "BLOCK", 2**14)
@@ -1139,6 +1167,21 @@ def test_scaler_search_tie_and_singleton(mixed, capsys):
     assert torch.equal(only.model_.search, _est().fit(x, y).model_.search)
 
 
+@pytest.mark.parametrize("columns, searches", [(["c"], 1), (["c", "flag"], 1), (["a", "c"], 2)])
+def test_scaler_search_runs_once_where_the_scalers_agree(monkeypatch, mixed, columns, searches):
+    x, y = mixed
+    x = x.assign(flag=np.arange(len(x)) % 2 == 0).astype({"flag": object})
+    alone = _est().fit(x[columns], y)
+    select, calls = xrfm.TabularXRFM._select, []
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select",
+                        lambda *args: calls.append(1) or select(*args))
+    est = _est(numeric_scaler=SCALERS).fit(x[columns], y)
+    assert len(calls) == searches
+    if searches == 1:
+        assert est.preprocessor_.numeric_scaler == SCALERS[0]
+        np.testing.assert_array_equal(est.predict(x[columns]), alone.predict(x[columns]))
+
+
 @pytest.mark.parametrize("call", [3, 14])  # one in the search with each scaler
 def test_scaler_search_ignores_an_error_that_is_no_number(monkeypatch, mixed, call):
     x, y = mixed
@@ -1253,3 +1296,17 @@ def test_two_scalers_give_a_warning_once():
         given.append(sorted(str(w.message) for w in said))
     assert any("dates" in m for m in given[0]) and given[0] == given[1]
 
+
+
+def test_only_an_all_missing_category():
+    X = pd.DataFrame({"a": pd.Series([None] * 60, dtype=object)})
+    model = MasaClassifier(**xrfm_params(), device="cpu", random_state=0)
+    model.fit(X, np.arange(len(X)) % 2)
+    np.testing.assert_allclose(model.predict_proba(X), 0.5)
+
+
+def test_refit_says_that_there_are_no_epochs():
+    X = np.random.default_rng(0).normal(size=(60, 2))
+    model = MasaRegressor(**xrfm_params(), device="cpu").fit(X, X[:, 0])
+    with pytest.raises(ValueError, match="no epochs"):
+        model.refit(X, X[:, 0])

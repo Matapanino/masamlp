@@ -98,13 +98,13 @@ class CompetingRisks(BaseEstimator):
         ``(time, event)`` or ``(start, time, event)``, or an array or DataFrame with these
         columns.
 
-        If the ``estimator`` chooses its epoch (``restore_best`` or ``early_stopping_rounds``),
-        every cause chooses its own on the ``eval_set``. ``validation_fraction`` holds out one
-        set of rows for all causes, with the share of each. ``init_model`` is a fitted
-        ``CompetingRisks`` with the same causes. Every cause has its own folder in
-        ``checkpoint_dir``. The causes are trained one after the other. ``callbacks`` is a list,
-        which gets the epochs of all of them, or a dict with a list for each cause. The other
-        arguments go to every ``fit``."""
+        If the ``estimator`` chooses its epoch (``restore_best`` or ``early_stopping_rounds``) or
+        mixes several (``snapshots``), every cause chooses its own on the ``eval_set``.
+        ``validation_fraction`` holds out one set of rows for all causes, with the share of each.
+        ``init_model`` is a fitted ``CompetingRisks`` with the same causes. Every cause has its own
+        folder in ``checkpoint_dir``. The causes are trained one after the other. ``callbacks`` is
+        a list, which gets the epochs of all of them, or a dict with a list for each cause. The
+        other arguments go to every ``fit``."""
         estimator = self.estimator
         if not isinstance(estimator, MasaSurvival):
             raise TypeError(f"CompetingRisks needs a MasaSurvival, got {type(estimator).__name__}")
@@ -176,12 +176,13 @@ class CompetingRisks(BaseEstimator):
         checkpoint_dir: str | os.PathLike[str] | None = None,
         **refit_params: Any,
     ) -> CompetingRisks:
-        """Train a copy on ``X``, stopping every cause at its best epoch: the usual last step,
-        on all rows, after the epochs were chosen on validation rows. Settings of ``estimator``
-        that were changed since then count, such as another ``random_state``. But the epochs
-        need the ``n_epochs``, ``stop_epoch``, ``lr_scheduler``, members and first
-        ``eval_metric`` with which they were chosen, and with another ``learning_rate`` or
-        ``batch_size`` others may be the best. The other arguments go to every ``refit``."""
+        """Train a copy on ``X``, stopping every cause at its best epoch or repeating its mixture
+        of epochs: the usual last step, on all rows, after the epochs were chosen on validation
+        rows. Settings of ``estimator`` that were changed since then count, such as another
+        ``random_state``. But the epochs need the ``n_epochs``, ``stop_epoch``, ``lr_scheduler``,
+        members and first ``eval_metric`` with which they were chosen, and with another
+        ``learning_rate`` or ``batch_size`` others may be the best. The other arguments go to every
+        ``refit``."""
         check_is_fitted(self, "estimators_")
         causes = self.causes_
         self._check_init_model(init_model, causes)
@@ -436,17 +437,17 @@ class CompetingRisks(BaseEstimator):
         least[np.searchsorted(steps, tied)] = self._least[: len(tied)]
         place = np.searchsorted(steps, times, side="right")
         place = np.broadcast_to(place, (len(X), place.shape[-1]))
-        outputs = [est._predict_members_transformed(X) for est in self.estimators_]
+        outputs = [est._outputs(X) for est in self.estimators_]
         each = np.empty((len(X), len(outputs), place.shape[1]))
         left = np.empty(place.shape)
-        size = max(len(outputs), outputs[0].shape[1]) * max(len(steps), 1)
+        size = max(len(outputs), *(out.shape[1] for out, _ in outputs)) * max(len(steps), 1)
         size = max(_VALUES_AT_ONCE // size, 1)
         unknown = one._unknown(alive_at)
         for i in range(0, len(X), size):
             part = slice(i, i + size)
             hazard = np.stack([
-                est._hazard_since(output[part].astype(np.float64), steps, alive_at[part])
-                for est, output in zip(self.estimators_, outputs, strict=True)
+                est._hazard_since(out[part].astype(np.float64), log_weights, steps, alive_at[part])
+                for est, (out, log_weights) in zip(self.estimators_, outputs, strict=True)
             ], axis=1)  # fmt: skip
             hazard[unknown[part]] = 0.0  # nan, for which some versions of NumPy warn below
             # The model of a cause counts who ended by another one at the same time as alive

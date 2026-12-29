@@ -1,5 +1,7 @@
 import numpy as np
+import pandas as pd
 import pytest
+import scipy.sparse
 
 from conftest import ALL_MODELS, TINY_PARAMS, TRAIN_KWARGS
 from masamlp.classifier import MasaClassifier
@@ -41,6 +43,48 @@ def test_multiclass(multiclass_data):
     assert m.evals_result_ == {}
 
 
+@pytest.mark.parametrize("kind", [MasaClassifier, MasaRegressor])
+@pytest.mark.parametrize("missing", [None, np.nan, pd.NA, pd.NaT])
+@pytest.mark.parametrize("validation", [False, True])
+def test_missing_object_target(kind, missing, validation):
+    X, y = np.arange(8)[:, None], np.arange(8) % 2
+    bad = pd.Series([0, 1, missing, 0] * 2, dtype=object)
+    model = kind(device="cpu", n_epochs=1)
+    with pytest.raises(ValueError, match="y.*missing"):
+        if validation:
+            model.fit(X, y, eval_set=[(X, bad)])
+        else:
+            model.fit(X, bad)
+
+
+@pytest.mark.parametrize("kind", [MasaClassifier, MasaRegressor])
+@pytest.mark.parametrize("method", ["fit", "eval_set", "predict", "score"])
+def test_zero_rows(kind, method):
+    X, y = pd.DataFrame({"x": range(8)}), np.arange(8) % 2
+    model = kind(device="cpu", n_epochs=1)
+    if method in ("predict", "score"):
+        model.fit(X, y)
+    with pytest.raises(ValueError, match="at least one row"):
+        if method == "fit":
+            model.fit(X[:0], y[:0])
+        elif method == "eval_set":
+            model.fit(X, y, eval_set=[(X, y), (X[:0], y[:0])])
+        elif method == "predict":
+            model.predict(X[:0])
+        else:
+            model.score(X[:0], y[:0])
+
+
+@pytest.mark.parametrize("table", [None, 3.0, scipy.sparse.eye(8, format="csr")])
+def test_what_is_no_table(table):
+    X, y = np.arange(8)[:, None], np.arange(8) % 2
+    model = MasaClassifier(device="cpu", n_epochs=1)
+    with pytest.raises(ValueError, match="X must be 2-D"):
+        model.fit(table, y)
+    with pytest.raises(ValueError, match="X must be 2-D"):
+        model.fit(X, y).predict(table)
+
+
 def test_string_class_labels(clf_data):
     X, y, X_test, _ = clf_data
     labels = np.array(["neg", "pos"])[y]
@@ -48,6 +92,22 @@ def test_string_class_labels(clf_data):
     m.fit(X, labels)
     assert set(m.classes_) == {"neg", "pos"}
     assert set(m.predict(X_test)) <= {"neg", "pos"}
+
+
+@pytest.mark.parametrize("train,valid", [(2, 1), (1, 2), (2, 3)])
+@pytest.mark.parametrize("second", [False, True])
+def test_eval_output_count(train, valid, second):
+    X = np.arange(10)[:, None]
+    y = np.column_stack([X % 2, X % 3, X % 4])
+    pairs = [(X[:2], y[:2, :train])] if second else []
+    pairs.append((X[8:], y[8:, :valid].squeeze()))
+    with pytest.raises(ValueError, match=rf"eval_set.*{valid} output.*{train}"):
+        MasaRegressor(n_epochs=1, device="cpu").fit(X[:8], y[:8, :train], eval_set=pairs)
+
+
+def test_one_output_accepts_a_column_vector():
+    X = np.arange(10)[:, None]
+    MasaRegressor(n_epochs=1, device="cpu").fit(X[:8], X[:8, 0], eval_set=[(X[8:], X[8:])])
 
 
 def test_multioutput_regression(rng):
