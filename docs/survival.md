@@ -87,10 +87,12 @@ only a fitted model. For the mean, `integrated_brier_score` of scikit-survival t
 
 With `objective="hazard"`, `snapshots="cycle"` mixes the survival curves after the best epoch
 and at the ends of the learning-rate cycles. A network trains once, as without it, and chooses
-its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows, by the score that
-`evaluate` gives the mixture. The scores in `evals_result_` can differ from `evaluate` for TabM and for
-a network that is far too sure of itself. `objective="cox"` refuses `snapshots`, because every epoch
-would need a baseline curve of its own.
+its [weights](parameters.md#several-epochs-of-one-fit) on the validation rows by the first
+`eval_metric`. For `"survival_nll"`, the default, this is the score that `evaluate` gives the mixture;
+[the other metrics](#metrics) are computed in another way during the fit, so by `evaluate` the mixture can be worse
+than the best epoch. Scores in `evals_result_` can differ from `evaluate` even for `"survival_nll"`,
+with TabM and with a network that is far too sure of itself. `objective="cox"` refuses `snapshots`,
+because every epoch would need a baseline curve of its own.
 
 ```python
 from masamlp import realmlp_td_params

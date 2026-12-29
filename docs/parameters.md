@@ -524,8 +524,8 @@ est = MasaClassifier(**realmlp_td_params("classification"), cat_min_count=20)
 
 Try it on held-out rows, and also try leaving the column out. The table shows the change in test
 loss (log loss, for Allstate RMSE) against the same model with all columns and without
-`cat_min_count`. Each figure is the mean over two splits of one RealMLP with the settings for
-[large tables](#large-tables). "Left out" removes the columns in which most rows have a rare value.
+`cat_min_count`. Each figure is the mean over two splits of one RealMLP, trained as for
+[large tables](#large-tables) but with its best epoch alone. "Left out" removes the columns in which most rows have a rare value.
 
 | Table | Training rows | Rows with a rare value | `cat_min_count=20` | Left out |
 |---|---|---|---|---|
@@ -665,7 +665,8 @@ On 42 public tables with up to 10,000 training rows (four splits each), all with
   on average, and 2 for the refit.
 - **On a table with up to some 4,000 training rows, add an `xrfm`.** A fixed quarter of
   `xrfm_params()` in this mixture (two of the splits) lowered the loss by another 4.1% on average on the
-  twelve tables of that size, on ten of them. On the 30 larger tables it raised it by 0.4%, and by 18% on
+  twelve tables of that size (1.4% in the median, 0.8% without the three best), on ten of them. On the
+  30 larger tables it raised it by 0.4%, and by 18% on
   the worst, where the `xrfm` alone was much worse than the network. So choose its share on the
   validation rows, as for the trees: in another comparison, beside two networks and trees, no table
   then lost more than 0.1%.
@@ -1306,8 +1307,8 @@ the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoc
 `batch_size`, `drop_last`, `share_training_batches`, `learning_rate`, `weight_decay`,
 `optimizer`, `lr_scheduler` and their variants, `label_smoothing_schedule`, `grad_clip`,
 `amp`, `compile`, `eval_every` and `xla_fuse_steps`. `early_stopping_rounds` and `restore_best`
-choose nothing, so a `validation_fraction` for them only takes rows away. For a model of all rows, fit a
-new one: there is nothing for `refit` to repeat. The training loss
+choose nothing, and `validation_fraction` is an error. For a model of all rows, fit a new one: there are
+no epochs for `refit` to repeat. The training loss
 of `callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the
 table; a fit that finds its solution in `checkpoint_dir` does not report it again.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,
