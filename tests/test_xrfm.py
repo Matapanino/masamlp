@@ -1354,7 +1354,7 @@ def test_refit_follows_only_the_winning_branch(mixed, monkeypatch, metric, round
         est = _est(params=params).fit(x, y)
     again = est.refit(x, y)
     assert again.model_params["settings"] == {
-        "bandwidth": 1.1, "metric": metric,
+        "bandwidth": 1.1, "metric": metric if rounds else "diag",  # the same without an update
         "path": [0.1, 0.01 if metric == "full" else 0.1][:rounds],
         "ridge": 0.01 if metric == "diag" and rounds == 2 else 0.1,
     }
@@ -1371,8 +1371,7 @@ def test_refit_keeps_member_settings_and_asks_for_weights(mixed, tmp_path):
     with pytest.warns(UserWarning, match="sample_weight"):
         est.refit(x, y > 1)
     again = est.refit(x, y > 1, weights)
-    assert [p["model_params"]["settings"]["metric"] for p in again.member_params] == [
-        "full", "diag"]
+    assert [p["model_params"]["metric"] for p in again.member_params] == ["full", "diag"]
     assert "settings" not in members[0]["model_params"]
     again.save_model(tmp_path)
     loaded = MasaClassifier.load_model(tmp_path)
@@ -1405,7 +1404,7 @@ def test_refit_on_a_constant_target(mixed):
     x, y = mixed
     est = _est(params=dict(n_rounds=2, bandwidths=1.1, metric="full")).fit(x, y)
     settings = {"bandwidth": 1.1, "metric": "full", "path": [0.1, 0.1], "ridge": 0.1}
-    est.model_.refit_settings = lambda: settings
+    est.model_.refit_params = lambda: {"settings": settings}
     again = est.refit(x, np.full(len(x), 3.0))
     np.testing.assert_allclose(again.predict(x), 3, atol=1e-6)
 
@@ -1422,14 +1421,72 @@ def test_refit_without_a_solution_says_to_search_again(mixed, monkeypatch):
         est.refit(x, y)
 
 
-def test_refit_takes_the_first_recorded_minimum(mixed, monkeypatch):
+@pytest.mark.parametrize("scale", [1, 1e-60, 1e60])
+def test_refit_takes_what_was_chosen_where_float32_sees_no_difference(mixed, monkeypatch, scale):
     x, y = mixed
-    errors = iter([1 + 1e-9, 1.0])
+    errors = iter(np.array([1 + 1e-9, 1.0, 1, 1 - 1e-9]) * scale)
     with monkeypatch.context() as patch:
         patch.setattr(xrfm, "squared_error", lambda *_: next(errors))
-        est = _est(params={**PLAIN, "ridges": [0.01, 1]}).fit(x, y)
-    assert est.model_.search[:, -1].tolist() == [1, 1]
-    assert est.refit(x, y).model_params["settings"]["ridge"] == 0.01
+        params = dict(n_rounds=1, metric="full", bandwidths=1.1, ridges=[0.1, 1])
+        est = _est(params=params).fit(x, y)
+    assert len(set(est.model_.search[:, -1].tolist())) == 1
+    again = est.refit(x, y)
+    assert again.model_params["settings"]["path"] == [1] and again.model_.ridges == (1, 1)
+    np.testing.assert_array_equal(again.predict(x), est.predict(x))
+
+
+def test_a_diagonal_metric_stays_one_where_the_selection_sees_a_constant(mixed):
+    x, _ = mixed
+    y = np.zeros(len(x))
+    y[3] = 1
+    settings = {"bandwidth": 1.5, "metric": "diag", "path": [0.01, 0.01], "ridge": 0.01}
+    for seed in range(5):
+        est = _est(params={"settings": settings, "selection_rows": 20}, random_state=seed)
+        assert est.fit(x, y).model_.metric.ndim == 1
+
+
+def test_refit_with_the_plain_distance_holds_no_matrix(mixed):
+    x, y = mixed
+    for params in (PLAIN, {**PLAIN, "ridges": [0.01, 0.1]}):
+        est = _est(params=params).fit(x, y)
+        again = est.refit(x, y)
+        assert est.model_.metric.ndim == 2 and again.model_.metric.ndim == 1
+        np.testing.assert_array_equal(again.predict(x), est.predict(x))
+
+
+@pytest.mark.parametrize("params", [PLAIN, {"n_rounds": 1}, {"n_rounds": 1, "metric": "diag"}])
+def test_refit_repeats_the_fit_and_not_later_changes(mixed, params):
+    x, y = mixed
+    est = _est(params=params).fit(x, y)
+    before = est.predict(x)
+    est.set_params(model_params={"ridges": [5.0], "metric": "full"}, numeric_scaler="midrank")
+    np.testing.assert_array_equal(est.refit(x, y).predict(x), before)
+
+
+def test_refit_of_a_model_that_kept_no_choice(mixed, tmp_path):
+    x, y = mixed
+    est = _est().fit(x, y)
+    est.save_model(tmp_path)
+    (file,) = tmp_path.rglob("model_state.pt")
+    state = torch.load(file, weights_only=True)
+    del state["choice"]  # as saved by 0.21
+    torch.save(state, file)
+    old = MasaRegressor.load_model(tmp_path)
+    del est.model_.choice  # as in a pickle of 0.21
+    for model in (old, est):
+        np.testing.assert_array_equal(model.predict(x), old.predict(x))
+        with pytest.raises(ValueError, match="before 0.22"):
+            model.refit(x, y)
+
+
+def test_refit_after_another_model_or_with_empty_member_params(mixed):
+    x, y = mixed
+    net = MasaRegressor(n_epochs=1, device="cpu", restore_best=True).fit(x, y, eval_set=[(x, y)])
+    net.set_params(model="xrfm", numeric_scaler="standard")
+    with pytest.raises(ValueError, match="another model"):
+        net.refit(x, y)
+    est = _est(params=PLAIN, n_ens=2, member_params=[{"model_params": None}, {}]).fit(x, y)
+    np.testing.assert_array_equal(est.refit(x, y).predict(x), est.predict(x))
 
 
 def test_settings_replace_the_grid(mixed):

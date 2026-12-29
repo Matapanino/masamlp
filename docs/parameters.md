@@ -1362,9 +1362,11 @@ The loss is squared error, also for classes. Other objectives, `label_smoothing`
 
 **A model of all rows.** `est.refit(X, y)` trains a new `xrfm` with the scaler and the settings that
 the first fit chose. It does not search again, so it is fast; classes get a new map to probabilities.
-Read the settings from `model_params["settings"]` of the new model. We tried it on 34 public tables with up to
-4,000 training rows, by adding the validation rows. The test loss was 5.5% lower than that of the first
-fit on average (2.4% in the median, lower on 32 tables, at most 1.3% higher). A new search on all rows took
+After a search, read the settings from `model_params["settings"]` of the new model, or from
+`member_params` for an ensemble. An `xrfm` saved before 0.22 has to be fitted again first.
+
+We tried `refit` on 34 public tables with up to 4,000 training rows, by adding the validation
+rows. The test loss was 5.5% lower than that of the first fit on average (2.4% in the median, lower on 32 tables, at most 1.3% higher). A new search on all rows took
 9 times as long. Its loss was a little lower than that of `refit` on 20 tables, but 1.4% higher on
 average and 61% on the worst one, where it chose other settings than the first fit.
 

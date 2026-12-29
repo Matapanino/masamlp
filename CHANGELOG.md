@@ -7,6 +7,7 @@ Before you upgrade:
 - A loaded classifier predicts labels in the type they had in `fit`. If that was object, 0.21 gave
   numbers or strings instead. scikit-learn metrics do not compare integers with labels of type
   object, so convert the predictions first.
+- 0.21 cannot load an `xrfm` that this version saves.
 
 New:
 
@@ -15,8 +16,8 @@ New:
   weights or weights you give it.
 - `refit` works for [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric): it
   trains a new model on all rows with the settings that the first fit chose, without a new search.
-  It was an error before. Models saved by 0.19 or later can be refitted too. The new entry
-  `settings` of `model_params` fixes these settings by hand.
+  It was an error before. An `xrfm` saved by an earlier version has to be fitted again first. The
+  new entry `settings` of `model_params` fixes these settings by hand.
 - The guide to [a mixture with trees](docs/parameters.md#after-a-refit) weighs the refits, trains the
   trees again for more rounds and adds an `xrfm`. On 42 public tables this lowered the test loss by
   another 2.7% on average (0.8% in the median), and on 22 others, tried afterwards, by 9.3% (1.9%).

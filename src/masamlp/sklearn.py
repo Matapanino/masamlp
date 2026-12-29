@@ -1601,6 +1601,8 @@ class BaseMasaModel(BaseEstimator):
                 f"this model was fitted with n_ens={len(best)}, and it is {self.n_ens} now: set "
                 "it back, or fit again"
             )
+        if (self.model == "xrfm") != hasattr(self.models_[0], "refit_params"):
+            raise ValueError("this model was fitted as another model; fit it again before refit")
         if self.model != "xrfm" and any(epoch is None for epoch in best):
             if is_solved(self.model):
                 raise ValueError(
@@ -1658,8 +1660,8 @@ class BaseMasaModel(BaseEstimator):
         if self.model == "xrfm":
             copied.numeric_scaler = self.preprocessor_.numeric_scaler
             for member, model in zip(members, self.models_, strict=True):
-                member["model_params"] = {**member.get("model_params", {}),
-                                          "settings": copy.deepcopy(model.refit_settings())}
+                member["model_params"] = {**(member.get("model_params") or {}),
+                                          **copy.deepcopy(model.refit_params())}
             if self.n_ens == 1 and self.member_params is None:
                 copied.model_params = {**(copied.model_params or {}), **members[0]["model_params"]}
             else:

@@ -388,6 +388,7 @@ class TabularXRFM(nn.Module):
         settings: dict | None = None,
     ) -> None:
         super().__init__()
+        self.start = metric
         n_num, self.sizes = embedding_config["n_num"], embedding_config["cat_cardinalities"]
         unused = sorted(key for key, value in embedding_config.items()
                         if value is not None and key not in ("n_num", "cat_cardinalities"))
@@ -403,7 +404,7 @@ class TabularXRFM(nn.Module):
                     or not np.isscalar(settings["ridge"])):
                 raise ValueError("settings needs a bandwidth, metric ('full' or 'diag'), "
                                  "path (a list of ridges) and ridge")
-            start, metric = metric, settings["metric"]
+            metric = settings["metric"]
             self.bandwidths = _numbers("settings bandwidth", settings["bandwidth"], "positive")
             path = settings["path"]
             updates = _numbers("settings path", path, "non-negative") if path else ()
@@ -411,7 +412,7 @@ class TabularXRFM(nn.Module):
             n_rounds = len(updates)
             self.settings = dict(bandwidth=self.bandwidths[0], metric=metric,
                                  path=list(updates), ridge=self.ridges[-1])
-            if metric == "diag" and n_rounds and start != "diag":
+            if metric == "diag" and n_rounds and self.start != "diag":
                 metric = "auto"  # there the first update starts from a full identity
         else:
             if metric not in ("auto", "full", "diag"):
@@ -445,8 +446,13 @@ class TabularXRFM(nn.Module):
         # What was tried: bandwidth factor, whether the metric is a full one, round, ridge,
         # held-out squared error or log loss.
         self.register_buffer("search", torch.zeros(0, 5))
+        # What was chosen: whether the metric is a full one, then the positions of the
+        # bandwidth, of the ridge of each update and of the final ridge. The errors in
+        # ``search`` are rounded and can tie.
+        self.register_buffer("choice", torch.zeros(0, dtype=torch.int64))
 
     def _load_from_state_dict(self, state_dict, prefix, *args) -> None:
+        state_dict.setdefault(prefix + "choice", self.choice[:0])  # saved before 0.22
         for name, buffer in self._buffers.items():  # their sizes depend on the training rows
             if prefix + name in state_dict:
                 self._buffers[name] = buffer.new_empty(state_dict[prefix + name].shape)
@@ -483,29 +489,23 @@ class TabularXRFM(nn.Module):
         search = self.search.cpu()
         return int(search[_or_inf(search[:, -1]).argmin(), 0])
 
-    def refit_settings(self) -> dict | None:
-        """Follow the first minimum of the recorded errors, which can tie in float32
-        even when the original double-precision errors differed."""
-        if self.settings is not None:
-            return self.settings
-        if self._plain():
-            return None  # already fixed; keep the generator untouched for the centers
-        search = self.search.cpu()
-        if search.shape[1] == 6:
-            search = search[search[:, 0] == self.scaler_index(), 1:]
-        # Every round tried the whole ridge grid. Read the original numbers by
-        # position: even a ridge of 0.1 was rounded in the buffer.
-        trials = search.reshape(-1, len(self.ridges), 5)
-        errors = _or_inf(trials[:, :, -1])
-        winner = int(errors.argmin()) // len(self.ridges)
-        starts = (trials[:winner + 1, 0, 2] == 0).nonzero().flatten()
-        full = bool(trials[winner, 0, 1])
-        path = []
-        for i in range(int(starts[-1]), winner):
-            if trials[i, 0, 2] == 0 or bool(trials[i, 0, 1]) == full:
-                path.append(self.ridges[int(errors[i].argmin())])
-        return dict(bandwidth=self.bandwidths[len(starts) - 1], metric="full" if full else "diag",
-                    path=path, ridge=self.ridges[int(errors[winner].argmin())])
+    def refit_params(self) -> dict:
+        """The arguments that repeat this fit on other rows, without a search."""
+        if self._plain():  # with settings, the generator would draw other centers
+            return dict(metric="diag", n_rounds=0, bandwidths=self.bandwidths,
+                        ridges=self.ridges, settings=None)
+        settings = self.settings
+        if settings is None:
+            choice = getattr(self, "choice", ())  # an old pickle has no such buffer
+            if not len(choice):
+                raise ValueError(
+                    "this xRFM was saved by masamlp before 0.22, which did not keep the "
+                    "settings that it chose; fit it again before refit"
+                )
+            full, factor, *path, ridge = choice.tolist()
+            settings = dict(bandwidth=self.bandwidths[factor], metric="full" if full else "diag",
+                            path=[self.ridges[i] for i in path], ridge=self.ridges[ridge])
+        return dict(metric=self.start, settings=settings)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         if self.scalers:  # evaluation during fit
@@ -586,6 +586,10 @@ class TabularXRFM(nn.Module):
                 if self.verbose:
                     print(f"numeric_scaler: {self.scalers[self.scaler_index()]}", flush=True)
             self.metric = clean.to(self.metric)  # full or diagonal
+            self.choice = self.choice.new_tensor([
+                len(path) > 0 and clean.ndim == 2,  # without an update both are the same
+                self.bandwidths.index(factor), *map(self.ridges.index, [*path, ridge]),
+            ])
 
         # More rows shrink the predictions less. Where the selection left some out, the
         # held-out rows are predicted again, by coefficients of the final size without them.
@@ -683,7 +687,9 @@ class TabularXRFM(nn.Module):
                 break
             found = gradient_metric(z, z, coef, w_z, *now)
             if found is not None:  # a constant fit has no direction to learn
-                metric = found.diagonal().clone() if self.both and i == 0 else found
+                metric = found
+            if self.both and i == 0:
+                metric = metric.diagonal().clone()
         guess = kernel(distances(x[test].double(), z, metric, self.codes), width,
                        self.exponent) @ coef
         error = squared_error(guess, y[test] - level, weight[test])
