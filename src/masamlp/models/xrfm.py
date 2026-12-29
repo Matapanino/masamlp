@@ -360,12 +360,17 @@ class TabularXRFM(nn.Module):
     then repeated on all rows. Classes are fitted
     as 0/1 targets, and the same held-out rows fit the map from there to logits, as
     predicted by a solution of the final size if that has more rows.
+
+    To skip the search, give ``settings`` with a ``bandwidth`` factor, a ``metric``
+    ("full" or "diag"), a ``path`` of ridges for the updates and a final ``ridge``.
+    These replace ``bandwidths``, ``metric``, ``n_rounds`` and ``ridges``. Use one scaler.
     """
 
     embedding_kind = "tokens"  # the raw codes; no trainable embedding is built
     solved = True
     verbose = False
     scalers: tuple[str, ...] = ()  # only while training on several blocks
+    settings: dict | None = None
 
     def __init__(
         self,
@@ -380,6 +385,7 @@ class TabularXRFM(nn.Module):
         exponent: float = 1.0,
         selection_rows: int = 4000,
         max_centers: int = 10_000,
+        settings: dict | None = None,
     ) -> None:
         super().__init__()
         n_num, self.sizes = embedding_config["n_num"], embedding_config["cat_cardinalities"]
@@ -387,10 +393,31 @@ class TabularXRFM(nn.Module):
                         if value is not None and key not in ("n_num", "cat_cardinalities"))
         if unused:
             raise ValueError(f"model='xrfm' embeds no columns; {unused} do not apply")
-        if metric not in ("auto", "full", "diag"):
-            raise ValueError(f"metric must be 'auto', 'full' or 'diag', got {metric!r}")
-        self.bandwidths = _numbers("bandwidths", bandwidths, "positive")
-        self.ridges = _numbers("ridges", ridges, "non-negative")
+        if settings is not None:
+            if (not isinstance(settings, dict)
+                    or settings.keys() != {"bandwidth", "metric", "path", "ridge"}
+                    or not isinstance(settings["metric"], str)
+                    or settings["metric"] not in ("full", "diag")
+                    or not isinstance(settings["path"], (list, tuple))
+                    or not np.isscalar(settings["bandwidth"])
+                    or not np.isscalar(settings["ridge"])):
+                raise ValueError("settings needs a bandwidth, metric ('full' or 'diag'), "
+                                 "path (a list of ridges) and ridge")
+            start, metric = metric, settings["metric"]
+            self.bandwidths = _numbers("settings bandwidth", settings["bandwidth"], "positive")
+            path = settings["path"]
+            updates = _numbers("settings path", path, "non-negative") if path else ()
+            self.ridges = updates + _numbers("settings ridge", settings["ridge"], "non-negative")
+            n_rounds = len(updates)
+            self.settings = dict(bandwidth=self.bandwidths[0], metric=metric,
+                                 path=list(updates), ridge=self.ridges[-1])
+            if metric == "diag" and n_rounds and start != "diag":
+                metric = "auto"  # there the first update starts from a full identity
+        else:
+            if metric not in ("auto", "full", "diag"):
+                raise ValueError(f"metric must be 'auto', 'full' or 'diag', got {metric!r}")
+            self.bandwidths = _numbers("bandwidths", bandwidths, "positive")
+            self.ridges = _numbers("ridges", ridges, "non-negative")
         if not 0 < exponent <= 2:
             raise ValueError(f"exponent must be in (0, 2], got {exponent!r}")
         for name, value, least in (("n_rounds", n_rounds, 0), ("max_centers", max_centers, 1),
@@ -456,6 +483,30 @@ class TabularXRFM(nn.Module):
         search = self.search.cpu()
         return int(search[_or_inf(search[:, -1]).argmin(), 0])
 
+    def refit_settings(self) -> dict | None:
+        """Follow the first minimum of the recorded errors, which can tie in float32
+        even when the original double-precision errors differed."""
+        if self.settings is not None:
+            return self.settings
+        if self._plain():
+            return None  # already fixed; keep the generator untouched for the centers
+        search = self.search.cpu()
+        if search.shape[1] == 6:
+            search = search[search[:, 0] == self.scaler_index(), 1:]
+        # Every round tried the whole ridge grid. Read the original numbers by
+        # position: even a ridge of 0.1 was rounded in the buffer.
+        trials = search.reshape(-1, len(self.ridges), 5)
+        errors = _or_inf(trials[:, :, -1])
+        winner = int(errors.argmin()) // len(self.ridges)
+        starts = (trials[:winner + 1, 0, 2] == 0).nonzero().flatten()
+        full = bool(trials[winner, 0, 1])
+        path = []
+        for i in range(int(starts[-1]), winner):
+            if trials[i, 0, 2] == 0 or bool(trials[i, 0, 1]) == full:
+                path.append(self.ridges[int(errors[i].argmin())])
+        return dict(bandwidth=self.bandwidths[len(starts) - 1], metric="full" if full else "diag",
+                    path=path, ridge=self.ridges[int(errors[winner].argmin())])
+
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         if self.scalers:  # evaluation during fit
             x_num = x_num.chunk(len(self.scalers), dim=1)[self.scaler_index()]
@@ -471,9 +522,16 @@ class TabularXRFM(nn.Module):
 
     # ------------------------------------------------------------------ the fit
 
+    def _plain(self) -> bool:
+        return self.settings is None and (
+            len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name
+        ) == (1, 1, 0, "identity")
+
     @torch.no_grad()
     def solve(self, train: TabularData, generator: torch.Generator) -> None:
         """Fit to the encoded targets in ``train.y``; rows without weight do not exist."""
+        if self.settings is not None and self.scalers:
+            raise ValueError("fixed xRFM settings need one numeric_scaler")
         kept = slice(None) if train.weight is None else train.weight > 0
         blocks = train.x_num.chunk(len(self.scalers) or 1, dim=1)
         cat = train.x_cat[kept]
@@ -489,8 +547,7 @@ class TabularXRFM(nn.Module):
                   if train.weight is None else train.weight[kept].to(x.device).double())
         weight = weight / weight.mean()
 
-        plain = (len(self.bandwidths), len(self.ridges), self.n_rounds, self.transform_name) == (
-            1, 1, 0, "identity")
+        plain = self._plain()
         if plain and not self.scalers:
             factor, path, ridge = self.bandwidths[0], [], self.ridges[0]
             clean, held, guess = self._identity(x.device), torch.arange(0), None
@@ -509,7 +566,8 @@ class TabularXRFM(nn.Module):
                     continue
                 candidate = self._inputs(block[kept], cat) if i else x
                 try:
-                    choice = self._select(candidate, truth, weight, rows, test, some)
+                    select = self._select if self.settings is None else self._replay
+                    choice = select(candidate, truth, weight, rows, test, some)
                 except NonFiniteError as error:  # another scaler may have a solution
                     failure = error
                     continue
@@ -607,6 +665,30 @@ class TabularXRFM(nn.Module):
         order = order[key.cpu()[order].argsort(stable=True)]
         jitter = 10 * torch.rand(len(y), generator=generator)
         return order[(torch.arange(len(y)) + jitter).argsort()]
+
+    def _replay(
+        self, x: Tensor, y: Tensor, weight: Tensor, rows: Tensor, test: Tensor, some: Tensor
+    ) -> tuple[float, list[float], float, Tensor, Tensor, Tensor]:
+        """Only the winning path, on the same split, for calibration."""
+        factor, path, ridge = self.bandwidths[0], list(self.ridges[:-1]), self.ridges[-1]
+        z, w_z = x[rows].double(), weight[rows]
+        level = w_z @ y[rows] / w_z.sum()
+        y_z = y[rows] - level
+        metric = self._identity(x.device)
+        for i, reg in enumerate(self.ridges):
+            width = factor * self._scale(z, w_z, metric, some)
+            now = (metric, width, self.exponent, self.codes)
+            coef = solve_dense(z, y_z, reg / w_z, *now)
+            if i == len(path):
+                break
+            found = gradient_metric(z, z, coef, w_z, *now)
+            if found is not None:  # a constant fit has no direction to learn
+                metric = found.diagonal().clone() if self.both and i == 0 else found
+        guess = kernel(distances(x[test].double(), z, metric, self.codes), width,
+                       self.exponent) @ coef
+        error = squared_error(guess, y[test] - level, weight[test])
+        self.search = self.search.new_tensor([[factor, metric.ndim == 2, len(path), ridge, error]])
+        return factor, path, ridge, metric, test, guess + level
 
     def _select(
         self, x: Tensor, y: Tensor, weight: Tensor, rows: Tensor, test: Tensor, some: Tensor

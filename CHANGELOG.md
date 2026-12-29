@@ -13,6 +13,10 @@ New:
 - [`FittedMean`](docs/parameters.md#keep-the-first-fit-or-refit) saves fitted classifiers or
   regressors together as one model. It averages their probabilities or predictions with equal
   weights or weights you give it.
+- `refit` works for [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric): it
+  trains a new model on all rows with the settings that the first fit chose, without a new search.
+  It was an error before. Models saved by 0.19 or later can be refitted too. The new entry
+  `settings` of `model_params` fixes these settings by hand.
 - The guide to [a mixture with trees](docs/parameters.md#after-a-refit) weighs the refits, trains the
   trees again for more rounds and adds an `xrfm`. On 42 public tables this lowered the test loss by
   another 2.7% on average (0.8% in the median), and on 22 others, tried afterwards, by 9.3% (1.9%).

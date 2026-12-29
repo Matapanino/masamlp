@@ -1257,6 +1257,7 @@ The shared embedding keys do not apply.
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
 | `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
 | `max_centers` | `10000` | Most rows that carry a coefficient. |
+| `settings` | `None` | Fit with these settings and skip the search, for example `{"bandwidth": 1.5, "metric": "diag", "path": [0.1, 0.01], "ridge": 0.01}`: `path` has the ridge of each metric update. They replace the first four parameters, and `numeric_scaler` has to be one name. `refit` fills them in. |
 
 Start from `masamlp.xrfm_params()`:
 
@@ -1352,13 +1353,20 @@ the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoc
 `batch_size`, `drop_last`, `share_training_batches`, `learning_rate`, `weight_decay`,
 `optimizer`, `lr_scheduler` and their variants, `label_smoothing_schedule`, `grad_clip`,
 `amp`, `compile`, `eval_every` and `xla_fuse_steps`. `early_stopping_rounds` and `restore_best`
-choose nothing, and `validation_fraction` is an error. For a model of all rows, fit a new one: there are
-no epochs for `refit` to repeat. The training loss
+choose nothing, and `validation_fraction` is an error. The training loss
 of `callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the
 table; a fit that finds its solution in `checkpoint_dir` does not report it again.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,
 `num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model`, `snapshots` and
 `ens_mode="vectorized"` are errors.
+
+**A model of all rows.** `est.refit(X, y)` trains a new `xrfm` with the scaler and the settings that
+the first fit chose. It does not search again, so it is fast; classes get a new map to probabilities.
+Read the settings from `model_params["settings"]` of the new model. We tried it on 34 public tables with up to
+4,000 training rows, by adding the validation rows. The test loss was 5.5% lower than that of the first
+fit on average (2.4% in the median, lower on 32 tables, at most 1.3% higher). A new search on all rows took
+9 times as long. Its loss was a little lower than that of `refit` on 20 tables, but 1.4% higher on
+average and 61% on the worst one, where it chose other settings than the first fit.
 
 **How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,
 balanced over the target. The bandwidth, the kind of metric, the number of rounds and the

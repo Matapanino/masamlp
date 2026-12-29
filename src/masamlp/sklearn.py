@@ -795,8 +795,11 @@ class BaseMasaModel(BaseEstimator):
         # The members' settings are checked later on.
         nets = [member.get("model_params") for member in self.member_params or []
                 if isinstance(member, dict)]
-        metrics = [{**(self.model_params or {}), **(own if isinstance(own, dict) else {})}
-                   .get("metric") for own in nets or [None]]
+        metrics = []
+        for own in nets or [None]:
+            params = {**(self.model_params or {}), **(own if isinstance(own, dict) else {})}
+            fixed = params.get("settings")
+            metrics.append((fixed if isinstance(fixed, dict) else params).get("metric"))
         if self.model == "xrfm" and "full" in metrics and width > WIDE_INPUT:
             warn(
                 f"metric='full' of model='xrfm' holds a matrix of {width} x {width} inputs, one "
@@ -1561,7 +1564,10 @@ class BaseMasaModel(BaseEstimator):
         checkpoint_dir: str | os.PathLike[str] | None = None,
         checkpoint_ignore: Sequence[str] = (),
     ) -> BaseMasaModel:
-        """Train a copy on all given rows, with the epochs chosen by ``fit``.
+        """Train a copy on all given rows, with the epochs or xRFM settings chosen by ``fit``.
+
+        For xRFM the copy repeats each member's metric updates and final solve with
+        the chosen scaler, without searching again. Classes fit a new calibration.
 
         Each member stops at its best epoch. With ``snapshots``, it repeats its
         mixture with the same weights and stops at the last epoch in it.
@@ -1595,7 +1601,7 @@ class BaseMasaModel(BaseEstimator):
                 f"this model was fitted with n_ens={len(best)}, and it is {self.n_ens} now: set "
                 "it back, or fit again"
             )
-        if any(epoch is None for epoch in best):
+        if self.model != "xrfm" and any(epoch is None for epoch in best):
             if is_solved(self.model):
                 raise ValueError(
                     f"{self.model!r} has no epochs to repeat: for a model of all rows, "
@@ -1646,20 +1652,27 @@ class BaseMasaModel(BaseEstimator):
         copied.snapshots = copy.deepcopy(self.snapshots)
         if weights is not None:
             copied._refit_weights = copy.deepcopy(weights)
-        stops = [max(w) for w in weights] if weights is not None else [e + 1 for e in best]
         if hasattr(copied, "validation_folds"):
             copied.validation_folds = None
-        if self.n_ens == 1 and self.member_params is None:
-            copied.set_params(stop_epoch=stops[0])
+        members = copied.member_params or [{} for _ in range(self.n_ens)]
+        if self.model == "xrfm":
+            copied.numeric_scaler = self.preprocessor_.numeric_scaler
+            for member, model in zip(members, self.models_, strict=True):
+                member["model_params"] = {**member.get("model_params", {}),
+                                          "settings": copy.deepcopy(model.refit_settings())}
+            if self.n_ens == 1 and self.member_params is None:
+                copied.model_params = {**(copied.model_params or {}), **members[0]["model_params"]}
+            else:
+                copied.member_params = members
         else:
-            members = self.member_params or [{}] * self.n_ens
-            copied.set_params(
-                stop_epoch=None,
-                member_params=[
-                    {**copy.deepcopy(member), "stop_epoch": stop}
+            stops = [max(w) for w in weights] if weights is not None else [e + 1 for e in best]
+            if self.n_ens == 1 and self.member_params is None:
+                copied.set_params(stop_epoch=stops[0])
+            else:
+                copied.set_params(stop_epoch=None, member_params=[
+                    {**member, "stop_epoch": stop}
                     for member, stop in zip(members, stops, strict=True)
-                ],
-            )
+                ])
         start = {} if init_model is None else {"init_model": init_model}
         try:
             return copied.fit(
@@ -1668,6 +1681,8 @@ class BaseMasaModel(BaseEstimator):
             )
         except NonFiniteError as err:
             raise NonFiniteError(
+                f"{err}. The refit repeats the settings that the first fit chose: fit a new model "
+                "on these rows to search again" if self.model == "xrfm" else
                 f"{err}. The best epochs belong to the settings of the fit: after a change, fit "
                 "again before the refit"
             ) from err

@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 import torch
 import torch.nn.functional as F
+from sklearn.base import clone
 from sklearn.metrics import log_loss
 
 import masamlp.core.trainer as trainer_mod
@@ -771,6 +772,9 @@ def test_a_full_metric_of_very_many_categories_is_a_warning(monkeypatch):
     with pytest.warns(UserWarning, match="matrix of 30 x 30 inputs"):
         _est(params=PLAIN, n_ens=2, member_params=[{}, {"model_params": {"metric": "full"}}]).fit(
             df, np.arange(30.0))
+    settings = dict(metric="full", bandwidth=1, path=[], ridge=0.1)
+    with pytest.warns(UserWarning, match="matrix of 30 x 30 inputs"):
+        _est(params={"settings": settings, "metric": "diag"}).fit(df, np.arange(30.0))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _est(params=PLAIN).fit(df, np.arange(30.0))
@@ -962,6 +966,8 @@ def test_a_registered_model_can_be_solved_too(tmp_path, table):
         est = _est(**options).fit(x, x @ truth, eval_set=[(x_new, x_new @ truth)])
         np.testing.assert_allclose(est.predict(x_new), x_new @ truth, atol=1e-2)
         assert est.evals_result_["valid_0"]["rmse"] == [pytest.approx(0, abs=1e-2)]
+        with pytest.raises(ValueError, match="no epochs"):
+            _est(**options).fit(x, x @ truth).refit(x, x @ truth)
         with pytest.raises(ValueError, match="ens_mode='loop'"):
             _est(**options, ens_mode="vectorized").fit(x, x @ truth)
     finally:
@@ -1205,7 +1211,6 @@ def test_scaler_search_ignores_an_error_that_is_no_number(monkeypatch, mixed, ca
 
 
 def test_scaler_search_round_trip(mixed, tmp_path):
-    from sklearn.base import clone
     from sklearn.ensemble import BaggingRegressor
 
     from masamlp import cross_fit
@@ -1214,10 +1219,12 @@ def test_scaler_search_round_trip(mixed, tmp_path):
     base = clone(_est(params=PLAIN).set_params(numeric_scaler=SCALERS))
     est = clone(base).set_params(restore_best=True).fit(x, y, eval_set=[(x, y)])
     est.save_model(tmp_path)
-    for other in (MasaRegressor.load_model(tmp_path), pickle.loads(pickle.dumps(est)),
-                  est.refit(x, y)):
+    for other in (MasaRegressor.load_model(tmp_path), pickle.loads(pickle.dumps(est))):
         assert other.get_params()["numeric_scaler"] == SCALERS
         np.testing.assert_array_equal(other.predict(x), est.predict(x))
+    again = est.refit(x, y)
+    assert again.numeric_scaler == est.preprocessor_.numeric_scaler
+    np.testing.assert_array_equal(again.predict(x), est.predict(x))
     with pytest.raises(ValueError, match="init_model"):
         clone(base).fit(x, y, init_model=est)
     assert np.isfinite(cross_fit(base, x, y, cv=2).oof_prediction_).all()
@@ -1250,6 +1257,7 @@ def test_scaler_search_goes_on_without_a_scaler_that_has_no_solution(monkeypatch
     est = _est(numeric_scaler=SCALERS).fit(x, y)
     assert est.preprocessor_.numeric_scaler == SCALERS[1 - bad]
     np.testing.assert_array_equal(est.predict(x), alone.predict(x))
+    np.testing.assert_array_equal(est.refit(x, y).predict(x), alone.predict(x))
 
 
 def test_scaler_search_without_any_solution_is_an_error(monkeypatch, mixed):
@@ -1305,8 +1313,145 @@ def test_only_an_all_missing_category():
     np.testing.assert_allclose(model.predict_proba(X), 0.5)
 
 
-def test_refit_says_that_there_are_no_epochs():
-    X = np.random.default_rng(0).normal(size=(60, 2))
-    model = MasaRegressor(**xrfm_params(), device="cpu").fit(X, X[:, 0])
-    with pytest.raises(ValueError, match="no epochs"):
-        model.refit(X, X[:, 0])
+@pytest.mark.parametrize("classes", [0, 2, 3])
+@pytest.mark.parametrize("scaler", ["standard", SCALERS])
+def test_refit_repeats_the_winner_without_selection(mixed, tmp_path, monkeypatch, classes, scaler):
+    x, y = mixed
+    cls = MasaClassifier if classes else MasaRegressor
+    predict = cls.predict_proba if classes else cls.predict
+    if classes:
+        y = np.digitize(y, np.arange(1, classes))
+    est = _est(cls, params=None, numeric_scaler=scaler).fit(x, y)
+    expected = predict(est, x)
+    est.save_model(tmp_path / "first")
+
+    def fail(*args):
+        pytest.fail("refit ran the grid search")
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", fail)
+    again = est.refit(x, y)
+    assert est.numeric_scaler == scaler and len(est.model_.search) > 1
+    assert again.numeric_scaler == est.preprocessor_.numeric_scaler
+    settings = again.get_params()["model_params"]["settings"]
+    assert clone(again).model_params["settings"] == settings
+    again.save_model(tmp_path / "again")
+    for other in (again, cls.load_model(tmp_path / "first").refit(x, y),
+                  cls.load_model(tmp_path / "again").refit(x, y), clone(again).fit(x, y)):
+        assert other.model_.search.shape == (1, 5)
+        np.testing.assert_array_equal(predict(other, x), expected)
+
+
+@pytest.mark.parametrize("metric, rounds", [("full", 0), ("full", 2), ("diag", 1), ("diag", 2)])
+def test_refit_follows_only_the_winning_branch(mixed, monkeypatch, metric, rounds):
+    x, y = mixed
+    # Round zero, two full rounds, two diagonal rounds. Each has two ridges.
+    full = [4, 5, 3, 2] if metric == "full" else [6, 7, 5, 4]
+    diag = [5, 3, 1, 2] if rounds == 2 and metric == "diag" else [5, 3, 4, 6]
+    errors = iter([9, 0 if rounds == 0 else 8, *full, *diag])
+    params = dict(n_rounds=2, bandwidths=1.1, ridges=[0.01, 0.1])
+    with monkeypatch.context() as patch:
+        patch.setattr(xrfm, "squared_error", lambda *_: next(errors))
+        est = _est(params=params).fit(x, y)
+    again = est.refit(x, y)
+    assert again.model_params["settings"] == {
+        "bandwidth": 1.1, "metric": metric,
+        "path": [0.1, 0.01 if metric == "full" else 0.1][:rounds],
+        "ridge": 0.01 if metric == "diag" and rounds == 2 else 0.1,
+    }
+    np.testing.assert_array_equal(again.predict(x), est.predict(x))
+
+
+def test_refit_keeps_member_settings_and_asks_for_weights(mixed, tmp_path):
+    x, y = mixed
+    weights = np.linspace(0, 2, len(x))
+    members = [{"model_params": {"metric": "full"}},
+               {"random_state": 5, "model_params": {"metric": "diag", "exponent": 1.5}}]
+    est = _est(MasaClassifier, numeric_scaler=SCALERS, n_ens=2, member_params=members)
+    est.fit(x, y > 1, weights)
+    with pytest.warns(UserWarning, match="sample_weight"):
+        est.refit(x, y > 1)
+    again = est.refit(x, y > 1, weights)
+    assert [p["model_params"]["settings"]["metric"] for p in again.member_params] == [
+        "full", "diag"]
+    assert "settings" not in members[0]["model_params"]
+    again.save_model(tmp_path)
+    loaded = MasaClassifier.load_model(tmp_path)
+    for other in (again, loaded.refit(x, y > 1, weights)):
+        assert all(len(net.search) == 1 for net in other.models_)
+        np.testing.assert_array_equal(other.predict_proba(x), est.predict_proba(x))
+
+
+@pytest.mark.parametrize("scaler", ["standard", SCALERS])
+def test_refit_of_plain_regression_keeps_the_draw_of_centers(mixed, scaler):
+    x, y = mixed
+    est = _est(params={**PLAIN, "max_centers": 40}, numeric_scaler=scaler).fit(x, y)
+    again = est.refit(x, y)
+    assert len(again.model_.search) == 0  # there was nothing to choose, so nothing was tried
+    np.testing.assert_array_equal(again.predict(x), est.predict(x))
+
+
+def test_refit_of_a_diagonal_metric_by_choice(mixed, monkeypatch):
+    x, y = mixed
+    errors = iter([3, 2, 1])  # every update of the metric helps
+    with monkeypatch.context() as patch:
+        patch.setattr(xrfm, "squared_error", lambda *_: next(errors))
+        est = _est(params=dict(metric="diag", n_rounds=2, bandwidths=1.1, ridges=0.01)).fit(x, y)
+    again = est.refit(x, y)
+    assert again.model_params["settings"]["path"] == [0.01, 0.01] and not again.model_.both
+    np.testing.assert_array_equal(again.predict(x), est.predict(x))
+
+
+def test_refit_on_a_constant_target(mixed):
+    x, y = mixed
+    est = _est(params=dict(n_rounds=2, bandwidths=1.1, metric="full")).fit(x, y)
+    settings = {"bandwidth": 1.1, "metric": "full", "path": [0.1, 0.1], "ridge": 0.1}
+    est.model_.refit_settings = lambda: settings
+    again = est.refit(x, np.full(len(x), 3.0))
+    np.testing.assert_allclose(again.predict(x), 3, atol=1e-6)
+
+
+def test_refit_without_a_solution_says_to_search_again(mixed, monkeypatch):
+    x, y = mixed
+    est = _est().fit(x, y)
+
+    def fail(*args):
+        raise NonFiniteError("no solution")
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_replay", fail)
+    with pytest.raises(NonFiniteError, match="no solution. .*fit a new model"):
+        est.refit(x, y)
+
+
+def test_refit_takes_the_first_recorded_minimum(mixed, monkeypatch):
+    x, y = mixed
+    errors = iter([1 + 1e-9, 1.0])
+    with monkeypatch.context() as patch:
+        patch.setattr(xrfm, "squared_error", lambda *_: next(errors))
+        est = _est(params={**PLAIN, "ridges": [0.01, 1]}).fit(x, y)
+    assert est.model_.search[:, -1].tolist() == [1, 1]
+    assert est.refit(x, y).model_params["settings"]["ridge"] == 0.01
+
+
+def test_settings_replace_the_grid(mixed):
+    x, y = mixed
+    settings = dict(metric="diag", bandwidth=1.1, path=[0.1, 0.01], ridge=0)
+    params = dict(settings=settings, n_rounds=-1, bandwidths=[], ridges=-1, metric="ignored")
+    est = _est(params=params).fit(x, y)
+    assert est.model_.search[0, :4].tolist() == pytest.approx([1.1, 0, 2, 0])
+    assert est.refit(x, y).model_params["settings"] == settings
+    with pytest.raises(ValueError, match="one numeric_scaler"):
+        _est(params=params, numeric_scaler=SCALERS).fit(x, y)
+
+
+@pytest.mark.parametrize("bad", [
+    {"metric": "auto"}, {"bandwidth": 0}, {"bandwidth": [1]}, {"ridge": -1},
+    {"ridge": np.inf}, {"path": [np.nan]}, {"path": [-1]}, {"path": 1}, {"extra": 0},
+    {"ridge": True}, {"path": [True]}, {}, "full",
+])
+def test_bad_settings(mixed, bad):
+    x, y = mixed
+    settings = dict(metric="full", bandwidth=1, path=[], ridge=0)
+    if bad and isinstance(bad, dict):
+        bad = {**settings, **bad}
+    with pytest.raises(ValueError, match="settings (needs|bandwidth|path|ridge)"):
+        _est(params={"settings": bad}).fit(x, y)
