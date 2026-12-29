@@ -288,28 +288,31 @@ def set_threads(n_threads: int | None) -> None:
 
 
 _dtype_lock = threading.Lock()
-_dtype_users = 0
-_previous_dtype: torch.dtype
+_dtypes_found: list[list[torch.dtype]] = []  # by each fit that runs, in the order they began
 
 
 @contextmanager
 def single_precision() -> Iterator[None]:
     """Make float32 tensors inside, whatever the default dtype of the program is."""
-    global _dtype_users, _previous_dtype
     # The default belongs to the process. Overlapping fits can exit in either order, and the
-    # program can change it meanwhile: then its new choice is the one to go back to.
+    # program can change it meanwhile: a fit gives back only what it found itself, or leaves
+    # that to the next one that still runs.
     with _dtype_lock:
-        if _dtype_users == 0 or torch.get_default_dtype() != torch.float32:
-            _previous_dtype = torch.get_default_dtype()
-            torch.set_default_dtype(torch.float32)
-        _dtype_users += 1
+        found = [torch.get_default_dtype()]
+        _dtypes_found.append(found)
+        torch.set_default_dtype(torch.float32)
     try:
         yield
     finally:
         with _dtype_lock:
-            _dtype_users -= 1
-            if _dtype_users == 0 and torch.get_default_dtype() == torch.float32:
-                torch.set_default_dtype(_previous_dtype)
+            at = next(i for i, other in enumerate(_dtypes_found) if other is found)
+            del _dtypes_found[at]
+            if found[0] != torch.float32:
+                if at == len(_dtypes_found):
+                    if torch.get_default_dtype() == torch.float32:
+                        torch.set_default_dtype(found[0])
+                elif _dtypes_found[at][0] == torch.float32:
+                    _dtypes_found[at][0] = found[0]
 
 
 @contextmanager
