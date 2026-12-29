@@ -198,6 +198,9 @@ def save_model_dir(est: Any, out: Path) -> None:
         fitted["resolved_model_params"] = member_params[0]
     if hasattr(est, "classes_"):
         fitted["classes"] = np.asarray(est.classes_).tolist()
+        dtype = est.classes_.dtype
+        # NumPy cannot read the name of its StringDType back: these load as "U".
+        fitted["classes_dtype"] = None if dtype.kind == "T" else dtype.str
     if getattr(est, "target_mean_", None) is not None:
         fitted["target_mean"] = est.target_mean_.tolist()
         fitted["target_std"] = est.target_std_.tolist()
@@ -367,7 +370,7 @@ def _load(manifest: dict[str, Any], src: Path, path: str, cls: type) -> Any:
     est.diverged_at_ = fitted.get("diverged_at")
     est.member_evals_results_ = fitted.get("member_evals_results")
     if "classes" in fitted:
-        est.classes_ = np.asarray(fitted["classes"])
+        est.classes_ = np.asarray(fitted["classes"], dtype=fitted.get("classes_dtype"))
     if hasattr(est, "target_standardize"):
         est.target_mean_ = est.target_std_ = None
         est.target_min_ = est.target_max_ = None

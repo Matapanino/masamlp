@@ -20,6 +20,7 @@ from masamlp.core.objectives import (
     make_objective,
 )
 from masamlp.crossfit import CrossFitted, cross_fit, time_folds
+from masamlp.mean import FittedMean
 from masamlp.models import register_model
 from masamlp.presets import (
     gpt_params,
@@ -34,7 +35,7 @@ from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_sea
 from masamlp.regressor import MasaRegressor
 from masamlp.survival import MasaSurvival
 
-__version__ = "0.21.0"
+__version__ = "0.22.0"
 
 __all__ = [
     "MasaRegressor",
@@ -56,6 +57,7 @@ __all__ = [
     "MulticlassSoftmax",
     "cross_fit",
     "CrossFitted",
+    "FittedMean",
     "time_folds",
     "register_model",
     "realmlp_params",

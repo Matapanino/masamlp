@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.22.0 (2026-12-30)
+
+Before you upgrade:
+
+- A classifier that this version saved predicts labels in the type they had in `fit`. If that was
+  object, 0.21 gave numbers or strings instead. scikit-learn metrics refuse integers of type object,
+  so convert the labels and the predictions first. A model saved by 0.21 loads as before.
+- 0.21 cannot load an `xrfm` that this version saves.
+
+New:
+
+- [`FittedMean`](docs/parameters.md#keep-the-first-fit-or-refit) saves fitted classifiers or
+  regressors together as one model. It averages their probabilities or predictions with equal
+  weights or weights you give it.
+- `refit` works for [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric): it
+  trains a new model on all rows with the settings that the first fit chose, without a new search.
+  It was an error before. An `xrfm` saved by an earlier version has to be fitted again first. The
+  new entry `settings` of `model_params` fixes these settings by hand.
+- The guide to [a mixture with trees](docs/parameters.md#after-a-refit) weighs the refits, trains the
+  trees again for more rounds and adds an `xrfm`. On 42 public tables this lowered the test loss by
+  another 2.7% on average (0.8% in the median), and on 22 others with 4,200 to 10,000 training rows,
+  tried afterwards, by 9.3% (1.9%). Cut to 2,000 rows, these gave 4.7% (0.8%), but the loss was 37%
+  higher on one table. For tables of up to 4,000 rows the guide therefore keeps the settings of the first
+  `xrfm`, which avoided such a loss in a later test.
+
+Fixed:
+
+- A classifier saves the type of its labels. Integers of another type came back as `int64`, and
+  labels above 2**63 beside smaller ones as rounded decimal numbers. For a model saved by 0.21, save
+  the fitted original again.
+
 ## 0.21.0 (2026-12-29)
 
 Before you upgrade:
@@ -1109,8 +1140,8 @@ multi-GPU ensemble training.
 
 ## 0.2.0 (2026-07-03)
 
-Field-report follow-up from running the 0.1.0 model zoo in production on a
-large, imbalanced Kaggle task (`docs/s6e7-field-report.md`).
+Follow-up from running the models of 0.1.0 on a large, imbalanced classification
+task.
 
 - **DANet stability fix.** `danet` could diverge to a non-finite training
   trajectory and crash inside `entmax15` (`gather(-1)` IndexError / CUDA

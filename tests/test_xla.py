@@ -254,7 +254,7 @@ def test_input_routing_xla(clf_data):
 
 
 def test_chunked_predict_matches_unchunked_ft_transformer_xla(clf_data):
-    """Memory-safe chunked inference (s6e9/ftt findings 2026-09-04: `mp_k=8`
+    """Memory-safe chunked inference (measured 2026-09-04: `mp_k=8`
     OOM'd a TPU v5e-8 chip inside `predict_transformed` when the eval set
     was smaller than the default `eval_batch_size=8192`, so no chunking
     occurred and the whole eval set folded `*8` into the batch dim in one

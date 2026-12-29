@@ -298,6 +298,12 @@ The cycles of `"coslog4"` end after 1/15, 1/5 and 7/15 of `n_epochs` (17, 51 and
 3, 10 and 22 of 48). `early_stopping_rounds="cycle"` can stop only at the second or third of
 them: the last cycle, once begun, runs to its end.
 
+Longer schedules gave nothing in our measurements. On 33 public tables with 3,000 to 10,000 training
+rows (two splits each), RealMLP-TD with about 341 or with 512 epochs in place of 256, all with
+`snapshots="cycle"` and `early_stopping_rounds="cycle"`, had a test loss 0.1% and 0.5% higher on
+average. More rows did help: a [refit](#after-a-refit) on the training and validation rows, shortened
+to the same number of steps, lowered it by 2.4% (1.1% in the median).
+
 After the training, the kept epochs and the best one predict `valid_0` once more, as
 `predict` does (a retrieval model leaves a row out of its own neighbors if `valid_0` is the
 training table), and get weights by greedy selection: ten times, the epoch that most improves
@@ -344,11 +350,23 @@ fit before `model.refit(X, y)`. On a refitted copy this gives the last epoch of 
 #### Keep the first fit, or refit?
 
 Average the two if you can. A refit has seen the validation rows too, but nothing checks it any more.
-Here `X_new` are rows that neither has seen:
+With `FittedMean` you can save both fits as one model. Here `final` is the refit above and
+`X_new` holds rows that neither fit has seen.
 
 ```python
-proba = (model.predict_proba(X_new) + final.predict_proba(X_new)) / 2
+from masamlp import FittedMean
+
+mean = FittedMean([model, final])
+mean.save_model("mean")
+mean = FittedMean.load_model("mean")
+proba = mean.predict_proba(X_new)
 ```
+
+`FittedMean` averages the probabilities of fitted `MasaClassifier` models with the same
+classes in the same order. `predict` returns the class with the largest mean probability.
+For fitted `MasaRegressor` models it averages the predictions on the original target scale.
+Each model counts equally by default. Use `FittedMean([model, final], weights=[1, 3])` to
+give the refit three times the weight of the first fit.
 
 The test loss on 42 public tables with up to 10,000 training rows. Each column compares with its own
 first fit; the one with `snapshots` was itself 2.9% better than the best epoch alone.
@@ -628,50 +646,88 @@ took 4% of the time of the second RealMLP, on one CPU core.
   LightGBM and `xrfm_params()` had a test loss 4.4% lower on average than three RealMLPs and
   LightGBM (1.1% in the median, 1.7% without the three best tables). It was lower on 20 tables and at
   most 0.2% higher. Mix it in last, with a share chosen on the validation rows as above. On one CPU core
-  it took 1.5 times as long as a RealMLP that stopped early on the median table and 4.7 times on the slowest. With more than 4,000 training rows we have not confirmed a gain.
+  it took 1.5 times as long as a RealMLP that stopped early on the median table and 4.7 times on the slowest.
+  Beside a network, trees and their refits it [helped on larger tables too](#after-a-refit).
 - **`xrfm` in place of the second RealMLP**, beside trees, is not confirmed: on nine tables with
   1,000 to 4,000 training rows the loss was 2.7% lower on average, but 0.7% higher without the two
   best tables.
 
 ##### After a refit
 
-With the share chosen, train both models again on the training and validation rows together, here
-`X` and `y`, and average each with its first fit. `X_new` are rows that none of them has seen:
+With the share of the trees chosen, add an `xrfm` and choose its share in the same way. Then train all
+three again on the training and validation rows together, here `X` and `y`. `X_new` are rows that
+none of the models has seen:
 
 ```python
-net_all = net.refit(X, y)
-trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": trees.best_iteration_})
-trees_all.fit(X, y)
+from math import ceil
+from masamlp import xrfm_params
 
-p_net = (net.predict_proba(X_new) + net_all.predict_proba(X_new)) / 2
-p_trees = (trees.predict_proba(X_new) + trees_all.predict_proba(X_new)) / 2
-proba = (1 - share) * p_net + share * p_trees
+kernel = MasaClassifier(**xrfm_params()).fit(X_train, y_train)
+p_two = (1 - share) * p_net + share * p_trees
+p_kernel = kernel.predict_proba(X_valid)
+share_kernel = min([0, 0.25, 0.5, 0.75, 1],
+                   key=lambda s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel))
+
+net_all = net.refit(X, y)
+rounds = ceil(trees.best_iteration_ * len(X) / len(X_train))      # more rows, more trees
+trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": rounds}).fit(X, y)
+if len(X_train) <= 4000:
+    kernel_all = kernel.refit(X, y)                               # with the settings of the first
+else:
+    kernel_all = MasaClassifier(**xrfm_params()).fit(X, y)        # searches again
+
+r = 0.75 if len(X_train) > 3000 else 0.5                          # share of the refits
+new_net = (1 - r) * net.predict_proba(X_new) + r * net_all.predict_proba(X_new)
+new_trees = (1 - r) * trees.predict_proba(X_new) + r * trees_all.predict_proba(X_new)
+proba = (1 - share) * new_net + share * new_trees
+proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_new)
 ```
 
-On 42 public tables with up to 10,000 training rows (four splits each), all with
-`snapshots="cycle"`, against the first network alone:
+Of the `xrfm` only the second fit predicts, and with a share of 0 you need not train it.
 
-| Prediction | Test loss, average | Median | Lower on |
+We found this recipe on 42 public tables with up to 10,000 training rows and then tried it on 22 others,
+once with 4,200 to 10,000 training rows and once cut to 2,000. The test loss against the
+first network alone, all with `snapshots="cycle"`, as the average and the median over the tables (two
+pairs of the 42 have the same rows and count once each):
+
+| Prediction | 42 tables | 22 other tables | The 22 cut to 2,000 rows |
 |---|---:|---:|---:|
-| The network and its refit | 3.1% lower | 1.6% | 41 of 42 |
-| The network and the trees | 3.4% lower | 1.5% | 37 |
-| The network, its refit and the trees | 5.2% lower | 2.8% | 42 |
-| All four, as above | 5.9% lower | 3.2% | 42 |
+| The network and the trees | 3.8% lower (1.3%) | 4.2% (2.2%) | 3.4% (2.4%) |
+| Both and their refits | 6.4% (3.7%) | 8.3% (6.5%) | 5.0% (4.1%) |
+| With an `xrfm` that always searched again | 8.5% (3.8%) | 16.0% (7.6%) | 9.5% (6.8%) |
+| The same without its three best tables | 6.0% | 8.5% | 4.3% |
 
-- **Each part helps beside the others.** Three comparisons were planned in advance: the trees beside
-  the two networks, the refit of the network beside the trees, and the refit of the trees. They
-  lowered the loss by 2.1%, 1.8% and 0.8% on average, on 32, 39 and 37 tables.
-- **The time** is that of a second training of the network. On one CPU core the trees took 4 seconds
-  on average, and 2 for the refit.
-- **On a table with up to some 4,000 training rows, add an `xrfm`.** A fixed quarter of
-  `xrfm_params()` in this mixture (two of the splits) lowered the loss by another 4.1% on average on the
-  twelve tables of that size (1.4% in the median, 0.8% without the three best), on ten of them. On the
-  30 larger tables it raised it by 0.4%, and by 18% on
-  the worst, where the `xrfm` alone was much worse than the network. So choose its share on the
-  validation rows, as for the trees: in another comparison, beside two networks and trees, no table
-  then lost more than 0.1%.
-- **Only the two refits** are less to keep and as good on average (6.2% lower, 2.7% in the median),
-  but higher than the first network on four tables, by up to 10%.
+With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
+
+- **What each part adds**, on the 42 tables and by rules that were fixed before the fits: the refits
+  of network and trees lowered the loss by 1.8% and 0.8%, the `xrfm` with a chosen share by 1.3% and
+  its second fit by another 1.0%.
+- **Three quarters for the refits** instead of one half, and more rounds for the trees, lowered the loss
+  by 0.9% on the 22 other tables with more than 4,000 training rows (0.5% in the median, lower on 17,
+  at most 0.4% higher). With fewer than 3,000 rows three quarters gained nothing: the loss was 0.4%
+  higher on nine tables and equal on the 22 cut to 2,000 rows.
+- **The `xrfm` with more than 4,000 training rows** did little harm with a chosen share: no table lost
+  more than 0.2%. The gain differs from table to table. On the 22 others it lowered the loss of the
+  mixture by 8.4% on average and 1.5% in the median, on 28 of the 42 by 0.9% and 0.2%.
+- **With up to 4,000 training rows, `refit` keeps the settings of the first fit.** A new search
+  nearly always ends at other settings. Mostly that does no harm, but on one of the 22 tables cut to
+  2,000 rows the loss was 37% higher. So we compared both ways on these 22, cut to 1,000 and to 3,000 rows
+  and split anew, and on 12 with up to 4,000, all with one half for the refits. With `refit` the `xrfm` lowered the loss of the mixture
+  by 4.8% on average and 1.4% in the median, on 32 of the 34, and raised it by at most 0.1%. After a
+  new search the loss was lower by 4.7% and 1.4%, on 29 tables, and up to 2.9% higher on the others. With 1,000 rows alone, the loss
+  still rose on the worst table, by 5.6% with `refit` and 5.7% after a new search.
+- **With more rows, search again.** On 40 tables with 4,200 to 10,000 training rows, where the
+  mixture took an `xrfm`, `refit` needed 42% of the time of a new search. But the loss of the mixture
+  was 0.2% higher on average and 16% on the worst table.
+- **The time**, on one CPU core and on average: with more than 4,000 training rows the network took
+  127 seconds, its refit 122, the trees 5 and 3, but the `xrfm` 287 and 395. On the smaller tables
+  these were 28, 27, 3, 1, 35 and 68. In the later test with up to 4,000 rows, the second `xrfm` took
+  65 seconds with a search and 7 with `refit`.
+- **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
+  where the `xrfm` alone was much worse than the network.
+- **Only the refits** are less to keep. With more than 3,000 training rows their mixture was as good
+  on average without the first fits. With fewer rows its loss was 1.2% higher on average, and 10% on
+  the worst table.
 
 ### Hardware and execution
 
@@ -1212,6 +1268,7 @@ The shared embedding keys do not apply.
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
 | `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
 | `max_centers` | `10000` | Most rows that carry a coefficient. |
+| `settings` | `None` | Fit with these settings and skip the search, for example `{"bandwidth": 1.5, "metric": "diag", "path": [0.1, 0.01], "ridge": 0.01}`: `path` has the ridge of each metric update. They replace the first four parameters, and `numeric_scaler` has to be one name. `refit` fills them in. |
 
 Start from `masamlp.xrfm_params()`:
 
@@ -1307,13 +1364,26 @@ the training have no effect, also inside `member_params`: `n_epochs`, `stop_epoc
 `batch_size`, `drop_last`, `share_training_batches`, `learning_rate`, `weight_decay`,
 `optimizer`, `lr_scheduler` and their variants, `label_smoothing_schedule`, `grad_clip`,
 `amp`, `compile`, `eval_every` and `xla_fuse_steps`. `early_stopping_rounds` and `restore_best`
-choose nothing, and `validation_fraction` is an error. For a model of all rows, fit a new one: there are
-no epochs for `refit` to repeat. The training loss
+choose nothing, and `validation_fraction` is an error. The training loss
 of `callbacks` and `verbose` is estimated on at most 10,000 rows, evenly spaced over the
 table; a fit that finds its solution in `checkpoint_dir` does not report it again.
 The loss is squared error, also for classes. Other objectives, `label_smoothing`,
 `num_embedding`, `batch_transform`, `param_factors`, `ema_decay`, `init_model`, `snapshots` and
 `ens_mode="vectorized"` are errors.
+
+**A model of all rows.** `est.refit(X, y)` trains a new `xrfm` with the scaler and the settings that
+the first fit chose. It does not search again, so it is fast; classes get a new map to probabilities.
+After a search, read the settings from `model_params["settings"]` of the new model, or from
+`member_params` for an ensemble. An `xrfm` saved before 0.22 has to be fitted again first.
+
+We tried `refit` on 34 public tables with up to 4,000 training rows, by adding the validation
+rows. The test loss was 5.5% lower than that of the first fit on average (2.4% in the median, lower on 32 tables, at most 1.3% higher). A new search on all rows took
+9 times as long. Its loss was lower than that of `refit` on 20 tables, by up to 14%, but 1.4% higher on
+average and 61% on the worst one.
+
+With more rows a new search can be worth its time. On 40 tables with 4,200 to 10,000 training rows,
+the loss of `refit` was equal in the median, but 0.8% higher on average and 19% on the worst table. It
+took 42% of the time.
 
 **How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,
 balanced over the target. The bandwidth, the kind of metric, the number of rounds and the

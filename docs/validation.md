@@ -71,8 +71,12 @@ fitted.predict_proba(X_test)    # the mean of the five estimators
 Every fold is an ordinary fit whose `eval_set` is the rows it holds out, so each
 estimator chooses its epoch on other rows and every row trains four of the five.
 With `checkpoint_dir=folder`, the same call goes on where it was interrupted.
-The estimators are in `estimators_`, their rows in `splits_`. For any other out-of-fold
-prediction ask `fitted.out_of_fold(lambda est, rows: est.predict_quantile(X.iloc[rows]))`,
+The estimators are in `estimators_`, their rows in `splits_`.
+For `MasaClassifier` or `MasaRegressor`, use
+[`FittedMean(fitted.estimators_)`](parameters.md#keep-the-first-fit-or-refit)
+to save the fold models together and predict new rows with their mean.
+For any other out-of-fold prediction ask
+`fitted.out_of_fold(lambda est, rows: est.predict_quantile(X.iloc[rows]))`,
 here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
 
 - **Blends.** With a number for `cv` and the same `y` and `groups`, all classifiers get the
@@ -120,7 +124,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   that are not in the table.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose. Without `restore_best`, `early_stopping_rounds` or `snapshots` no epoch was chosen: use
-  `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. Give either one what `cross_fit`
+  `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. An `xrfm` needs none of the three:
+  its `refit` repeats the settings that it chose. Give either one what `cross_fit`
   got for the fit, such as `sample_weight`, `ple_bins` and `init_model`; `refit` takes no
   `callbacks`.
 

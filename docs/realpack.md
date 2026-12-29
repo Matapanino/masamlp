@@ -41,6 +41,9 @@ tables, and 44% on the worst.
 
 The search still draws label smoothing, although the preset no longer uses it. Without it,
 the test log loss was not lower: 0.8% higher on average on 11 public tables, lower on 4.
+Drawing it for a quarter of the configurations instead of two thirds is not confirmed either:
+after a refit the loss was 1.9% lower on average on 27 tables, but 0.1% in the median, and
+lower on only 16.
 
 ## The template and the search space
 
@@ -122,13 +125,20 @@ more optimizer steps per epoch.
 
 `pack.estimator_` holds the selected members as an ordinary estimator, which you
 can save, and `pack.candidates_` holds all of them.
+To save the mean of the selected models and their refit, use
+[`FittedMean([pack.estimator_, final])`](parameters.md#keep-the-first-fit-or-refit).
 
 Refitting lowered test loss by 2.4% on average with the best epochs and 2.7% with
 mixtures. After refitting, mixtures lowered loss by 0.6% compared with the best
-epochs. Before refitting, mixing gained 0.3%, too little to count on. We have not
-measured the mean of a pack and its refit.
+epochs. Before refitting, mixing gained 0.3%, too little to count on.
 
-We tried two splits of each of 42 public tables with up to 10,000 training rows.
+With mixtures we measured the refit again on two other splits, with other configurations,
+and it gained 2.7% once more. The mean of the pack and its refit gained 1.9% both times.
+So the refit alone is better on average, and the mean is safer: on the worst table of the
+second run its loss was 1.7% higher than that of the pack, and 5.3% for the refit alone.
+
+We tried two splits of each of 42 public tables with up to 10,000 training rows, and two more
+for the last three rows of the table.
 We trained 16 configurations for 32 epochs and kept the best 4. The refit used
 both training and validation rows. We measured log loss for classification and
 RMSE for regression on separate test rows.
@@ -142,6 +152,11 @@ related tables together and took geometric means within and across the 40 groups
 | Refit vs. pack, both with mixtures | 0.9734 | 0.9889 | 30 of 40 | dresses (1.022) |
 | Mixtures vs. best epochs, after refit | 0.9944 | 0.9970 | 31 of 40 | phoneme (1.024) |
 | Mixtures vs. best epochs, before refit | 0.9971 | 0.9986 | 29 of 40 | phoneme (1.017) |
+| Refit vs. pack, both with mixtures, again | 0.9735 | 0.9858 | 36 of 40 | wilt (1.053) |
+| Mean of pack and refit vs. pack, with mixtures | 0.9810 | 0.9890 | 37 of 40 | wilt (1.017) |
+| `selection="greedy"` vs. top-k, mixtures, after refit | 0.9969 | 0.9995 | 23 of 40 | KDDCup09_appetency (1.051) |
 
 Ranking members by their mixtures helped in at most 22 of 40 groups, with or without
-a refit. We kept the best epoch as the basis for the ranking.
+a refit. We kept the best epoch as the basis for the ranking. `selection="greedy"` with
+mixtures lowered the loss on 23 groups, which is no gain to count on, so `"top-k"` stays
+the default.

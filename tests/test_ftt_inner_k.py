@@ -73,7 +73,7 @@ def test_inner_k_composes_with_n_ens():
 
 
 def test_chunked_predict_matches_unchunked_at_k8():
-    """Memory-safe chunked inference (s6e9/ftt findings 2026-09-04: `mp_k=8`
+    """Memory-safe chunked inference (measured 2026-09-04: `mp_k=8`
     OOM'd a TPU v5e-8 chip inside `predict_transformed` because the
     per-epoch eval set was smaller than the default `eval_batch_size=8192`,
     so no chunking occurred and the whole eval set folded `*8` into the
@@ -104,7 +104,7 @@ def test_chunked_predict_matches_unchunked_at_k8():
 
 
 def test_chunked_per_epoch_eval_matches_unchunked_at_k8():
-    """The s6e9 TPU OOM actually hit the per-epoch held-out eval (early
+    """That TPU OOM actually hit the per-epoch held-out eval (early
     stopping's `Trainer.fit` `for es in eval_sets` loop), not the final
     predict -- `config.eval_batch_size` already reaches that path too,
     independently of `predict_proba`'s own chunking (tested above). Training
