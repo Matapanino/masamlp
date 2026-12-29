@@ -198,7 +198,9 @@ def save_model_dir(est: Any, out: Path) -> None:
         fitted["resolved_model_params"] = member_params[0]
     if hasattr(est, "classes_"):
         fitted["classes"] = np.asarray(est.classes_).tolist()
-        fitted["classes_dtype"] = est.classes_.dtype.str
+        dtype = est.classes_.dtype
+        # NumPy cannot read the name of its StringDType back: these load as "U".
+        fitted["classes_dtype"] = None if dtype.kind == "T" else dtype.str
     if getattr(est, "target_mean_", None) is not None:
         fitted["target_mean"] = est.target_mean_.tolist()
         fitted["target_std"] = est.target_std_.tolist()

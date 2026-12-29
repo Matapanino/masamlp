@@ -2,6 +2,12 @@
 
 ## 0.22 (unreleased)
 
+Before you upgrade:
+
+- A loaded classifier predicts labels in the type they had in `fit`. If that was object, 0.21 gave
+  numbers or strings instead. scikit-learn metrics do not compare integers with labels of type
+  object, so convert the predictions first.
+
 New:
 
 - [`FittedMean`](docs/parameters.md#keep-the-first-fit-or-refit) saves fitted classifiers or
