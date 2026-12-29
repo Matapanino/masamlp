@@ -369,8 +369,8 @@ fits = [MasaClassifier(**params, snapshots="cycle", validation_fraction=0.25, ra
 ```
 
 Both beat two seeds with the same validation rows, and neither clearly beat the other.
-[Trees](#trees-as-the-second-model) as the second model take less time. We have not measured whether
-their gain adds to this one. Set aside test rows first: a refit on all rows leaves none to score it.
+[Trees](#trees-as-the-second-model) beside the network take less time, and [their gain adds to this
+one](#after-a-refit). Set aside test rows first: a refit on all rows leaves none to score it.
 
 We compared RealMLP-TD with `snapshots="cycle"` and `early_stopping_rounds="cycle"` on
 42 public tables with up to 10,000 training rows, two splits each. Validation took 25% to
@@ -597,8 +597,7 @@ proba = (1 - share) * net.predict_proba(X_test) + share * trees.predict_proba(X_
 
 Choose the share with the original network. The copy from `net.refit(X, y)` has trained
 on the validation rows too, so its predictions there cannot tell you how much to give the trees.
-We have not measured the mixture after a refit, nor with trees that are fitted again on all rows.
-Here the same rows also choose the epochs and the number of trees, which favors both models a
+[Below](#after-a-refit) is what to do with the refit. Here the same rows also choose the epochs and the number of trees, which favors both models a
 little. The gain below was measured this way, on separate test rows. For a stack that learns
 more than one share, use [out-of-fold predictions](validation.md#one-fit-per-fold).
 
@@ -633,6 +632,39 @@ took 4% of the time of the second RealMLP, on one CPU core.
 - **`xrfm` in place of the second RealMLP**, beside trees, is not confirmed: on nine tables with
   1,000 to 4,000 training rows the loss was 2.7% lower on average, but 0.7% higher without the two
   best tables.
+
+##### After a refit
+
+With the share chosen, train both models again on the training and validation rows together, here
+`X` and `y`, and average each with its first fit. `X_new` are rows that none of them has seen:
+
+```python
+net_all = net.refit(X, y)
+trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": trees.best_iteration_})
+trees_all.fit(X, y)
+
+p_net = (net.predict_proba(X_new) + net_all.predict_proba(X_new)) / 2
+p_trees = (trees.predict_proba(X_new) + trees_all.predict_proba(X_new)) / 2
+proba = (1 - share) * p_net + share * p_trees
+```
+
+On 42 public tables with up to 10,000 training rows (four splits each), all with
+`snapshots="cycle"`, against the first network alone:
+
+| Prediction | Test loss, average | Median | Lower on |
+|---|---:|---:|---:|
+| The network and its refit | 3.1% lower | 1.6% | 41 of 42 |
+| The network and the trees | 3.4% lower | 1.5% | 37 |
+| The network, its refit and the trees | 5.2% lower | 2.8% | 42 |
+| All four, as above | 5.9% lower | 3.2% | 42 |
+
+- **Each part helps beside the others.** Three comparisons were planned in advance: the trees beside
+  the two networks, the refit of the network beside the trees, and the refit of the trees. They
+  lowered the loss by 2.1%, 1.8% and 0.8% on average, on 32, 39 and 37 tables.
+- **The time** is that of a second training of the network. On one CPU core the trees took 4 seconds
+  on average, and 2 for the refit.
+- **Only the two refits** are less to keep and as good on average (6.2% lower, 2.7% in the median),
+  but higher than the first network on four tables, by up to 10%.
 
 ### Hardware and execution
 

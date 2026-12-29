@@ -73,8 +73,11 @@ final = MasaClassifier.load_model("my_model")
 
 ## Next steps
 
-Roughly from cheap to expensive. Each figure is for that step alone: we have not measured how far the
-gains add up. Fit the temperature last, but set its rows aside before the first fit.
+Roughly from cheap to expensive. **The first three together** are what we would do on a table with up to
+10,000 rows: the first fit with `snapshots`, its refit, and [trees fitted the same two
+times](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit). On 42 public tables their mixture had a test loss 5.9% lower on average than
+the first fit alone (3.2% in the median), and lower on every table. For the other steps each figure is for
+that step alone. Fit the temperature last, but set its rows aside before the first fit.
 
 | Step | Cost | What to expect |
 |---|---|---|
