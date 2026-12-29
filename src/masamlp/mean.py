@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from collections.abc import Sequence
@@ -25,7 +26,8 @@ class FittedMean:
         weights: One nonnegative weight per model. By default all count alike.
 
     Attributes:
-        models_: The models in the order given.
+        models_: Copies of the models in the order given. They share the networks, but a new
+            ``fit`` of the originals does not change them.
         weights_: Their weights, scaled to sum to one.
         classes_: The classes of the first model, for classification only.
     """
@@ -61,21 +63,26 @@ class FittedMean:
                 f"pass {n} finite, nonnegative weights, one per model, with at least one positive"
             )
         self.weights_ = w / w.sum()
+        self.models_ = [copy.copy(m) for m in self.models_]
 
-    def _mean(self, predictions: list[np.ndarray]) -> np.ndarray:
-        values = np.asarray(predictions)
-        return np.average(values, axis=0, weights=self.weights_).astype(values.dtype)
+    def _mean(self, method: str, X: Any) -> np.ndarray:
+        total = 0.0
+        for model, weight in zip(self.models_, self.weights_, strict=True):
+            if weight:
+                values = getattr(model, method)(X)
+                total += weight * values.astype(np.float64)
+        return total.astype(values.dtype)
 
     @available_if(lambda self: hasattr(self, "classes_"))
     def predict_proba(self, X: Any) -> np.ndarray:
         """The weighted mean of the class probabilities."""
-        return self._mean([model.predict_proba(X) for model in self.models_])
+        return self._mean("predict_proba", X)
 
     def predict(self, X: Any) -> np.ndarray:
         """The most probable class or the weighted mean on the original target scale."""
         if hasattr(self, "classes_"):
             return self.classes_[self.predict_proba(X).argmax(axis=1)]
-        return self._mean([model.predict(X) for model in self.models_])
+        return self._mean("predict", X)
 
     def save_model(self, path: str | os.PathLike[str]) -> None:
         """Save the mean to a directory, with one folder per model."""

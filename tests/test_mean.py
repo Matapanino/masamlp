@@ -47,7 +47,6 @@ def test_first_fit_and_refit(labels, tmp_path, monkeypatch):
     mean.save_model(tmp_path)
 
     final = FittedMean([first, second], weights=[1, 3])
-    assert final.models_ == [first, second]
     _same(final.weights_, np.array([0.25, 0.75]))
     expected = ((a.astype("float64") + 3 * b.astype("float64")) / 4).astype(a.dtype)
     _same(final.predict_proba(_X), expected)
@@ -103,6 +102,26 @@ def test_label_dtypes(binary, tmp_path):
     loaded = FittedMean.load_model(tmp_path)
     _same(loaded.classes_, other.classes_)
     _same(loaded.models_[1].classes_, binary.classes_)
+
+
+def test_a_model_fitted_again_does_not_change_the_mean(tmp_path):
+    models = [MasaClassifier(**_KW, random_state=i).fit(_X, _Y) for i in range(2)]
+    mean = FittedMean(models)
+    before = mean.predict_proba(_X)
+    for model in models:
+        model.fit(_X, np.where(_Y, "cat", "dog"))
+    _same(mean.predict_proba(_X), before)
+    mean.save_model(tmp_path)
+    loaded = FittedMean.load_model(tmp_path)
+    _same(loaded.classes_, np.array([False, True]))
+    _same(loaded.predict_proba(_X), before)
+
+
+def test_a_model_without_weight_is_not_asked(binary, monkeypatch):
+    other = MasaClassifier(**_KW, random_state=1).fit(_X, _Y)
+    mean = FittedMean([binary, other], [1, 0])
+    monkeypatch.setattr(mean.models_[1], "predict_proba", None)
+    _same(mean.predict_proba(_X), binary.predict_proba(_X))
 
 
 def test_wrong_model_folder(binary, tmp_path):
