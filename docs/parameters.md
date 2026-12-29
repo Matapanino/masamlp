@@ -647,7 +647,7 @@ took 4% of the time of the second RealMLP, on one CPU core.
   LightGBM (1.1% in the median, 1.7% without the three best tables). It was lower on 20 tables and at
   most 0.2% higher. Mix it in last, with a share chosen on the validation rows as above. On one CPU core
   it took 1.5 times as long as a RealMLP that stopped early on the median table and 4.7 times on the slowest.
-  With more than 4,000 training rows it [gained less](#after-a-refit).
+  Beside a network, trees and their refits it [helped on larger tables too](#after-a-refit).
 - **`xrfm` in place of the second RealMLP**, beside trees, is not confirmed: on nine tables with
   1,000 to 4,000 training rows the loss was 2.7% lower on average, but 0.7% higher without the two
   best tables.
@@ -682,31 +682,39 @@ proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_n
 
 Of the `xrfm` only the second fit predicts, and with a share of 0 you need not train it.
 
-On 42 public tables with up to 10,000 training rows, all with `snapshots="cycle"`, against the first
-network alone. Two pairs of tables have the same rows and count once each:
+We found this recipe on 42 public tables with up to 10,000 training rows and then tried it on 22 others,
+once with 4,200 to 10,000 training rows and once cut to 2,000. The test loss against the
+first network alone, all with `snapshots="cycle"`, as the average and the median over the tables (two
+pairs of the 42 have the same rows and count once each):
 
-| Prediction | Test loss, average | Median | Lower on | Up to 4,000 training rows (12 tables) | More rows (28) |
-|---|---:|---:|---:|---:|---:|
-| The network and the trees | 3.8% lower | 1.3% | 36 of 40 | 5.6% | 3.0% |
-| Both and their refits | 6.4% lower | 3.7% | 39 | 8.8% | 5.4% |
-| With the `xrfm`, as above | 8.5% lower | 3.8% | 39 | 13.6% | 6.2% |
+| Prediction | 42 tables | 22 other tables | The 22 cut to 2,000 rows |
+|---|---:|---:|---:|
+| The network and the trees | 3.8% lower (1.3%) | 4.2% (2.2%) | 3.4% (2.4%) |
+| Both and their refits | 6.4% (3.7%) | 8.3% (6.5%) | 5.0% (4.1%) |
+| With the `xrfm`, as above | 8.5% (3.8%) | 16.0% (7.6%) | 9.5% (6.8%) |
+| Without the three best tables | 6.0% | 8.5% | 4.3% |
 
-A few tables gain far more than the rest: without the three best, the last row is 6.0%.
+With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 
-- **What each part adds**, by rules that were fixed before the fits: the refits of network and trees
-  lowered the loss by 1.8% and 0.8%, the `xrfm` with a chosen share by 1.3% and its second fit by
-  another 1.0%. More rounds for the refit of the trees were worth 0.1%.
-- **Three quarters for the refits** instead of one half gave 0.4% on average with more than 3,000
-  training rows (0.1% in the median, lower on 22 of 31 tables). With fewer rows one half was better.
-- **The `xrfm` is for small tables first.** With up to 4,000 training rows it lowered the loss of the
-  mixture by 5.3% on average (1.8% in the median), on 11 of 12 tables. With more rows it was 0.9% and
-  0.2%, on 20 of 28; six more gave it no share, and none lost more than 0.2%.
+- **What each part adds**, on the 42 tables and by rules that were fixed before the fits: the refits
+  of network and trees lowered the loss by 1.8% and 0.8%, the `xrfm` with a chosen share by 1.3% and
+  its second fit by another 1.0%.
+- **Three quarters for the refits** instead of one half, and more rounds for the trees, lowered the loss
+  by 0.9% on the 22 other tables (0.5% in the median, lower on 17, at most 0.4% higher). With fewer
+  than 3,000 training rows one half was better.
+- **The `xrfm` with more than 4,000 training rows** did little harm with a chosen share: no table lost
+  more than 0.2%. The gain differs from table to table. On the 22 others it lowered the loss of the
+  mixture by 8.4% on average and 1.5% in the median, on 28 of the 42 by 0.9% and 0.2%.
+- **The `xrfm` with fewer rows is less certain.** On twelve tables with up to 4,000 training rows it
+  gained 5.3% on average and 1.8% in the median. On the 22 cut to 2,000 it gained 4.7% and 0.6%, but
+  the loss was 37% higher on one table and, without the three best, 0.4% higher on average. On that table
+  the second fit had chosen other settings than the first.
 - **The time**, on one CPU core and on average: with more than 4,000 training rows the network took
   127 seconds, its refit 122, the trees 5 and 3, but the `xrfm` 287 and 395. On the smaller tables
   these were 28, 27, 3, 1, 35 and 68.
 - **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
   where the `xrfm` alone was much worse than the network.
-- **Only the refits** are less to keep. With more than 3,000 training rows the mixture was as good
+- **Only the refits** are less to keep. With more than 3,000 training rows their mixture was as good
   on average without the first fits. With fewer rows its loss was 1.2% higher on average, and 10% on
   the worst table.
 

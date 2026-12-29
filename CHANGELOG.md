@@ -15,7 +15,7 @@ New:
   weights or weights you give it.
 - The guide to [a mixture with trees](docs/parameters.md#after-a-refit) weighs the refits, trains the
   trees again for more rounds and adds an `xrfm`. On 42 public tables this lowered the test loss by
-  another 2.7% on average (0.8% in the median).
+  another 2.7% on average (0.8% in the median), and on 22 others, tried afterwards, by 9.3% (1.9%).
 
 Fixed:
 
