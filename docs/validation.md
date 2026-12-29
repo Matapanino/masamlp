@@ -124,7 +124,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   that are not in the table.
 - **One model on all rows.** `fitted.estimators_[i].refit(X, y)` trains as many epochs as fold
   `i` chose. Without `restore_best`, `early_stopping_rounds` or `snapshots` no epoch was chosen: use
-  `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. Give either one what `cross_fit`
+  `clone(estimator).fit(X, y)`, with `clone` from `sklearn.base`. An `xrfm` needs none of the three:
+  its `refit` repeats the settings that it chose. Give either one what `cross_fit`
   got for the fit, such as `sample_weight`, `ple_bins` and `init_model`; `refit` takes no
   `callbacks`.
 

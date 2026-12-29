@@ -677,9 +677,9 @@ else:
     kernel_all = MasaClassifier(**xrfm_params()).fit(X, y)        # searches again
 
 r = 0.75 if len(X_train) > 3000 else 0.5                          # share of the refits
-p_net = (1 - r) * net.predict_proba(X_new) + r * net_all.predict_proba(X_new)
-p_trees = (1 - r) * trees.predict_proba(X_new) + r * trees_all.predict_proba(X_new)
-proba = (1 - share) * p_net + share * p_trees
+new_net = (1 - r) * net.predict_proba(X_new) + r * net_all.predict_proba(X_new)
+new_trees = (1 - r) * trees.predict_proba(X_new) + r * trees_all.predict_proba(X_new)
+proba = (1 - share) * new_net + share * new_trees
 proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_new)
 ```
 
@@ -695,7 +695,7 @@ pairs of the 42 have the same rows and count once each):
 | The network and the trees | 3.8% lower (1.3%) | 4.2% (2.2%) | 3.4% (2.4%) |
 | Both and their refits | 6.4% (3.7%) | 8.3% (6.5%) | 5.0% (4.1%) |
 | With an `xrfm` that always searched again | 8.5% (3.8%) | 16.0% (7.6%) | 9.5% (6.8%) |
-| Without the three best tables | 6.0% | 8.5% | 4.3% |
+| The same without its three best tables | 6.0% | 8.5% | 4.3% |
 
 With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 
@@ -703,17 +703,18 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
   of network and trees lowered the loss by 1.8% and 0.8%, the `xrfm` with a chosen share by 1.3% and
   its second fit by another 1.0%.
 - **Three quarters for the refits** instead of one half, and more rounds for the trees, lowered the loss
-  by 0.9% on the 22 other tables (0.5% in the median, lower on 17, at most 0.4% higher). With fewer
-  than 3,000 training rows one half was better.
+  by 0.9% on the 22 other tables with more than 4,000 training rows (0.5% in the median, lower on 17,
+  at most 0.4% higher). With fewer than 3,000 rows three quarters gained nothing: the loss was 0.4%
+  higher on nine tables and equal on the 22 cut to 2,000 rows.
 - **The `xrfm` with more than 4,000 training rows** did little harm with a chosen share: no table lost
   more than 0.2%. The gain differs from table to table. On the 22 others it lowered the loss of the
   mixture by 8.4% on average and 1.5% in the median, on 28 of the 42 by 0.9% and 0.2%.
-- **With up to 4,000 training rows, `refit` keeps the settings of the first fit.** When the second
-  fit searched again on the 22 tables cut to 2,000 rows, the loss was 37% higher on one of them, where
-  it had chosen other settings. So we compared both ways on these 22, cut to 1,000 and to 3,000 rows
-  and split anew, and on 12 with up to 4,000. With `refit` the `xrfm` lowered the loss of the mixture
+- **With up to 4,000 training rows, `refit` keeps the settings of the first fit.** A new search
+  nearly always ends at other settings. Mostly that does no harm, but on one of the 22 tables cut to
+  2,000 rows the loss was 37% higher. So we compared both ways on these 22, cut to 1,000 and to 3,000 rows
+  and split anew, and on 12 with up to 4,000, all with one half for the refits. With `refit` the `xrfm` lowered the loss of the mixture
   by 4.8% on average and 1.4% in the median, on 32 of the 34, and raised it by at most 0.1%. After a
-  new search it was 4.7% and 1.4%, on 29, and at most 2.9%. With 1,000 rows alone, the loss
+  new search the loss was lower by 4.7% and 1.4%, on 29 tables, and up to 2.9% higher on the others. With 1,000 rows alone, the loss
   still rose on the worst table, by 5.6% with `refit` and 5.7% after a new search.
 - **With more rows, search again.** On 40 tables with 4,200 to 10,000 training rows, where the
   mixture took an `xrfm`, `refit` needed 42% of the time of a new search. But the loss of the mixture
@@ -1377,8 +1378,8 @@ After a search, read the settings from `model_params["settings"]` of the new mod
 
 We tried `refit` on 34 public tables with up to 4,000 training rows, by adding the validation
 rows. The test loss was 5.5% lower than that of the first fit on average (2.4% in the median, lower on 32 tables, at most 1.3% higher). A new search on all rows took
-9 times as long. Its loss was a little lower than that of `refit` on 20 tables, but 1.4% higher on
-average and 61% on the worst one, where it chose other settings than the first fit.
+9 times as long. Its loss was lower than that of `refit` on 20 tables, by up to 14%, but 1.4% higher on
+average and 61% on the worst one.
 
 With more rows a new search can be worth its time. On 40 tables with 4,200 to 10,000 training rows,
 the loss of `refit` was equal in the median, but 0.8% higher on average and 19% on the worst table. It

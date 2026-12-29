@@ -77,8 +77,9 @@ Roughly from cheap to expensive. **The first three together** are what we would 
 10,000 rows: the first fit with `snapshots`, its refit, and [trees fitted the same two
 times](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit). On 42 public tables their mixture had a test loss 6.4% lower on average than
 the first fit alone (3.7% in the median). With time to spare add an `xrfm` as well: 8.5%
-lower on average (3.8%). On 22 other tables, tried afterwards, the loss was 8.3% lower without it (6.5%)
-and 16.0% with it (7.6%). For the other steps each figure is for that step alone. Fit the temperature last, but set its rows aside before the first fit.
+lower on average (3.8%). On 22 other tables with 4,200 to 10,000 training rows, tried afterwards, the loss was 8.3% lower without it (6.5%)
+and 16.0% with it (7.6%), or 8.5% without the three best tables. Cut to 2,000 rows, these tables gave 5.0% and 9.5%.
+With more than 4,000 rows the `xrfm` takes almost three times as long as the rest together. For the other steps each figure is for that step alone. Fit the temperature last, but set its rows aside before the first fit.
 
 | Step | Cost | What to expect |
 |---|---|---|
