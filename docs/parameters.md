@@ -671,7 +671,10 @@ share_kernel = min([0, 0.25, 0.5, 0.75, 1],
 net_all = net.refit(X, y)
 rounds = ceil(trees.best_iteration_ * len(X) / len(X_train))      # more rows, more trees
 trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": rounds}).fit(X, y)
-kernel_all = MasaClassifier(**xrfm_params()).fit(X, y)
+if len(X_train) <= 4000:
+    kernel_all = kernel.refit(X, y)                               # with the settings of the first
+else:
+    kernel_all = MasaClassifier(**xrfm_params()).fit(X, y)        # searches again
 
 r = 0.75 if len(X_train) > 3000 else 0.5                          # share of the refits
 p_net = (1 - r) * net.predict_proba(X_new) + r * net_all.predict_proba(X_new)
@@ -691,7 +694,7 @@ pairs of the 42 have the same rows and count once each):
 |---|---:|---:|---:|
 | The network and the trees | 3.8% lower (1.3%) | 4.2% (2.2%) | 3.4% (2.4%) |
 | Both and their refits | 6.4% (3.7%) | 8.3% (6.5%) | 5.0% (4.1%) |
-| With the `xrfm`, as above | 8.5% (3.8%) | 16.0% (7.6%) | 9.5% (6.8%) |
+| With an `xrfm` that always searched again | 8.5% (3.8%) | 16.0% (7.6%) | 9.5% (6.8%) |
 | Without the three best tables | 6.0% | 8.5% | 4.3% |
 
 With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
@@ -705,13 +708,20 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 - **The `xrfm` with more than 4,000 training rows** did little harm with a chosen share: no table lost
   more than 0.2%. The gain differs from table to table. On the 22 others it lowered the loss of the
   mixture by 8.4% on average and 1.5% in the median, on 28 of the 42 by 0.9% and 0.2%.
-- **The `xrfm` with fewer rows is less certain.** On twelve tables with up to 4,000 training rows it
-  gained 5.3% on average and 1.8% in the median. On the 22 cut to 2,000 it gained 4.7% and 0.6%, but
-  the loss was 37% higher on one table and, without the three best, 0.4% higher on average. On that table
-  the second fit had chosen other settings than the first.
+- **With up to 4,000 training rows, `refit` keeps the settings of the first fit.** When the second
+  fit searched again on the 22 tables cut to 2,000 rows, the loss was 37% higher on one of them, where
+  it had chosen other settings. So we compared both ways on these 22, cut to 1,000 and to 3,000 rows
+  and split anew, and on 12 with up to 4,000. With `refit` the `xrfm` lowered the loss of the mixture
+  by 4.8% on average and 1.4% in the median, on 32 of the 34, and raised it by at most 0.1%. After a
+  new search it was 4.7% and 1.4%, on 29, and at most 2.9%. With 1,000 rows alone, the loss
+  still rose on the worst table, by 5.6% with `refit` and 5.7% after a new search.
+- **With more rows, search again.** On 40 tables with 4,200 to 10,000 training rows, where the
+  mixture took an `xrfm`, `refit` needed 42% of the time of a new search. But the loss of the mixture
+  was 0.2% higher on average and 16% on the worst table.
 - **The time**, on one CPU core and on average: with more than 4,000 training rows the network took
   127 seconds, its refit 122, the trees 5 and 3, but the `xrfm` 287 and 395. On the smaller tables
-  these were 28, 27, 3, 1, 35 and 68.
+  these were 28, 27, 3, 1, 35 and 68. In the later test with up to 4,000 rows, the second `xrfm` took
+  65 seconds with a search and 7 with `refit`.
 - **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
   where the `xrfm` alone was much worse than the network.
 - **Only the refits** are less to keep. With more than 3,000 training rows their mixture was as good
@@ -1369,6 +1379,10 @@ We tried `refit` on 34 public tables with up to 4,000 training rows, by adding t
 rows. The test loss was 5.5% lower than that of the first fit on average (2.4% in the median, lower on 32 tables, at most 1.3% higher). A new search on all rows took
 9 times as long. Its loss was a little lower than that of `refit` on 20 tables, but 1.4% higher on
 average and 61% on the worst one, where it chose other settings than the first fit.
+
+With more rows a new search can be worth its time. On 40 tables with 4,200 to 10,000 training rows,
+the loss of `refit` was equal in the median, but 0.8% higher on average and 19% on the worst table. It
+took 42% of the time.
 
 **How the settings are chosen.** A fifth of the training rows (at most 10,000) is held out,
 balanced over the target. The bandwidth, the kind of metric, the number of rounds and the
