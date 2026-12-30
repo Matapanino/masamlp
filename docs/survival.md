@@ -58,25 +58,34 @@ classification. They are a starting point, not a tuned setting.
 
 ## Next to a Cox regression
 
-Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. On held-out
-rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
-such a regression, whose penalty was chosen within the training rows. The networks were those of
-`realmlp_td_params("survival")`, each with another quarter of the rows to choose its epoch, as from
-[`cross_fit(..., cv=4)`](#one-fit-per-fold). They had `n_epochs=48`, and more on small tables, so that
-each trained for at least 384 batches of 32 to 256 rows. If no epoch of a network had a better
-`"survival_nll"` on its validation rows than the Kaplan-Meier curve of its training rows, we took
-that curve instead. `evaluate(X_valid, y_valid, "ipa")` tells you much the same: at 0 or below, the
-network predicts no better than that curve.
+Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. With fewer than
+1,000 events, average its survival curves and those of the network. With more, take the network
+alone. This is how the `"ibs"` compared on held-out rows of 52 public tables:
 
-| Events in the table | Tables | Network against regression | Mean of both curves against regression |
-|---|---|---|---|
-| fewer than 1,000 | 39 | level: better on 17, worse on 20 | 0.5% lower: better on 26, worse on 10 |
-| 1,000 and more | 13 | 3.6% lower: better on 10, worse on 1 | 2.7% lower: better on 11, worse on none |
+| Events in the table | Tables | Networks against regression | Mean of both against regression | Mean of both against networks |
+|---|---|---|---|---|
+| fewer than 1,000 | 39 | level: lower on 20, higher on 19 | 0.6% lower: lower on 30 | 0.3% lower: lower on 28 |
+| 1,000 and more | 13 | 3.8% lower: lower on 12 | 2.8% lower: lower on 13 | 1% higher: lower on 2 |
 
-In the second row one table, check times of software packages, makes about half of the difference.
-Over all 52 tables neither the network nor boosted trees with the Cox loss nor a random survival
-forest could be told apart from the regression. With fewer than 1,000 events the trees and the
-forest were about 1% worse than it.
+In the second row one table, check times of software packages, makes about half of each difference.
+A share of the networks chosen on held-out rows, from 0 to 1 in quarters, did no better than this
+rule.
+
+"Networks" is the mean of four of `realmlp_td_params("survival")` with `snapshots="cycle"`, each with
+another quarter of the rows to choose its epochs, as from [`cross_fit(..., cv=4)`](#one-fit-per-fold).
+They had `n_epochs=48`, and more on small tables, so that each trained for at least 384 batches of 32
+to 256 rows. The penalty of the regression was chosen within the training rows. If no epoch of a
+network had a better `"survival_nll"` on its validation rows than the Kaplan-Meier curve of its
+training rows, we took that curve instead. `evaluate(X_valid, y_valid, "ipa")` tells you much the same:
+at 0 or below, the network predicts no better than that curve.
+
+**With little time, fit one network and the regression.** With fewer than 1,000 events their mean was
+level with four networks (lower on 21 of the 39 tables) in about a quarter of the time. With more
+events, four networks were better than one, with or without the regression, on at least 12 of the 13
+tables.
+
+In an earlier run on these tables neither boosted trees with the Cox loss nor a random survival forest
+could be told apart from the regression. With fewer than 1,000 events both were about 1% worse.
 
 For the mean, ask both models for the same times and average the probabilities:
 `(net.predict_survival_function(new, times) + cox) / 2`, where `cox` holds the curves of the

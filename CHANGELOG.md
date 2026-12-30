@@ -20,6 +20,10 @@ New:
 - The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
   preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
   the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long on one CPU core.
+- The guide to survival times says when to [average the curves with a Cox
+  regression](docs/survival.md#next-to-a-cox-regression): with fewer than 1,000 events. On 39 such public
+  tables the score was 0.3% lower than that of four networks alone, and one network with a regression
+  was level with four. On 13 tables with more events the mean was 1% worse than the networks.
 - `fit` warns if the first pair of `eval_set` is the training rows and chooses the epoch, as after
   `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
 
