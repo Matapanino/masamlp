@@ -1235,6 +1235,16 @@ def test_screen_draws_from_the_selection_and_leaves_its_generator_alone(monkeypa
     assert torch.equal(sample, model._some(small, draw))
 
 
+def test_the_final_fit_draws_other_rows_than_the_search(monkeypatch):
+    states = []
+    for name in ("_some", "_spread"):
+        draw = getattr(xrfm.TabularXRFM, name)
+        monkeypatch.setattr(xrfm.TabularXRFM, name, lambda self, z, g, draw=draw:
+                            states.append(bytes(g.get_state().numpy())) or draw(self, z, g))
+    _module(_normal(150, 3), _normal(150, 1, seed=1), **SMALL, selection_rows=79, max_centers=40)
+    assert len(states) >= 4 and len(set(states)) == len(states)
+
+
 @pytest.mark.parametrize("classes", [0, 2, 3])
 @pytest.mark.parametrize("scaler", ["standard", SCALERS])
 def test_screen_repeats_the_full_fit_for_the_same_pair(classes, scaler):
@@ -1266,6 +1276,7 @@ def test_screen_repeats_the_full_fit_for_the_same_pair(classes, scaler):
     (60, dict(SMALL, selection_rows=60), SCALERS, ["a"]),
     (61, dict(SMALL, selection_rows=60), "standard", ["a"]),
     (10, dict(SMALL, bandwidths=1.0), "standard", ["a"]),
+    (10, dict(SMALL, bandwidths=[1.0, 1.0]), "standard", ["a"]),
     (10, dict(SMALL, bandwidths=1.0), SCALERS, ["c"]),  # identical blocks
     (10, dict(settings=dict(metric="diag", bandwidth=1., ridge=0.1, path=[0.1])),
      "standard", ["a"]),
@@ -1287,7 +1298,7 @@ def test_screen_skips_a_redundant_search(monkeypatch, mixed, screen, params, sca
 def test_screen_without_a_finite_solution(monkeypatch, mixed, bad):
     x, y = mixed
     params = dict(SMALL, bandwidths=1.0, selection_rows=120)
-    first = _est(params=dict(params, selection_rows=60), numeric_scaler=SCALERS).fit(x, y)
+    full = _est(params=params, numeric_scaler=SCALERS).fit(x, y)
     calls, select = [], xrfm.TabularXRFM._select
 
     def broken(self, *args, **kwargs):
@@ -1297,21 +1308,46 @@ def test_screen_without_a_finite_solution(monkeypatch, mixed, bad):
         return select(self, *args, **kwargs)
 
     monkeypatch.setattr(xrfm.TabularXRFM, "_select", broken)
-    est = _est(params=dict(params, screen_rows=60), numeric_scaler=SCALERS)
-    if bad == (0, 1):
-        with pytest.raises(NonFiniteError, match="no finite solution"):
-            est.fit(x, y)
-        assert calls == [60, 60]
-        return
-    est.fit(x, y)
-    assert calls == [60, 60, 120]
-    if bad == (2,):
-        for name, value in first.model_.named_buffers():
-            assert torch.equal(getattr(est.model_, name), value)
-        np.testing.assert_array_equal(est.refit(x, y).predict(x), first.predict(x))
-    else:
+    est = _est(params=dict(params, screen_rows=60), numeric_scaler=SCALERS).fit(x, y)
+    if len(bad) == 1 and bad != (2,):
+        assert calls == [60, 60, 120]
         assert est.preprocessor_.numeric_scaler == SCALERS[1 - bad[0]]
         assert (est.model_.search[:, 0] == 1 - bad[0]).all()
+        return
+    # Without a pair that solves both sizes, the search is that without a screen.
+    assert calls == [60, 60, 120, 120] if bad == (0, 1) else [60, 60, 120, 120, 120]
+    for name, value in full.model_.named_buffers():
+        assert torch.equal(getattr(est.model_, name), value)
+    np.testing.assert_array_equal(est.predict(x), full.predict(x))
+
+
+def test_screen_finds_the_scaler_that_solves_the_full_size(monkeypatch, mixed):
+    x, y = mixed
+    params = dict(SMALL, bandwidths=1.0, selection_rows=120, screen_rows=60)
+    winner = _est(params=params, numeric_scaler=SCALERS).fit(x, y).preprocessor_.numeric_scaler
+    select = xrfm.TabularXRFM._select
+    table = _est(params=params, numeric_scaler=winner).fit(x, y).preprocessor_.transform(x)[0]
+
+    def broken(self, x, y, weight, rows, *args, **kwargs):
+        if len(rows) == 120 and np.isin(x[:, 0].cpu(), table[:, 0]).all():
+            raise NonFiniteError("no finite solution")
+        return select(self, x, y, weight, rows, *args, **kwargs)
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", broken)
+    est = _est(params=params, numeric_scaler=SCALERS).fit(x, y)
+    assert {winner, est.preprocessor_.numeric_scaler} == set(SCALERS)
+    np.testing.assert_array_equal(est.refit(x, y).predict(x), est.predict(x))
+
+
+@pytest.mark.parametrize("screen", [None, 60])
+def test_a_tie_goes_to_the_first_scaler(monkeypatch, mixed, screen):
+    x, y = mixed
+    monkeypatch.setattr(xrfm, "squared_error", lambda *args, **kwargs: 1.0)
+    params = dict(SMALL, selection_rows=120, screen_rows=screen)
+    est = _est(params=params, numeric_scaler=SCALERS).fit(x, y)
+    first = _est(params=params, numeric_scaler=SCALERS[0]).fit(x, y)
+    assert est.preprocessor_.numeric_scaler == SCALERS[0]
+    np.testing.assert_array_equal(est.predict(x), first.predict(x))
 
 
 def test_screen_ensemble_round_trip_and_resume(mixed, tmp_path, capsys, monkeypatch):

@@ -570,27 +570,28 @@ class TabularXRFM(nn.Module):
             rows = _thin(order[~held_out], self.selection_rows).to(x.device)
             indices = [i for i, block in enumerate(blocks)
                        if not i or not torch.equal(block, blocks[0])]
-            candidates = ((i, self._inputs(blocks[i][kept], cat) if i else x) for i in indices)
+            before, choice = draw.clone_state(), None
+            some = self._some(rows, draw)
+
+            def candidates():
+                return ((i, self._inputs(blocks[i][kept], cat) if i else x) for i in indices)
+
             if self.settings is not None:
-                choice = self._replay(x, truth, weight, rows, test, self._some(rows, draw))
+                choice = self._replay(x, truth, weight, rows, test, some)
             elif (self.screen_rows is not None and 3 * self.screen_rows < 2 * len(rows)
                   and (len(indices) > 1 or len(set(self.bandwidths)) > 1)):
                 small = _thin(rows, self.screen_rows)
-                sample = self._some(small, draw.clone_state())
-                some = self._some(rows, draw)
-                i, x, choice = self._choose(candidates, truth, weight, small, test, sample,
-                                            stage="stage 1 ")
-                first = self.search
                 try:
-                    _, _, choice = self._choose([(i, x)], truth, weight, rows, test, some,
-                                                bandwidths=(choice[0],), stage="stage 2 ")
+                    *pair, found = self._choose(candidates(), truth, weight, small, test,
+                                                self._some(small, before), stage="stage 1 ")
+                    _, best, choice = self._choose([pair], truth, weight, rows, test, some,
+                                                   bandwidths=found[:1], stage="stage 2 ")
+                    x = best
                 except NonFiniteError:
-                    self.search = first
                     if self.verbose:
-                        print("stage 2: no finite solution, using stage 1", flush=True)
-            else:
-                _, x, choice = self._choose(candidates, truth, weight, rows, test,
-                                            self._some(rows, draw))
+                        print("no finite solution in two stages, trying all pairs", flush=True)
+            if choice is None:
+                _, x, choice = self._choose(candidates(), truth, weight, rows, test, some)
             factor, path, ridge, clean, held, guess = choice
             if self.scalers and self.verbose:
                 print(f"numeric_scaler: {self.scalers[self.scaler_index()]}", flush=True)
