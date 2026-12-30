@@ -10,7 +10,7 @@ gradient steps: ``solved = True`` makes the trainer call :meth:`TabularXRFM.solv
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 import numpy as np
 import torch
@@ -361,6 +361,9 @@ class TabularXRFM(nn.Module):
     as 0/1 targets, and the same held-out rows fit the map from there to logits, as
     predicted by a solution of the final size if that has more rows.
 
+    With fewer ``screen_rows``, first choose the scaler and bandwidth on that many
+    of the selection rows, then search again for that pair on all selection rows.
+
     To skip the search, give ``settings`` with a ``bandwidth`` factor, a ``metric``
     ("full" or "diag"), a ``path`` of ridges for the updates and a final ``ridge``.
     These replace ``bandwidths``, ``metric``, ``n_rounds`` and ``ridges``. Use one scaler.
@@ -371,6 +374,7 @@ class TabularXRFM(nn.Module):
     verbose = False
     scalers: tuple[str, ...] = ()  # only while training on several blocks
     settings: dict | None = None
+    screen_rows: int | None = None  # also for older pickles
 
     def __init__(
         self,
@@ -384,6 +388,7 @@ class TabularXRFM(nn.Module):
         ridges: float | Sequence[float] = (1e-3, 1e-2, 1e-1, 1.0),
         exponent: float = 1.0,
         selection_rows: int = 4000,
+        screen_rows: int | None = None,
         max_centers: int = 10_000,
         settings: dict | None = None,
     ) -> None:
@@ -422,12 +427,16 @@ class TabularXRFM(nn.Module):
         if not 0 < exponent <= 2:
             raise ValueError(f"exponent must be in (0, 2], got {exponent!r}")
         for name, value, least in (("n_rounds", n_rounds, 0), ("max_centers", max_centers, 1),
-                                   ("selection_rows", selection_rows, 10)):
+                                   ("selection_rows", selection_rows, 10),
+                                   ("screen_rows", screen_rows, 10)):
+            if name == "screen_rows" and value is None:
+                continue
             if not isinstance(value, int) or isinstance(value, bool) or value < least:
                 raise ValueError(f"{name} must be an int of at least {least}, got {value!r}")
         self.out_dim, self.transform_name = out_dim, transform_name
         self.n_rounds, self.exponent = n_rounds, float(exponent)
         self.selection_rows, self.max_centers = selection_rows, max_centers
+        self.screen_rows = screen_rows
         # Code 0 stands for unknown and missing categories: zeros in every column.
         width = n_num + sum(size - 1 for size in self.sizes)
         self.both = metric == "auto" and width <= FULL_METRIC_WIDTH
@@ -559,32 +568,32 @@ class TabularXRFM(nn.Module):
             held_out = torch.arange(len(order)) % 5 == 2
             test = _thin(order[held_out], _SCORED_ROWS).to(x.device)
             rows = _thin(order[~held_out], self.selection_rows).to(x.device)
-            some = self._some(rows, draw)
-            searches, best, failure = [], None, None
-            for i, block in enumerate(blocks):
-                if i and torch.equal(block, blocks[0]):  # no number to scale: the same search
-                    continue
-                candidate = self._inputs(block[kept], cat) if i else x
+            indices = [i for i, block in enumerate(blocks)
+                       if not i or not torch.equal(block, blocks[0])]
+            candidates = ((i, self._inputs(blocks[i][kept], cat) if i else x) for i in indices)
+            if self.settings is not None:
+                choice = self._replay(x, truth, weight, rows, test, self._some(rows, draw))
+            elif (self.screen_rows is not None and self.screen_rows < len(rows)
+                  and (len(indices) > 1 or len(set(self.bandwidths)) > 1)):
+                small = _thin(rows, self.screen_rows)
+                sample = self._some(small, draw.clone_state())
+                some = self._some(rows, draw)
+                i, x, choice = self._choose(candidates, truth, weight, small, test, sample,
+                                            stage="stage 1 ")
+                first = self.search
                 try:
-                    select = self._select if self.settings is None else self._replay
-                    choice = select(candidate, truth, weight, rows, test, some)
-                except NonFiniteError as error:  # another scaler may have a solution
-                    failure = error
-                    continue
-                if self.scalers:
-                    index = self.search.new_full((len(self.search), 1), i)
-                    searches.append(torch.cat([index, self.search], dim=1))
-                error = float(_or_inf(self.search[:, -1]).min())
-                if best is None or error < best:
-                    best, chosen = error, candidate
-                    factor, path, ridge, clean, held, guess = choice
-            if best is None:
-                raise failure
-            x = chosen
-            if self.scalers:
-                self.search = torch.cat(searches)
-                if self.verbose:
-                    print(f"numeric_scaler: {self.scalers[self.scaler_index()]}", flush=True)
+                    _, _, choice = self._choose([(i, x)], truth, weight, rows, test, some,
+                                                bandwidths=(choice[0],), stage="stage 2 ")
+                except NonFiniteError:
+                    self.search = first
+                    if self.verbose:
+                        print("stage 2: no finite solution, using stage 1", flush=True)
+            else:
+                _, x, choice = self._choose(candidates, truth, weight, rows, test,
+                                            self._some(rows, draw))
+            factor, path, ridge, clean, held, guess = choice
+            if self.scalers and self.verbose:
+                print(f"numeric_scaler: {self.scalers[self.scaler_index()]}", flush=True)
             self.metric = clean.to(self.metric)  # full or diagonal
             self.choice = self.choice.new_tensor([
                 len(path) > 0 and clean.ndim == 2,  # without an update both are the same
@@ -696,8 +705,33 @@ class TabularXRFM(nn.Module):
         self.search = self.search.new_tensor([[factor, metric.ndim == 2, len(path), ridge, error]])
         return factor, path, ridge, metric, test, guess + level
 
+    def _choose(
+        self, candidates: Iterable[tuple[int, Tensor]], y: Tensor, weight: Tensor,
+        rows: Tensor, test: Tensor, some: Tensor, **options,
+    ) -> tuple[int, Tensor, tuple[float, list[float], float, Tensor, Tensor, Tensor]]:
+        """Compare scalers by the recorded errors, as scaler_index does after a checkpoint."""
+        searches, best, failure = [], None, None
+        for i, x in candidates:
+            try:
+                choice = self._select(x, y, weight, rows, test, some, **options)
+            except NonFiniteError as error:  # another scaler may have a solution
+                failure = error
+                continue
+            if self.scalers:
+                index = self.search.new_full((len(self.search), 1), i)
+                searches.append(torch.cat([index, self.search], dim=1))
+            error = float(_or_inf(self.search[:, -1]).min())
+            if best is None or error < best:
+                best, chosen = error, (i, x, choice)
+        if best is None:
+            raise failure
+        if self.scalers:
+            self.search = torch.cat(searches)
+        return chosen
+
     def _select(
-        self, x: Tensor, y: Tensor, weight: Tensor, rows: Tensor, test: Tensor, some: Tensor
+        self, x: Tensor, y: Tensor, weight: Tensor, rows: Tensor, test: Tensor, some: Tensor,
+        *, bandwidths: Sequence[float] | None = None, stage: str = "",
     ) -> tuple[float, list[float], float, Tensor, Tensor, Tensor]:
         """Bandwidth factor, the ridge of each metric update and the final ridge with the
         least squared error on held-out rows (for classes and enough of these rows, the least
@@ -710,7 +744,7 @@ class TabularXRFM(nn.Module):
         by_log_loss = self.transform_name != "identity" and len(test) >= _LOG_LOSS_ROWS
 
         tried, best, best_guess = [], (math.inf,), None
-        for factor in self.bandwidths:
+        for factor in self.bandwidths if bandwidths is None else bandwidths:
             todo: list[tuple[Tensor, list[float], float]] = [
                 (self._identity(x.device), [], math.inf)
             ]
@@ -748,7 +782,7 @@ class TabularXRFM(nn.Module):
             if self.verbose:
                 least = min(row[-1] for row in tried if row[0] == factor)
                 name = "log loss" if by_log_loss else "error"
-                print(f"bandwidth {factor:g}: held-out {name} {least:.5f}", flush=True)
+                print(f"{stage}bandwidth {factor:g}: held-out {name} {least:.5f}", flush=True)
         if best_guess is None:  # every error is NaN or infinite
             raise NonFiniteError(_NO_SOLUTION)
         self.search = torch.tensor(tried).to(self.search)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23 (unreleased)
+
+New:
+
+- `model_params={"screen_rows": 2000}` shortens the search of
+  [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric): it compares the scalers and
+  bandwidths on that many rows, and the rest of the settings on `selection_rows` for the best pair alone.
+
 ## 0.22.0 (2026-12-30)
 
 Before you upgrade:

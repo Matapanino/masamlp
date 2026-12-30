@@ -1210,6 +1210,149 @@ def test_scaler_search_ignores_an_error_that_is_no_number(monkeypatch, mixed, ca
     np.testing.assert_array_equal(est.predict(x), _est(numeric_scaler=winner).fit(x, y).predict(x))
 
 
+def test_screen_draws_from_the_selection_and_leaves_its_generator_alone(monkeypatch):
+    x, y = _normal(150, 3), _normal(150, 1, seed=1)
+    calls, select = [], xrfm.TabularXRFM._select
+
+    def record(self, x, y, weight, rows, test, some, **kwargs):
+        calls.append((rows, test, some))
+        return select(self, x, y, weight, rows, test, some, **kwargs)
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", record)
+    params = dict(**SMALL, selection_rows=79, max_centers=40)
+    full = _module(x, y, **params)
+    model = _module(x, y, screen_rows=31, **params)
+    # Here the screen chooses a different bandwidth from the unrestricted search.
+    assert full.choice[1] == 1 and model.choice[1] == 0
+    assert (model.search[:, 0] == 1.0).all()
+    original, (small, held, sample), second = calls
+    for before, after in zip(original, second, strict=True):
+        assert torch.equal(before, after)
+    assert torch.equal(small, xrfm._thin(original[0], 31))
+    assert torch.equal(held, original[1])
+    draw = torch.Generator().manual_seed(0)
+    model._spread(y, draw)
+    assert torch.equal(sample, model._some(small, draw))
+
+
+@pytest.mark.parametrize("classes", [0, 2, 3])
+@pytest.mark.parametrize("scaler", ["standard", SCALERS])
+def test_screen_repeats_the_full_fit_for_the_same_pair(classes, scaler):
+    x = _normal(160, 3).numpy()
+    y = x[:, 0] * x[:, 1]
+    cls = MasaClassifier if classes else MasaRegressor
+    if classes:
+        y = np.digitize(y, np.arange(1, classes) / classes - 0.5)
+    params = {**SMALL, "selection_rows": 96, "max_centers": 70, "bandwidths": [0.1, 3.0]}
+    full = _est(cls, params, numeric_scaler=scaler).fit(x, y)
+    est = _est(cls, dict(params, screen_rows=48), numeric_scaler=scaler).fit(x, y)
+    assert est.preprocessor_.numeric_scaler == full.preprocessor_.numeric_scaler
+    search = full.model_.search
+    keep = search[:, -5] == 3.0
+    if scaler == SCALERS:
+        keep &= search[:, 0] == full.model_.scaler_index()
+    assert est.model_.choice[1] == 1
+    assert torch.equal(est.model_.search, search[keep])
+    for name, value in full.model_.named_buffers():
+        if name != "search":
+            assert torch.equal(getattr(est.model_, name), value)
+    predict = cls.predict_proba if classes else cls.predict
+    np.testing.assert_array_equal(predict(est, x), predict(full, x))
+
+
+@pytest.mark.parametrize("screen, params, scaler, columns", [
+    (240, SMALL, SCALERS, ["a", "c"]),  # all rows outside the holdout
+    (60, dict(SMALL, selection_rows=60), SCALERS, ["a"]),
+    (61, dict(SMALL, selection_rows=60), "standard", ["a"]),
+    (10, dict(SMALL, bandwidths=1.0), "standard", ["a"]),
+    (10, dict(SMALL, bandwidths=1.0), SCALERS, ["c"]),  # identical blocks
+    (10, dict(settings=dict(metric="diag", bandwidth=1., ridge=0.1, path=[0.1])),
+     "standard", ["a"]),
+])
+def test_screen_skips_a_redundant_search(monkeypatch, mixed, screen, params, scaler, columns):
+    x, y = mixed
+    calls, some = [], xrfm.TabularXRFM._some
+    monkeypatch.setattr(xrfm.TabularXRFM, "_some",
+                        lambda self, z, g: calls.append(len(z)) or some(self, z, g))
+    full = _est(params=params, numeric_scaler=scaler).fit(x[columns], y)
+    expected, calls = calls, []
+    est = _est(params=dict(params, screen_rows=screen), numeric_scaler=scaler).fit(x[columns], y)
+    assert calls == expected
+    for name, value in full.model_.named_buffers():
+        assert torch.equal(getattr(est.model_, name), value)
+
+
+@pytest.mark.parametrize("bad", [(0,), (1,), (0, 1), (2,)])
+def test_screen_without_a_finite_solution(monkeypatch, mixed, bad):
+    x, y = mixed
+    params = dict(SMALL, bandwidths=1.0, selection_rows=120)
+    first = _est(params=dict(params, selection_rows=60), numeric_scaler=SCALERS).fit(x, y)
+    calls, select = [], xrfm.TabularXRFM._select
+
+    def broken(self, *args, **kwargs):
+        calls.append(len(args[3]))
+        if len(calls) - 1 in bad:
+            raise NonFiniteError("no finite solution")
+        return select(self, *args, **kwargs)
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", broken)
+    est = _est(params=dict(params, screen_rows=60), numeric_scaler=SCALERS)
+    if bad == (0, 1):
+        with pytest.raises(NonFiniteError, match="no finite solution"):
+            est.fit(x, y)
+        assert calls == [60, 60]
+        return
+    est.fit(x, y)
+    assert calls == [60, 60, 120]
+    if bad == (2,):
+        for name, value in first.model_.named_buffers():
+            assert torch.equal(getattr(est.model_, name), value)
+        np.testing.assert_array_equal(est.refit(x, y).predict(x), first.predict(x))
+    else:
+        assert est.preprocessor_.numeric_scaler == SCALERS[1 - bad[0]]
+        assert (est.model_.search[:, 0] == 1 - bad[0]).all()
+
+
+def test_screen_ensemble_round_trip_and_resume(mixed, tmp_path, capsys, monkeypatch):
+    x, y = mixed
+    base = _est(params=dict(SMALL, screen_rows=10), numeric_scaler=SCALERS, n_ens=2, verbose=1)
+    est = clone(base).fit(x, y, checkpoint_dir=tmp_path / "checkpoint")
+    lines = capsys.readouterr().out
+    assert lines.count("stage 1 bandwidth") == 6  # two scalers, then only one
+    assert lines.count("stage 2 bandwidth") == 2
+    assert [m.search.shape[1] for m in est.models_] == [6, 5]
+    est.save_model(tmp_path / "saved")
+    expected = est.predict(x)
+
+    def fail(*args, **kwargs):
+        pytest.fail("searched again")
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_select", fail)
+    resumed = base.fit(x, y, checkpoint_dir=tmp_path / "checkpoint")
+    for other in (resumed, MasaRegressor.load_model(tmp_path / "saved"),
+                  pickle.loads(pickle.dumps(est))):
+        assert other.model_.screen_rows == 10
+        np.testing.assert_array_equal(other.predict(x), expected)
+        np.testing.assert_array_equal(other.refit(x, y).predict(x), expected)
+
+
+def test_screen_defaults_for_older_fits(mixed, tmp_path):
+    x, y = mixed
+    est = _est().fit(x, y)
+    est.save_model(tmp_path)
+    del est.model_.screen_rows  # as in a pickle of 0.22
+    for old in (pickle.loads(pickle.dumps(est)), MasaRegressor.load_model(tmp_path)):
+        assert old.model_.screen_rows is None
+        np.testing.assert_array_equal(old.predict(x), est.predict(x))
+        np.testing.assert_array_equal(old.refit(x, y).predict(x), est.predict(x))
+
+
+@pytest.mark.parametrize("bad", [9, True, 10.0, "10"])
+def test_screen_rows_needs_an_integer(mixed, bad):
+    with pytest.raises(ValueError, match="screen_rows must be an int of at least 10"):
+        _est(params=dict(screen_rows=bad)).fit(*mixed)
+
+
 def test_scaler_search_round_trip(mixed, tmp_path):
     from sklearn.ensemble import BaggingRegressor
 

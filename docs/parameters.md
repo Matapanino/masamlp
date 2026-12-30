@@ -1267,6 +1267,7 @@ The shared embedding keys do not apply.
 | `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
 | `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
+| `screen_rows` | `None` | A number below `selection_rows` makes the search faster: it first compares the scalers and `bandwidths` on that many rows, then the metrics, updates and `ridges` on `selection_rows` for the best pair alone. |
 | `max_centers` | `10000` | Most rows that carry a coefficient. |
 | `settings` | `None` | Fit with these settings and skip the search, for example `{"bandwidth": 1.5, "metric": "diag", "path": [0.1, 0.01], "ridge": 0.01}`: `path` has the ridge of each metric update. They replace the first four parameters, and `numeric_scaler` has to be one name. `refit` fills them in. |
 
