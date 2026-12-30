@@ -97,13 +97,16 @@ def test_zero_epochs_with_eval_set(noise, kind):
 
 
 @pytest.mark.parametrize("kind", [MasaClassifier, MasaRegressor, MasaSurvival])
-def test_few_rows_warning_names_snapshots(noise, kind):
+def test_few_validation_rows_ask_for_more_and_not_for_the_last_epoch(noise, kind):
     X, y, Xv, yv = noise
     if kind is MasaSurvival:
         y = np.column_stack([np.arange(len(y)) + 1, y])
         yv = np.column_stack([np.arange(len(yv)) + 1, yv])
-    with pytest.warns(UserWarning, match="too few to choose.*snapshots"):
-        kind(n_epochs=2, snapshots=[1, 2], **SMALL).fit(X, y, eval_set=[(Xv[:5], yv[:5])])
+    model = kind(n_epochs=2, snapshots=[1, 2], **SMALL)
+    with pytest.warns(UserWarning, match="too few to be sure of the best epoch") as given:
+        model.fit(X, y, eval_set=[(Xv[:5], yv[:5])])
+    assert "Hold out more rows" in str(given[0].message)
+    assert "eave out" not in str(given[0].message)  # the last one is no safer
 
 
 @pytest.mark.parametrize("mode", ["loop", "vectorized"])
@@ -119,7 +122,11 @@ def test_memorized_without_validation_once_per_fit(noise, mode):
     p = np.average(y, weights=w * (1 + y))
     assert max(losses.values()) < -0.1 * (p * np.log(p) + (1 - p) * np.log(1 - p))
     (text,) = messages
-    assert "by heart" in text and "validation_fraction=0.2, restore_best=True" in text
+    assert "easy to tell apart, or" in text and "by heart" in text
+    assert "validation_fraction=0.2, restore_best=True, and then refit(X, y)" in text
+    # Who stops the fit has looked at rows that fit knows nothing of.
+    stop = lambda info: info.stop() if info.epoch == 78 else None  # noqa: E731
+    assert not said(lambda: model.fit(X, y, sample_weight=w, callbacks=[stop]))
 
 
 def test_no_memorization_notice_for_chosen_epochs_or_regression(noise):

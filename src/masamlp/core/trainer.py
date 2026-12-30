@@ -170,6 +170,7 @@ class TrainResult:
     full_batch: bool = False
     # With ``snapshots``, until the estimator has mixed them: weights by finished epochs.
     kept: dict[int, dict[str, Tensor]] | None = None
+    # On the training rows. NaN if a callback chose the last epoch.
     last_loss: float = np.nan
 
 
@@ -1248,6 +1249,8 @@ class Trainer:
                     kept[epoch + 1] = on_cpu(current_state())
                 if ema_params is not None:
                     _swap_in_params(model, saved_params)
+            if halted:
+                result.last_loss = np.nan
             if should_stop or halted:
                 break
 

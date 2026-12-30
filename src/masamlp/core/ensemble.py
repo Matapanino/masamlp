@@ -876,6 +876,9 @@ def fit_vectorized(
             evaluate(rest, epoch)
         if halted and keep_last:
             keep_epoch(training, epoch)
+        if halted:
+            for result in results:
+                result.last_loss = np.nan
         if not training or halted:
             break
 

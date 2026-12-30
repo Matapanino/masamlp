@@ -42,6 +42,22 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     return w
 
 
+def check_pairs(eval_set: Any) -> None:
+    """The ``eval_set=(X_valid, y_valid)`` of other libraries, which looks like two pairs."""
+    if not isinstance(eval_set, list | tuple) or len(eval_set) != 2:
+        return
+    X, y = eval_set
+    if issparse(X) or getattr(X, "ndim", 0) == 2 or (
+        hasattr(y, "__iter__") and np.ndim(next(iter(y), ())) == 0
+    ):
+        raise ValueError("eval_set needs a list of pairs. Pass eval_set=[(X_valid, y_valid)]")
+
+
+def count_rows(X: Any) -> int:
+    check_rows(X)
+    return len(X)
+
+
 def check_rows(X: Any) -> None:
     if issparse(X):
         raise ValueError(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from datetime import date, timedelta
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.utils import _safe_indexing
 
 from masamlp.core.device import module_device, resolve_predict_amp
 from masamlp.core.metrics import BaseMetric, UndefinedMetricError, evaluate_metric
@@ -40,9 +40,9 @@ from masamlp.core.survival import (
 from masamlp.core.trainer import EvalSet, predict_transformed
 from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
-from masamlp.sklearn import BaseMasaModel
+from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import check_missing_labels, check_rows
+from masamlp.utils.validation import check_missing_labels, check_rows, count_rows
 
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
@@ -51,7 +51,7 @@ _CURVES = "survival.npz"
 FEW_EVENTS = 10
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
 _ROWS_OF_A_LEVEL = 30_000
-#: On its own training rows. Networks that did well on new rows stayed below 0.93.
+#: The c_index on its own training rows from which on a network may know them by heart.
 _BY_HEART = 0.95
 
 
@@ -247,7 +247,7 @@ class MasaSurvival(BaseMasaModel):
         ``times_`` if ``None``: those that had come by then and neither had their event nor were
         censored. This is what a prediction for that time, and for all later ones, rests on."""
         self._check_fitted()
-        times = self.times_ if times is None else np.asarray(times, dtype=np.float64)
+        times = self.times_ if times is None else _numbers(times, "times")
         return self._curve.n_at_risk(times)
 
     # ------------------------------------------------------------------ #
@@ -375,7 +375,9 @@ class MasaSurvival(BaseMasaModel):
         with torch.no_grad():
             bias.sub_(torch.from_numpy(shift).to(bias))
 
-    def _learn_from_training_rows(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
+    def _learn_from_training_rows(
+        self, X: Any, y: np.ndarray, weight: np.ndarray | None, *, unwatched: bool
+    ) -> None:
         seen = np.ones(len(y), dtype=bool) if weight is None else weight > 0
         if self.objective == "cox":
             (time, event), scores = y[seen].T, self._predict_members_transformed(X)[seen, :, 0]
@@ -383,23 +385,24 @@ class MasaSurvival(BaseMasaModel):
             times = self._curve.times
             base = [cox_baseline(time, event, score, weight, times) for score in scores.T]
             self._log_base = np.insert(np.stack(base), 0, -np.inf, axis=1)
-        if (self.evals_result_ or any(best is not None for best in self.best_iterations_)
-                or hasattr(self.model_, "set_candidates")):  # which finds the row itself
+        if not unwatched or hasattr(self.model_, "set_candidates"):  # which finds the row itself
             return
         died, others = np.flatnonzero(seen & (y[:, 1] > 0)), np.flatnonzero(seen & (y[:, 1] == 0))
         if len(died) < FEW_EVENTS:
             return
         rows = np.r_[tuple(part[:: len(part) // 1000 or 1] for part in (died, others))]
-        risk = mean_log_odds(self._cumulative_hazard(_safe_indexing(X, rows)))
+        take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
+        risk = mean_log_odds(self._cumulative_hazard(take[rows]))
         try:
             score = concordance_index(*y[rows, :2].T, risk, entries(y[rows]))
         except UndefinedMetricError:
             return
         if score > _BY_HEART:
             warn(
-                f"the network appears to know its training rows by heart: its c_index on them is "
-                f"{score:.2f}. No other rows chose the epoch, and on new rows its curves can be "
-                "worse than one curve for all: set validation_fraction=0.2, restore_best=True",
+                f"on the training rows the c_index is above {_BY_HEART}. Either the times are easy "
+                "to tell, or the network knows its rows by heart, and its curves can be worse for "
+                "new rows than one curve for all: fit saw no other rows to tell which. Set "
+                "validation_fraction=0.2, restore_best=True, and then refit(X, y)",
                 topic="memorized training rows",
             )
 
@@ -458,8 +461,7 @@ class MasaSurvival(BaseMasaModel):
             return None
         found = {0: "no event", 1: "only 1 event"}.get(events, f"only {events} events")
         return (
-            f"{found}{once}: too few to choose an epoch by. Leave out "
-            "restore_best, early_stopping_rounds and snapshots"
+            f"{found}{once}: too few to be sure of the best epoch"
         )
 
     def _common_times(
@@ -655,7 +657,7 @@ class MasaSurvival(BaseMasaModel):
         self, X: Any, times: Any = None, *, alive_at: Any = 0.0
     ) -> np.ndarray:
         """``-log`` of :meth:`predict_survival_function`, ``(n, len(times))``."""
-        self._warn_of_times(len(X), times, alive_at)
+        self._warn_of_times(count_rows(X), times, alive_at)
         return self._cumulative_hazard(X, times, alive_at)
 
     def _read_times(self, times: Any, n_rows: int) -> np.ndarray:
@@ -677,7 +679,8 @@ class MasaSurvival(BaseMasaModel):
         enough training rows reached."""
         self._check_fitted()
         asked = self._read_times(times, n_rows)
-        if times is not None and np.shape(alive_at) == asked.shape == (n_rows,) and n_rows > 1:
+        if (times is not None and np.shape(alive_at) == asked.shape == (n_rows,)
+                and (np.diff(asked) < 0).any()):  # a list for all rows mostly rises
             warn(
                 f"every row gets all {n_rows} times, so the answer has the shape {(n_rows,) * 2}. "
                 "For one time per row give np.asarray(times)[:, None]",
@@ -742,7 +745,7 @@ class MasaSurvival(BaseMasaModel):
         event already. The probability is 1 up to then. All times count from 0: that of 30 more
         days is at ``times=alive_at[:, None] + 30``. A row that has outlived all training rows,
         with an ``alive_at`` after ``last_time_``, gets NaN and a warning."""
-        self._warn_of_times(len(X), times, alive_at)
+        self._warn_of_times(count_rows(X), times, alive_at)
         return np.exp(-self._cumulative_hazard(X, times, alive_at))
 
     def predict_quantile(self, X: Any, q: float = 0.5, *, alive_at: Any = 0.0) -> np.ndarray:
@@ -806,7 +809,7 @@ class MasaSurvival(BaseMasaModel):
                 survival = np.exp(np.minimum(log_share, 0.0))
             width = ends[steps + 1] - np.clip(start[:, None], ends[steps], ends[steps + 1])
             area += (survival * width).sum(axis=1)
-        self._warn_of_times(len(X), until, alive_at)
+        self._warn_of_times(count_rows(X), until, alive_at)
         unknown = self._unknown(self._check_alive_at(alive_at, len(output)))
         return np.where(unknown, np.nan, start + area)
 
@@ -815,7 +818,7 @@ class MasaSurvival(BaseMasaModel):
         ``times_``. The sooner a row is likely to have its event, the larger. If hazards are
         proportional it orders the rows as their hazard ratio does. It rounds to 1 for rows
         that are all but sure to have had their event; :meth:`score` still orders those."""
-        self._warn_of_times(len(X), None)
+        self._warn_of_times(count_rows(X), None)
         return -np.expm1(-self._cumulative_hazard(X)).mean(axis=1)
 
     def score(self, X: Any, y: Any) -> float:
@@ -823,7 +826,7 @@ class MasaSurvival(BaseMasaModel):
         return self._c_index(X, as_survival_target(y))
 
     def _c_index(self, X: Any, y: np.ndarray) -> float:
-        self._warn_of_times(len(X), None)
+        self._warn_of_times(count_rows(X), None)
         risk = mean_log_odds(self._cumulative_hazard(X))
         return concordance_index(y[:, 0], y[:, 1], risk, entries(y))
 
@@ -859,7 +862,7 @@ class MasaSurvival(BaseMasaModel):
                 raise ValueError('times is for "ibs", "ipa" and "auc" only')
             times = check_rising(np.atleast_1d(times))
         y = as_survival_target(y)
-        if len(X) != len(y):
+        if count_rows(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
         if metric == "c_index":
             return self._c_index(X, y)
@@ -979,7 +982,7 @@ def _follow(y: np.ndarray, day: float, gap: int) -> int:
 
 
 def check_rising(times: Any) -> np.ndarray:
-    times = np.asarray(times, dtype=np.float64)
+    times = _numbers(times, "times")
     if (
         times.ndim != 1 or not len(times) or not np.isfinite(times).all()
         or times[0] < 0 or (np.diff(times) <= 0).any()
@@ -999,7 +1002,7 @@ def few_cases(y: np.ndarray, at: float, event_name: str = "event") -> str | None
 def time_of_auc(times: Any, y: np.ndarray, seen: float) -> np.ndarray:
     """The one time ``(1,)`` of ``"auc"``, which the rows ``y`` have to reach."""
     try:
-        times = check_rising(np.atleast_1d(np.asarray(times, dtype=np.float64)))
+        times = check_rising(np.atleast_1d(times))
     except (TypeError, ValueError):
         times = np.empty(0)
     if len(times) != 1:
@@ -1040,12 +1043,20 @@ def brier_score(
 
 
 def _numbers(values: Any, what: str) -> np.ndarray:
-    if (values := np.asarray(values)).dtype.kind in "mM":  # NumPy counts them in microseconds
+    # NumPy would count them in the unit of their type, which for pandas is mostly microseconds.
+    kind = (given := np.asarray(values)).dtype.kind
+    if kind in "mM" or kind == "O" and any(
+        isinstance(v, date | timedelta | np.datetime64 | np.timedelta64 | pd.Period)
+        for v in given.flat
+    ):
         raise ValueError(
             f"{what} must be numbers, not dates or durations. Count from time 0 of the row, for "
             "example (end - begin) / pd.Timedelta(days=1)"
         )
-    return values.astype(np.float64)
+    try:
+        return np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"{what} must be numbers: {err}") from err
 
 
 def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
@@ -1077,10 +1088,7 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
     for column in (*start, time, event):
         check_missing_labels(np.asarray(column))
     order = "the start comes first, then the time" if start else "the time comes first"
-    try:
-        time = _numbers(time, "times").reshape(-1)
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"times must be numbers: {err}") from err
+    time = _numbers(time, "times").reshape(-1)
     if not len(time):
         raise ValueError("y has 0 rows, expected at least one row")
     if not (np.isfinite(time) & (time >= 0)).all():
@@ -1101,10 +1109,7 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
     y = np.column_stack([time, event])
     if not start:
         return y
-    try:
-        start = _numbers(start[0], "starts").reshape(-1)
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"starts must be numbers: {err}") from err
+    start = _numbers(start[0], "starts").reshape(-1)
     if len(start) != len(y):
         raise ValueError(f"y has {len(start)} starts and {len(y)} times")
     wrong = ~((start >= 0) & ((start < time) | (time == 0) & (start == 0)))

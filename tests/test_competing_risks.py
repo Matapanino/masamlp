@@ -1049,3 +1049,11 @@ def test_what_else_is_refused_or_warned_about():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model.fit(X, (time, event)).predict_cumulative_incidence(X, 1.0)
+
+
+def test_a_bare_validation_pair_needs_a_list():
+    X, time, event = table(60)
+    with pytest.raises(ValueError, match=r"Pass eval_set=\[\(X_valid, y_valid\)\]"):
+        CompetingRisks(MasaSurvival(**UNTRAINED), [1, 2]).fit(
+            X, (time, event), eval_set=(X, (time, event))
+        )

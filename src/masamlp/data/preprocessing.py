@@ -39,7 +39,11 @@ _DATE = re.compile(
     rf"(?:{_YEAR}([-/.]){_MONTH}\1{_DAY}|{_DAY}([-/.]){_MONTH}\2{_YEAR}"
     rf"|{_MONTH}([-/.]){_DAY}\3{_YEAR}|(?:{_DAY}/{_MONTH}|{_MONTH}/{_DAY})/\d\d)(?:[ T].*)?"
 )
-_NUMBER = re.compile(r"[+-]?[$€£¥]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?")
+_NUMBER = re.compile(
+    r"[+-]?\s?[$€£¥]?\s?[+-]?"
+    r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d+(?:[.,]\d+)?|[.,]\d+)"
+    r"\s?[%$€£¥]?"
+)
 _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
@@ -267,7 +271,8 @@ def _holds_dates(col: pd.Series) -> bool:
 
 
 def _number_as_text(cells: pd.Series, n_rows: int) -> str | None:
-    """An example with punctuation, if nearly all the cells look like numbers."""
+    """An example with punctuation, if the cells look like numbers, but for a few marks such
+    as "?" of those that are missing. Digits alone are often codes."""
     if len(cells) < _ENOUGH_ROWS:
         return None
     sample = cells
@@ -275,10 +280,15 @@ def _number_as_text(cells: pd.Series, n_rows: int) -> str | None:
         sample = cells.iloc[np.linspace(0, len(cells) - 1, 1000, dtype=int)]
     text = [v for v in sample if isinstance(v, str)]
     numbers = [v for v in text if _NUMBER.fullmatch(v.strip())]
-    if len(text) < _ENOUGH_ROWS or len(numbers) < 0.95 * len(sample):
+    others = {v for v in text if not _NUMBER.fullmatch(v.strip())}
+    if len(text) < _ENOUGH_ROWS or len(numbers) < (0.5 if len(others) <= 3 else 0.95) * len(text):
         return None
     marked = [v for v in numbers if v.strip().strip("+-0123456789")]
-    if len(marked) >= 0.1 * len(numbers) and cells.nunique() >= 0.1 * n_rows:
+    sure = [v for v in marked if re.search("[$€£¥%,]", v)]  # 3.10 can be a version
+    different = cells.nunique()
+    if len(sure) >= 3 and different >= min(0.1 * n_rows, 100):
+        return sure[0]
+    if len(marked) >= 0.1 * len(numbers) and different >= 0.1 * n_rows:
         return marked[0]
     return None
 
@@ -657,14 +667,16 @@ class TabularPreprocessor:
                         "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
                         "categorical_features together with all others",
                     )
-                elif (example := _number_as_text(cells, len(df))) is not None:
+                elif not isinstance(cells.dtype, pd.CategoricalDtype) and (
+                    example := _number_as_text(cells, len(df))
+                ) is not None:
                     name = str(df.columns[i])
                     warn(
-                        f"column {name!r} holds numbers as text, such as {example!r}: each is a "
-                        "category, which says nothing of other values. Remove separators and "
-                        'signs such as $ or %, and convert it with pd.to_numeric(errors="coerce"); '
-                        'read_csv(thousands=",") does without the separators. Or, to keep the '
-                        "categories, name it in categorical_features together with all others",
+                        f"column {name!r} holds what looks like numbers, as text, such as "
+                        f"{example!r}: each is a category, which says nothing of other values. "
+                        "Convert it: read_csv has thousands=, decimal= and na_values=, and "
+                        'pd.to_numeric(errors="coerce") needs separators and signs such as $ or % '
+                        'removed. If these are codes, .astype("category") keeps them',
                         topic=f"numbers as text in {name!r}",
                     )
             return found

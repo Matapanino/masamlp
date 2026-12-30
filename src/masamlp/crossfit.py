@@ -763,10 +763,10 @@ def _check_fits(
     if few:
         fold, less = next(iter(few.items()))
         others = f" ({len(few)} of {len(fits)} folds have too few)" if len(few) > 1 else ""
-        more = "raise validation_fraction"
+        more = "Raise validation_fraction"
         if estimator.validation_fraction is None:
-            more = "hold out more rows in each fold"
-        warn(f"fold {fold} validates on {less}, or {more}{others}")
+            more = "Hold out more rows in each fold"
+        warn(f"fold {fold} validates on {less}{others}. {more}")
 
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:

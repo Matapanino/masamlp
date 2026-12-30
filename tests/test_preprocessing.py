@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -223,26 +225,54 @@ def test_numbers_read_as_text(missing):
         pre = TabularPreprocessor().fit(df)
     assert pre.categorical_idx_ == [0]
     text = str(seen[0].message)
-    assert 'thousands=","' in text and "categorical_features" in text
+    assert "thousands=, decimal= and na_values=" in text and '.astype("category")' in text
 
 
-@pytest.mark.parametrize("form", ["${:,.2f}", "{:.1f}%", "-€{:,.0f}", "{:.2f} "])
+FORMS = ["${:,.2f}", "{:.1f}%", "-€{:,.0f}", "{:.2f} ", "$ {:.2f}", "{:.1f} %", "{:.2f}€",
+         "$-{:.2f}"]
+
+
+@pytest.mark.parametrize("form", FORMS)
 def test_amounts_and_shares_are_numbers_as_text_too(form):
     df = pd.DataFrame({"paid": [form.format(v) for v in np.linspace(900, 9000, 40)]})
     with pytest.warns(UserWarning, match="paid.*pd.to_numeric"):
         TabularPreprocessor().fit(df)
 
 
+def _said_of_numbers(cells):
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        TabularPreprocessor().fit(pd.DataFrame({"x": cells}))
+    return any("looks like numbers" in str(w.message) for w in seen)
+
+
+def test_numbers_as_text_in_a_long_table_with_a_decimal_comma_or_marks_for_missing():
+    rng = np.random.default_rng(0)
+    share = rng.integers(0, 1000, 20_000) / 10  # only 1,000 different ones
+    counts = rng.lognormal(5, 1.2, 20_000).astype(int)  # a few above 999
+    assert _said_of_numbers([f"{v}%" for v in share])
+    assert _said_of_numbers([f"{v:,}" for v in counts])
+    comma = [f"{v:,.2f}".translate(str.maketrans(",.", ".,")) for v in share[:200] * 90]
+    assert _said_of_numbers(comma) and _said_of_numbers([f"{i},12" for i in range(50)])
+    amounts = [f"{v:.2f}" for v in rng.uniform(0, 90, 200)]
+    assert _said_of_numbers(["?", "n/a"] * 20 + amounts)
+    assert not _said_of_numbers([f"v{i}" for i in range(20)] + amounts)
+    assert not _said_of_numbers([f"{v}%" for v in rng.choice([5, 10, 25], 20_000)])
+
+
+def test_what_the_user_made_a_category_is_no_number_as_text():
+    codes = pd.Series([f"{i}.50" for i in range(100)])
+    assert _said_of_numbers(codes) and not _said_of_numbers(codes.astype("category"))
+
+
 @pytest.mark.parametrize("values", [
     [f"{i:05d}" for i in range(50)], [str(i) for i in range(50)],
     [f"1.2.{i}" for i in range(50)], ["1.0", "2.0"] * 25,
-    [f"{i},12" for i in range(50)], [f"{i}.5" for i in range(19)],
-    ["0.1"] + list(map(str, range(19))), ["?", "?"] + [f"{i}.5" for i in range(18)],
+    [f"{i}.5" for i in range(19)], ["0.1"] + list(map(str, range(19))),
+    [f"192.168.100.{i}" for i in range(100, 150)],
     list(pd.date_range("2020-01-01", periods=30).astype(str)), list(np.arange(30) + 0.5),
 ])
 def test_no_numeric_text_notice(values):
-    import warnings
-
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         TabularPreprocessor().fit(pd.DataFrame({"code": values}))
@@ -264,8 +294,6 @@ def test_column_error_names_up_to_five_of_each_or_just_order():
 
 
 def test_nineteen_text_cells_and_a_number_are_too_few():
-    import warnings
-
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         TabularPreprocessor().fit(pd.DataFrame({"code": [f"{i}.5" for i in range(19)] + [1]}))

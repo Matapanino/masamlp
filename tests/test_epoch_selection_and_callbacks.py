@@ -233,14 +233,26 @@ def test_other_rows_are_not_taken_for_training_rows():
     assert not _notices(X, y, None, validation_fraction=0.25)
 
 
-def test_almost_all_validation_rows_are_training_rows():
+def test_half_of_the_validation_rows_are_training_rows():
     X, y = _table(150)
-    valid = y[:100].copy()
-    valid[0] += 1
-    assert _notices(X, y, [(X[:100], valid)])
-    assert not _notices(X, y, [(X[:100], valid)], restore_best=False)
-    valid[1] += 1
-    assert not _notices(X, y, [(X[:100], valid)])
+    for known, warned in [(100, True), (80, True), (50, True), (49, False)]:
+        valid = y[:100].copy()
+        valid[known:] += 1
+        notices = _notices(X, y, [(X[:100], valid)])
+        assert [str(w.message)[:4].strip() for w in notices] == [f"{known}%"] * warned
+        assert not _notices(X, y, [(X[:100], valid)], restore_best=False)
+
+
+def test_rows_without_weight_are_no_training_rows():
+    X, y = _table(100)
+    weight = np.ones(100)
+    weight[80:] = 0
+    kw = dict(n_epochs=2, restore_best=True, random_state=0, device="cpu")
+    for start, warned in [(80, False), (70, False), (50, True), (0, True)]:
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            MasaRegressor(**kw).fit(X, y, sample_weight=weight, eval_set=[(X[start:], y[start:])])
+        assert any("training rows themselves" in str(w.message) for w in seen) == warned
 
 
 def test_overlap_counts_rows_with_no_twin():
@@ -261,8 +273,13 @@ def test_bare_validation_pair_needs_a_list(data, size):
     model = MasaClassifier(**_KW, restore_best=True)
     with pytest.raises(ValueError, match=r"eval_set=\[\(X_valid, y_valid\)\]"):
         model.fit(x, y, eval_set=(xv[:size], yv[:size]))
+        model.fit(x, y, eval_set=(xv[:size].tolist(), yv[:size].tolist()))
     pairs = [(xv, yv), (xv[20:], yv[20:])]
-    for valid in (pairs, tuple(pairs)):
+    packed = []
+    for pair in pairs:
+        packed.append(np.empty(2, dtype=object))
+        packed[-1][:] = pair
+    for valid in (pairs, tuple(pairs), packed, [(a.tolist(), b.tolist()) for a, b in pairs]):
         assert len(model.fit(x, y, eval_set=valid).evals_result_) == 2
 
 
@@ -270,6 +287,8 @@ def test_overlap_compares_target_values_across_numeric_dtypes():
     X, _ = _table(60)
     y = np.arange(60)
     assert _notices(X, y, [(X[:30], y[:30].astype(float))])
+    y = np.random.default_rng(0).normal(size=60)
+    assert _notices(X, y, [(X[:30], y[:30].astype("float32"))])
 
 
 def test_a_weighted_pair_keeps_its_own_message(data):
