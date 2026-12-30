@@ -7,6 +7,9 @@ New:
 - `model_params={"screen_rows": 2000}` shortens the search of
   [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric): it compares the scalers and
   bandwidths on that many rows, and the rest of the settings on `selection_rows` for the best pair alone.
+- The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
+  preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
+  the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long.
 
 ## 0.22.0 (2026-12-30)
 

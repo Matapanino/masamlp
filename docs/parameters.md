@@ -586,6 +586,39 @@ spread is the usual deep-ensemble uncertainty signal. With
 `clip_predictions=True` members are clipped individually, so the
 mean-equality holds only where clipping does not bind.
 
+#### A second network
+
+`n_ens=2` trains the same network again with another seed. On the tables that we tried, a better
+partner for the preset was a narrower network that reads the ranks of the numbers. It also trains faster:
+
+```python
+from masamlp import FittedMean, MasaClassifier, realmlp_td_params
+
+params = dict(realmlp_td_params("classification"),
+              snapshots="cycle", early_stopping_rounds="cycle")
+first = MasaClassifier(**params).fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+
+params.update(numeric_scaler="midrank",
+              model_params={**params["model_params"], "hidden_sizes": (128, 128, 128)})
+second = MasaClassifier(**params).fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+
+both = FittedMean([first, second])
+```
+
+On 62 public tables with 300 to 10,000 training rows, this mean had a test loss 1.6% lower on average
+than the mean of two networks that differ only in their seed, and lower on 42 tables. The second network
+took 0.56 times as long as one with another seed.
+
+- **Often it hardly matters.** The loss was 0.2% lower in the median. Without the two best and the two
+  worst tables it was 0.9% lower on average. On the worst table it was 8.5% higher.
+- **On small tables there was no clear winner:** of the 12 with up to 4,000 training rows, the narrower partner
+  was better on 6.
+- **Not in place of the first network.** Alone, the narrower one was better than the preset on 32 of the
+  62 tables, and 24% worse on one.
+- **Not beside trees and an `xrfm`.** Added to [that mixture](#after-a-refit), with its refit, it lowered
+  the loss on 11 of 22 tables. The median did not change, and most of the average (1.2% lower) came from one
+  table. [Trees](#trees-as-the-second-model) come first: they take a small part of the time.
+
 #### Trees as the second model
 
 A second network with another seed makes much the same mistakes as the first. Boosted trees make
