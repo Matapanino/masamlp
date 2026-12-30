@@ -474,7 +474,8 @@ need no transformer in front of it. If you have one:
 
 - `OneHotEncoder` needs `sparse_output=False`, because the estimator takes no sparse input.
 - An `OrdinalEncoder` turns categories into numbers for it. Leave the text as it is
-  (`remainder="passthrough"`), or name the encoded columns in `categorical_features`.
+  (`remainder="passthrough"`), or list the encoded columns in `categorical_features`, by their place
+  in what the step before returns, such as `[0]`.
 - A pipeline does not transform an `eval_set`. Set `validation_fraction` instead: the estimator then
   holds out rows that the steps before it have transformed.
 

@@ -45,15 +45,16 @@ learns from [one row per stretch](#rows-that-enter-late).
 
 `y` is a tuple, or an array or DataFrame with these columns in this order, whatever they are
 called, or a structured array as in scikit-survival, whose boolean field is the event. Times are
-numbers and not negative: from two dates, `(end - begin) / pd.Timedelta(days=1)`. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give them another
-form.
+numbers and not negative: from two dates, `(end - begin) / pd.Timedelta(days=1)`. `cross_val_score`
+and `GridSearchCV` cannot split a tuple, so give them another form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
 estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, mixes
-several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. With a few hundred
-rows that is often worse than one curve for all of them, so set `restore_best=True` and hold out
-validation rows; `fit` warns if the network has learned its rows by heart. Less than ten events in the validation rows are too few to choose it, and
-warn. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
+several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. With a few
+hundred rows that is often worse than one curve for all of them, so set `restore_best=True` and hold
+out validation rows; `fit` warns if a network without them orders its training rows almost perfectly.
+With less than ten events in the validation rows the choice of the epoch is unsure, and `fit` warns
+of it. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
 of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification. They are a starting point, not a tuned setting.
@@ -356,21 +357,24 @@ from masamlp import time_folds
 
 began = rng.integers(0, 700, 1000)                    # the day of the time 0 of each row
 days = np.ceil(365 * time)                            # how many days it was watched
+apart = rng.random(1000) < 0.2                        # no fold trains on these
 for train, held in time_folds(began, test_days=90, n_splits=3):
-    known = began[held].min() - began[train]          # so many of them until that day
-    y_then = np.minimum(days[train], known), event[train] & (days[train] < known)
+    known = began[held].min() - began                 # so many days of each row until that day
+    y_then = np.stack([np.minimum(days, known), event & (days < known)], axis=1)
+    train = train[~apart[train]]
     fold = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
-    fold.fit(X[train], y_then)                        # the held rows do not choose the epoch
+    fold.fit(X[train], y_then[train])                 # the held rows do not choose the epoch
     fold.evaluate(X[held], (days[held], event[held]), "auc", times=30)
+    # The next 90 days of rows that are under way on that day:
+    k = np.flatnonzero(apart & (known > 0) & (known < np.minimum(days, fold.last_time_)))
+    left = event[k] & (days[k] <= known[k] + 90)
+    fold.evaluate(X[k], (known[k], np.minimum(days[k], known[k] + 90), left), "survival_nll")
 ```
 
-This judges predictions for rows that begin in the 90 days, from their time 0 on. If you predict
-for rows that are under way, judge those: keep some of the rows with `days > known` out of
-`train`, and give them to `evaluate` as `(known, days, event)`, for `"survival_nll"`. If all of them,
-the rows `k`, were watched for the next 90 days or had the event in them, scikit-learn can score the
-answer too. With `p = fold.predict_survival_function(X[k], known[k, None] + 90, alive_at=known[k])[:, 0]`
-and `left = event[k] & (days[k] <= known[k] + 90)`, these are `roc_auc_score(left, 1 - p)` and
-`brier_score_loss(left, 1 - p)`. Of
+The first score judges predictions for rows that begin in the 90 days, from their time 0 on, the
+second those for rows that are under way. If none of the rows `k` was censored within its 90 days,
+scikit-learn can score them too: `roc_auc_score(left, 1 - p)` and `brier_score_loss(left, 1 - p)`,
+with `p = fold.predict_survival_function(X[k], known[k, None] + 90, alive_at=known[k])[:, 0]`. Of
 [rows that enter late](#rows-that-enter-late), only those with `start < known` were in the table
 on that day.
 

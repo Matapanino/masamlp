@@ -25,14 +25,17 @@ New:
   tables the score was 0.3% lower than that of four networks alone, and one network with a regression
   was level with four. On 13 tables with more events the mean was 1% worse than the networks.
 - `fit` warns in more cases that nothing showed before:
-  - No other rows chose the epoch, and the network has learned its training rows by heart. On such a
-    table with 7.5% positives, a preset had a log loss of 1.12 on new rows, the same probability for all
-    rows 0.27. For classifiers and survival times.
-  - Nearly all rows of the first pair of `eval_set` are training rows, and it chooses the epoch, as after
+  - No other rows chose the epoch, and the training loss ended near 0, or a survival model orders its
+    training rows almost perfectly. On a made-up table with 7.5% positives, such a fit of a preset had a
+    log loss of 1.12 on new rows, the same probability for all rows 0.27.
+  - Half of the first pair of `eval_set` or more are training rows, and it chooses the epoch, as after
     `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
-  - A column holds numbers as text, such as `1,234.50`, and would be a category for each value.
-  - `predict_survival_function` gets a list of times as long as the table together with an `alive_at` for
-    each row, which mostly means one time for each row.
+  - A column holds what looks like numbers, as text, such as `1,234.50`, `12.5%` or `73,4`, and would be
+    a category for each value.
+  - `predict_survival_function` gets a list of times that is as long as the table and does not rise,
+    together with an `alive_at` for each row: this mostly means one time for each row.
+- With few validation rows of the rarer class, or few events, `fit` no longer advises to leave out
+  `restore_best`: on small, unbalanced tables the last epoch can be far worse. It asks for more rows.
 - `CalibratedClassifierCV(FrozenEstimator(...))` of scikit-learn takes a `FittedMean` and what `cross_fit`
   returns, so a temperature can follow a refit.
 - The guides have a recipe with trees that makes its own splits, notes on pipelines, and how to score
@@ -40,8 +43,8 @@ New:
 
 Fixed:
 
-- Dates and durations as survival times are an error. They were read as microseconds, so that nobody
-  seemed to have an event within any number of days.
+- Dates and durations as survival times are an error. They were read in the unit of their type, for
+  pandas mostly microseconds, so that nobody seemed to have an event within any number of days.
 - Sparse tables, an `eval_set=(X_valid, y_valid)` without the list, and columns that differ from those of
   `fit` get an error that says what to change, or which columns.
 

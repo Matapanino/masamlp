@@ -62,7 +62,7 @@ final = MasaClassifier.load_model("my_model")
 - **Without `restore_best`,** `early_stopping_rounds` or `snapshots`, `fit` keeps the last epoch, also
   if it gets an `eval_set`. If the last epoch is overfitted, its probabilities can be much worse than
   those of the best one, and worse than the same probability for all rows. `fit` warns if it sees this
-  in an `eval_set`, or without one if a classifier has learned its training rows by heart.
+  in an `eval_set`, or without one if the training loss of a classifier ended near 0.
 - **Time** grows with rows × epochs. For tens of thousands of rows begin with [32 epochs and larger
   batches](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables).
   Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.

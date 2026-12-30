@@ -31,7 +31,7 @@ An `eval_set` alone chooses no epoch: without `restore_best`, `early_stopping_ro
 was more than 5% better at an earlier one. The AUC seldom falls that far, so silence says little there.
 
 With several pairs in `eval_set`, the first one chooses the epoch; XGBoost takes the last. So put the
-validation rows before the training rows if you want scores of both. `fit` warns if nearly all rows of
+validation rows before the training rows if you want scores of both. `fit` warns if at least half of
 the first pair are training rows.
 
 `refit` trains a copy on all rows and stops it at the epoch that validated best,
@@ -57,10 +57,11 @@ With a `validation_fraction` the `eval_set` is not needed: `fit` then holds out 
 rows, drawn at random, and `refit` trains on them too. Rows that belong together, or are in time
 order, need an `eval_set` that keeps them apart.
 
-A plain `fit` on all rows has no rows left to choose an epoch with, and keeps the last one. A
-classifier warns if its training loss is by then less than a tenth of that of a constant prediction.
+A plain `fit` on all rows has no rows left to choose an epoch with, and keeps the last one.
 For classification its probabilities can be much worse than those of the best epoch: a
-network that fits its training rows too closely grows too sure of itself.
+network that fits its training rows too closely grows too sure of itself. A classifier warns if its
+training loss ends below a tenth of that of a constant prediction. That can also mean that the classes
+are easy to tell apart: only rows held out show which.
 
 ## One fit per fold
 
