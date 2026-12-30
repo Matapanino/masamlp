@@ -9,16 +9,17 @@ Before you upgrade:
 
 New:
 
-- An [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) with more than 3,750 training
-  rows now fits in about half the time. It compares the scalers and bandwidths on 2,000 rows (`screen_rows`), and the rest of the
-  settings on `selection_rows` for the best pair alone. On 52 public tables with 4,200 to 10,000 training rows
-  the test loss was the same in the median and at most 1.9% higher.
-- [The recipe](docs/parameters.md#after-a-refit) with trees and an `xrfm` takes less time: its second search tries
-  one bandwidth, and it is left out where the first `xrfm` gains less than 0.5%. The guide also says how to
-  tell early which tables gain most, and when CatBoost helps beside LightGBM.
+- An [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) with 4,200 to 10,000 training
+  rows fits in about half the time on a CPU. From 3,751 rows on it compares the scalers and bandwidths on 2,000
+  rows (`screen_rows`), and the rest of the settings on `selection_rows` for the best pair alone. On 52 public
+  tables the test loss was the same in the median and at most 2.3% higher.
+- With more than 4,000 training rows, [the recipe](docs/parameters.md#after-a-refit) with trees and an `xrfm`
+  takes 0.6 times as long: its second search tries one bandwidth, and it is left out where the first `xrfm` gains
+  less than 0.5%. On the same tables its loss was 0.1% higher on average and 2.1% on the worst. The guide
+  also says how to tell early which tables gain most, and when CatBoost helps beside LightGBM.
 - The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
   preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
-  the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long.
+  the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long on one CPU core.
 
 ## 0.22.0 (2026-12-30)
 

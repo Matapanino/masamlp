@@ -606,8 +606,10 @@ both = FittedMean([first, second])
 ```
 
 On 62 public tables with 300 to 10,000 training rows, this mean had a test loss 1.6% lower on average
-than the mean of two networks that differ only in their seed, and lower on 42 tables. The second network
-took 0.56 times as long as one with another seed.
+than the mean of two networks that differ only in their seed. It was lower on 29 of the 40 tables on which we
+had chosen this network (now with new splits), and on 13 of 22 others. On one CPU core the second network took
+0.56 times as long as one with another seed. For numbers, take `MasaRegressor` and
+`realmlp_td_params("regression")`.
 
 - **Often it hardly matters.** The loss was 0.2% lower in the median. Without the two best and the two
   worst tables it was 0.9% lower on average. On the worst table it was 8.5% higher.
@@ -616,7 +618,7 @@ took 0.56 times as long as one with another seed.
 - **Not in place of the first network.** Alone, the narrower one was better than the preset on 32 of the
   62 tables, and 24% worse on one.
 - **Not beside trees and an `xrfm`.** Added to [that mixture](#after-a-refit), with its refit, it lowered
-  the loss on 11 of 22 tables. The median did not change, and most of the average (1.2% lower) came from one
+  the loss on 11 of 22 tables. The median did not change, and the average (1.2% lower) came from one
   table. [Trees](#trees-as-the-second-model) come first: they take a small part of the time.
 
 #### Trees as the second model
@@ -655,7 +657,7 @@ more than one share, use [out-of-fold predictions](validation.md#one-fit-per-fol
 LightGBM needs text columns as pandas categories, with the same categories in all three tables, and
 dates as numbers, such as `(X[c] - pd.Timestamp("1970-01-01")).dt.total_seconds()`.
 Version 4.7 warns that `eval_set` is deprecated, but still takes it.
-For numbers, take the regressors, `predict` and the squared error.
+For numbers, take the regressors, `realmlp_td_params("regression")`, `predict` and the squared error.
 
 PyTorch and LightGBM each bring an OpenMP library. On a Mac the two crashed the process in our
 tests, unless `masamlp` was imported first and LightGBM had `n_jobs=1`. On Linux you can try
@@ -672,11 +674,11 @@ took 4% of the time of the second RealMLP, on one CPU core.
   [CatBoost](https://catboost.ai) in place of LightGBM, on validation rows, on new rows and for the
   refits. On 61 public tables with 300 to 10,000 training rows, the loss of network, trees and their
   refits was then 1.0% lower on average and 0.3% in the median. It was lower on 50 tables, equal on 5
-  and 1.6% higher on the worst. We used 5,000 rounds at most,
-  `learning_rate=0.05`, `early_stopping_rounds=200` and text columns as `cat_features`. The refit takes
-  its rounds from `tree_count_`, scaled like those of LightGBM. On one CPU core, the two fits of CatBoost
-  took 114 seconds on average with more than 4,000 training rows, 0.43 times as long as the network and
-  its refit. On one table with three classes they did not end within an hour.
+  and 1.6% higher on the worst. We used 5,000 rounds at most, `learning_rate=0.05`,
+  `early_stopping_rounds=200` and text columns as `cat_features`, with missing text as `"<NA>"`. For the
+  refit, scale `tree_count_` like the rounds of LightGBM. On one CPU core the two fits of CatBoost took
+  0.43 times as long as the network and its refit with more than 4,000 training rows, 0.69 times with
+  fewer, and up to 11 times on one table. On another, with three classes, they did not end within an hour.
 - **Choose the share.** With equal weights the loss was 1.1% higher on average than with the chosen
   share, and 26% higher on the worst table, where the trees alone were much worse than the network.
 - **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
@@ -709,7 +711,7 @@ p_two = (1 - share) * p_net + share * p_trees
 p_kernel = kernel.predict_proba(X_valid)
 losses = {s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel) for s in [0, 0.25, 0.5, 0.75, 1]}
 share_kernel = min(losses, key=losses.get)
-if losses[share_kernel] > 0.995 * losses[0]:
+if len(X_train) > 4000 and losses[share_kernel] > 0.995 * losses[0]:
     share_kernel = 0                                    # not worth the second fit
 
 net_all = net.refit(X, y)
@@ -763,23 +765,26 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
   new search the loss was lower by 4.7% and 1.4%, on 29 tables, and up to 2.9% higher on the others. With 1,000 rows alone, the loss
   still rose on the worst table, by 5.6% with `refit` and 5.7% after a new search.
 - **With more rows, search again.** On 40 tables with 4,200 to 10,000 training rows, where the
-  mixture took an `xrfm`, `refit` needed 42% of the time of a new search. But the loss of the mixture
-  was 0.2% higher on average and 16% on the worst table.
+  mixture took an `xrfm`, `refit` needed 42% of the time of a search over all settings (the shorter search
+  below needs 55%). But the loss of the mixture was 0.2% higher on average and 16% on the worst table.
 - **Skip the second `xrfm` where the first gains little.** On 52 tables with 4,200 to 10,000 training
   rows (two splits each) the `xrfm` lowered the validation loss by less than 0.5% in 62 of 104 cases, and
-  in 31 of these its best share was 0. Without the second fit in these 62 the test loss was 0.07% higher on
-  average and 0.8% on the worst table, against skipping only the 31.
+  in 31 of these its best share was 0. In the other 31, skipping the second fit raised the test loss by 0.2% on
+  average and by 1.1% at worst. It saved 11% of the time of the whole recipe. With up to 4,000 rows there is
+  little to save, because `refit` is fast.
 - **Search for one bandwidth the second time.** On the same tables we compared two searches
   with `screen_rows`, the second for the bandwidth of the first, with two full searches as in version 0.22.
   The loss of the mixture was the same on average, 1.6% higher on the worst table and 4.4% lower on the best.
-  The two fits took 0.52 times as long.
+  The two fits took 0.52 times as long. With both changes the recipe took 0.6 times as long as in 0.22, with
+  a loss 0.1% higher on average and 2.1% on the worst table.
 - **The time**, on one CPU core and on average over these tables: the network took 134 seconds, its refit
   135, the trees 4 and 3, and the `xrfm` 132 and, where it was fitted again, 197. In earlier runs on tables with up to
   4,000 training rows these were 28, 27, 3, 1 and 35, and the second `xrfm` took 65 seconds with a search and
   7 with `refit`.
 - **Who gains?** Look at the first three fits. Where their mixture had a validation loss at least 10%
-  below that of the network alone, on 8 of 50 tables, the finished recipe lowered the test loss by at least
-  10% as well, on all 8. Of the other 42 tables it did so on 5.
+  below that of the network alone, on 8 of these 52 tables, the finished recipe lowered the test loss by at
+  least 10% as well on 7. Of the other 44 tables it did so on 4. This limit and the 0.5% were chosen on the
+  same tables, with other splits.
 - **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
   where the `xrfm` alone was much worse than the network.
 - **Only the refits** are less to keep. With more than 3,000 training rows their mixture was as good
@@ -1406,16 +1411,16 @@ and by 1.0% on 42 other tables (28 and 13). Leaving `xrfm` out only where its ow
 loss was 10%, 20% or 50% higher gained nothing reliable.
 
 **What it costs.** Up to some 5,000 training rows the time grows fast. From there to 10,000 it grows
-much less, because at most `selection_rows` choose the settings: in one test on one CPU core, 2,000 rows
-took 5 seconds, 5,000 took 38 and 10,000 took 36. Memory grows with the square of the rows: 10,000 take 1.2 GB. For each scaler and bandwidth, the search fits each ridge
+less, because at most `selection_rows` choose the settings: in one test on one CPU core, 2,000 rows
+took 4 seconds, 5,000 took 14 and 10,000 took 26. Memory grows with the square of the rows: 10,000 take 1.2 GB. For each scaler and bandwidth, the search fits each ridge
 once with the plain distance and once per update tried on each path. `verbose=1` prints a
 line after each bandwidth. Beyond `max_centers`
 rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
 metric and carries the coefficients, which are then fitted to all rows; time grows with
-rows × `max_centers`². These times are of version 0.22. Since then `screen_rows` halves the time of
-the larger fits. On 52 public tables with 4,200 to 10,000 training rows (two splits each) a fit took 0.49
-times as long as a search on `selection_rows` alone. The test loss was the same in the median and 1.2% lower
-on average, which comes from one table. On the worst table it was 1.9% higher. When a fit still takes
+rows × `max_centers`². Without `screen_rows`, as in version 0.22, a fit takes about twice as long: on
+52 public tables with 4,200 to 10,000 training rows (two splits each) the two stages needed 0.49 times the
+time on one CPU core. The test loss was the same in the median and 1.2% lower on average, mostly
+from one table. On the worst table it was 2.3% higher. We measured no larger tables and no GPU. When a fit takes
 too long, try fewer `bandwidths` or one scaler. With many more rows, lower `max_centers`. A larger
 one, such as 20,000 with 4.8 GB, can predict better. The model
 keeps its centers, so it contains training rows.
@@ -1442,7 +1447,7 @@ rows. The test loss was 5.5% lower than that of the first fit on average (2.4% i
 9 times as long. Its loss was lower than that of `refit` on 20 tables, by up to 14%, but 1.4% higher on
 average and 61% on the worst one.
 
-With more rows a new search can be worth its time. On 40 tables with 4,200 to 10,000 training rows,
+With more rows a new search can be worth its time. In version 0.22, on 40 tables with 4,200 to 10,000 training rows,
 the loss of `refit` was equal in the median, but 0.8% higher on average and 19% on the worst table. It
 took 42% of the time.
 
@@ -1451,7 +1456,8 @@ balanced over the target. The bandwidth, the kind of metric, the number of round
 ridge with the least squared error on them are used for a fit to all rows; `eval_set` has no
 part in it. With classes and 1,000 held-out rows or more (5,000 training rows), the least log
 loss decides instead, after the map to probabilities that is described below.
-With several scalers, `est.model_.search` starts with the zero-based index in the tuple.
+After two stages, `est.model_.search` holds only the second.
+With several scalers, it starts with the zero-based index in the tuple.
 The remaining columns (the only ones for a single scaler and for later members) give
 bandwidth, 1 for a full metric, round, ridge, held-out
 error (in units of the scaled target) or log loss. The rows are drawn one by one, so if several
