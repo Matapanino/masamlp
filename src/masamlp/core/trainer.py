@@ -170,6 +170,7 @@ class TrainResult:
     full_batch: bool = False
     # With ``snapshots``, until the estimator has mixed them: weights by finished epochs.
     kept: dict[int, dict[str, Tensor]] | None = None
+    last_loss: float = np.nan
 
 
 # Rows per evaluation chunk of the built-in models on a CPU, where activations that leave
@@ -1166,6 +1167,7 @@ class Trainer:
             used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
             warned_overflows = warned_overflows or _warn_overflows(updates, overflows)
             epoch_loss_val = float(epoch_loss) * (n / used_rows) if used_rows else np.nan
+            result.last_loss = epoch_loss_val
             if tried and not np.isfinite(epoch_loss_val):
                 diverge(epoch, NON_FINITE.format(epoch))
                 break

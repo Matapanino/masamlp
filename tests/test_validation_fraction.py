@@ -155,10 +155,10 @@ def test_few_rows_that_choose_the_epoch_are_named(table):
     with pytest.warns(UserWarning, match="valid_0 has only 5 rows outside its largest class"):
         MasaClassifier(**KW, validation_fraction=0.25, random_state=0).fit(X, y)
     with pytest.warns(UserWarning, match="valid_0 has only 6 rows: .* or hold out more") as given:
-        MasaRegressor(**KW).fit(X, X[:, 1], eval_set=[(X[:6], X[:6, 1])])
+        MasaRegressor(**KW).fit(X[6:], X[6:, 1], eval_set=[(X[:6], X[:6, 1])])
     assert given[0].filename == __file__
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        MasaRegressor(**KW).fit(X, X[:, 1], eval_set=[(X[:10], X[:10, 1])])
+        MasaRegressor(**KW).fit(X[10:], X[10:, 1], eval_set=[(X[:10], X[:10, 1])])
         plain = {**KW, "restore_best": False}  # it chooses no epoch
         MasaRegressor(**plain).fit(X, X[:, 1], eval_set=[(X[:6], X[:6, 1])])

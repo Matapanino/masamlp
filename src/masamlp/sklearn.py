@@ -704,6 +704,11 @@ class BaseMasaModel(BaseEstimator):
             cycle_ends(self.lr_scheduler, self.n_epochs)
         if not is_solved(self.model):  # which has no epochs, as the error below says
             resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        if isinstance(eval_set, (list, tuple)) and len(eval_set) == 2 and not all(
+            isinstance(pair, (list, tuple)) and len(pair) in (2, 3) and np.ndim(pair[0]) == 2
+            for pair in eval_set
+        ):
+            raise ValueError("eval_set needs a list of pairs. Pass eval_set=[(X_valid, y_valid)]")
         k = self._fold_count(eval_set, checkpoint_dir)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
@@ -895,13 +900,13 @@ class BaseMasaModel(BaseEstimator):
                 )
             )
             # Compared after the transform: X[:800] is a new object each time.
-            if i == 0 and selects_epoch and all(
-                a.shape == b.shape and pd.DataFrame(a).equals(pd.DataFrame(b))
-                for a, b in ((xe_num, x_num), (xe_cat, x_cat), (ye, y_arr))
+            if i == 0 and selects_epoch and _training_rows(
+                (x_num, x_cat, y_arr), (xe_num, xe_cat, ye)
             ):
                 warn(
-                    "the first eval_set holds the training rows themselves, and the best epoch "
-                    "is chosen on it; put rows that the network does not train on first",
+                    "all or nearly all rows of the first eval_set are training rows themselves, "
+                    "so the network chooses its best epoch on rows it trains on. "
+                    "Put rows it does not train on first",
                 )
         splits = []
         if k is not None:
@@ -1452,6 +1457,15 @@ class BaseMasaModel(BaseEstimator):
 
         if eval_sets and not selects_epoch:
             _warn_of_a_worse_last_epoch(results, eval_sets[0].name, metrics[0])
+        elif (not eval_sets and is_classifier(self) and not self._uses_soft_targets_
+              and type(objective) in (BinaryLogistic, MulticlassSoftmax)
+              and not is_solved(self.model) and not reads_tokens(self.model)
+              and not hasattr(members[0], "set_candidates")):
+            # A fixed stop_epoch (including a refit) sets best_iteration too.
+            losses = [r.last_loss for r, obj in zip(results, objectives, strict=True)
+                      if not r.diverged and r.best_iteration is None and not obj.label_smoothing]
+            if losses:
+                _warn_of_memorization(losses, y_enc, weight)
 
         weights, others = refit_weights, None
         if refit_weights is not None:
@@ -2246,6 +2260,41 @@ def _stratified_draw(
     if spare_one and several.sum() <= len(rows) - size:
         place[by_class[(np.cumsum(counts) - 1)[several]]] = 1.0  # the last of its class
     return np.sort(rows[order[np.argsort(place, kind="stable")[:size]]])
+
+
+def _training_rows(train: tuple[np.ndarray, ...], valid: tuple[np.ndarray, ...]) -> bool:
+    """Does almost every validation row, including its target, occur in training?"""
+    if all(a.shape == b.shape and pd.DataFrame(a).equals(pd.DataFrame(b))
+           for a, b in zip(train, valid, strict=True)):
+        return True
+    if train[-1].shape[1:] != valid[-1].shape[1:]:
+        return False
+
+    dtype = np.result_type(train[-1], valid[-1])
+
+    def hashes(parts):  # each block alone, without a copy of the table
+        blocks = (*parts[:-1], parts[-1].astype(dtype, copy=False))
+        columns = [pd.util.hash_pandas_object(pd.DataFrame(a), index=False)
+                   for a in blocks if a.ndim == 1 or a.shape[1]]
+        return pd.util.hash_pandas_object(pd.concat(columns, axis=1), index=False)
+
+    rows = hashes(train)
+    return (~rows.duplicated(keep=False)).mean() >= 0.9 and hashes(valid).isin(rows).mean() >= 0.99
+
+
+def _warn_of_memorization(
+    losses: list[float], y: np.ndarray, weight: np.ndarray | None
+) -> None:
+    counts = np.bincount(y, weights=weight)
+    p = counts[counts > 0] / counts.sum()
+    entropy = -(p @ np.log(p))
+    if any(loss < 0.1 * entropy for loss in losses):
+        warn(
+            "the network appears to know its training rows by heart, but no other "
+            "rows were used to choose the epoch. Its probabilities can be far too "
+            "sure on new rows: set validation_fraction=0.2, restore_best=True",
+            topic="memorized training rows",
+        )
 
 
 def _warn_of_a_worse_last_epoch(

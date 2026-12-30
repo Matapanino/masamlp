@@ -213,3 +213,59 @@ def test_missing_values_of_nullable_columns(numeric_missing, with_floats):
     pre = TabularPreprocessor("standard", numeric_missing=numeric_missing).fit(df)
     same = TabularPreprocessor("standard", numeric_missing=numeric_missing).fit(df.astype(float))
     np.testing.assert_array_equal(pre.transform(df)[0], same.transform(df.astype(float))[0])
+
+
+@pytest.mark.parametrize("missing", ["?", " "])
+def test_numbers_read_as_text(missing):
+    values = [" 1,234.50 ", "-2.25"] + list(map(str, range(17))) + [missing, None]
+    df = pd.DataFrame({"paid": values})
+    with pytest.warns(UserWarning, match="paid.*1,234.50.*pd.to_numeric") as seen:
+        pre = TabularPreprocessor().fit(df)
+    assert pre.categorical_idx_ == [0]
+    text = str(seen[0].message)
+    assert 'thousands=","' in text and "categorical_features" in text
+
+
+@pytest.mark.parametrize("form", ["${:,.2f}", "{:.1f}%", "-€{:,.0f}", "{:.2f} "])
+def test_amounts_and_shares_are_numbers_as_text_too(form):
+    df = pd.DataFrame({"paid": [form.format(v) for v in np.linspace(900, 9000, 40)]})
+    with pytest.warns(UserWarning, match="paid.*pd.to_numeric"):
+        TabularPreprocessor().fit(df)
+
+
+@pytest.mark.parametrize("values", [
+    [f"{i:05d}" for i in range(50)], [str(i) for i in range(50)],
+    [f"1.2.{i}" for i in range(50)], ["1.0", "2.0"] * 25,
+    [f"{i},12" for i in range(50)], [f"{i}.5" for i in range(19)],
+    ["0.1"] + list(map(str, range(19))), ["?", "?"] + [f"{i}.5" for i in range(18)],
+    list(pd.date_range("2020-01-01", periods=30).astype(str)), list(np.arange(30) + 0.5),
+])
+def test_no_numeric_text_notice(values):
+    import warnings
+
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        TabularPreprocessor().fit(pd.DataFrame({"code": values}))
+        TabularPreprocessor(categorical_features=["code"]).fit(
+            pd.DataFrame({"code": [f"{i}.5" for i in range(20)]})
+        )
+    assert not any("pd.to_numeric" in str(w.message) for w in seen)
+
+
+def test_column_error_names_up_to_five_of_each_or_just_order():
+    X = pd.DataFrame(np.ones((3, 6)), columns=list("abcdef"))
+    pre = TabularPreprocessor().fit(X)
+    prefix = "DataFrame columns must match the fitted names and order"
+    with pytest.raises(ValueError, match=prefix + ".*missing.*'a'.*'e'.*unexpected.*'u'.*'y'") as e:
+        pre.transform(X.set_axis(list("uvwxyz"), axis=1))
+    assert "'f'" not in str(e.value) and "'z'" not in str(e.value)
+    with pytest.raises(ValueError, match=prefix + ".*only the order"):
+        pre.transform(X.iloc[:, ::-1])
+
+
+def test_nineteen_text_cells_and_a_number_are_too_few():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        TabularPreprocessor().fit(pd.DataFrame({"code": [f"{i}.5" for i in range(19)] + [1]}))

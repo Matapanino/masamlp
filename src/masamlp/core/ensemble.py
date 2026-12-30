@@ -802,6 +802,8 @@ def fit_vectorized(
         used_rows, updates, overflows = int(used_rows), int(updates), int(overflows)
         warned_overflows = warned_overflows or _warn_overflows(updates, overflows)
         epoch_values = epoch_losses.cpu().numpy() * (n / used_rows if used_rows else np.nan)
+        for j in training:
+            results[j].last_loss = float(epoch_values[j])
         if tried:
             diverged = [j for j in training if not np.isfinite(epoch_values[j])]
             drop_diverged(diverged, epoch, NON_FINITE.format(epoch))

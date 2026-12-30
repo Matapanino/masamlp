@@ -104,3 +104,57 @@ def test_few_rows_warning_names_snapshots(noise, kind):
         yv = np.column_stack([np.arange(len(yv)) + 1, yv])
     with pytest.warns(UserWarning, match="too few to choose.*snapshots"):
         kind(n_epochs=2, snapshots=[1, 2], **SMALL).fit(X, y, eval_set=[(Xv[:5], yv[:5])])
+
+
+@pytest.mark.parametrize("mode", ["loop", "vectorized"])
+def test_memorized_without_validation_once_per_fit(noise, mode):
+    X, y, _, _ = noise
+    model = MasaClassifier(model="realmlp", model_params={"hidden_sizes": [64, 64]},
+                           learning_rate=0.05, n_epochs=80, random_state=0, device="cpu",
+                           n_ens=2, ens_mode=mode, class_weight={1: 2})
+    losses = {}
+    w = np.linspace(1, 2, len(y))
+    messages = said(lambda: model.fit(X, y, sample_weight=w,
+                                      callbacks=[lambda info: losses.update(info.train_loss)]))
+    p = np.average(y, weights=w * (1 + y))
+    assert max(losses.values()) < -0.1 * (p * np.log(p) + (1 - p) * np.log(1 - p))
+    (text,) = messages
+    assert "by heart" in text and "validation_fraction=0.2, restore_best=True" in text
+
+
+def test_no_memorization_notice_for_chosen_epochs_or_regression(noise):
+    from masamlp import RealPackClassifier
+
+    X, y, Xv, yv = noise
+    kw = dict(**SMALL, learning_rate=0.03, n_epochs=80)
+    fit = MasaClassifier(**kw, stop_epoch=80)
+    assert not said(lambda: fit.fit(X, y))
+    assert not said(lambda: fit.refit(X, y))
+    assert not said(lambda: MasaRegressor(**kw).fit(X, y.astype(float)))
+    model = MasaClassifier(**kw)
+    assert not any("by heart" in s for s in said(lambda: cross_fit(model, X, y, cv=2)))
+    pack = RealPackClassifier(MasaClassifier(model="realmlp", n_epochs=40, device="cpu",
+                                             model_params={"hidden_sizes": [16]}),
+                              n_members=2, top_k=1, member_params=[{}, {}])
+    assert not said(lambda: pack.fit(X, y, eval_set=(Xv, yv)).refit(X, y))
+
+
+def test_the_cutoff_is_a_tenth_of_the_weighted_class_entropy(noise, monkeypatch):
+    import torch
+
+    from masamlp.core.objectives import MulticlassSoftmax
+
+    X = noise[0][:60]
+    y = np.arange(len(X)) % 3
+    w = np.where(y == 0, 100, 1)
+    # Loss 0.05 is below a tenth of the balanced entropy, above it with one dominant class.
+    def fixed(self, target, raw):
+        return raw[:, 0] * 0 + 0.05
+
+    monkeypatch.setattr(MulticlassSoftmax, "per_sample_loss", fixed)
+    model = MasaClassifier(n_epochs=2, **SMALL)
+    assert not said(lambda: model.fit(X, y, sample_weight=w))
+    model.set_params(class_weight={0: 0.01})
+    assert len(said(lambda: model.fit(X, y, sample_weight=w))) == 1
+    model.set_params(objective=lambda target, raw: torch.square(raw[:, 0]) * 0)
+    assert not said(lambda: model.fit(X, y, sample_weight=w))

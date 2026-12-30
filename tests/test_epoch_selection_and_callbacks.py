@@ -229,5 +229,50 @@ def test_other_rows_are_not_taken_for_training_rows():
     X, y = _table()
     assert not _notices(X, y, [(X, y)], restore_best=False)  # chooses nothing
     assert not _notices(X, y, [(X, y + 1)])  # the same design, measured again
-    assert not _notices(X, y, [(X[::-1], y[::-1])])
+    assert _notices(X, y, [(X[::-1], y[::-1])])
     assert not _notices(X, y, None, validation_fraction=0.25)
+
+
+def test_almost_all_validation_rows_are_training_rows():
+    X, y = _table(150)
+    valid = y[:100].copy()
+    valid[0] += 1
+    assert _notices(X, y, [(X[:100], valid)])
+    assert not _notices(X, y, [(X[:100], valid)], restore_best=False)
+    valid[1] += 1
+    assert not _notices(X, y, [(X[:100], valid)])
+
+
+def test_overlap_counts_rows_with_no_twin():
+    X, y = _table(100)
+    for n, warned in [(5, True), (6, False), (50, False)]:
+        rows = np.arange(100)
+        rows[-n:] = rows[:n]
+        train, target = X.iloc[rows], y[rows]
+        assert bool(_notices(train, target, [(X[:40], y[:40])])) == warned
+        assert _notices(train, target, [(train, target)])
+    rows = np.arange(100) % 3
+    assert not _notices(X.iloc[rows], y[rows], [(X[:3], y[:3])])
+
+
+@pytest.mark.parametrize("size", [2, 32])
+def test_bare_validation_pair_needs_a_list(data, size):
+    x, y, xv, yv = data
+    model = MasaClassifier(**_KW, restore_best=True)
+    with pytest.raises(ValueError, match=r"eval_set=\[\(X_valid, y_valid\)\]"):
+        model.fit(x, y, eval_set=(xv[:size], yv[:size]))
+    pairs = [(xv, yv), (xv[20:], yv[20:])]
+    for valid in (pairs, tuple(pairs)):
+        assert len(model.fit(x, y, eval_set=valid).evals_result_) == 2
+
+
+def test_overlap_compares_target_values_across_numeric_dtypes():
+    X, _ = _table(60)
+    y = np.arange(60)
+    assert _notices(X, y, [(X[:30], y[:30].astype(float))])
+
+
+def test_a_weighted_pair_keeps_its_own_message(data):
+    x, y, xv, yv = data
+    with pytest.raises(ValueError, match="weighted eval sets are not supported"):
+        MasaClassifier(**_KW).fit(x, y, eval_set=[(xv, yv, np.ones(len(yv)))] * 2)

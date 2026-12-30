@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from collections.abc import Iterator
 from datetime import date
 from itertools import chain
@@ -38,6 +39,7 @@ _DATE = re.compile(
     rf"(?:{_YEAR}([-/.]){_MONTH}\1{_DAY}|{_DAY}([-/.]){_MONTH}\2{_YEAR}"
     rf"|{_MONTH}([-/.]){_DAY}\3{_YEAR}|(?:{_DAY}/{_MONTH}|{_MONTH}/{_DAY})/\d\d)(?:[ T].*)?"
 )
+_NUMBER = re.compile(r"[+-]?[$€£¥]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?")
 _SCALERS = ("quantile", "midrank", "standard", "robust", "rssc", "none")
 # "hybrid" (RealMLP-TD): one-hot for small-cardinality columns
 # (<= onehot_max_categories), index encoding + embeddings for the rest.
@@ -257,11 +259,28 @@ def check_one_column(names: list[str], name: str) -> None:
 
 def _holds_dates(col: pd.Series) -> bool:
     """Whether the first cells are dates as text, or as Python or pandas objects."""
-    cells = col.dropna().head(20)
+    cells = col.head(20)
     return len(cells) > 0 and all(
         isinstance(cell, date | pd.Period)
         or (isinstance(cell, str) and _DATE.fullmatch(cell) is not None) for cell in cells
     )
+
+
+def _number_as_text(cells: pd.Series, n_rows: int) -> str | None:
+    """An example with punctuation, if nearly all the cells look like numbers."""
+    if len(cells) < _ENOUGH_ROWS:
+        return None
+    sample = cells
+    if len(cells) > 1000:
+        sample = cells.iloc[np.linspace(0, len(cells) - 1, 1000, dtype=int)]
+    text = [v for v in sample if isinstance(v, str)]
+    numbers = [v for v in text if _NUMBER.fullmatch(v.strip())]
+    if len(text) < _ENOUGH_ROWS or len(numbers) < 0.95 * len(sample):
+        return None
+    marked = [v for v in numbers if v.strip().strip("+-0123456789")]
+    if len(marked) >= 0.1 * len(numbers) and cells.nunique() >= 0.1 * n_rows:
+        return marked[0]
+    return None
 
 
 def check_cat_min_count(value: int | None) -> None:
@@ -573,9 +592,18 @@ class TabularPreprocessor:
         return pd.DataFrame(arr, copy=False)
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
-        if (isinstance(X, pd.DataFrame) and self.fitted_dataframe_
-                and [str(c) for c in df.columns] != self.feature_names_in_):
-            raise ValueError("DataFrame columns must match the fitted names and order")
+        if isinstance(X, pd.DataFrame) and self.fitted_dataframe_:
+            names = [str(c) for c in df.columns]
+            if names != self.feature_names_in_:
+                fitted, given = Counter(self.feature_names_in_), Counter(names)
+                details = []
+                for what, diff in (("missing", fitted - given), ("unexpected", given - fitted)):
+                    if diff:
+                        details.append(f"{what} {list(diff)[:5]}")
+                reason = ", ".join(details) or "only the order differs"
+                raise ValueError(
+                    f"DataFrame columns must match the fitted names and order: {reason}"
+                )
         if df.shape[1] != self.n_features_in_:
             raise ValueError(
                 f"X has {df.shape[1]} features, expected {self.n_features_in_}"
@@ -620,13 +648,24 @@ class TabularPreprocessor:
                 or not (types.is_numeric_dtype(dtype) or dtype.kind in "mM")
             }
             for i in sorted(found):
-                if _holds_dates(df.iloc[:, i]):
+                cells = df.iloc[:, i].dropna()
+                if _holds_dates(cells):
                     warn(
                         f"column {str(df.columns[i])!r} holds dates that are not of a date "
                         "dtype: each is a category, which says nothing of those to come. Convert "
                         "it with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
                         "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
                         "categorical_features together with all others",
+                    )
+                elif (example := _number_as_text(cells, len(df))) is not None:
+                    name = str(df.columns[i])
+                    warn(
+                        f"column {name!r} holds numbers as text, such as {example!r}: each is a "
+                        "category, which says nothing of other values. Remove separators and "
+                        'signs such as $ or %, and convert it with pd.to_numeric(errors="coerce"); '
+                        'read_csv(thousands=",") does without the separators. Or, to keep the '
+                        "categories, name it in categorical_features together with all others",
+                        topic=f"numbers as text in {name!r}",
                     )
             return found
         if spec is None:

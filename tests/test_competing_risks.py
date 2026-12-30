@@ -198,7 +198,7 @@ def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause(tmp_p
         CompetingRisks.load_model(tmp_path / "m")
     chooses = clone(model).set_params(estimator__n_epochs=1, estimator__restore_best=True)
     with pytest.warns(UserWarning, match=said) as given:
-        chooses.fit(X, y, eval_set=[(X[::-1], y[::-1])]).refit(X, y)
+        chooses.fit(X, y, eval_set=[(X[5:], y[5:] + [0, 0.1, 0])]).refit(X, y)
     assert [w.filename for w in given] == [__file__] * 2
 
 
@@ -382,7 +382,7 @@ def test_validation_rows_with_few_events_of_a_cause_say_so_first():
         rows, before = np.r_[np.flatnonzero(event != 2), np.flatnonzero(event == 2)[:n]], []
         with warnings.catch_warnings(record=True) as given:
             warnings.simplefilter("always")
-            model.fit(X, (time, event), eval_set=[(X[rows], (time[rows], event[rows]))],
+            model.fit(X + 1, (time, event), eval_set=[(X[rows], (time[rows], event[rows]))],
                       callbacks=[lambda _: before.append(len(given))])
         assert before[0] == len(given)  # before the first cause is trained, and once
         return [str(w.message) for w in given]
@@ -508,7 +508,7 @@ def test_a_cause_that_a_callback_leaves_less_time_than_the_others(tmp_path):
         both.fit(X, (time, event), callbacks={3: [lambda info: info.epoch == 1 and info.stop()]})
     early = clone(both).set_params(estimator__early_stopping_rounds=1, estimator__n_epochs=60,
                                    estimator__learning_rate=1.0)
-    held = X[:150], (time[:150], event[:150])
+    held = X[:150] + 1, (time[:150], event[:150])
     with warnings.catch_warnings():  # the first stopped by itself, long before the 20
         warnings.simplefilter("error")
         early.fit(X, (time, event), eval_set=[held], callbacks={
@@ -686,7 +686,7 @@ def test_events_after_the_last_one_of_the_training_rows():
         model.score(X, (time, known))
         twelve = np.flatnonzero((event == 2) & (time > 0.75))[:12]
         rows = np.r_[np.flatnonzero(event != 2), twelve]
-        held = [(X[rows], (time[rows], event[rows]))]
+        held = [(X[rows] + 0.01, (time[rows], event[rows]))]
         by_order = clone(model).set_params(estimator__restore_best=True,
                                            estimator__eval_metric="c_index")
         by_order.fit(X, (time, known), eval_set=held)

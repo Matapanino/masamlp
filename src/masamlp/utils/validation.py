@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.sparse import issparse
 
 
 def as_list(value: Any) -> Any:
@@ -42,7 +43,11 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
 
 
 def check_rows(X: Any) -> None:
-    # What is no table, such as a sparse matrix, gets its error where it is read.
+    if issparse(X):
+        raise ValueError(
+            "sparse input is not supported. Use OneHotEncoder(sparse_output=False) or "
+            ".toarray() if the dense table fits in memory, or pass text columns without an encoder"
+        )
     if not X if isinstance(X, list | tuple) else 0 in getattr(X, "shape", ())[:1]:
         raise ValueError("X has 0 rows, expected at least one row")
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from sklearn.base import BaseEstimator, is_classifier, is_regressor
 from sklearn.utils.metaestimators import available_if
 
 from masamlp.classifier import MasaClassifier
@@ -17,7 +18,27 @@ from masamlp.core.serialization import _MANIFEST, reading, replacing
 from masamlp.regressor import MasaRegressor
 
 
-class FittedMean:
+class _FittedPredictions:
+    """FrozenEstimator reads the task and checks for fit, even though it never calls it."""
+
+    @property
+    def _estimator_type(self):
+        if is_classifier(self._first):
+            return "classifier"
+        if is_regressor(self._first):
+            return "regressor"
+        return None
+
+    if hasattr(BaseEstimator, "__sklearn_tags__"):
+        def __sklearn_tags__(self):
+            return self._first.__sklearn_tags__()
+
+    @available_if(lambda self: self._estimator_type is not None)
+    def fit(self, X, y):
+        raise TypeError("these models are already fitted. Use FrozenEstimator for calibration")
+
+
+class FittedMean(_FittedPredictions):
     """A weighted mean of fitted models, for example a first fit and its refit.
 
     Args:
@@ -64,6 +85,10 @@ class FittedMean:
             )
         self.weights_ = w / w.sum()
         self.models_ = [copy.copy(m) for m in self.models_]
+
+    @property
+    def _first(self):
+        return self.models_[0]
 
     def _mean(self, method: str, X: Any) -> np.ndarray:
         total = 0.0

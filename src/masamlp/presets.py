@@ -45,6 +45,8 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
     zero-init output) come with ``model="realmlp"``. Add
     ``model_params={"num_embedding": "pbld"}`` — via ``num_embedding="pbld"``
     on the estimator — to move toward RealMLP-TD.
+
+    As with :func:`realmlp_td_params`, set ``restore_best=True`` and hold out validation rows.
     """
     if task not in ("regression", "classification", "survival"):
         raise ValueError("task must be 'regression', 'classification' or 'survival'")
@@ -98,6 +100,9 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     Classification leaves label smoothing off by default. Pass
     ``label_smoothing=0.1`` to the classifier to match the paper.
     ``pytabkit_fidelity=True`` sets it to 0.1 for classification.
+
+    The best epoch is yours to choose: without ``restore_best=True`` and validation rows, such as
+    ``validation_fraction=0.2``, ``fit`` keeps the last of the 256, which is often overfitted.
     """
     if task not in ("regression", "classification", "survival"):
         raise ValueError("task must be 'regression', 'classification' or 'survival'")
