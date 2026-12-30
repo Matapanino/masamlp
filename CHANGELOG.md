@@ -24,8 +24,26 @@ New:
   regression](docs/survival.md#next-to-a-cox-regression): with fewer than 1,000 events. On 39 such public
   tables the score was 0.3% lower than that of four networks alone, and one network with a regression
   was level with four. On 13 tables with more events the mean was 1% worse than the networks.
-- `fit` warns if the first pair of `eval_set` is the training rows and chooses the epoch, as after
-  `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
+- `fit` warns in more cases that nothing showed before:
+  - No other rows chose the epoch, and the network has learned its training rows by heart. On such a
+    table with 7.5% positives, a preset had a log loss of 1.12 on new rows, the same probability for all
+    rows 0.27. For classifiers and survival times.
+  - Nearly all rows of the first pair of `eval_set` are training rows, and it chooses the epoch, as after
+    `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
+  - A column holds numbers as text, such as `1,234.50`, and would be a category for each value.
+  - `predict_survival_function` gets a list of times as long as the table together with an `alive_at` for
+    each row, which mostly means one time for each row.
+- `CalibratedClassifierCV(FrozenEstimator(...))` of scikit-learn takes a `FittedMean` and what `cross_fit`
+  returns, so a temperature can follow a refit.
+- The guides have a recipe with trees that makes its own splits, notes on pipelines, and how to score
+  survival times of rows that are under way.
+
+Fixed:
+
+- Dates and durations as survival times are an error. They were read as microseconds, so that nobody
+  seemed to have an event within any number of days.
+- Sparse tables, an `eval_set=(X_valid, y_valid)` without the list, and columns that differ from those of
+  `fit` get an error that says what to change, or which columns.
 
 ## 0.22.0 (2026-12-30)
 

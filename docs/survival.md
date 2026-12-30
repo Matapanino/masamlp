@@ -32,7 +32,7 @@ model.evaluate(new, y_new, "ipa", times=[0.5, 1, 2]) # 0: no better than one cur
 **All times count from time 0 of the row**, in predictions too. `[3]` is the first three months
 of a new customer. For one who has been with you for 12 months, the next three are `[15]` with
 `alive_at=12`; without it you get the risk of a beginner, and no warning. Several rows at once
-take `times=age[:, None] + 3, alive_at=age` ([example](#rows-that-enter-late)). The columns stay
+take `times=age[:, None] + 3, alive_at=age`, with `age` as a NumPy array ([example](#rows-that-enter-late)). The columns stay
 those of time 0 all the same, as in the training rows. With the invoices of today, the answer is
 about a customer who had that many on the first day. A model that knows columns as they change
 learns from [one row per stretch](#rows-that-enter-late).
@@ -45,12 +45,14 @@ learns from [one row per stretch](#rows-that-enter-late).
 
 `y` is a tuple, or an array or DataFrame with these columns in this order, whatever they are
 called, or a structured array as in scikit-survival, whose boolean field is the event. Times are
-not negative. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give them another
+numbers and not negative: from two dates, `(end - begin) / pd.Timedelta(days=1)`. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give them another
 form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
 estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, mixes
-several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
+several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. With a few hundred
+rows that is often worse than one curve for all of them, so set `restore_best=True` and hold out
+validation rows; `fit` warns if the network has learned its rows by heart. Less than ten events in the validation rows are too few to choose it, and
 warn. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
 of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
@@ -155,7 +157,7 @@ with `snapshots`, two of them were 0.7% better than one and four were 1.0% bette
 Often a row is not watched from time 0 on: patients join a registry some time after their
 diagnosis, machines are followed from the day the sensors were installed. A row that had its
 event before that is not in the table at all, so the rows that did join look as if early events
-were rare. Give the start of the observation as well, first, as in `Surv(start, stop, event)`
+were rare. No score shows that: without the start, `"c_index"` often looks better. Give the start of the observation as well, first, as in `Surv(start, stop, event)`
 of R:
 
 ```python
@@ -282,6 +284,11 @@ own. For a rare cause that may be nothing: in made-up tables with about 28 event
 curves were no better than one curve for all rows, and with about 140 events (and 14 intervals)
 12 % better.
 
+**Next to a Cox regression.** [The mean](#next-to-a-cox-regression) has to be one of cumulative
+incidences. Fit a Cox regression for each cause, with the other causes as censored, and add up the
+steps of its cumulative hazard, each times the probability of no event of any cause before it. When
+the mean helps we measured only on tables with one kind of event.
+
 **Settings.** Every cause gets its own best epoch, or with `snapshots` its own mixture of epochs,
 on the same validation rows. `refit` keeps these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
 `stop_epoch`, `lr_scheduler`, `n_ens` or first `eval_metric` is an error, because the epochs were
@@ -359,7 +366,11 @@ for train, held in time_folds(began, test_days=90, n_splits=3):
 
 This judges predictions for rows that begin in the 90 days, from their time 0 on. If you predict
 for rows that are under way, judge those: keep some of the rows with `days > known` out of
-`train`, and give them to `evaluate` as `(known, days, event)`, for `"survival_nll"`. Of
+`train`, and give them to `evaluate` as `(known, days, event)`, for `"survival_nll"`. If all of them,
+the rows `k`, were watched for the next 90 days or had the event in them, scikit-learn can score the
+answer too. With `p = fold.predict_survival_function(X[k], known[k, None] + 90, alive_at=known[k])[:, 0]`
+and `left = event[k] & (days[k] <= known[k] + 90)`, these are `roc_auc_score(left, 1 - p)` and
+`brier_score_loss(left, 1 - p)`. Of
 [rows that enter late](#rows-that-enter-late), only those with `start < known` were in the table
 on that day.
 
@@ -473,6 +484,10 @@ intervals, up to the end of the last one, and hold other shares of the events. I
 `times`, `times_` holds the ends up to `watched_until_`, and that time instead of those after it.
 `last_time_` is the longest time of the training rows. With one interval the hazards of the rows
 are proportional.
+
+A date that matters to one group only, such as the renewal of yearly contracts, is spread over all
+rows, because within an interval the hazards of all rows rise and fall together. Up to 30 intervals did not
+reliably help in made-up tables, but a fit for each group did.
 
 `"cox"` learns nothing per interval. There `n_intervals` (5 to 30 by default) only sets the
 times over which `predict` averages and `"ibs"` integrates.

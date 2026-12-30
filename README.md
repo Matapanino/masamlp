@@ -61,8 +61,8 @@ final = MasaClassifier.load_model("my_model")
   To see which is best on your table, refit on `X_train` and score on `X_test`.
 - **Without `restore_best`,** `early_stopping_rounds` or `snapshots`, `fit` keeps the last epoch, also
   if it gets an `eval_set`. If the last epoch is overfitted, its probabilities can be much worse than
-  those of the best one. `fit` can warn of this only if there is an `eval_set`, and hardly ever does
-  for the AUC, which seldom falls by 5%.
+  those of the best one, and worse than the same probability for all rows. `fit` warns if it sees this
+  in an `eval_set`, or without one if a classifier has learned its training rows by heart.
 - **Time** grows with rows × epochs. For tens of thousands of rows begin with [32 epochs and larger
   batches](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables).
   Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.
@@ -235,6 +235,8 @@ failure, end = rng.exponential(60, len(X_train)), rng.exponential(90, len(X_trai
 surv = MasaSurvival(**realmlp_td_params("survival"), validation_fraction=0.2, restore_best=True)
 surv.fit(X_train, (np.minimum(failure, end), failure <= end))   # when, and whether by the event
 surv.predict_survival_function(X_test, times=[30, 90])          # P(no event until then)
+age = np.full(len(X_test), 40)                                  # without the event for 40 days:
+surv.predict_survival_function(X_test, age[:, None] + 90, alive_at=age)  # for another 90 days?
 ```
 
 If a row can end in one of several ways, such as a relapse or a death without one,
