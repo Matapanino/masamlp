@@ -66,20 +66,26 @@ final = MasaClassifier.load_model("my_model")
 - **Time** grows with rows × epochs. For tens of thousands of rows begin with [32 epochs and larger
   batches](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables).
   Nothing is printed unless you ask: `verbose=8` does so after every 8th epoch.
-- **Columns of text** are read as categories, without any encoding on your side.
+- **Columns of text** are read as categories, without any encoding on your side. That includes numbers
+  that `read_csv` left as text, such as `1,234`: read them with `thousands=","`, or every amount is a
+  category of its own.
 - **Dates** come out of `read_csv` as text, and as text every new date is an unknown category.
   [Convert them](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#preprocessing-and-numeric-embeddings) with `pd.to_datetime`, and
   `dayfirst=True` if the day comes first.
 
 ## Next steps
 
-Roughly from cheap to expensive. **The first three together** are what we would do on a table with up to
-10,000 rows: the first fit with `snapshots`, its refit, and [trees fitted the same two
-times](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit). On 42 public tables their mixture had a test loss 6.4% lower on average than
-the first fit alone (3.7% in the median). With time to spare add an `xrfm` as well: 8.5%
-lower on average (3.8%). On 22 other tables with 4,200 to 10,000 training rows, tried afterwards, the loss was 8.3% lower without it (6.5%)
-and 16.0% with it (7.6%), or 8.5% without the three best tables. Cut to 2,000 rows, these tables gave 5.0% and 9.5%.
-With more than 4,000 rows the two fits of the `xrfm` take a third longer than the rest together, and the second is only [worth it where the first gains](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit). For the other steps each figure is for that step alone. Fit the temperature last, but set its rows aside before the first fit.
+**On a table with up to 10,000 rows, do the first three together**: the first fit with `snapshots`, its
+refit, and trees fitted the same two times. [Here is the code](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model).
+
+- On 42 public tables their mixture had a test loss 6.4% lower on average than the first fit alone
+  (3.7% in the median), and on 22 other tables, tried afterwards, 8.3% lower (6.5%).
+- With time to spare add an `xrfm` as well: 8.5% lower on the 42 (3.8%) and 16.0% on the 22 (7.6%), or 8.5%
+  without the three best of these. With more than 4,000 rows its two fits take a third longer than the
+  rest together, and the second is only [worth it where the first gains](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit).
+- Fit the temperature last, but set its rows aside before the first fit.
+
+The table goes roughly from cheap to expensive. Each figure is for that step alone.
 
 | Step | Cost | What to expect |
 |---|---|---|

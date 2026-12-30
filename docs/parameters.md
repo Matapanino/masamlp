@@ -469,6 +469,15 @@ not establish identical preprocessing, optimizer updates or ensemble behavior.
 | `estimate_cols` | `None` | Numeric columns that estimate the **same quantity**, such as target encodings of one feature at several resolutions, as log-odds. The model also receives `n_mixtures` weighted averages of them, with softmax weights that a small network chooses for every row. These columns are standardized with one shared mean and scale instead of `numeric_scaler`, so their differences keep their meaning. Every model except the transformers and `gpt`. |
 | `reliability_cols` | `None` | Numeric columns that tell how far each estimate can be trusted (row counts, standard errors). They feed the weights of `estimate_cols` in addition to the estimates themselves. Give counts on a log scale. |
 
+**In a scikit-learn `Pipeline`** the estimator still scales and encodes by itself, so most tables
+need no transformer in front of it. If you have one:
+
+- `OneHotEncoder` needs `sparse_output=False`, because the estimator takes no sparse input.
+- An `OrdinalEncoder` turns categories into numbers for it. Leave the text as it is
+  (`remainder="passthrough"`), or name the encoded columns in `categorical_features`.
+- A pipeline does not transform an `eval_set`. Set `validation_fraction` instead: the estimator then
+  holds out rows that the steps before it have transformed.
+
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a
 column, and one of `datetime.date` objects, with `pd.to_datetime` first, and periods with
@@ -479,8 +488,8 @@ too, because a list there replaces `"auto"`.
 A `datetime64` or `timedelta64` column is one numeric
 input, in seconds: since 1970 in UTC for a date (one without a time zone counts
 as UTC), its length for a duration. `NaT` is a missing number. All dates after
-the last one in `fit` look the same to the default `"quantile"` scaler;
-`numeric_scaler="standard"` keeps them apart. Seasons, weekdays and hours are
+the last one in `fit` look the same to the default `"quantile"` scaler and to `"midrank"`;
+`"rssc"`, which the RealMLP presets have, and `"standard"` keep them apart. Seasons, weekdays and hours are
 hard to read from one number, so add the ones that may matter:
 
 ```python
@@ -631,6 +640,10 @@ is not part of masaMLP: `pip install lightgbm`.
 from masamlp import MasaClassifier, realmlp_td_params    # before lightgbm: see below
 from lightgbm import LGBMClassifier, early_stopping
 from sklearn.metrics import log_loss
+from sklearn.model_selection import train_test_split
+
+X, X_test, y, y_test = train_test_split(X_all, y_all, random_state=0)          # your table
+X_train, X_valid, y_train, y_valid = train_test_split(X, y, random_state=0)    # without X_test
 
 net = MasaClassifier(**realmlp_td_params("classification"),
                      snapshots="cycle", early_stopping_rounds="cycle")
@@ -647,6 +660,8 @@ share = min([0, 0.25, 0.5, 0.75, 1],                  # share of the trees
             key=lambda s: log_loss(y_valid, (1 - s) * p_net + s * p_trees))
 proba = (1 - share) * net.predict_proba(X_test) + share * trees.predict_proba(X_test)
 ```
+
+Rows that belong together, or are in time order, need [other splits](validation.md).
 
 Choose the share with the original network. The copy from `net.refit(X, y)` has trained
 on the validation rows too, so its predictions there cannot tell you how much to give the trees.
@@ -831,11 +846,12 @@ first `fit` and leave them out of `refit` too. A refit on all rows leaves none f
 or scoring. Keep `X_calib` separate from the test rows. The class order in each row stays the same.
 
 ```python
+import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.frozen import FrozenEstimator
 
 calibrated = CalibratedClassifierCV(FrozenEstimator(model), method="temperature")
-calibrated.fit(X_calib, y_calib)
+calibrated.fit(X_calib, np.asarray(y_calib))    # version 1.9.0 fails on most pandas Series
 calibrated.predict_proba(X_test)
 ```
 
