@@ -425,8 +425,31 @@ With these settings `snapshots` lowered the test loss on all nine tables
 ([1.8% on average](#several-epochs-of-one-fit)), and [a validation fold per member](#a-validation-fold-per-member)
 on eight (0.7%). For columns with many rare values try [`cat_min_count`](#columns-with-many-rare-values).
 On a T4 one such network took 15 to 22 seconds with 75,000 training rows and about two minutes with
-675,000. We have not compared them with 256 epochs, which take eight times as long. Trees, refits
-and `xrfm` beside the networks were measured only with up to 10,000 training rows.
+675,000.
+
+**Up to 50,000 rows, use [the recipe with trees](#after-a-refit), without the `xrfm`.** We tried it on
+15 public tables with 15,000 and with 37,500 training rows, and a third as many for validation (two splits
+each), by rules that were fixed before the fits:
+
+| Test loss of the recipe against | On average | Median | Without its two best tables | Lower on | Worst table |
+|---|---:|---:|---:|---:|---:|
+| The first network alone | 5.1% lower | 2.5% lower | 2.1% lower | 15 of 15 | equal |
+| LightGBM and its refit | 6.9% lower | 0.5% lower | 0.9% lower | 13 of 15 | 0.7% higher |
+
+- **Is the network worth its time beside trees?** On most of these tables it lowers the loss a little, on a
+  few a lot: by 51% and 22% on two, by 6% on a third and by at most 2.2% on the others. On one CPU core and
+  37,500 training rows a network took 9 minutes on average, its refit 10, and LightGBM 11 and 9 seconds.
+- **Keep the 256 epochs, batches of 256 and layers of 256 of the preset if you have the time.** The settings
+  above took 0.54 times as long. In the recipe they were as good in the median and at most 0.7% worse on 14
+  tables, but 15% worse on the last, which has seven classes. Alone, that network was 1.7% worse on
+  average, 0.1% in the median and 21% on the same table.
+- **Leave out the `xrfm` above 10,000 training rows.** With 15,000 it lowered the loss on 4 of the 15
+  tables, by 0.2% to 8.2%, raised it by 1.7% on one and got no share on the others. Its two fits took
+  longer than those of the network.
+- **Keep the first fits in the mixture.** The refit of the network alone had a higher loss than the first
+  fit on 7 of the 15 tables, by 9% on the worst.
+
+With more than 50,000 rows we compared only networks with each other.
 
 ### Shared per-step schedules
 
@@ -714,9 +737,10 @@ took 4% of the time of the second RealMLP, on one CPU core.
 
 ##### After a refit
 
-With the share of the trees chosen, add an `xrfm` and choose its share in the same way. Then train all
-three again on the training and validation rows together, here `X` and `y`. `X_new` are rows that
-none of the models has seen:
+With the share of the trees chosen, add an `xrfm` and choose its share in the same way. (With more than
+10,000 training rows [leave it out](#large-tables): `share_kernel = 0`.) Then train all three again on
+the training and validation rows together, here `X` and `y`. `X_new` are rows that none of the models
+has seen:
 
 ```python
 from math import ceil

@@ -17,6 +17,10 @@ New:
   takes 0.6 times as long: its second search tries one bandwidth, and it is left out where the first `xrfm` gains
   less than 0.5%. On the same tables its loss was 0.1% higher on average and 2.1% on the worst. The guide
   also says how to tell early which tables gain most, and when CatBoost helps beside LightGBM.
+- The recipe with trees, without the `xrfm`, is now measured [up to 50,000 rows](docs/parameters.md#large-tables):
+  on 15 public tables its test loss was 5.1% lower on average than that of the first network (2.5% in the
+  median) and 6.9% lower than that of LightGBM and its refit (0.5%). The guide says what faster settings
+  of the network cost there.
 - The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
   preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
   the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long on one CPU core.

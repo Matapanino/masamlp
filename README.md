@@ -75,13 +75,15 @@ final = MasaClassifier.load_model("my_model")
 
 ## Next steps
 
-**On a table with up to 10,000 rows, do the first three together**: the first fit with `snapshots`, its
+**On a table with up to 50,000 rows, do the first three together**: the first fit with `snapshots`, its
 refit, and trees fitted the same two times. [Here is the code](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model).
 
 - On 42 public tables their mixture had a test loss 6.4% lower on average than the first fit alone
-  (3.7% in the median), and on 22 other tables, tried afterwards, 8.3% lower (6.5%).
-- With time to spare add an `xrfm` as well: 8.5% lower on the 42 (3.8%) and 16.0% on the 22 (7.6%), or 8.5%
-  without the three best of these. With more than 4,000 rows its two fits take a third longer than the
+  (3.7% in the median), and on 22 other tables, tried afterwards, 8.3% lower (6.5%). These had up to 10,000
+  training rows. On 15 tables with [15,000 and 37,500](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables)
+  it was 5.1% lower (2.5%).
+- With up to 10,000 training rows and time to spare add an `xrfm` as well: 8.5% lower on the 42 (3.8%) and
+  16.0% on the 22 (7.6%), or 8.5% without the three best of these. With more than 4,000 rows its two fits take a third longer than the
   rest together, and the second is only [worth it where the first gains](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit).
 - Fit the temperature last, but set its rows aside before the first fit.
 
