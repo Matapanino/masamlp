@@ -361,8 +361,8 @@ class TabularXRFM(nn.Module):
     as 0/1 targets, and the same held-out rows fit the map from there to logits, as
     predicted by a solution of the final size if that has more rows.
 
-    With fewer ``screen_rows``, first choose the scaler and bandwidth on that many
-    of the selection rows, then search again for that pair on all selection rows.
+    With more than 1.5 times ``screen_rows`` to select on, first choose the scaler and
+    bandwidth on ``screen_rows`` of them, then search again for that pair on all.
 
     To skip the search, give ``settings`` with a ``bandwidth`` factor, a ``metric``
     ("full" or "diag"), a ``path`` of ridges for the updates and a final ``ridge``.
@@ -388,7 +388,7 @@ class TabularXRFM(nn.Module):
         ridges: float | Sequence[float] = (1e-3, 1e-2, 1e-1, 1.0),
         exponent: float = 1.0,
         selection_rows: int = 4000,
-        screen_rows: int | None = None,
+        screen_rows: int | None = 2000,
         max_centers: int = 10_000,
         settings: dict | None = None,
     ) -> None:
@@ -573,7 +573,7 @@ class TabularXRFM(nn.Module):
             candidates = ((i, self._inputs(blocks[i][kept], cat) if i else x) for i in indices)
             if self.settings is not None:
                 choice = self._replay(x, truth, weight, rows, test, self._some(rows, draw))
-            elif (self.screen_rows is not None and self.screen_rows < len(rows)
+            elif (self.screen_rows is not None and 3 * self.screen_rows < 2 * len(rows)
                   and (len(indices) > 1 or len(set(self.bandwidths)) > 1)):
                 small = _thin(rows, self.screen_rows)
                 sample = self._some(small, draw.clone_state())

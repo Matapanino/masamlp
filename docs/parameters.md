@@ -668,6 +668,15 @@ took 4% of the time of the second RealMLP, on one CPU core.
 - **Against one model alone,** the mixture had a loss 1.8% lower on average than whichever of the two
   was better on the validation rows, and lower on 34 tables. Alone, the RealMLP was better on 22 tables and
   LightGBM on 20. Neither was tuned to the table.
+- **CatBoost as well, if you stop before the [`xrfm`](#after-a-refit).** Take the mean of LightGBM and
+  [CatBoost](https://catboost.ai) in place of LightGBM, on validation rows, on new rows and for the
+  refits. On 61 public tables with 300 to 10,000 training rows, the loss of network, trees and their
+  refits was then 1.0% lower on average and 0.3% in the median. It was lower on 50 tables, equal on 5
+  and 1.6% higher on the worst. We used 5,000 rounds at most,
+  `learning_rate=0.05`, `early_stopping_rounds=200` and text columns as `cat_features`. The refit takes
+  its rounds from `tree_count_`, scaled like those of LightGBM. On one CPU core, the two fits of CatBoost
+  took 114 seconds on average with more than 4,000 training rows, 0.43 times as long as the network and
+  its refit. On one table with three classes they did not end within an hour.
 - **Choose the share.** With equal weights the loss was 1.1% higher on average than with the chosen
   share, and 26% higher on the worst table, where the trees alone were much worse than the network.
 - **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
@@ -698,25 +707,29 @@ from masamlp import xrfm_params
 kernel = MasaClassifier(**xrfm_params()).fit(X_train, y_train)
 p_two = (1 - share) * p_net + share * p_trees
 p_kernel = kernel.predict_proba(X_valid)
-share_kernel = min([0, 0.25, 0.5, 0.75, 1],
-                   key=lambda s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel))
+losses = {s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel) for s in [0, 0.25, 0.5, 0.75, 1]}
+share_kernel = min(losses, key=losses.get)
+if losses[share_kernel] > 0.995 * losses[0]:
+    share_kernel = 0                                    # not worth the second fit
 
 net_all = net.refit(X, y)
 rounds = ceil(trees.best_iteration_ * len(X) / len(X_train))      # more rows, more trees
 trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": rounds}).fit(X, y)
-if len(X_train) <= 4000:
-    kernel_all = kernel.refit(X, y)                               # with the settings of the first
-else:
-    kernel_all = MasaClassifier(**xrfm_params()).fit(X, y)        # searches again
-
 r = 0.75 if len(X_train) > 3000 else 0.5                          # share of the refits
 new_net = (1 - r) * net.predict_proba(X_new) + r * net_all.predict_proba(X_new)
 new_trees = (1 - r) * trees.predict_proba(X_new) + r * trees_all.predict_proba(X_new)
 proba = (1 - share) * new_net + share * new_trees
-proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_new)
+
+if share_kernel:                                                  # its second fit alone predicts
+    if len(X_train) <= 4000:
+        kernel_all = kernel.refit(X, y)                           # with the settings of the first
+    else:                                                         # search again, for this bandwidth
+        width = kernel.model_.refit_params()["settings"]["bandwidth"]
+        kernel_all = MasaClassifier(**xrfm_params(), model_params={"bandwidths": [width]}).fit(X, y)
+    proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_new)
 ```
 
-Of the `xrfm` only the second fit predicts, and with a share of 0 you need not train it.
+For numbers compare root mean squared errors, or 0.99 instead of 0.995 with squared errors.
 
 We found this recipe on 42 public tables with up to 10,000 training rows and then tried it on 22 others,
 once with 4,200 to 10,000 training rows and once cut to 2,000. The test loss against the
@@ -752,10 +765,21 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 - **With more rows, search again.** On 40 tables with 4,200 to 10,000 training rows, where the
   mixture took an `xrfm`, `refit` needed 42% of the time of a new search. But the loss of the mixture
   was 0.2% higher on average and 16% on the worst table.
-- **The time**, on one CPU core and on average: with more than 4,000 training rows the network took
-  127 seconds, its refit 122, the trees 5 and 3, but the `xrfm` 287 and 395. On the smaller tables
-  these were 28, 27, 3, 1, 35 and 68. In the later test with up to 4,000 rows, the second `xrfm` took
-  65 seconds with a search and 7 with `refit`.
+- **Skip the second `xrfm` where the first gains little.** On 52 tables with 4,200 to 10,000 training
+  rows (two splits each) the `xrfm` lowered the validation loss by less than 0.5% in 62 of 104 cases, and
+  in 31 of these its best share was 0. Without the second fit in these 62 the test loss was 0.07% higher on
+  average and 0.8% on the worst table, against skipping only the 31.
+- **Search for one bandwidth the second time.** On the same tables we compared two searches
+  with `screen_rows`, the second for the bandwidth of the first, with two full searches as in version 0.22.
+  The loss of the mixture was the same on average, 1.6% higher on the worst table and 4.4% lower on the best.
+  The two fits took 0.52 times as long.
+- **The time**, on one CPU core and on average over these tables: the network took 134 seconds, its refit
+  135, the trees 4 and 3, and the `xrfm` 132 and, where it was fitted again, 197. In earlier runs on tables with up to
+  4,000 training rows these were 28, 27, 3, 1 and 35, and the second `xrfm` took 65 seconds with a search and
+  7 with `refit`.
+- **Who gains?** Look at the first three fits. Where their mixture had a validation loss at least 10%
+  below that of the network alone, on 8 of 50 tables, the finished recipe lowered the test loss by at least
+  10% as well, on all 8. Of the other 42 tables it did so on 5.
 - **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
   where the `xrfm` alone was much worse than the network.
 - **Only the refits** are less to keep. With more than 3,000 training rows their mixture was as good
@@ -1300,7 +1324,7 @@ The shared embedding keys do not apply.
 | `ridges` | `(0.001, 0.01, 0.1, 1.0)` | Ridge penalties that are tried, given like `bandwidths`. |
 | `exponent` | `1.0` | The power `p` in the kernel `exp(-(distance / width) ** p)`, above 0 and at most 2. `1.0` is the Laplace kernel, `2.0` the Gaussian one. |
 | `selection_rows` | `4000` | Most rows fitted while the settings are chosen. |
-| `screen_rows` | `None` | A number below `selection_rows` makes the search faster: it first compares the scalers and `bandwidths` on that many rows, then the metrics, updates and `ridges` on `selection_rows` for the best pair alone. |
+| `screen_rows` | `2000` | With more than 1.5 times this many rows to choose on, the search has two stages. It first compares the scalers and `bandwidths` on `screen_rows` rows, then the metrics, updates and `ridges` for the best pair alone on up to `selection_rows`. By default this starts at 3,751 training rows. `None` compares everything on `selection_rows`, as version 0.22 did. |
 | `max_centers` | `10000` | Most rows that carry a coefficient. |
 | `settings` | `None` | Fit with these settings and skip the search, for example `{"bandwidth": 1.5, "metric": "diag", "path": [0.1, 0.01], "ridge": 0.01}`: `path` has the ridge of each metric update. They replace the first four parameters, and `numeric_scaler` has to be one name. `refit` fills them in. |
 
@@ -1388,9 +1412,12 @@ once with the plain distance and once per update tried on each path. `verbose=1`
 line after each bandwidth. Beyond `max_centers`
 rows, a balanced sample of that size (for classes, of the rows that are not held out) learns the
 metric and carries the coefficients, which are then fitted to all rows; time grows with
-rows × `max_centers`². When a fit takes too long, lower `selection_rows` or try fewer
-`bandwidths` first: up to some 10,000 rows, most of the time goes into the choice. With many more
-rows, lower `max_centers`. A larger one, such as 20,000 with 4.8 GB, can predict better. The model
+rows × `max_centers`². These times are of version 0.22. Since then `screen_rows` halves the time of
+the larger fits. On 52 public tables with 4,200 to 10,000 training rows (two splits each) a fit took 0.49
+times as long as a search on `selection_rows` alone. The test loss was the same in the median and 1.2% lower
+on average, which comes from one table. On the worst table it was 1.9% higher. When a fit still takes
+too long, try fewer `bandwidths` or one scaler. With many more rows, lower `max_centers`. A larger
+one, such as 20,000 with 4.8 GB, can predict better. The model
 keeps its centers, so it contains training rows.
 
 **Solved, not trained.** There are no epochs, and `eval_set` is scored once. The options of

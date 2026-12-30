@@ -225,7 +225,7 @@ def gpt_params() -> dict[str, Any]:
 def xrfm_params() -> dict[str, Any]:
     """Preprocessing for ``model="xrfm"``, whose kernel measures distances. The fit tries
     standardized numbers and midranks, which keep extreme values from dominating the
-    distances, and takes what is better on held-out rows. For the faster fit of 0.18, use
+    distances, and takes what is better on held-out rows. For a faster fit, use
     ``{**xrfm_params(), "numeric_scaler": "standard"}``. The model makes 0/1 columns of the
     categories itself: ``cat_encoding="onehot"`` would scale them too."""
     return {"model": "xrfm", "numeric_scaler": ("standard", "midrank"), "cat_encoding": "embedding"}

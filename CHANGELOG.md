@@ -2,11 +2,20 @@
 
 ## 0.23 (unreleased)
 
+Before you upgrade:
+
+- An `xrfm` with more than 3,750 training rows can choose other settings than in 0.22, so its predictions can
+  change. `model_params={"screen_rows": None}` searches as before.
+
 New:
 
-- `model_params={"screen_rows": 2000}` shortens the search of
-  [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric): it compares the scalers and
-  bandwidths on that many rows, and the rest of the settings on `selection_rows` for the best pair alone.
+- An [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) with more than 3,750 training
+  rows now fits in about half the time. It compares the scalers and bandwidths on 2,000 rows (`screen_rows`), and the rest of the
+  settings on `selection_rows` for the best pair alone. On 52 public tables with 4,200 to 10,000 training rows
+  the test loss was the same in the median and at most 1.9% higher.
+- [The recipe](docs/parameters.md#after-a-refit) with trees and an `xrfm` takes less time: its second search tries
+  one bandwidth, and it is left out where the first `xrfm` gains less than 0.5%. The guide also says how to
+  tell early which tables gain most, and when CatBoost helps beside LightGBM.
 - The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
   preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
   the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long.

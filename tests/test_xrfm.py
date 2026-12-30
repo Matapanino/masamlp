@@ -1262,6 +1262,7 @@ def test_screen_repeats_the_full_fit_for_the_same_pair(classes, scaler):
 
 @pytest.mark.parametrize("screen, params, scaler, columns", [
     (240, SMALL, SCALERS, ["a", "c"]),  # all rows outside the holdout
+    (160, SMALL, SCALERS, ["a", "c"]),  # 1.5 times as many: too little to save
     (60, dict(SMALL, selection_rows=60), SCALERS, ["a"]),
     (61, dict(SMALL, selection_rows=60), "standard", ["a"]),
     (10, dict(SMALL, bandwidths=1.0), "standard", ["a"]),
@@ -1341,10 +1342,32 @@ def test_screen_defaults_for_older_fits(mixed, tmp_path):
     est = _est().fit(x, y)
     est.save_model(tmp_path)
     del est.model_.screen_rows  # as in a pickle of 0.22
-    for old in (pickle.loads(pickle.dumps(est)), MasaRegressor.load_model(tmp_path)):
-        assert old.model_.screen_rows is None
+    for old, rows in ((pickle.loads(pickle.dumps(est)), None),
+                      (MasaRegressor.load_model(tmp_path), 2000)):
+        assert old.model_.screen_rows == rows
         np.testing.assert_array_equal(old.predict(x), est.predict(x))
         np.testing.assert_array_equal(old.refit(x, y).predict(x), est.predict(x))
+
+
+@pytest.mark.parametrize("rows, params, first", [
+    (3750, {}, 3000),  # four fifths of the rows choose the settings
+    (3755, {}, 2000),
+    (6000, {}, 2000),
+    (6000, {"screen_rows": None}, 4000),
+    (6000, {"selection_rows": 2000}, 2000),
+])
+def test_the_default_screens_from_3000_selection_rows(monkeypatch, rows, params, first):
+    class Found(Exception):
+        pass
+
+    def choose(self, candidates, y, weight, rows, test, some, stage=""):
+        raise Found(len(rows), stage)
+
+    monkeypatch.setattr(xrfm.TabularXRFM, "_choose", choose)
+    x = np.random.default_rng(0).normal(size=(rows, 2))
+    with pytest.raises(Found) as found:
+        MasaRegressor(**xrfm_params(), model_params=params).fit(x, x[:, 0])
+    assert found.value.args == (first, "stage 1 " if rows > 3750 and not params else "")
 
 
 @pytest.mark.parametrize("bad", [9, True, 10.0, "10"])
