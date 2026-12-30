@@ -20,6 +20,8 @@ New:
 - The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
   preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
   the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long on one CPU core.
+- `fit` warns if the first pair of `eval_set` is the training rows and chooses the epoch, as after
+  `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
 
 ## 0.22.0 (2026-12-30)
 

@@ -2521,7 +2521,7 @@ def test_stretches_of_one_subject_need_an_eval_set():
         MasaSurvival(**kw, validation_fraction=0.3).fit(*mixed)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        MasaSurvival(**kw).fit(X, y, eval_set=[(X, y)])
+        MasaSurvival(**kw).fit(X, y, eval_set=[(X[::-1], y[::-1])])
         MasaSurvival(**kw, validation_fraction=0.3).fit(*(np.r_[part] for part in (X, y[:, 1:])))
         MasaSurvival(**kw, validation_fraction=0.3).fit(*late_table(200))
         scores = cross_val_score(MasaSurvival(**{**STILL, "n_epochs": 2}), X, y,
@@ -2796,7 +2796,7 @@ def test_few_validation_events_choose_an_epoch_by_chance(events, found):
         warnings.simplefilter("error")
         MasaSurvival(**kw).fit(X, (time, event), eval_set=[held])  # it chooses none
         MasaSurvival(**kw, restore_best=True).fit(
-            X, (time, event), eval_set=[(X, (time, event)), held])
+            X, (time, event), eval_set=[(X[::-1], (time[::-1], event[::-1])), held])
 
 
 def test_score_of_an_event_in_a_quiet_interval_after_a_large_hazard():

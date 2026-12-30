@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from sklearn.metrics import log_loss
 
-from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier
+from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackClassifier
 
 _KW = dict(
     model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=12, batch_size=32,
@@ -184,3 +187,47 @@ def test_clipped_ensemble_is_scored_like_predict(data, seed):
     est.set_params(random_state=seed).fit(x[:30], target[:30], eval_set=[(xv, valid)])
     rmse = np.sqrt(np.mean((est.predict(xv) - valid) ** 2))
     assert est.best_score_ == pytest.approx(rmse, rel=1e-6)
+
+
+def _table(rows=48):
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"a": rng.normal(size=rows), "b": rng.choice(["u", "v", None], rows)})
+    X.loc[3, "a"] = np.nan
+    return X, X.a.fillna(0).to_numpy() + rng.normal(size=rows)
+
+
+def _notices(X, y, eval_set, cls=MasaRegressor, **params):
+    params = {"n_epochs": 2, "restore_best": True, "random_state": 0, "device": "cpu", **params}
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        cls(**params).fit(X, y, eval_set=eval_set)
+    return [w for w in seen if "training rows themselves" in str(w.message)]
+
+
+@pytest.mark.parametrize("chooses", [
+    {}, {"restore_best": False, "early_stopping_rounds": 2},
+    {"restore_best": False, "snapshots": [1, 2]},
+])
+def test_training_rows_that_choose_the_epoch_are_noticed(chooses):
+    X, y = _table()
+    both = [(X[:32], y[:32]), (X[32:], y[32:])]  # the order of other libraries
+    (notice,) = _notices(X[:32], y[:32], both, **chooses)
+    assert notice.filename == __file__
+    assert not _notices(X[:32], y[:32], both[::-1], **chooses)
+
+
+def test_training_rows_are_noticed_for_classes_and_survival():
+    X, y = _table()
+    labels = np.where(y > 0, "yes", "no")
+    assert _notices(X, labels, [(X, labels)], MasaClassifier)
+    assert not _notices(X[:32], labels[:32], [(X[32:], labels[32:])], MasaClassifier)
+    seen = np.exp(y), np.arange(len(y)) % 3 > 0
+    assert _notices(X, seen, [(X, seen)], MasaSurvival)
+
+
+def test_other_rows_are_not_taken_for_training_rows():
+    X, y = _table()
+    assert not _notices(X, y, [(X, y)], restore_best=False)  # chooses nothing
+    assert not _notices(X, y, [(X, y + 1)])  # the same design, measured again
+    assert not _notices(X, y, [(X[::-1], y[::-1])])
+    assert not _notices(X, y, None, validation_fraction=0.25)

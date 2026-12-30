@@ -894,6 +894,15 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
+            # Compared after the transform: X[:800] is a new object each time.
+            if i == 0 and selects_epoch and all(
+                a.shape == b.shape and pd.DataFrame(a).equals(pd.DataFrame(b))
+                for a, b in ((xe_num, x_num), (xe_cat, x_cat), (ye, y_arr))
+            ):
+                warn(
+                    "the first eval_set holds the training rows themselves, and the best epoch "
+                    "is chosen on it; put rows that the network does not train on first",
+                )
         splits = []
         if k is not None:
             if getattr(self, "_uses_soft_targets_", False):

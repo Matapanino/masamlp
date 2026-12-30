@@ -198,7 +198,7 @@ def test_a_time_with_few_rows_counts_by_what_happened_to_them_by_any_cause(tmp_p
         CompetingRisks.load_model(tmp_path / "m")
     chooses = clone(model).set_params(estimator__n_epochs=1, estimator__restore_best=True)
     with pytest.warns(UserWarning, match=said) as given:
-        chooses.fit(X, y, eval_set=[(X, y)]).refit(X, y)
+        chooses.fit(X, y, eval_set=[(X[::-1], y[::-1])]).refit(X, y)
     assert [w.filename for w in given] == [__file__] * 2
 
 
