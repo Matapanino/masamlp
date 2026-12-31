@@ -23,8 +23,9 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from itertools import chain
 from typing import Any
 
@@ -33,7 +34,7 @@ import pandas as pd
 import torch
 
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import as_table, object_numbers
+from masamlp.utils.validation import as_table, decimal_numbers, object_numbers
 
 # 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
 _YEAR, _MONTH, _DAY = r"[12]\d{3}", r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
@@ -84,14 +85,14 @@ def _same_number(value: Any) -> Iterator[str]:
         return
     whole = value % 1 == 0
     for kind in (int, float, np.float32) if whole else (float, np.float32):
-        # A long fraction may be a float32 widened to a Python float. Keep short ones
-        # as written: the float32 text of 123456.15625 can also mean 123456.16.
-        if kind is np.float32 and not whole and len(str(value)) <= 12:
-            continue
         try:
-            with np.errstate(over="ignore"):
+            with np.errstate(over="ignore", under="ignore"):
                 same = kind(value)
         except OverflowError:  # no int is infinite, no float holds 10**400
+            continue
+        # A fraction may be a float32 widened to a Python float. Keep it as written if both texts
+        # have many digits: the float32 text of 123456.15625 can also mean 123456.16.
+        if kind is np.float32 and not whole and len(str(value)) <= 12 and len(str(same)) > 8:
             continue
         # As Python numbers: NumPy rounds a Python number to the type of what it is compared with.
         if (same.item() if isinstance(same, np.generic) else same) != value:
@@ -105,11 +106,20 @@ def _same_number(value: Any) -> Iterator[str]:
 
 def _plain(value: Any) -> Any:
     """``Decimal("1.50")`` as the 1.5 of an array or of another library, if it is that number."""
-    if not isinstance(value, Decimal) or value.is_nan():
+    if not isinstance(value, Decimal) or value.is_nan() or value.adjusted() > 400:
         return value
     whole = value.is_finite() and value == value.to_integral_value()
     number = int(value) if whole else float(value)
     return number if Decimal(str(number)) == value else value
+
+
+def _from_text(value: Any) -> Any:
+    """``"1.50"`` of a JSON or CSV file as the Decimal that `fit` had."""
+    if isinstance(value, str):
+        with suppress(InvalidOperation):
+            if (number := Decimal(value)).is_finite():
+                return number
+    return value
 
 
 def _find(mapping: dict[str, int], value: Any, default: int) -> int:
@@ -183,20 +193,35 @@ def _short_keys(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
     return values
 
 
+def _category_type(col: pd.Series) -> str:
+    """What `fit` remembers of categories: "float32" or "float16" if numbers were rounded to this
+    type, now or before the column was widened, "decimal" for Decimals. Else ""."""
+    if (dtype := _category_precision(col.dtype)) is not None:
+        return dtype.name
+    if isinstance(col.dtype, pd.CategoricalDtype):
+        col = pd.Series(col.dtype.categories)
+    if col.dtype.kind == "O" and not isinstance(col.dtype, pd.StringDtype):
+        if any(isinstance(v, Decimal) for v in col):
+            return "decimal"
+        col = _typed(col)
+    return "float32" if col.dtype.kind == "f" and _held(col) == "float32" else ""
+
+
 def _category_column(col: pd.Series) -> pd.Series:
-    if (dtype := _category_precision(col.dtype)) is None:
-        if col.dtype == object and any(isinstance(v, Decimal) for v in col):
-            return pd.Series(list(map(_plain, col)), index=col.index, name=col.name, dtype=object)
+    """Its numbers as the ones that `_fit_categories` makes keys of."""
+    if not (kind := _category_type(col)):
         return col
+    if kind == "decimal":
+        return pd.Series(list(map(_plain, col)), index=col.index, name=col.name, dtype=object)
     values = col.to_numpy(dtype=float, na_value=np.nan, copy=True)
-    return pd.Series(_short_keys(values, dtype), index=col.index, name=col.name)
+    return pd.Series(_short_keys(values, np.dtype(kind)), index=col.index, name=col.name)
 
 
 def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
     """The sorted keys of a column's categories, and whether cells are missing."""
     codes, values = _factorize(col)
-    if (dtype := _category_precision(col.dtype)) is not None:
-        values = _short_keys(np.asarray(values, dtype=float), dtype).tolist()
+    if (kind := _category_type(col)).startswith("float"):
+        values = _short_keys(np.asarray(values, dtype=float), np.dtype(kind)).tolist()
     # The fractions that _same_number does not look up by their float32 text.
     values = [
         v.item() if isinstance(v, np.float32) and len(str(v.item())) <= 12 else _plain(v)
@@ -214,6 +239,8 @@ def _lookup_codes(
 ) -> np.ndarray:
     """The code in ``mapping`` of every cell; ``default`` if it has none."""
     codes, values = _factorize(col)
+    if fitted == "decimal":
+        fitted, values = None, [_from_text(v) for v in values]
     if same_values:
         values = [v if str(v) in mapping else _plain(v) for v in values]
     dtype = _category_precision(col.dtype) if same_values else None
@@ -289,25 +316,24 @@ def _shortest(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
 
 
 def _widened(values: np.ndarray) -> np.ndarray:
-    """Where a double is a decimal that was ``float32`` before, such as 0.10000000149011612.
-    Numbers with few digits, such as 0.5 and 2048.125, are themselves, unless the rest of
-    their column was ``float32``."""
-    with np.errstate(over="ignore"):
-        single = values.astype(np.float32) == values
-    if not single.any():
-        return single
-    cells = values[single]
-    fractions = cells != np.rint(cells)
-    found = single.copy()
-    found[single] = fractions
-    cells = cells[fractions]
-    before = np.floor(np.log10(np.maximum(np.abs(cells), 1))).astype(int)
-    scaled = cells * _TENS[10 - before]  # exact, for 24 bits
-    long = found.copy()
-    long[found] = scaled != np.rint(scaled)
-    if long.any():
-        long |= found & long.any(axis=0) & (single | np.isnan(values)).all(axis=0)
-    return long
+    """Every fraction that ``float32`` holds exactly as its shortest decimal in this type: 0.1 for
+    0.10000000149011612, which ``df.to_numpy()`` makes of it. A double moves by a rounding of
+    ``float32`` at most, and `fit` finds out whether its own numbers would (`_held`)."""
+    with np.errstate(over="ignore", under="ignore"):
+        found = values.astype(np.float32) == values
+    found &= values != np.rint(values)
+    if found.any():
+        values = values.copy()
+        values[found] = _shortest(values[found], np.dtype(np.float32))
+    return values
+
+
+def _few_digits(values: np.ndarray) -> np.ndarray:
+    """Which have at most 7 digits."""
+    places = 6 - np.floor(np.log10(np.clip(np.abs(values), 1e-30, None))).astype(int)
+    scale = _TENS[np.abs(places)]
+    scaled = np.where(places >= 0, values * scale, values / scale)
+    return np.abs(scaled - np.rint(scaled)) < 0.01
 
 
 def _typed(col: pd.Series) -> pd.Series:
@@ -322,25 +348,33 @@ def _typed(col: pd.Series) -> pd.Series:
 
 
 def _held(col: pd.Series) -> str:
-    """How `fit` had a column of numbers. "exact": narrow types hold them as they are. "float32",
-    "float16": rounded to this type, now or before the column was widened. Else ""."""
+    """How `fit` had a column of numbers, which decides how later tables are read. "float32",
+    "float16": rounded to this type, now or before the column was widened. "exact": narrow types
+    hold them as they are. "double": doubles, and a few look like widened numbers. Else ""."""
     dtype = _precision(col.dtype)
     if dtype is not None and dtype.itemsize == 2:
         return dtype.name
     if dtype is None and col.dtype.kind not in "iuf":
         return ""
-    for kind in ("float16", "float32"):
-        for part in (col.iloc[:1000], col):  # the first rows decide almost always
-            plain = isinstance(col.dtype, np.dtype)
-            cells = part.to_numpy(float) if plain else _as_float(part.to_frame())[:, 0]
-            with np.errstate(over="ignore"):
-                if ((cells.astype(kind) != cells) & ~np.isnan(cells)).any():
-                    break
-        else:
-            if kind == "float16":
-                return "exact"
-            return kind if dtype is not None or _widened(cells).any() else "exact"
-    return ""
+    plain = isinstance(col.dtype, np.dtype)
+    cells = col.to_numpy(float) if plain else _as_float(col.to_frame())[:, 0]
+    cells = cells[~np.isnan(cells)]
+    with np.errstate(over="ignore", under="ignore"):
+        if (cells.astype(np.float16) == cells).all():
+            return "exact"
+        if dtype is not None:
+            return dtype.name
+        single = cells.astype(np.float32) == cells
+    short = _widened(cells)
+    moved = short != cells
+    if not moved.any():
+        return "exact" if single.all() else ""
+    alike = np.unique(short[moved])
+    if single.all():
+        # Widened decimals are short. Of numbers such as 7951 / 1024 less than half are.
+        return "float32" if _few_digits(alike).mean() > 0.9 else "exact"
+    # 7951 / 1024 again, beside a few others such as the mean in place of missing cells.
+    return "exact" if len(alike) > len(np.unique(cells[~single])) else "double"
 
 
 def _as_held(values: np.ndarray, dtype: np.dtype | None, held: str) -> np.ndarray:
@@ -348,13 +382,15 @@ def _as_held(values: np.ndarray, dtype: np.dtype | None, held: str) -> np.ndarra
     same numbers. In ``float32`` 0.1 is 0.10000000149, which the scaler ranks above 0.1."""
     if held == "exact" or (dtype is not None and dtype.name == held):
         return values
-    if dtype is not None and (not held or dtype.itemsize < np.dtype(held).itemsize):
-        values = _shortest(values, dtype)  # a narrow cell stands for the shortest decimal
-    if not held:
-        if dtype is None and (found := _widened(values)).any():
-            values[found] = _shortest(values[found], np.dtype(np.float32))
+    rounded = held.startswith("float")
+    if dtype is not None and (not rounded or dtype.itemsize < np.dtype(held).itemsize):
+        # A narrow cell stands for the shortest decimal.
+        values = _shortest(values.ravel(), dtype).reshape(values.shape)
+    elif not held:
+        values = _widened(values)
+    if not rounded:
         return values
-    with np.errstate(over="ignore"):
+    with np.errstate(over="ignore", under="ignore"):
         narrow = values.astype(held).astype(float)
     return np.where(np.isfinite(narrow), narrow, values)
 
@@ -770,7 +806,7 @@ class TabularPreprocessor:
                 if self.same_values_ and pd.api.types.is_object_dtype(dtype):
                     given = df[i].dropna().to_numpy()
                     if object_numbers(given) and any(isinstance(v, Decimal) for v in given):
-                        df[i] = df[i].astype(float)
+                        df[i] = decimal_numbers(df[i])
                 if dtype.kind != "f" or not df[i].isna().any():
                     continue
                 # A float cannot hold every integer above 2**53. Restore
@@ -809,10 +845,8 @@ class TabularPreprocessor:
                 self.dates_.append(i)
             elif held := _held(col):
                 self.held_[i] = held
-        self.float_categories_ = {
-            i: t.name for i in self.categorical_idx_
-            if (t := _category_precision(dtypes[i])) is not None
-        }
+        kinds = {i: _category_type(df.iloc[:, i]) for i in self.categorical_idx_}
+        self.float_categories_ = {i: kind for i, kind in kinds.items() if kind}
         return df
 
     def _restore_types(self, meta: dict[str, Any]) -> None:
@@ -988,19 +1022,16 @@ class TabularPreprocessor:
                 out[:, j] = (_numeric_column(col, self.held_.get(self.numeric_idx_[j], ""))
                              if self.same_values_ else _seconds(col, exact=self.exact_values_))
         if self.same_values_:
-            wide = []
+            groups: dict[tuple[Any, str], list[int]] = {}
             for j, i in enumerate(self.numeric_idx_):
-                dtype, held = _precision(dtypes[j]), self.held_.get(i, "")
-                if j in special:
-                    continue
-                if dtype is not None or held:
-                    out[:, j] = _as_held(out[:, j], dtype, held)
-                elif dtypes[j].kind == "f":
-                    wide.append(j)
+                key = _precision(dtypes[j]), self.held_.get(i, "")
+                if j not in special and (key != (None, "") or dtypes[j].kind == "f"):
+                    groups.setdefault(key, []).append(j)
             # Many columns at once: a row may have thousands.
             size = max(1, 2**16 // max(1, len(out)))
-            for part in (wide[k:k + size] for k in range(0, len(wide), size)):
-                out[:, part] = _as_held(out[:, part], None, "")
+            for key, same in groups.items():
+                for part in (same[k:k + size] for k in range(0, len(same), size)):
+                    out[:, part] = _as_held(out[:, part], *key)
         return out
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
