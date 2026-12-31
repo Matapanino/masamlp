@@ -114,8 +114,14 @@ def test_a_close_number_is_another_category():
 @pytest.mark.parametrize("known,new", [
     (200.1, 200.125), (300.2, 300.25), (1234567.1, 1234567.125), (123456.16, 123456.15625),
 ])
-def test_a_fraction_is_not_read_by_its_rounded_text(known, new):
-    assert codes([known, 5.5], [new]) == [0]
+def test_a_fraction_uses_its_short_spelling_only_as_a_fallback(known, new):
+    assert codes([known, 5.5], [new]) == codes([known, 5.5], [known])
+    assert codes([known, new], [new]) != codes([known, new], [known])
+    pre = TabularPreprocessor("none", [0]).fit(pd.DataFrame({"c": [known, 5.5]}))
+    meta, arrays = pre.get_state()
+    meta.pop("same_values")
+    old = TabularPreprocessor.from_state(meta, arrays)
+    assert old.transform(pd.DataFrame({"c": [new]}))[1].tolist() == [[0]]
 
 
 def test_a_large_number_is_not_read_by_its_rounded_text():

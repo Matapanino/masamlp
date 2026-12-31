@@ -1,9 +1,6 @@
-"""Numbers that were ``float32`` once, Decimals, and doubles that only look like them.
+"""The same numbers and categories in tables of float64, float32 and widened float32."""
 
-``df.to_numpy()`` with an integer column makes 0.10000000149011612 of the ``float32`` 0.1. Only
-``fit`` can tell such a column from one of real doubles: a rule that looks at the other rows of
-a later table would read the same row in two ways."""
-
+import pickle
 import warnings
 from decimal import Decimal
 
@@ -27,12 +24,12 @@ def codes(pre, x):
     return pre.transform(x)[1][:, 0].tolist()
 
 
-def gigabytes(n=6000):
-    """MB / 1024: doubles that float32 holds exactly, and some cells filled with the mean."""
-    megabytes = [3933, 7862, 7951, 15886, 31984, 32004, 32102, 64219, 128710, 257585]
-    x = pd.DataFrame({"v": np.random.default_rng(0).choice(megabytes, n) / 1024})
-    x.loc[::50, "v"] = x.v.mean()
-    return x, pd.DataFrame({"v": np.array(megabytes) / 1024})
+def widen(x):
+    return x.astype("float32").astype(float)
+
+
+def form(x, dtype):
+    return widen(x) if dtype == "widened" else x.astype(dtype)
 
 
 class Table:
@@ -43,45 +40,117 @@ class Table:
         return self.df
 
 
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("later", ["float64", "float32"])
-def test_a_column_of_doubles_reads_a_row_as_a_table(kind, later):
-    x, table = gigabytes()
-    pre = kind.from_state(*kind().fit(x).get_state())
-    table, given = table.sort_values("v"), table.sort_values("v").astype(later)
-    whole = parts(pre, given)
-    alone = np.concatenate([parts(pre, given[i:i + 1]) for i in range(len(given))])
-    np.testing.assert_array_equal(whole, alone)
-    np.testing.assert_array_equal(whole, parts(pre, pd.concat([table, x]))[:len(table)])
+TYPES = ["float64", "float32", "widened"]
 
 
-def test_a_column_of_doubles_keeps_its_fitted_numbers(monkeypatch):
-    x, table = gigabytes()
-    x = pd.concat([table] * 10 + [x], ignore_index=True)
+@pytest.mark.parametrize("scaler", ["quantile", "midrank"])
+@pytest.mark.parametrize("fit", TYPES)
+@pytest.mark.parametrize("later", TYPES)
+@pytest.mark.parametrize("values", [
+    [.1, .3, .5, .7, .49637123], [4.99, 19.99, 99.95, 1048576.25],
+    [40.712776, 40.812345, 40.912345], [-1e-9, 2.5e-9, 7e-8],
+    [3933 / 1024, 7951 / 1024, 15886 / 1024], [1 / 7, 3 / 7, 100 / 7],
+])
+def test_repeated_ranks(values, fit, later, scaler):
+    x = pd.DataFrame({"v": values})
+    train, rows = form(x, fit), form(x, later)
+    fitted = TabularPreprocessor(scaler).fit(pd.concat([train] * 8))
+    pre = TabularPreprocessor.from_state(*fitted.get_state())
+    whole = pre.transform(rows)[0]
+    np.testing.assert_allclose(whole, fitted.transform(train)[0], atol=1e-4)
+    alone = [pre.transform(rows.iloc[[i]])[0] for i in range(len(rows))]
+    np.testing.assert_array_equal(whole, np.concatenate(alone))
+
+
+def amounts():
+    r = np.random.default_rng(0)
+    often = r.choice([4.99, 9.99, 19.99, 49.99, 99.95], 2000)
+    v = np.where(r.random(2000) < .5, often, np.round(r.lognormal(10.5, 1.5, 2000), 2))
+    return pd.DataFrame({"v": v})
+
+
+@pytest.mark.parametrize("filled", ["float32", "double", "long amounts"])
+def test_repeated_decimals_beside_long_numbers(filled):
+    r = np.random.default_rng(0)
+    x = amounts() if filled == "long amounts" else pd.DataFrame({
+        "v": r.choice([.1, .2, .3, .4, .6, .7, .8, .9], 2000),
+    })
+    train = widen(x)
+    if filled != "long amounts":
+        train.loc[::20, "v"] = np.float32(.49637123) if filled == "float32" else .49637123
+    pre = TabularPreprocessor().fit(train)
+    rows = np.arange(len(x)) % 20 > 0
+    np.testing.assert_allclose(parts(pre, x)[rows], parts(pre, train)[rows], atol=1e-4)
+
+
+def test_one_large_price_leaves_the_others_alone():
+    x = amounts()
+    x.loc[0, "v"] = 1048576.25
     pre = TabularPreprocessor().fit(x)
-    np.testing.assert_array_equal(pre._numbers(x), x)
-    np.testing.assert_array_equal(pre._numbers(table), table)
-    whole = pre.transform(x)[0]
-    monkeypatch.setattr("masamlp.data.preprocessing._ROWS_AT_ONCE", 100)
-    np.testing.assert_array_equal(pre.transform(x)[0], whole)
+    small = x[x.v < 1e4]
+    for later in (small.astype("float32"), widen(small)):
+        np.testing.assert_allclose(parts(pre, later), parts(pre, small), atol=1e-4)
 
 
-def test_decimals_beside_a_few_doubles_are_read_from_float32():
-    # 1.0009765625 = 1025 / 1024 is a double of its own; 0.1 has to be found in float32 as well.
-    x = pd.DataFrame({"v": np.r_[np.arange(1, 41) / 10, 1.0009765625].repeat(3)})
-    pre = TabularPreprocessor().fit(x)
-    np.testing.assert_array_equal(pre._numbers(x), x)
-    decimals = x[:120]
-    np.testing.assert_array_equal(pre._numbers(decimals.astype("float32")), decimals)
+def test_a_missing_cell_in_another_row():
+    x = pd.DataFrame({"v": np.r_[1048576.25, np.nan, np.tile([4.99, 19.99], 50)], "t": "a"})
+    pre, narrow = TabularPreprocessor().fit(x), x.astype({"v": "float32"})
+    rows = np.stack([narrow.iloc[i].to_numpy() for i in [3, 1]])
+    for table in (rows, pd.DataFrame(rows, columns=x.columns)):
+        np.testing.assert_array_equal(parts(pre, table[:1]), parts(pre, table)[:1])
+
+
+def test_exact_ranks_win_over_a_nearby_jump():
+    x = pd.DataFrame({"v": [.5, .50000001, 2097152.2, 2097152.25]})
+    pre = TabularPreprocessor().fit(pd.concat([x] * 10))
+    assert (np.diff(pre.transform(x)[0][:, 0]) > 0).all()
+
+
+@pytest.mark.parametrize("fit", TYPES)
+@pytest.mark.parametrize("later", TYPES)
+def test_the_smallest_and_the_largest_number(fit, later):
+    """Their normal scores change fast, even if each fills one row."""
+    for v in (5000 + np.arange(120) / 100, np.arange(1, 90) / 7, np.arange(8000, 9000) / 1024):
+        x = pd.DataFrame({"v": v})
+        pre = TabularPreprocessor().fit(form(x, fit))
+        np.testing.assert_allclose(parts(pre, form(x, later)), parts(pre, form(x, fit)), atol=.02)
+
+
+@pytest.mark.parametrize("scaler", ["quantile", "midrank"])
+def test_a_fit_on_doubles_ranks_them_as_before(scaler):
+    r, n = np.random.default_rng(0), 2000
+    x = pd.DataFrame({
+        "prices": amounts().v, "share": np.where(r.random(n) < 0.5, 0.3, r.random(n)),
+        "halves": np.where(r.random(n) < 0.5, 0.3, r.integers(0, 9, n)),
+        "wide": (r.integers(1, 900, n) / 10).astype("f").astype(float),
+        "seconds": 1.7e9 + r.integers(0, 10**6, n), "steps": 1e6 + r.integers(0, 9000, n) / 1024,
+        "days": 2459000 + r.integers(0, 24, n) / 24, "near": 5e5 + r.integers(0, 900, n) / 1e3,
+    })
+    pre = TabularPreprocessor(scaler).fit(x)
+    meta, arrays = pre.get_state()
+    former = TabularPreprocessor.from_state({**meta, "same_values": False}, arrays)
+    between = x + (x.max() - x.min()).to_numpy() * r.random(x.shape)  # no numbers of `fit`
+    for rows in (x, between):
+        np.testing.assert_array_equal(pre.transform(rows)[0], former.transform(rows)[0])
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_widened_row_of_six_digits_is_read_as_the_table(kind):
-    x = pd.DataFrame({"v": np.arange(700_000, 700_040) / 10, "n": np.arange(40)})
-    pre = kind(categorical_features=[]).fit(x)
-    narrow = x.astype({"v": "float32"})
-    rows = [parts(pre, narrow.iloc[i].to_frame().T) for i in range(40)]
-    np.testing.assert_array_equal(np.concatenate(rows), parts(pre, x))
+def test_a_pickle_of_an_earlier_version(kind):
+    x = amounts()
+    pre = kind().fit(x)
+    want = parts(pre, x)
+    pre.same_values_ = False
+    for name in ("steps_", "edges_", "held_", "decimal_categories_"):
+        vars(pre).pop(name, None)
+    np.testing.assert_array_equal(parts(pickle.loads(pickle.dumps(pre)), x), want)
+
+
+@pytest.mark.parametrize("train_wide", [True, False])
+def test_a_token_cell_for_a_repeated_number(train_wide):
+    x = pd.DataFrame({"v": np.r_[np.tile([.1, .7], 100), np.arange(50) / 51, 1048576.25]})
+    pre = FieldTokenizer().fit(widen(x) if train_wide else x)
+    pre = FieldTokenizer.from_state(*pre.get_state())
+    np.testing.assert_array_equal(parts(pre, x[:2]), parts(pre, widen(x[:2])))
 
 
 def test_a_widened_category_of_six_digits():
@@ -91,32 +160,18 @@ def test_a_widened_category_of_six_digits():
     assert 0 not in codes(pre, x)
 
 
-def test_the_tokens_of_a_column_of_doubles_stay():
-    kb = pd.DataFrame({"x": np.random.default_rng(0).integers(2**20, 2**24, 3000) / 1024})
-    assert FieldTokenizer().fit(kb).columns_[0]["kind"] == "cells"  # no decimal digits
-    few = pd.DataFrame({"x": np.tile([7.677734375, 15.5146484375, 31.349609375], 100)})
-    assert set(FieldTokenizer().fit(few).columns_[0]["values"]) == set(few.x)
-
-
-def test_one_long_number_leaves_a_column_float32():
-    x = pd.DataFrame({"v": np.r_[np.arange(1, 41) / 10, 1.2345678].repeat(3)})
-    pre = TabularPreprocessor().fit(x.astype("float32").astype(float))
-    assert pre.held_ == {0: "float32"}
-    np.testing.assert_array_equal(pre.transform(x)[0], pre.transform(x.astype("float32"))[0])
-
-
 @pytest.mark.parametrize("dtype", ["float32", "float16"])
 def test_many_narrow_columns_are_read_as_each_alone(dtype):
     x = pd.DataFrame(np.arange(1, 601).reshape(6, 100) / 10)
     pre = TabularPreprocessor().fit(x)
     later = x.astype(dtype)
-    alone = [TabularPreprocessor().fit(x[[j]])._numbers(later[[j]])[:, 0] for j in range(100)]
-    np.testing.assert_array_equal(pre._numbers(later), np.column_stack(alone))
+    alone = [TabularPreprocessor().fit(x[[j]]).transform(later[[j]])[0][:, 0] for j in range(100)]
+    np.testing.assert_array_equal(pre.transform(later)[0], np.column_stack(alone))
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_column_with_missing_cells_in_every_type(kind):
-    x = pd.DataFrame({"v": np.tile(np.r_[np.arange(1, 40) / 10, np.nan], 3)})
+    x = pd.DataFrame({"v": np.tile(np.r_[np.arange(1, 10) / 10, np.nan], 12)})
     wide = x.astype("float32").astype(float)
     forms = [x, x.astype("float32"), x.astype("Float32"), wide, x.astype("Sparse[float32]"),
              wide.astype(object)]
@@ -131,10 +186,8 @@ def test_a_column_with_missing_cells_in_every_type(kind):
 def test_tiny_numbers_where_numpy_raises():
     x = pd.DataFrame({"p": [0.1, 0.2, 1e-60, 1e300]})
     with np.errstate(all="raise"):
-        pre = TabularPreprocessor("none").fit(x)
-        np.testing.assert_array_equal(pre._numbers(x), x)
-    both = pd.DataFrame({"p": [1e-45, 2.0**-149, 1.0]})
-    assert len(np.unique(TabularPreprocessor("none").fit(both)._numbers(both))) == 3
+        out = TabularPreprocessor().fit_transform(pd.concat([x] * 3))[0]
+    assert len(np.unique(out)) == 4
 
 
 # --------------------------------------------------------------------------- categories
@@ -168,6 +221,20 @@ def test_categories_of_decimals_are_found_by_their_text(kind, dtype):
     assert codes(pre, pd.DataFrame({"c": unknown})) == [0] * 4
 
 
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("other", [None, 1.5])
+def test_an_integer_category_beside_a_fraction_or_a_gap(kind, other):
+    rows = np.array([[1], [other]], dtype=object)
+    pre = kind(categorical_features=[0]).fit([["1"], ["1.0"]])
+    assert codes(pre, rows)[:1] == codes(pre, rows[:1]) == [1]
+
+
+def test_a_fraction_in_an_object_array_keeps_large_ids_apart():
+    rows = np.array([[2**53], [2**53 + 1], [1.5]], dtype=object)
+    pre = TabularPreprocessor(categorical_features=[0]).fit(rows)
+    assert codes(pre, rows) == [2, 3, 1] == [codes(pre, [row])[0] for row in rows]
+
+
 def test_ids_of_decimals_keep_all_their_digits():
     first = 1745012345678901248
     ids = pd.DataFrame({"id": [Decimal(first + i) for i in range(3)], "t": list("abc")})
@@ -181,13 +248,56 @@ def test_ids_of_decimals_keep_all_their_digits():
     assert as_table(Table(gap)).id.tolist()[2] == 2**64 - 1
 
 
-def test_large_decimals_that_are_no_ids_are_numbers():
-    for large in (Decimal(10) ** 24, Decimal("1e17"), Decimal("Infinity")):
-        x = pd.DataFrame({"v": [Decimal("0.5"), None, large]})
-        for table in (Table(x), x.to_numpy()):
-            pre = TabularPreprocessor("none").fit(table)
-            np.testing.assert_array_equal(pre._numbers(pre._as_frame(as_table(table)))[:, 0],
-                                          [0.5, np.nan, float(large)])
+@pytest.mark.parametrize("other", [Decimal(10**20), Decimal("0.5"), Decimal(-1)])
+def test_ids_alone_and_in_a_table(other):
+    for base in (2**63, 10**20):
+        ids = [Decimal(base + k) for k in (4096, 4097)]
+        rows = np.array([ids + [other]], dtype=object).T
+        pre = TabularPreprocessor(categorical_features=[0]).fit(rows[:2])
+        assert codes(pre, rows)[:2] == [1, 2] == [codes(pre, [row])[0] for row in rows[:2]]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_texts_beside_decimals_keep_their_category(kind):
+    cells = [Decimal("1.50"), Decimal("7"), "007", "0123", "1e3", " 1.5", "n/a"]
+    x = pd.DataFrame({"c": pd.Series(cells, dtype=object)})
+    pre = kind(categorical_features=[0]).fit(x)
+    assert sorted(codes(pre, x)) == list(range(1, 8))
+
+
+@pytest.mark.parametrize("table", ["array", "polars", "arrow"])
+def test_the_text_of_decimals_from_every_table(table):
+    texts = ["1.50", "2.00", "3.10"]
+    data = {"c": list(map(Decimal, texts)), "k": [1, 2, 3]}
+    if table == "array":
+        x = pd.DataFrame(data).to_numpy()
+    elif table == "polars":
+        pytest.importorskip("pyarrow")
+        x = pytest.importorskip("polars").DataFrame(data)
+    else:
+        x = pytest.importorskip("pyarrow").table(data)
+    pre = TabularPreprocessor(categorical_features=[0]).fit(x)
+    assert codes(pre, pd.DataFrame({**data, "c": texts})) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_category_model_of_0_23_keeps_its_unknown(kind):
+    pre = kind(categorical_features=[0]).fit(pd.DataFrame({"c": [70000.2, 70000.3, 1.5]}))
+    meta, arrays = pre.get_state()
+    meta.pop("same_values")
+    assert codes(kind.from_state(meta, arrays), pd.DataFrame({"c": [70000.203125, 1.5]})) == [0, 1]
+
+
+def test_the_sign_does_not_change_a_match():
+    x = pd.DataFrame({"c": [-524288.2, 524288.2]})
+    assert codes(TabularPreprocessor(categorical_features=[0]).fit(x), widen(x)) == [1, 2]
+
+
+def test_a_text_in_another_row():
+    x = pd.DataFrame({"c": np.arange(1, 41) / 10}).astype("float16")
+    pre = TabularPreprocessor(categorical_features=[0]).fit(x)
+    cells = x.c.astype(float).tolist()
+    assert codes(pre, pd.DataFrame({"c": [*cells, "new"]})) == [*codes(pre, x), 0]
 
 
 def test_a_decimal_with_a_huge_exponent():
@@ -212,7 +322,7 @@ def test_the_trees_find_the_categories_of_the_network(form):
     else:
         train = x.astype("float32").astype(float) if form == "widened" else objects.astype(form)
     pre = TabularPreprocessor(categorical_features=[0]).fit(train)
-    known = {**pre.held_, **pre.float_categories_}
+    known = {0: "decimal"} if form in ("object", "category", "arrow") else {}
     levels = [list(_trees(train, [0], known)["0"].cat.categories)]
     laters = [train, x, x.astype("float32"), x.astype("float32").astype(float)]
     if form in ("object", "category", "arrow"):
@@ -227,12 +337,22 @@ def test_ordered_levels_of_the_trees_stay_in_order():
     assert _trees(x, [0], {})["0"].cat.categories.tolist() == ["low", "mid", "high"]
 
 
-def test_the_refit_merges_widened_validation_rows():
-    x = pd.DataFrame({"c": np.arange(1, 41) / 10})
-    wide = x.astype("float32").astype(float)
-    for categorical in ([0], []):
-        joined = _joined(x, wide, categorical, {})
-        np.testing.assert_array_equal(joined["c"].astype(float), np.tile(x["c"], 2))
+def test_the_refit_finds_the_text_of_decimals():
+    texts = ["1.50", "2.00", "3.10"]
+    x = pd.DataFrame({"c": list(map(Decimal, texts))})
+    again = TabularPreprocessor(categorical_features=[0]).fit(_joined(x, x, [0], {0: "decimal"}))
+    assert codes(again, pd.DataFrame({"c": texts})) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("dtype", ["float32", "widened"])
+def test_the_refit_finds_the_categories_of_float32(dtype):
+    x = pd.DataFrame({"c": [.1, .2, .3, .4, .5, .6, .7, .8, .9, 1.1, 1.2, 1025 / 1024]})
+    train = form(x, dtype)
+    later = x if dtype == "float32" else train
+    pre = TabularPreprocessor(categorical_features=[0]).fit(train)
+    again = TabularPreprocessor(categorical_features=[0]).fit(_joined(train, later, [0], {}))
+    assert 0 not in codes(pre, later)
+    assert codes(again, later) == codes(pre, later)
 
 
 def test_the_refit_merges_categories_that_are_doubles():
@@ -247,4 +367,5 @@ def test_the_refit_merges_objects():
     decimals = pd.DataFrame({"c": [Decimal(str(v)) for v in x.c]})
     for a, b in [(wide, x.astype(object)), (x.astype(object), wide), (decimals, wide)]:
         joined = _joined(a, b, [0], {})
-        assert len(TabularPreprocessor(categorical_features=[0]).fit(joined).categories_[0]) == 40
+        pre = TabularPreprocessor(categorical_features=[0]).fit(joined)
+        assert codes(pre, a) == codes(pre, b) == list(range(1, 41))

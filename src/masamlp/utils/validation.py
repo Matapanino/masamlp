@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -105,19 +104,6 @@ def check_rows(X: Any) -> None:
         raise ValueError("X has 0 rows, expected at least one row")
 
 
-def decimal_numbers(col: pd.Series) -> pd.Series:
-    """Decimals as floats, but whole numbers beyond 2**53, such as ids, with all their digits."""
-    numbers = col.where(col.notna(), np.nan).astype(float)
-    if (numbers.abs() > 2**53).any() and not np.isinf(numbers).any():
-        cells = [None if missing else v for v, missing in zip(col, col.isna(), strict=True)]
-        if all(v is None or v == int(v) for v in cells):
-            whole = [None if v is None else int(v) for v in cells]
-            for dtype in ("Int64", "UInt64"):
-                with suppress(OverflowError, TypeError, ValueError):
-                    return pd.Series(pd.array(whole, dtype=dtype), col.index, name=col.name)
-    return numbers
-
-
 def as_table(X: Any, *, same_values: bool = True) -> Any:
     """A table of another library, such as polars, as a DataFrame. As an array it would lose
     the names, and columns in another order would be taken for the fitted ones."""
@@ -138,20 +124,15 @@ def as_table(X: Any, *, same_values: bool = True) -> Any:
             raise ValueError("X must be a 2-D table. Call X.collect() first")
         return X
     df = X.to_pandas()
-    if isinstance(df, pd.DataFrame):  # their decimals and days have a type, here they are objects
+    if isinstance(df, pd.DataFrame):
         for i, dtype in enumerate(df.dtypes):
-            kind = pd.api.types.infer_dtype(col := df.iloc[:, i]) if dtype.kind == "O" else None
-            if kind == "decimal":
-                numbers = decimal_numbers(col)
-            elif kind == "date":
+            if dtype.kind == "O" and pd.api.types.infer_dtype(df.iloc[:, i]) == "date":
                 try:
-                    numbers = pd.to_datetime(col)
+                    dates = pd.to_datetime(df.iloc[:, i])
                 except pd.errors.OutOfBoundsDatetime:  # the year 9999 in pandas 1
                     continue
-            else:
-                continue
-            df = df.copy(deep=False)
-            df.isetitem(i, numbers)
+                df = df.copy(deep=False)
+                df.isetitem(i, dates)
     return df
 
 

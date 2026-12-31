@@ -161,8 +161,7 @@ def sample(
                     drawn = _typed_like(column, drawn)
                     # Return short keys in the precision of the given cells.
                     dtype = _category_precision(column.dtype)
-                    fitted = pre.float_categories_.get(pre.feature_names_in_.index(name))
-                    if dtype is not None and dtype.name == fitted:
+                    if pre.same_values_ and dtype is not None:
                         drawn = drawn.astype(dtype)
                 filled = column.to_numpy(object, copy=True)
                 filled[~known] = drawn.to_numpy(object)

@@ -32,9 +32,10 @@ from masamlp.data.preprocessing import (
     TabularPreprocessor,
     _as_float,
     _fit_categories,
+    _nearest,
     _numeric_column,
     _seconds,
-    _short_keys,
+    _spellings,
 )
 
 _MAX_DECIMALS = 4
@@ -51,6 +52,7 @@ class FieldTokenizer(TabularPreprocessor):
     ``exact_numbers``."""
 
     exact_numbers = False  # absent from pickles of 0.16
+    edges_: dict[int, np.ndarray] = {}  # and of 0.23
 
     def __init__(
         self,
@@ -85,6 +87,16 @@ class FieldTokenizer(TabularPreprocessor):
         return self
 
     def _set_sizes(self) -> None:
+        self.edges_ = {}  # with every spelling of a number on the side of its cell
+        for i, col in enumerate(self.columns_):
+            if self.same_values_ and col["kind"] == "cells":
+                edges = np.asarray(col["edges"])
+                # Such a cell holds one value, and its second edge is no number of the data.
+                second = np.r_[False, np.nextafter(edges[:-1], np.inf) == edges[1:]]
+                low, high = _spellings(edges[~second])
+                edges[second] = np.nextafter(high[(np.cumsum(~second) - 1)[second]], np.inf)
+                edges[~second] = low
+                self.edges_[i] = edges
         self.field_slots_ = [len(col["parts"]) for col in self.columns_]
         # One extra code for "missing" where it was seen, one for "unseen" (0).
         self.cat_cardinalities_ = [
@@ -173,7 +185,8 @@ class FieldTokenizer(TabularPreprocessor):
             else:
                 values = self._numeric(df, i)
                 present = known = np.isfinite(values)
-                level = _level(spec, np.where(present, values, 0.0))
+                read = {**spec, "edges": self.edges_[i]} if i in self.edges_ else spec
+                level = _level(read, np.where(present, values, 0.0))
                 if "centers" in spec:
                     if spec["kind"] == "values":  # a number new to it reads as the closest one
                         values = np.asarray(spec["values"])[level]
@@ -243,10 +256,7 @@ class FieldTokenizer(TabularPreprocessor):
     def _numeric(self, df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
         if self.same_values_:
-            held = self.held_.get(i, "")
-            values = _numeric_column(col, held)
-            # 37.4 stored as float32 is 37.4000015...; its digits are what matter.
-            return _short_keys(values, np.dtype(held)) if held.startswith("float") else values
+            return _numeric_column(col)
         if col.dtype.kind in "mM" and self.times_in_seconds_:
             return _seconds(col, exact=self.exact_values_)
         values = _as_float(df.iloc[:, [i]])[:, 0]
@@ -282,8 +292,7 @@ class FieldTokenizer(TabularPreprocessor):
             "exact_values": self.exact_values_,
             "same_values": self.same_values_,
             "dates": self.dates_,
-            "float_categories": self.float_categories_,
-            "held": self.held_,
+            "decimal_categories": self.decimal_categories_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,
@@ -314,14 +323,6 @@ def _split(level: np.ndarray, bases: list[int]) -> list[np.ndarray]:
         parts.append(level // base)
         level = level % base
     return [*parts, level]
-
-
-def _nearest(sorted_values: list[Any], values: np.ndarray) -> np.ndarray:
-    """Index of the closest entry of ``sorted_values``."""
-    grid = np.asarray(sorted_values)
-    right = np.clip(np.searchsorted(grid, values), 0, len(grid) - 1)
-    left = np.maximum(right - 1, 0)
-    return np.where(np.abs(values - grid[left]) <= np.abs(grid[right] - values), left, right)
 
 
 def _decimals(distinct: np.ndarray) -> int | None:
