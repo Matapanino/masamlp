@@ -8,6 +8,7 @@ import torch
 
 from masamlp.data.preprocessing import TabularPreprocessor, _seconds
 from masamlp.models.base import compute_quantile_bins
+from masamlp.utils.notices import once
 
 
 def quantile_ple_bins(x: np.ndarray, n_bins: int) -> list[list[float]]:
@@ -69,7 +70,8 @@ def explicit_ple_bins(
         # including one-hot offsets, nonlinear RSSC and float32 rounding.
         probe = frame.iloc[np.zeros(len(edges), dtype=int)].copy()
         probe[frame.columns[pre.numeric_idx_[index]]] = edges
-        transformed = pre.transform(probe)[0][:, index]
+        with once({f"numbers for dates in {name!r}"}, ""):  # the edges of dates are in seconds
+            transformed = pre.transform(probe)[0][:, index]
         if not np.isfinite(transformed).all() or not (np.diff(transformed) > 0).all():
             raise ValueError(
                 f"ple_bins[{name!r}] transformed edges must be finite and strictly increasing; "

@@ -726,7 +726,7 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         check_rows(X)
-        X = as_table(X)
+        X = as_table(X, same_values=init_model is None or init_model.preprocessor_.same_values_)
         y_arr = self._read_target(y)
         # Only this call to fit repeats a mixture. A later fit chooses its own.
         refit_weights = vars(self).pop("_refit_weights", None)

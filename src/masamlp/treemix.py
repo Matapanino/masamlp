@@ -112,14 +112,14 @@ def _share(left, right, loss):
     return min((0, 0.25, 0.5, 0.75, 1), key=lambda s: loss((1 - s) * left + s * right))
 
 
-def _joined(train, valid, categorical):
+def _joined(train, valid, categorical, held):
     # Join by position. In particular, pandas can turn two categorical columns
     # with different sets of integer levels into a column of numbers.
     columns = {}
     for i in range(train.shape[1]):
         a, b = train.iloc[:, i], valid.iloc[:, i]
         if i not in categorical and (a.dtype != b.dtype or a.dtype.kind == "O"):
-            columns[i] = np.concatenate([_numeric_column(a), _numeric_column(b)])
+            columns[i] = np.concatenate([_numeric_column(c, held.get(i, "")) for c in (a, b)])
         elif a.dtype == b.dtype:
             columns[i] = pd.concat([a, b], ignore_index=True)
         else:
@@ -136,7 +136,7 @@ def _joined(train, valid, categorical):
     return result
 
 
-def _trees(df, categorical, levels=None):
+def _trees(df, categorical, held, levels=None):
     # Every level of the column, even if the network groups rare ones, in the order of pandas.
     # Levels and columns get names that LightGBM can store: the keys of the network, and positions.
     columns = {}
@@ -152,7 +152,7 @@ def _trees(df, categorical, levels=None):
             codes = _lookup_codes(col, {key: j for j, key in enumerate(keys)}, -1)
             value = pd.Categorical.from_codes(codes, keys)
         else:
-            value = _numeric_column(col)
+            value = _numeric_column(col, held.get(i, ""))
         columns[str(i)] = value
     return pd.DataFrame(columns)
 
@@ -277,14 +277,14 @@ class _TreeMix(BaseEstimator):
         check_rows(valid)
         pre = TabularPreprocessor("none", net.categorical_features).fit(X)
         cats = pre.categorical_idx_  # those of the network
-        train, held = pre._as_frame(X, fitting=True), pre._as_frame(valid)
+        train, later = pre._as_frame(X, fitting=True), pre._as_frame(valid)
         n = len(train)
         check_consistent_length(n, y)
-        check_consistent_length(len(held), yv)
-        pre._check_columns(valid, held)
-        rows = _trees(train, cats)
+        check_consistent_length(len(later), yv)
+        pre._check_columns(valid, later)
+        rows = _trees(train, cats, pre.held_)
         levels = [list(rows.iloc[:, i].cat.categories) for i in cats]
-        validation = _trees(held, cats, levels)
+        validation = _trees(later, cats, pre.held_, levels)
         trees = tree(**settings).fit(
             rows, yt, eval_set=[(validation, target)],
             callbacks=[lgb.early_stopping(patience, verbose=False)],
@@ -318,7 +318,7 @@ class _TreeMix(BaseEstimator):
                 k, score = 0, scores["with_trees"]
             scores["with_xrfm"] = score
 
-        all_x = _joined(train, held, cats)
+        all_x = _joined(train, later, cats, pre.held_)
         all_y = np.concatenate([y, yv])
         r = 0.75 if n > 3000 else 0.5
         models, weights = {}, {}
@@ -334,7 +334,7 @@ class _TreeMix(BaseEstimator):
             settings["n_estimators"] = ceil(trees.best_iteration_ * len(all_x) / n)
             models["trees"] = trees.booster_
             models["trees_refit"] = tree(**settings).fit(
-                _trees(all_x, cats), np.concatenate([yt, target])
+                _trees(all_x, cats, pre.held_), np.concatenate([yt, target])
             ).booster_
             weights["trees"] = (1 - k) * s * (1 - r)
             weights["trees_refit"] = (1 - k) * s * r
@@ -354,7 +354,7 @@ class _TreeMix(BaseEstimator):
         self.weights_, self.models_, self.validation_scores_ = weights, models, scores
         self.feature_names_in_, self.n_features_in_ = net.feature_names_in_, net.n_features_in_
         self._categorical = cats
-        self._dates = pre.dates_
+        self._dates, self._held = pre.dates_, pre.held_
         self._dataframe = isinstance(X, pd.DataFrame)
         if classifier:
             self.classes_ = net.classes_
@@ -390,7 +390,7 @@ class _TreeMix(BaseEstimator):
         def predict(name):
             model = self.models_[name]
             if name.startswith("trees"):
-                rows = _trees(df, self._categorical, model.pandas_categorical)
+                rows = _trees(df, self._categorical, self._held, model.pandas_categorical)
                 return self._tree_prediction(model, rows)
             model.set_params(device=self.device)
             return model.predict_proba(X) if self._task == "classification" else model.predict(X)
@@ -436,7 +436,8 @@ class _TreeMix(BaseEstimator):
             stored = dict(library="masamlp", version=__version__, estimator=type(self).__name__,
                           params=params, weights=self.weights_, scores=self.validation_scores_,
                           names=self.feature_names_in_.tolist(), categorical=self._categorical,
-                          dataframe=self._dataframe, dates=self._dates, levels={})
+                          dataframe=self._dataframe, dates=self._dates, held=self._held,
+                          levels={})
             if hasattr(self, "classes_"):
                 dtype = self.classes_.dtype
                 stored.update(classes=self.classes_.tolist(),
@@ -466,7 +467,8 @@ class _TreeMix(BaseEstimator):
             mix.weights_, mix.validation_scores_ = stored["weights"], stored["scores"]
             mix.feature_names_in_ = np.asarray(stored["names"], dtype=object)
             mix.n_features_in_ = len(mix.feature_names_in_)
-            mix._dates = stored.get("dates", [])
+            mix._dates = stored["dates"]
+            mix._held = {int(i): held for i, held in stored["held"].items()}
             mix._categorical, mix._dataframe = stored["categorical"], stored["dataframe"]
             if "classes" in stored:
                 mix.classes_ = np.asarray(stored["classes"], dtype=stored["classes_dtype"])

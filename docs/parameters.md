@@ -506,12 +506,15 @@ need no transformer in front of it. If you have one:
 - A pipeline does not transform an `eval_set`. Set `validation_fraction` instead: the estimator then
   holds out rows that the steps before it have transformed.
 
-**Types of numbers.** A number is the same input in every type: 0.1 in a `float32` column is the 0.1 of
-a `float64` column, also as a category, so a model fitted on one can be asked with the other. The type
-has to arrive, though: `df.to_numpy()` on a table with both makes `float64` of the `float32` column, and
-its cell is then 0.10000000149. Decimals of polars and Arrow are numbers. A pandas column of
-`decimal.Decimal`, as from a `NUMERIC` column of a database, holds objects and is a category per value:
-`fit` warns of it, and `.astype(float)` makes it one of numbers.
+**Types of numbers.** A model fitted on `float64` can be asked with `float32`, and the other way round:
+a later table is read in the precision that the column had in `fit`, also for categories. Two things are
+lost before a table comes here. `float32` keeps about 7 digits, so the result of a calculation, such as
+10.399999999999999, is 10.4 there. And a `float32` column that became `float64`, as by `df.to_numpy()`
+on a table with both, holds 0.10000000149 for 0.1, which a model fitted on `float64` ranks above 0.1.
+
+Decimals of polars and Arrow are numbers. A pandas column of `decimal.Decimal`, as from a `NUMERIC`
+column of a database, holds objects and is a category per value: `fit` warns of it, and
+`.astype(float)` makes it one of numbers.
 
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. The index
 of a Series is not compared with that of the table, so sort both alike first: `y = y.loc[X.index]`.
@@ -1757,7 +1760,9 @@ estimator predicts the same as that code with the same `random_state`.
 - **Validation rows are needed**, and are trained on in the end. Rows that belong together, or are in time
   order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table.
 - **With `validation_fraction=0.25`**, `fit(X, y)` draws them by itself. Tools that give no `eval_set` need
-  this, such as `cross_val_score`, or `cross_val_predict` for predictions on rows that did not train.
+  this, such as `cross_val_score`, or `cross_val_predict` for predictions on rows that did not train. On 62
+  public tables, with up to 8,000 rows for `fit`, neither fewer nor more did better: with 0.125 the test loss was
+  1.2% higher on average (0.3% in the median), with 0.4 it was 0.7% higher (0.2%).
 - **Attributes:** `weights_` holds the share of each model in the prediction and `models_` the models under the
   same names (the trees as LightGBM boosters). `validation_scores_` holds the log loss, or the root mean
   squared error, of each first fit and of the mixtures. The same rows chose the shares, so these are a little too good.

@@ -34,6 +34,7 @@ from masamlp.data.preprocessing import (
     _fit_categories,
     _numeric_column,
     _seconds,
+    _short_keys,
 )
 
 _MAX_DECIMALS = 4
@@ -242,7 +243,10 @@ class FieldTokenizer(TabularPreprocessor):
     def _numeric(self, df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
         if self.same_values_:
-            return _numeric_column(col)
+            held = self.held_.get(i, "")
+            values = _numeric_column(col, held)
+            # 37.4 stored as float32 is 37.4000015...; its digits are what matter.
+            return _short_keys(values, np.dtype(held)) if held.startswith("float") else values
         if col.dtype.kind in "mM" and self.times_in_seconds_:
             return _seconds(col, exact=self.exact_values_)
         values = _as_float(df.iloc[:, [i]])[:, 0]
@@ -279,6 +283,7 @@ class FieldTokenizer(TabularPreprocessor):
             "same_values": self.same_values_,
             "dates": self.dates_,
             "float_categories": self.float_categories_,
+            "held": self.held_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,

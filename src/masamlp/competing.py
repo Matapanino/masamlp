@@ -119,7 +119,8 @@ class CompetingRisks(BaseEstimator):
         if isinstance(callbacks, dict) and (other := [c for c in callbacks if c not in causes]):
             raise ValueError(f"callbacks has the causes {other}, which are not in {causes}")
         check_rows(X)
-        X = as_table(X)
+        X = as_table(X, same_values=init_model is None or
+                     init_model.estimators_[0].preprocessor_.same_values_)
         y, weight = _read(y, sample_weight, causes)
         if not (y[:, 1] == 0).any():
             warn(

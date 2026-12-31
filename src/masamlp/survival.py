@@ -397,7 +397,7 @@ class MasaSurvival(BaseMasaModel):
         if len(died) < FEW_EVENTS:
             return
         rows = np.r_[tuple(part[:: len(part) // 1000 or 1] for part in (died, others))]
-        X = as_table(X)
+        X = as_table(X, same_values=self.preprocessor_.same_values_)
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
         risk = mean_log_odds(self._cumulative_hazard(take[rows], self._curve.times))
         try:

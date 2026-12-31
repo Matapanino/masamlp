@@ -4,9 +4,8 @@
 
 Before you upgrade:
 
-- A new fit on a table with `float32` or `float16` columns reads them as the decimals they stand for, so its
-  predictions can differ a little from those of 0.23. Models saved before predict as they did, and fits on
-  `float64` and integers are the same.
+- Models saved before predict as they did. A new fit gives the inputs of 0.23, except for decimals, days and masked
+  cells (below) and, for `gpt` and for categories, `float32` and `float16` columns.
 - Dates or durations as a regression target, and labels that mix numbers and text, are errors now. The first were
   trained in the unit of their type, such as nanoseconds.
 
@@ -26,8 +25,8 @@ Fixed:
   numbers. For polars the conversion needs pyarrow. A model fitted before on such a table predicts as it did.
 - A model fitted on `float64` and asked with `float32`, or the other way round, could give other predictions
   without a message: a repeated value such as 0.1 got another rank from the default scaler, a category such as 0.1
-  was unknown, and `gnn` found no neighbours. [A number is now the same in every
-  type](docs/parameters.md#preprocessing-and-numeric-embeddings).
+  was unknown, and `gnn` found no neighbours. [A later table is now read in the precision of
+  `fit`](docs/parameters.md#preprocessing-and-numeric-embeddings).
 - Decimals of polars and Arrow were a category per value and are now numbers. For a pandas column of
   `decimal.Decimal`, or of other numbers as Python objects, `fit` warns and names it.
 - A missing label in a list of texts became a class named `nan`. It is now an error, as in a Series.

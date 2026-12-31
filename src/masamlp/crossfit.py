@@ -224,7 +224,7 @@ def cross_fit(
     if start is not None:
         estimator._check_init_model(start)
     check_rows(X)
-    X = as_table(X)
+    X = as_table(X, same_values=start is None or start.preprocessor_.same_values_)
     given, (y, missing) = (y, groups), _read_target(estimator, y)
     X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)
     check_consistent_length(len(X), y)

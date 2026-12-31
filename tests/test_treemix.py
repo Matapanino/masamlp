@@ -546,9 +546,9 @@ def test_columns_of_two_types(monkeypatch, a, b):
     model.fit(train[:90], noise[:90], eval_set=(valid[90:], noise[90:]))
     for rows in (train, valid):
         assert np.isfinite(model.predict(rows)).all()
-    joined = mlp.treemix._joined(train[:90], valid[90:], [])
+    joined = mlp.treemix._joined(train[:90], valid[90:], [], {})
     for rows, part in ((train[:90], joined[:90]), (valid[90:], joined[90:])):
-        np.testing.assert_array_equal(mlp.treemix._trees(rows, []), mlp.treemix._trees(part, []))
+        np.testing.assert_array_equal(*(mlp.treemix._trees(df, [], {}) for df in (rows, part)))
 
 
 def _untrained(monkeypatch):
@@ -929,9 +929,25 @@ def test_trees_and_refits_use_the_same_fractional_keys():
 
     x = pd.DataFrame({"c": [.1, .2]})
     narrow = x.astype("float32")
-    assert _trees(narrow, [0])["0"].tolist() == ["0.1", "0.2"]
+    assert _trees(narrow, [0], {})["0"].tolist() == ["0.1", "0.2"]
     for a, b in [(x, narrow), (narrow, x)]:
-        assert _trees(_joined(a, b, [0]), [0])["0"].tolist() == ["0.1", "0.2"] * 2
+        assert _trees(_joined(a, b, [0], {}), [0], {})["0"].tolist() == ["0.1", "0.2"] * 2
+
+
+def test_trees_read_numbers_as_the_first_fit_had_them(tmp_path):
+    from masamlp.treemix import _joined
+
+    x, y = _rows()
+    x = pd.DataFrame({"v": np.arange(len(x)) % 40 / 10, "w": np.arange(len(x)) % 7})
+    narrow = x.astype({"v": "float32"})
+    joined = _joined(narrow, x, [], {0: "float32", 1: "exact"})
+    np.testing.assert_array_equal(joined["v"], np.tile(narrow["v"], 2))
+    model = _small(xrfm=False).fit(narrow, y)
+    model.save_model(tmp_path / "mix")
+    model = mlp.TreeMixClassifier.load_model(tmp_path / "mix")
+    assert model._held == {0: "float32", 1: "exact"}
+    for later in (x, narrow.astype(float)):
+        np.testing.assert_array_equal(model.predict_proba(later), model.predict_proba(narrow))
 
 
 def test_regression_refuses_dates_before_the_trees():

@@ -87,18 +87,25 @@ def as_table(X: Any, *, same_values: bool = True) -> Any:
         if X.dtype.kind != "f":
             X = X.astype(object)  # keep large integers and text intact
         return X.filled(np.nan)
-    if hasattr(X, "collect"):
-        raise ValueError("X must be a 2-D table. Call X.collect() first")
     if not hasattr(X, "to_pandas"):
+        if hasattr(X, "collect"):
+            raise ValueError("X must be a 2-D table. Call X.collect() first")
         return X
     df = X.to_pandas()
     if isinstance(df, pd.DataFrame):  # their decimals and days have a type, here they are objects
         for i, dtype in enumerate(df.dtypes):
             kind = pd.api.types.infer_dtype(col := df.iloc[:, i]) if dtype.kind == "O" else None
-            if kind in ("decimal", "date"):
-                df = df.copy(deep=False)
-                df.isetitem(i, pd.to_datetime(col) if kind == "date" else
-                            col.where(col.notna(), np.nan).astype(float))
+            if kind == "decimal":
+                numbers = col.where(col.notna(), np.nan).astype(float)
+            elif kind == "date":
+                try:
+                    numbers = pd.to_datetime(col)
+                except pd.errors.OutOfBoundsDatetime:  # the year 9999 in pandas 1
+                    continue
+            else:
+                continue
+            df = df.copy(deep=False)
+            df.isetitem(i, numbers)
     return df
 
 
@@ -110,7 +117,9 @@ def object_numbers(cells: np.ndarray) -> bool:
 
 
 def check_mask(y: Any) -> None:
-    if np.ma.is_masked(y):
+    if isinstance(y, np.ma.MaskedArray) and any(
+        np.ma.is_masked(y[name]) for name in y.dtype.names or (...,)
+    ):
         raise ValueError("y contains missing labels")
 
 
