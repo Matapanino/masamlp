@@ -95,8 +95,8 @@ def cycle_ends(lr_scheduler: str, n_epochs: int) -> list[int]:
     if not ends:
         raise ValueError(
             f"lr_scheduler={lr_scheduler!r} has no cycle that ends before the last of "
-            f"{n_epochs} epochs; use one that has, such as 'coslog4', or give numbers of "
-            "epochs: snapshots=[10, 20] or early_stopping_rounds=10"
+            f"{n_epochs} epochs; train for more epochs, use one that has, such as 'coslog4', "
+            "or give numbers of epochs: snapshots=[10, 20] or early_stopping_rounds=10"
         )
     return ends
 
