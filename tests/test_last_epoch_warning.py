@@ -140,10 +140,50 @@ def test_no_memorization_notice_for_chosen_epochs_or_regression(noise):
     assert not said(lambda: MasaRegressor(**kw).fit(X, y.astype(float)))
     model = MasaClassifier(**kw)
     assert not any("by heart" in s for s in said(lambda: cross_fit(model, X, y, cv=2)))
-    pack = RealPackClassifier(MasaClassifier(model="realmlp", n_epochs=40, device="cpu",
-                                             model_params={"hidden_sizes": [16]}),
-                              n_members=2, top_k=1, member_params=[{}, {}])
+    base = MasaClassifier(model="realmlp", n_epochs=80, learning_rate=0.05, device="cpu",
+                          model_params={"hidden_sizes": [64, 64]}, random_state=0)
+    assert said(lambda: base.fit(X, y))
+    pack = RealPackClassifier(base, n_members=2, top_k=1, member_params=[{}, {}])
     assert not said(lambda: pack.fit(X, y, eval_set=(Xv, yv)).refit(X, y))
+
+
+@pytest.mark.parametrize("kind", [MasaClassifier, MasaSurvival])
+def test_training_rows_as_eval_set_do_not_count_as_other_rows(noise, kind):
+    X, y, Xv, yv = noise
+    if kind is MasaSurvival:
+        rng = np.random.default_rng(1)
+        y, yv = ((rng.exponential(5, 80), np.ones(80)) for _ in range(2))
+    model = kind(model="realmlp", n_epochs=150, learning_rate=0.05, device="cpu",
+                 model_params={"hidden_sizes": [64, 64]}, random_state=0)
+    half = y[:40] if kind is MasaClassifier else tuple(part[:40] for part in y)
+    for pairs in (None, [(X, y)], [(X[:40], half)]):
+        (text,) = said(lambda pairs=pairs: model.fit(X, y, eval_set=pairs))
+        assert "by heart" in text
+    (text,) = said(lambda: model.fit(X, y, eval_set=[(X, y), (Xv, yv)]))
+    assert "an earlier one was better on valid_1" in text  # and the first pair chooses
+    assert "restore_best=True keeps the best one, if the pair of valid_1 comes first" in text
+    (text,) = said(lambda: model.fit(X, y, eval_set=[(Xv, yv), (X, y)]))
+    assert "an earlier one was better on valid_0" in text and "comes first" not in text
+
+
+def test_the_loss_of_each_member_counts(noise):
+    X, y, _, _ = noise
+    for mode in ("loop", "vectorized"):
+        model = MasaClassifier(model="realmlp", model_params={"hidden_sizes": [64, 64]},
+                               learning_rate=0.05, n_epochs=80, random_state=0, device="cpu",
+                               n_ens=2, ens_mode=mode, member_params=[{"learning_rate": 1e-6}, {}])
+        assert len(said(lambda model=model: model.fit(X, y))) == 1
+        slow, fast = (result.last_loss for result in model._member_results)
+        assert fast < 0.07 < 0.5 < slow
+
+
+def test_soft_targets_are_not_sent_to_cross_fit(noise):
+    X, y, Xv, yv = noise
+    model = MasaClassifier(n_epochs=2, restore_best=True, **SMALL)
+    for target, named in [(np.eye(2)[y], False), (0.1 + 0.8 * np.eye(2)[y], False), (y, True)]:
+        with pytest.warns(UserWarning, match="Hold out more rows") as given:
+            model.fit(X, target, eval_set=[(Xv[:5], yv[:5])])
+        assert ("cross_fit" in str(given[0].message)) == named
 
 
 def test_the_cutoff_is_a_tenth_of_the_weighted_class_entropy(noise, monkeypatch):

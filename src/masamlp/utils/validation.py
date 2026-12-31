@@ -48,8 +48,8 @@ def check_pairs(eval_set: Any) -> None:
         return
     X, y = eval_set
     if issparse(X) or getattr(X, "ndim", 0) == 2 or (
-        hasattr(y, "__iter__") and np.ndim(next(iter(y), ())) == 0
-    ):
+        isinstance(X, list) and len(X) > 3  # no (X, y), nor (X, y, weight)
+    ) or (hasattr(y, "__iter__") and np.ndim(next(iter(y), ())) == 0):
         raise ValueError("eval_set needs a list of pairs. Pass eval_set=[(X_valid, y_valid)]")
 
 

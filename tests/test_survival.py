@@ -2833,6 +2833,10 @@ def test_a_network_that_knows_its_rows_by_heart_says_so(objective):
     (text,) = _texts(lambda: model.fit(noise, y), "by heart")
     assert model.score(noise, y) > 0.95
     assert "validation_fraction=0.2, restore_best=True, and then refit(X, y)" in text
+    # Which times it answers for changes nothing in the network.
+    few_times = MasaSurvival(**kw, times=np.quantile(time, [0.2, 0.4]))
+    assert _texts(lambda: few_times.fit(noise, y), "by heart") == [text]
+    assert objective == "cox" or few_times.score(noise, y) < 0.95
     stop = lambda info: info.stop() if info.epoch == 148 else None  # noqa: E731
     assert not _texts(lambda: MasaSurvival(**kw).fit(noise, y, callbacks=[stop]), "by heart")
 

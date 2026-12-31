@@ -1057,3 +1057,13 @@ def test_a_bare_validation_pair_needs_a_list():
         CompetingRisks(MasaSurvival(**UNTRAINED), [1, 2]).fit(
             X, (time, event), eval_set=(X, (time, event))
         )
+
+
+def test_a_sparse_table_with_validation_fraction_says_what_to_change():
+    from scipy.sparse import csr_matrix
+
+    model = CompetingRisks(MasaSurvival(n_epochs=1, restore_best=True, validation_fraction=0.25),
+                           causes=[1, 2])
+    y = np.column_stack([np.arange(40) + 1, np.arange(40) % 3])
+    with pytest.raises(ValueError, match="sparse input is not supported"):
+        model.fit(csr_matrix(np.eye(40)), y)

@@ -11,6 +11,8 @@ import torch
 from sklearn.metrics import log_loss
 
 from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackClassifier
+from masamlp.sklearn import _training_rows
+from masamlp.utils.validation import check_pairs
 
 _KW = dict(
     model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=12, batch_size=32,
@@ -265,15 +267,29 @@ def test_overlap_counts_rows_with_no_twin():
         assert _notices(train, target, [(train, target)])
     rows = np.arange(100) % 3
     assert not _notices(X.iloc[rows], y[rows], [(X[:3], y[:3])])
+    assert not _notices(X[:3], y[:3], [(X.iloc[rows], y[rows])])  # train grouped, valid not
+
+
+def test_targets_beyond_float32_are_compared_without_a_warning():
+    X, y = _table()
+    y = np.where(np.arange(len(y)) % 2, 1e39, 1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        _training_rows((X.to_numpy(), y), (X[:50].to_numpy(), y[:50]), None)
 
 
 @pytest.mark.parametrize("size", [2, 32])
 def test_bare_validation_pair_needs_a_list(data, size):
     x, y, xv, yv = data
     model = MasaClassifier(**_KW, restore_best=True)
-    with pytest.raises(ValueError, match=r"eval_set=\[\(X_valid, y_valid\)\]"):
-        model.fit(x, y, eval_set=(xv[:size], yv[:size]))
-        model.fit(x, y, eval_set=(xv[:size].tolist(), yv[:size].tolist()))
+    ask = r"eval_set=\[\(X_valid, y_valid\)\]"
+    for pair in [(xv[:size], yv[:size]), (xv[:size].tolist(), yv[:size].tolist())]:
+        with pytest.raises(ValueError, match=ask):
+            model.fit(x, y, eval_set=pair)
+    rows, table = xv.tolist(), np.eye(2)[np.asarray(yv, dtype=int)]
+    for target in (table, table.tolist(), (yv, yv), [[label] for label in yv]):
+        with pytest.raises(ValueError, match=ask):
+            check_pairs((rows, target))
     pairs = [(xv, yv), (xv[20:], yv[20:])]
     packed = []
     for pair in pairs:

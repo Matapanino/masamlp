@@ -766,7 +766,8 @@ def _check_fits(
         more = "Raise validation_fraction"
         if estimator.validation_fraction is None:
             more = "Hold out more rows in each fold"
-        warn(f"fold {fold} validates on {less}{others}. {more}")
+        warn(f"fold {fold} validates on {less}{others}. {more}, or go on with the mean of the "
+             "folds, which depends less on each of these choices than one fit does")
 
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:

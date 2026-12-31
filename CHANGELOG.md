@@ -35,6 +35,7 @@ New:
     log loss of 1.12 on new rows, the same probability for all rows 0.27.
   - Half of the first pair of `eval_set` or more are training rows, and it chooses the epoch, as after
     `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
+    If nothing chooses the epoch, `fit` compares the last one with earlier ones on the first pair of other rows.
   - A column holds what looks like numbers, as text, such as `1,234.50`, `12.5%` or `73,4`, and would be
     a category for each value.
   - `predict_survival_function` gets a list of times that is as long as the table and falls somewhere,

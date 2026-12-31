@@ -392,7 +392,7 @@ class MasaSurvival(BaseMasaModel):
             return
         rows = np.r_[tuple(part[:: len(part) // 1000 or 1] for part in (died, others))]
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
-        risk = mean_log_odds(self._cumulative_hazard(take[rows]))
+        risk = mean_log_odds(self._cumulative_hazard(take[rows], self._curve.times))
         try:
             score = concordance_index(*y[rows, :2].T, risk, entries(y[rows]))
         except UndefinedMetricError:

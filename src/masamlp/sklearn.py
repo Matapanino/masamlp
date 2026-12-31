@@ -872,6 +872,7 @@ class BaseMasaModel(BaseEstimator):
             weight=torch.from_numpy(weight) if weight is not None else None,
         )
         eval_sets: list[EvalSet] = []
+        watched = None  # the first of them with other rows than those of the training
         for i, pair in enumerate(eval_set or []):
             if len(pair) != 2:
                 raise ValueError(
@@ -899,15 +900,17 @@ class BaseMasaModel(BaseEstimator):
                 )
             )
             # Compared after the transform: X[:800] is a new object each time.
-            if i == 0 and selects_epoch and (
-                share := _training_rows((x_num, x_cat, y_arr), (xe_num, xe_cat, ye), weight)
-            ) >= 0.5:
-                warn(
-                    f"{share:.0%} of the rows of the first eval_set are training rows themselves, "
-                    "so the best epoch is chosen on rows that the network trains on. "
-                    "Put rows it does not train on first",
-                    topic="training rows in eval_set",
-                )
+            if i == 0 or (watched is None and not selects_epoch):
+                share = _training_rows((x_num, x_cat, y_arr), (xe_num, xe_cat, ye), weight)
+                if share < 0.5:
+                    watched = i
+                elif selects_epoch:
+                    warn(
+                        f"{share:.0%} of the rows of the first eval_set are training rows "
+                        "themselves, so the best epoch is chosen on rows that the network trains "
+                        "on. Put rows it does not train on first",
+                        topic="training rows in eval_set",
+                    )
         splits = []
         if k is not None:
             if getattr(self, "_uses_soft_targets_", False):
@@ -936,8 +939,11 @@ class BaseMasaModel(BaseEstimator):
                 if splits:
                     warn(f"the fold of member {i} has {few}. Use fewer validation_folds")
                 else:
-                    warn(f"{es.name} has {few}. Hold out more rows, or average the models of "
-                         "cross_fit")
+                    soft = getattr(self, "_uses_soft_targets_", False)
+                    other = ", or average the models of cross_fit"
+                    if is_classifier(self) and (soft or y_arr.ndim == 2):
+                        other = ""  # it takes hard labels alone
+                    warn(f"{es.name} has {few}. Hold out more rows{other}")
                 break  # the folds are of one size
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
@@ -1456,9 +1462,10 @@ class BaseMasaModel(BaseEstimator):
                     "n_ens members makes them differ",
                 )
 
-        if eval_sets and not selects_epoch:
-            _warn_of_a_worse_last_epoch(results, eval_sets[0].name, metrics[0])
-        elif (not eval_sets and is_classifier(self) and not self._uses_soft_targets_
+        if watched is not None and not selects_epoch:
+            _warn_of_a_worse_last_epoch(results, eval_sets[watched].name, metrics[0])
+        elif (watched is None and not splits and is_classifier(self)
+              and not self._uses_soft_targets_
               and type(objective) in (BinaryLogistic, MulticlassSoftmax)
               and not is_solved(self.model) and not reads_tokens(self.model)
               and not hasattr(members[0], "set_candidates")):
@@ -1528,7 +1535,7 @@ class BaseMasaModel(BaseEstimator):
         else:
             vars(self).pop("validation_folds_", None)
             vars(self).pop("oof_prediction_", None)
-        unwatched = not eval_sets and all(
+        unwatched = watched is None and not splits and all(
             r.best_iteration is None and np.isfinite(r.last_loss) for r in results if not r.diverged
         )
         self._learn_from_training_rows(X, y_arr, weight, unwatched=unwatched)
@@ -2270,7 +2277,7 @@ def _training_rows(
     train: tuple[np.ndarray, ...], valid: tuple[np.ndarray, ...], weight: np.ndarray | None
 ) -> float:
     """The share of the validation rows that, with their target, occur among the training rows
-    of a weight above 0. It is 0 for a table in which many rows are equal by nature."""
+    of a weight above 0. It is 0 if in one of the tables many rows are equal by nature."""
     counts = np.ones(len(train[-1]), dtype=bool) if weight is None else weight > 0
     if all(a.shape == b.shape and np.array_equal(a, b, equal_nan=a.dtype.kind == "f")
            for a, b in zip(train, valid, strict=True)):
@@ -2282,15 +2289,16 @@ def _training_rows(
         dtype = np.float32  # for a copy of the targets that was made for another library
 
     def hashes(parts):  # each block alone, without a copy of the table
-        blocks = (*parts[:-1], parts[-1].astype(dtype, copy=False))
+        with np.errstate(over="ignore"):
+            blocks = (*parts[:-1], parts[-1].astype(dtype, copy=False))
         columns = [pd.util.hash_pandas_object(pd.DataFrame(a, copy=False), index=False)
                    for a in blocks if a.ndim == 1 or a.shape[1]]
         return pd.util.hash_pandas_object(pd.concat(columns, axis=1), index=False)
 
-    rows = hashes(train)[counts]
-    if (~rows.duplicated(keep=False)).mean() < 0.9:
+    rows, others = hashes(train)[counts], hashes(valid)
+    if any((~part.duplicated(keep=False)).mean() < 0.9 for part in (rows, others)):
         return 0.0
-    return hashes(valid).isin(rows).mean()
+    return others.isin(rows).mean()
 
 
 def _warn_of_memorization(
@@ -2319,10 +2327,11 @@ def _warn_of_a_worse_last_epoch(
         return
     best = np.nanmin(scores) if metric.minimize else np.nanmax(scores)
     if abs(scores[-1] - best) > 0.05 * abs(best) > 0:
+        first = "" if valid == "valid_0" else f", if the pair of {valid} comes first"
         warn(
             f"fit keeps the last epoch, but an earlier one was better on {valid}: {name} was "
             f"{best:.4g} there and is {scores[-1]:.4g} now. An eval_set alone chooses no epoch: "
-            "restore_best=True keeps the best one",
+            f"restore_best=True keeps the best one{first}",
             each=True,
             topic="a worse last epoch",
         )
