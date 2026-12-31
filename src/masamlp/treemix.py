@@ -49,7 +49,8 @@ from masamlp.utils.validation import (
 )
 
 # LightGBM would follow the names of the first two instead of the number that TreeMix sets for
-# the refit, and ignore those of the others next to the settings below.
+# the refit, and ignore those of the others next to the settings below or its own defaults. (It
+# trains with num_threads, but the predictions take n_jobs.)
 _OTHER_NAMES = {
     "n_estimators": (
         "num_iterations", "num_iteration", "n_iter", "num_tree", "num_trees", "num_round",
@@ -58,6 +59,11 @@ _OTHER_NAMES = {
     "early_stopping_rounds": ("early_stopping_round", "early_stopping", "n_iter_no_change"),
     "learning_rate": ("shrinkage_rate", "eta"),
     "num_leaves": ("num_leaf", "max_leaves", "max_leaf", "max_leaf_nodes"),
+    "min_child_samples": ("min_data_per_leaf",),
+    "min_child_weight": ("min_sum_hessian_per_leaf",),
+    "reg_alpha": ("l1_regularization",),
+    "reg_lambda": ("l2_regularization",),
+    "n_jobs": ("num_threads", "num_thread", "nthread", "nthreads"),
 }  # fmt: skip
 
 
@@ -309,6 +315,14 @@ class _TreeMix(BaseEstimator):
             # arrived in a different integer or string dtype.
             y, yv = net.classes_[yt], net.classes_[target]
             labels = np.arange(len(net.classes_))
+            # A leaf moves by the sum of its residuals over that of p(1 - p). Where a class is rare,
+            # p(1 - p) is near 0, and LightGBM's limit of 0.001 for the sum lets one row of that
+            # class move a leaf very far. A limit of 1 was measured with 26 or more such rows and
+            # without weights. With very few rows, or small weights, no split would reach it.
+            # LightGBM follows its other names for this setting, if given, before this one.
+            few = 25 <= np.bincount(yt).min() < 0.1 * len(yt)
+            if len(labels) == 2 and few and settings.get("class_weight") is None:
+                settings.setdefault("min_child_weight", 1)
         else:
             if y.ndim != 1 or yv.ndim != 1:
                 raise ValueError("TreeMixRegressor supports only one output")

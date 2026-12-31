@@ -44,13 +44,18 @@ New:
   chosen on validation rows, and trained again on all rows. Pass an `eval_set`, or let `validation_fraction` draw
   these rows, as `cross_val_score` needs. LightGBM is not installed with masaMLP:
   `pip install "masamlp[trees]"`.
+- [For two classes, one of them rare](docs/parameters.md#trees-as-the-second-model) (below 10%), the guide advises
+  `min_child_weight=1` for LightGBM, and `TreeMixClassifier` sets it by itself. On 8 public tables the test loss
+  of LightGBM trained again on all rows was 17% lower on average (0.5% in the median, 75% on the table with 0.2%
+  positives), and that of the whole recipe 0.8% (0.1% and 5.2%).
 - [The recipe](docs/parameters.md#after-a-refit) with more than 4,000 training rows skips the refit of a network
   that adds little to the trees. On 14 public tables with 15,000 and 37,500 training rows it took 0.74 times as
   long, with the same test loss on average and 0.1% more on the worst. [For numbers](docs/parameters.md#large-tables)
   the settings for large tables halve the time once more.
 - The recipe is now measured [with 75,000 and 225,000 training rows](docs/parameters.md#large-tables) too, with these
   settings: on 12 public tables its test loss was 3.6% lower on average than that of the first network (1.6% in
-  the median) and 6.7% lower than that of LightGBM and its refit (0.5%, and 0.03% higher on the worst).
+  the median) and 6.7% lower than that of LightGBM and its refit (0.5%, and 0.03% higher on the worst). The
+  largest gain over LightGBM, 41% on a table with a rare class, was 8% with the setting above.
 
 Fixed:
 
