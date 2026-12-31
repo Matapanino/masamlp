@@ -10,6 +10,11 @@ New:
   these rows, as `cross_val_score` needs. LightGBM is not installed with masaMLP:
   `pip install "masamlp[trees]"`.
 
+Guide:
+
+- The figures for [large tables](docs/parameters.md#large-tables) now leave out one of the 15 tables, because one
+  of its columns gives the target away. The advice is the same.
+
 ## 0.23.0 (2026-12-31)
 
 Before you upgrade:

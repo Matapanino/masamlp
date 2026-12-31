@@ -428,28 +428,28 @@ On a T4 one such network took 15 to 22 seconds with 75,000 training rows and abo
 675,000.
 
 **Up to 50,000 rows, use [the recipe with trees](#after-a-refit), without the `xrfm`.** We tried it on
-15 public tables with 15,000 and with 37,500 training rows, and a third as many for validation (two splits
+14 public tables with 15,000 and with 37,500 training rows, and a third as many for validation (two splits
 each), by rules that were fixed before the fits. The figure of a table is the mean over both sizes:
 
 | Test loss of the recipe against | On average | Median | Without its two best tables | Lower on | Worst table |
 |---|---:|---:|---:|---:|---:|
-| The first network alone | 5.1% lower | 2.5% lower | 2.1% lower | 15 of 15 | equal |
-| LightGBM and its refit | 6.9% lower | 0.5% lower | 0.9% lower | 13 of 15 | 0.7% higher |
+| The first network alone | 5.0% lower | 2.4% lower | 1.8% lower | 14 of 14 | equal |
+| LightGBM and its refit | 7.3% lower | 0.4% lower | 0.8% lower | 12 of 14 | 0.7% higher |
 
-- **With 15,000 training rows alone** the recipe was better than the network on 14 of the 15 tables and
-  better than LightGBM on 11, with 37,500 on 15 and 14.
+- **With 15,000 training rows alone** the recipe was better than the network on 13 of the 14 tables and
+  better than LightGBM on 10, with 37,500 on 14 and 13.
 - **Is the network worth its time beside trees?** On most of these tables it lowers the loss a little, on a
-  few a lot: by 51% and 22% on two, by 6% on a third and by at most 2.2% on the others. On one CPU core and
+  few a lot: by 51% and 22% on two, by 6% on a third and by at most 1.8% on the others. On one CPU core and
   37,500 training rows a network took 9 minutes on average, its refit 10, and LightGBM 11 and 9 seconds.
 - **Keep the 256 epochs, batches of 256 and layers of 256 of the preset if you have the time.** The settings
-  above took 0.54 times as long. In the recipe they were as good in the median and at most 0.7% worse on 14
-  tables, but 15% worse on the last, which has seven classes. Alone, that network was 1.7% worse on
+  above took 0.56 times as long. In the recipe they were as good in the median and at most 0.7% worse on 13
+  tables, but 15% worse on the last, which has seven classes. Alone, that network was 1.6% worse on
   average, 0.1% in the median and 21% on the same table.
-- **Leave out the `xrfm` above 10,000 training rows.** With 15,000 it lowered the loss on 4 of the 15
+- **Leave out the `xrfm` above 10,000 training rows.** With 15,000 it lowered the loss on 4 of the 14
   tables, by 0.2% to 8.2%, raised it by 1.7% on one and got no share on the others. Its two fits took
   longer than those of the network.
 - **Keep the first fits in the mixture.** The refit of the network alone had a higher loss than the first
-  fit on 7 of the 15 tables, by 9% on the worst.
+  fit on 6 of the 14 tables, by 9% on the worst.
 
 **With more than 50,000 rows** we have not measured the mixture. On 7 public tables with 90,000 to 900,000
 rows we compared each model alone, without refits: the network with the settings above and LightGBM. The trees
@@ -841,7 +841,7 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
   where the `xrfm` alone was much worse than the network.
 - **Only the refits** are less to keep, but the first fits guard against a refit that goes wrong. With
   3,000 to 10,000 training rows the mixture was as good on average without them. With fewer rows its
-  loss was 1.2% higher on average, and 10% on the worst table. On the 15 [large tables](#large-tables) it
+  loss was 1.2% higher on average, and 10% on the worst table. On the 14 [large tables](#large-tables) it
   was 0.8% higher on average and 0.1% in the median, and 8.9% and 3.1% on the two worst.
 
 ### Hardware and execution
