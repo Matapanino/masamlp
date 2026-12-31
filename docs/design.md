@@ -8,7 +8,7 @@ owns the mechanics:
 | plugin | contract | registry / wrapper |
 |---|---|---|
 | objective | `per_sample_loss(y_true, raw_pred) -> (n,) Tensor` (+ `transform`, `init_bias`, `prepare_target`, `out_dim`) | `get_objective` / `make_objective` |
-| metric | `(y_true: np.ndarray, y_pred: np.ndarray) -> float` with `name`, `minimize` | `get_metric` / `make_metric` |
+| metric | `(y_true: np.ndarray, y_pred: np.ndarray, sample_weight=None) -> float` with `name`, `minimize`. Without the third argument it cannot score [validation rows with weights](parameters.md#weights-of-validation-rows) | `get_metric` / `make_metric` |
 | model | `nn.Module(embedding, out_dim, **model_params)` with `forward(x_num, x_cat) -> (n, out_dim)` and an `output_layer` | `register_model` / `build_model` |
 
 What a registered model needs in order to predict belongs into its `state_dict()`: parameters
