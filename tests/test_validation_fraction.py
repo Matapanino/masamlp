@@ -67,8 +67,9 @@ def test_weights_stay_with_their_rows_and_hidden_rows_are_not_held_out(table):
     held = np.setdiff1d(np.arange(120), seen)
     assert len(held) == 6 and held.min() >= 60
     given = MasaRegressor(**KW).fit(
-        X[seen], y[seen], sample_weight=weight[seen], eval_set=[(X[held], y[held])]
+        X[seen], y[seen], sample_weight=weight[seen], eval_set=[(X[held], y[held], weight[held])]
     )
+    assert est.evals_result_ == given.evals_result_
     np.testing.assert_array_equal(est.predict(X), given.predict(X))
 
 

@@ -2,11 +2,25 @@
 
 ## 0.25 (unreleased)
 
+Before you upgrade:
+
+- With a `sample_weight`, the rows that `validation_fraction`, `validation_folds` and `cross_fit` hold out are now
+  scored with their weights. Such a fit can choose other epochs, and `oof_score_` and `fold_scores_` change. Fits
+  without weights, and survival models, stay as they are. On 41 public tables with rows drawn unevenly (weights 1
+  and 5), a RealMLP that chose its epochs in this way had a test loss 4% lower on average and lower on 38. All of
+  that came from rows drawn by their target (8%). Drawn by another column, the average was the same, and the worst
+  table had 15% more. To score without weights, split the table yourself and pass `eval_set=[(X_valid, y_valid)]`.
+
 New:
 
 - `eval_set=[(X_valid, y_valid, w_valid)]` gives [weights to the validation rows](docs/parameters.md#weights-of-validation-rows).
   They count in the metrics, the best epoch, early stopping, `snapshots` and RealPack.
 - `TreeMixClassifier` and `TreeMixRegressor` take `sample_weight`.
+
+Guide:
+
+- [When weights help](docs/parameters.md#weights-of-validation-rows): if the chance of a row depended on its target,
+  not if it depended on a column that the model sees.
 
 ## 0.24 (unreleased)
 

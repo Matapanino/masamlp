@@ -253,11 +253,17 @@ class _CallableMetric(BaseMetric):
         return float(self._fn(y_true, y_pred, sample_weight=sample_weight))
 
 
-def check_weighted_metric(metric: BaseMetric) -> None:
+def accepts_weight(metric: Callable) -> bool:
     fn = metric._fn if isinstance(metric, _CallableMetric) else metric
     try:
         inspect.signature(fn).bind(None, None, sample_weight=None)
     except (TypeError, ValueError):
+        return False
+    return True
+
+
+def check_weighted_metric(metric: BaseMetric) -> None:
+    if not accepts_weight(metric):
         raise ValueError(
             f"eval_metric {metric.name!r} needs a sample_weight keyword argument for weighted "
             "validation. Add it to the metric or pass (X, y) pairs"

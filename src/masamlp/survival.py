@@ -490,7 +490,9 @@ class MasaSurvival(BaseMasaModel):
         last = np.ceil(np.arange(1, size + 1) * len(events) / size).astype(np.int64) - 1
         return np.unique(events[last])
 
-    def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
+    def _score_rows(
+        self, X: Any, y: np.ndarray, pred: np.ndarray, weight: np.ndarray | None = None
+    ) -> float:
         """The first metric, by the predicted curves: with ``"cox"`` they need the baseline,
         which the metrics during the fit do without."""
         metric = self._resolve_metrics(self.objective_)[0]

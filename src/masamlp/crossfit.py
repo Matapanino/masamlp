@@ -36,7 +36,12 @@ from masamlp.core.checkpoint import AnotherFit
 from masamlp.core.metrics import NonFiniteError
 from masamlp.mean import _FittedPredictions
 from masamlp.realpack import _RealPack
-from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads, _stratified_draw
+from masamlp.sklearn import (
+    BaseMasaModel,
+    _as_the_preprocessing_reads,
+    _score_weight,
+    _stratified_draw,
+)
 from masamlp.survival import GAPS
 from masamlp.treemix import _TreeMix
 from masamlp.utils.notices import once, warn
@@ -166,9 +171,10 @@ def cross_fit(
         X: All rows, as for ``fit``.
         y: Their targets. A classifier needs hard labels in a vector. They may be missing for
             rows that no fold uses.
-        sample_weight: Optional weights for the training. In the choice of the epoch and the
-            scores all rows count the same, except those of weight 0, which are predicted but do
-            not count.
+        sample_weight: Optional weights for training, epoch selection and the fold and
+            out-of-fold scores. Survival uses weights only for training. For other tasks,
+            if a metric lacks a ``sample_weight`` keyword, a warning is given and all metrics
+            score without weights. Rows of weight 0 are predicted but never scored.
         cv: The number of folds: shuffled, and stratified by class for a classifier or by event
             for a ``MasaSurvival``. For equal ``y`` and ``groups`` all classifiers get the same
             folds, and all regressors do, whatever their settings. Or a splitter of
@@ -289,6 +295,7 @@ def cross_fit(
             "give the subject of every row as groups",
         )
 
+    scoring = estimator._held_out_weights(sample_weight)
     take = X.iloc if isinstance(X, pd.DataFrame) else X
     fitted = CrossFitted()
     estimators, preds, scores = [None] * len(splits), [None] * len(splits), np.empty(len(splits))
@@ -308,6 +315,8 @@ def cross_fit(
             est.set_params(times=times.tolist())
         if weight is not None:
             chosen = chosen[weight[chosen] > 0]
+        valid = (take[chosen], est._as_given(y[chosen]))
+        we = _score_weight(scoring, chosen)
         extra = dict(fit_params)
         if folders is not None:
             extra["checkpoint_dir"] = folders[i]
@@ -317,7 +326,7 @@ def cross_fit(
                 warnings.filterwarnings("ignore", GAPS)
                 est.fit(
                     take[train], est._as_given(y[train]), None if weight is None else weight[train],
-                    eval_set=[(take[chosen], est._as_given(y[chosen]))], **extra,
+                    eval_set=[valid if we is None else (*valid, we)], **extra,
                 )
         except NonFiniteError as err:
             raise NonFiniteError(f"fold {i}: {err}") from err
@@ -337,9 +346,10 @@ def cross_fit(
             pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         preds[i] = pred
         scored = slice(None) if weight is None else weight[held] > 0
+        rows = held[scored]
         with once(said, f"fold {i}"):
             scores[i] = est._score_rows(
-                take[held[scored]], _targets(est, y, held[scored]), pred[scored]
+                take[rows], _targets(est, y, rows), pred[scored], _score_weight(scoring, rows)
             )
 
     fitted.estimators_, fitted.splits_, fitted.fold_scores_ = estimators, splits, scores
@@ -351,7 +361,9 @@ def cross_fit(
         rows = np.unique(np.concatenate([held for _, held in splits]))
         rows = rows[counts[rows]]
         pred = fitted.oof_prediction_[rows].astype(preds[0].dtype)
-        fitted.oof_score_ = estimators[0]._score_rows(take[rows], y[rows], pred)
+        fitted.oof_score_ = estimators[0]._score_rows(
+            take[rows], y[rows], pred, _score_weight(scoring, rows)
+        )
     else:  # each fit has its own curve of the training rows
         sizes = [counts[held].sum() for _, held in splits]
         fitted.oof_score_ = float(np.average(scores, weights=sizes))
@@ -714,11 +726,11 @@ def _set_aside(
         return train[~aside], train[aside]
     own = clone(estimator).set_params(random_state=seed)
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # cross_fit warns of rows that belong together
-        rest, _, _, [(aside, _)] = own._hold_out(
-            train[:, None], _targets(own, y, train), None if weight is None else weight[train]
+        warnings.simplefilter("ignore")  # only the indices are needed here
+        rest, aside = own._hold_out_indices(
+            _targets(own, y, train), None if weight is None else weight[train]
         )
-    return rest[:, 0], aside[:, 0]
+    return train[rest], train[aside]
 
 
 def _check_fits(

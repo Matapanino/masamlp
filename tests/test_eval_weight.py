@@ -1,10 +1,11 @@
-"""Weights on explicit validation rows."""
+"""Weights on explicit and automatically held-out validation rows."""
 
 from functools import partial
 
 import numpy as np
 import pytest
 from sklearn import metrics
+from sklearn.base import clone
 
 import masamlp as mlp
 from masamlp.core.metrics import BaseMetric, Pinball, get_metric
@@ -212,3 +213,190 @@ def test_weighted_log_loss_in_prediction_dtype(classes):
         p = p[:, 1]
     expected = metrics.log_loss(y, p, sample_weight=w)
     assert get_metric("logloss")(y, p, sample_weight=w) == pytest.approx(expected, rel=1e-6)
+
+
+WAYS = ["fraction", "folds", "cross"]
+
+
+def held_fit(way, x, y, w, **kw):
+    opts = dict(NET, restore_best=True, numeric_scaler="none", target_standardize=False, **kw)
+    if way == "fraction":
+        return mlp.MasaRegressor(**opts, validation_fraction=.3).fit(x, y, w)
+    if way == "folds":
+        return mlp.MasaRegressor(**opts, validation_folds=2, n_ens=2).fit(x, y, w)
+    return mlp.cross_fit(mlp.MasaRegressor(**opts), x, y, sample_weight=w, cv=2)
+
+
+def first(way, fit):
+    return fit.estimators_[0] if way == "cross" else fit
+
+
+def first_split(way, fit, y, w):
+    if way == "fraction":
+        return fit._hold_out_indices(y, w)
+    if way == "folds":
+        draw = fit.validation_folds_[0]
+        return np.flatnonzero(draw == 1), np.flatnonzero(draw == 0)
+    return fit.splits_[0]
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_held_matches_triple_and_changes_epoch(reg_data, way):
+    x, y, _, _ = reg_data
+    w = np.linspace(.2, 2, len(y))
+    train, held = first_split(way, held_fit(way, x, y, w), y, w)
+    # Only a minority of the validation rows disagree with the training signal.
+    y[held[::4]] *= -1
+    w[held[::4]] *= 100
+    model = first(way, held_fit(way, x, y, w))
+    alone = clone(model).set_params(validation_fraction=None, validation_folds=None, n_ens=1)
+    args = x[train], y[train], w[train]
+    plain = clone(alone).fit(*args, eval_set=[(x[held], y[held])])
+    alone.fit(*args, eval_set=[(x[held], y[held], w[held])])
+    assert alone.best_iteration_ != plain.best_iteration_
+    assert model.best_iteration_ == alone.best_iteration_
+    assert model.evals_result_ == alone.evals_result_
+    np.testing.assert_array_equal(model.predict_members(x)[:, 0], alone.predict(x))
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_held_constant_is_unweighted(reg_data, way):
+    x, y, _, _ = reg_data
+    a, b = [held_fit(way, x, y, w) for w in (None, np.full(len(y), .3))]
+    if way == "cross":
+        assert a.oof_score_ == b.oof_score_
+        np.testing.assert_array_equal(a.fold_scores_, b.fold_scores_)
+    assert first(way, a).member_evals_results_ == first(way, b).member_evals_results_
+    np.testing.assert_array_equal(a.predict(x), b.predict(x))
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_legacy_warns_once_and_all_scores_are_unweighted(reg_data, way):
+    x, y, _, _ = reg_data
+    w = np.linspace(.1, 2, len(y))
+    with pytest.warns(UserWarning, match="legacy.*held-out.*without weights.*sample_weight") as ws:
+        fit = held_fit(way, x, y, w, eval_metric=["mae", Legacy()])
+    assert sum("legacy" in str(item.message) for item in ws) == 1
+    if way == "cross":
+        pred = fit.oof_prediction_
+        assert fit.oof_score_ == pytest.approx(metrics.mean_absolute_error(y, pred))
+        for score, (_, held) in zip(fit.fold_scores_, fit.splits_, strict=True):
+            assert score == pytest.approx(metrics.mean_absolute_error(y[held], pred[held]))
+    model = first(way, fit)
+    _, held = first_split(way, fit, y, w)
+    expected = metrics.mean_absolute_error(y[held], model.predict_members(x[held])[:, 0])
+    assert model.best_score_ == pytest.approx(expected)
+
+
+def test_vectorized_folds_keep_their_own_weights(reg_data):
+    x, y, _, _ = reg_data
+    y = y > 0
+    w = np.linspace(.2, 2, len(y))
+    w[0] = 0
+    model = mlp.MasaClassifier(**NET, validation_folds=2, n_ens=2, restore_best=True,
+                               ens_mode="vectorized", class_weight={1: 3}).fit(x, y, w)
+    assert model.validation_folds_[0, 0] == -1
+    for j, score in enumerate(model.best_scores_):
+        held = model.validation_folds_[0] == j
+        p = model.oof_prediction_[held, 1]
+        assert score == pytest.approx(metrics.log_loss(y[held], p, sample_weight=w[held]))
+
+
+@pytest.mark.parametrize("fraction", [None, .25])
+def test_cross_fit_scores_positive_rows_and_predicts_every_row(reg_data, fraction):
+    x, y, _, _ = reg_data
+    w = np.linspace(.1, 2, len(y))
+    w[::5] = 0
+    est = mlp.MasaRegressor(**NET, validation_fraction=fraction, restore_best=True,
+                            eval_metric="mae")
+    fit = mlp.cross_fit(est, x, y, sample_weight=w, cv=2)
+    pred = fit.oof_prediction_
+    assert np.isfinite(pred).all()
+    assert fit.oof_score_ == pytest.approx(metrics.mean_absolute_error(y, pred, sample_weight=w))
+    for i, (train, held) in enumerate(fit.splits_):
+        expected = metrics.mean_absolute_error(y[held], pred[held], sample_weight=w[held])
+        assert fit.fold_scores_[i] == pytest.approx(expected)
+        if fraction:
+            model = fit.estimators_[i]
+            _, rows = model._hold_out_indices(y[train], w[train])
+            valid = train[rows]
+            score = metrics.mean_absolute_error(y[valid], model.predict(x[valid]),
+                                                sample_weight=w[valid])
+            assert model.best_score_ == pytest.approx(score)
+
+
+def test_fraction_checkpoint_detects_only_validation_weights_changed(reg_data, tmp_path):
+    x, y, _, _ = reg_data
+    model = mlp.MasaRegressor(**NET, validation_fraction=.25, restore_best=True)
+    _, held = model._hold_out_indices(y, None)
+    model.fit(x, y, checkpoint_dir=tmp_path)
+    w = np.ones(len(y))
+    w[held[0]] = 2
+    with pytest.raises(ValueError, match="another fit"):
+        model.fit(x, y, w, checkpoint_dir=tmp_path)
+
+
+def test_survival_fraction_keeps_a_pair(reg_data, recwarn):
+    x, y, _, _ = reg_data
+    w = np.linspace(.1, 2, len(y))
+    target = np.c_[abs(y), y > 0]
+    est = mlp.MasaSurvival(**NET, restore_best=True, validation_fraction=.3)
+    train, held = est._hold_out_indices(target, w)
+    est.fit(x, target, w)
+    assert not recwarn
+    other = mlp.MasaSurvival(**NET, restore_best=True)
+    other.fit(x[train], target[train], w[train], eval_set=[(x[held], target[held])])
+    assert est.evals_result_ == other.evals_result_
+    np.testing.assert_array_equal(est.predict(x), other.predict(x))
+
+
+def test_realpack_fraction_still_uses_first_explicit_set(reg_data):
+    x, y, u, v = reg_data
+    est = mlp.MasaRegressor(**NET, validation_fraction=.2)
+    pack = mlp.RealPackRegressor(est, n_members=2, top_k=1, selection="greedy",
+                                 member_params=[{}, {"learning_rate": .01}], random_state=7)
+    with pytest.raises(ValueError, match="eval_set"):
+        pack.fit(x, y, eval_set=[])
+    w = np.linspace(.1, 2, len(v))
+    pack.fit(x, y, np.arange(len(y)), eval_set=[(u, v, w), (u, -v)])
+    scores = [metrics.mean_squared_error(v, p, sample_weight=w)
+              for p in pack.candidates_.predict_members(u).T]
+    assert pack.selected_indices_ == [np.argmin(scores)]
+    np.testing.assert_allclose(pack.candidates_.best_scores_, np.sqrt(scores), rtol=1e-6)
+
+
+def test_plain_metric_keeps_one_direction_warning(reg_data, recwarn):
+    def distance(y, p):
+        return np.mean(abs(y - p))
+
+    x, y, _, _ = reg_data
+    held_fit("fraction", x, y, np.arange(len(y)), eval_metric=distance)
+    assert sum("direction" in str(w.message) for w in recwarn) == 1
+    assert sum("distance" in str(w.message) for w in recwarn) == 1
+
+
+def test_fraction_counts_small_positive_weights_as_rows(reg_data):
+    x, y, _, _ = reg_data
+    w = np.zeros(len(y))
+    w[:30] = np.linspace(1e-10, 2e-10, 30)
+    with pytest.warns(UserWarning, match="only 9 rows"):
+        held_fit("fraction", x, y, w)
+
+
+@pytest.mark.parametrize("options", [dict(snapshots=[1, 4, 8]),
+                                     dict(early_stopping_rounds=2, epoch_selection="ensemble")])
+def test_fraction_uses_raw_weights_for_member_and_ensemble_selection(reg_data, options):
+    x, y, _, _ = reg_data
+    y = y > 0
+    w = np.linspace(.1, 2, len(y))
+    opts = dict(NET, **options, restore_best=True, class_weight={1: 3},
+                n_ens=2, ens_mode="vectorized")
+    model = mlp.MasaClassifier(**opts, validation_fraction=.3)
+    train, held = model._hold_out_indices(y, w)
+    model.fit(x, y, w[:, None])
+    other = mlp.MasaClassifier(**opts).fit(x[train], y[train], w[train],
+                                          eval_set=[(x[held], y[held], w[held])])
+    assert model.member_evals_results_ == other.member_evals_results_
+    assert model.snapshot_weights_ == other.snapshot_weights_
+    assert model.best_iterations_ == other.best_iterations_
+    np.testing.assert_array_equal(model.predict_proba(x), other.predict_proba(x))

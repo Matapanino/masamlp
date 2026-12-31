@@ -150,12 +150,13 @@ def test_weights_go_with_their_rows_and_rows_without_weight_choose_nothing(table
     train, held = next(KFold(2).split(X))
     seen = held[weight[held] > 0]
     one = clone(est).fit(
-        X.iloc[train], y[train], weight[train], eval_set=[(X.iloc[seen], y[seen])]
+        X.iloc[train], y[train], weight[train], eval_set=[(X.iloc[seen], y[seen], weight[seen])]
     )
     np.testing.assert_array_equal(fitted.estimators_[0].predict(X), one.predict(X))
     assert np.isfinite(fitted.oof_prediction_).all()
-    error = (fitted.oof_prediction_ - y)[weight > 0]
-    assert fitted.oof_score_ == pytest.approx(np.sqrt(np.mean(error**2)), rel=1e-6)
+    error = fitted.oof_prediction_ - y
+    rmse = np.sqrt(np.average(error**2, weights=weight))
+    assert fitted.oof_score_ == pytest.approx(rmse, rel=1e-6)
 
 
 def test_the_score_is_the_first_metric_of_the_estimator(table):

@@ -93,7 +93,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   model that learns from `oof_prediction_` meets the labels there in part. Neither happens
   without these options, nor with a `validation_fraction` on the estimator: every fold then chooses
   on this share of its own training rows, which costs it these rows.
-  `sample_weight` counts in the training only, but rows of weight 0 are not scored.
+  With a `sample_weight` the held-out rows choose and score with [their weights](parameters.md#weights-of-validation-rows),
+  except for a `MasaSurvival`, where all rows with a positive weight count the same.
 - **Columns made from targets.** In all these cases a column of `X` must not be made from the
   targets of all rows, such as a mean per category. Make such a column for each fold, from its
   training rows alone, and fit the folds one by one with `cv=[(train, held_out)]`.

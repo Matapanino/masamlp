@@ -90,9 +90,24 @@ model.fit(X_train, y_train, sample_weight=w_train, eval_set=[(X_valid, y_valid, 
   [TreeMix](#treemixclassifier--treemixregressor), which trains on both tables in the end.
 - **A metric of your own** needs a `sample_weight` argument for this, as the metrics of scikit-learn have. Without
   one, `fit` stops with an error before it trains.
-- **Rows that the estimator holds out itself**, by `validation_fraction`, `validation_folds` or in `cross_fit`, are
-  scored without weights, except those of weight 0. To weight them, split the table yourself.
-- **Not for survival models:** `MasaSurvival` and `CompetingRisks` take pairs only.
+- **Rows that the estimator holds out itself**, by `validation_fraction`, `validation_folds` or in `cross_fit`, keep
+  the weights they have in `sample_weight`. A `class_weight` does not count in the metrics. With a metric of your own
+  that takes no `sample_weight`, these rows are scored without weights, and a warning says so.
+- **Not for survival models:** `MasaSurvival` and `CompetingRisks` take pairs only, and score the rows they hold out
+  without weights.
+
+**When to use weights at all.** They help if the chance of a row to be in your table depended on its target, and
+the rows you will predict come evenly. We drew rows of 41 public tables in this way, some always and the others one
+time in five, gave the latter a weight of 5, and tested on evenly drawn rows. The fits had about 5,000 rows,
+validation included:
+
+| What the chance of a row depended on | Test loss of TreeMix with weights, against none | Better on |
+|---|---|---|
+| The target | 18% lower on average: 28% with classes, 2% with numbers. On the worst table 34% higher | 38 of 41 |
+| One other column, which the model sees | 1.5% higher on average. On the worst table 25% higher | 10 of 41 |
+
+So leave them out in the second case: the model learns from the column itself, and weights only make fewer rows
+count. We did not measure stronger weights than 1 to 5.
 
 `tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
 leaves itself out during training, but `predict` does not know which rows it was trained on.

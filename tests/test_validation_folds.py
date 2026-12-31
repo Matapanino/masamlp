@@ -77,7 +77,7 @@ def test_loop_equals_separate_fits(table, snapshots):
     for j, history in enumerate(est.member_evals_results_):
         held = est.validation_folds_[0] == j
         alone = clone(est).set_params(n_ens=1, validation_folds=None, random_state=7 + j)
-        alone.fit(x[~held], y[~held], w[~held], eval_set=[(x[held], y[held])])
+        alone.fit(x[~held], y[~held], w[~held], eval_set=[(x[held], y[held], w[held])])
         assert history == alone.evals_result_
         assert est.best_scores_[j] == alone.best_score_
         assert est.best_iterations_[j] == alone.best_iteration_

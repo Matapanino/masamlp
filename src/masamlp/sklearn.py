@@ -83,6 +83,7 @@ from masamlp.core.metrics import (
     AUC,
     BaseMetric,
     NonFiniteError,
+    accepts_weight,
     check_weighted_metric,
     evaluate_metric,
     get_metric,
@@ -417,13 +418,15 @@ class BaseMasaModel(BaseEstimator):
         Even so their curves are not on one scale, and every one is scored alone."""
         return None
 
-    def _score_rows(self, X: Any, y: np.ndarray, pred: np.ndarray) -> float:
+    def _score_rows(
+        self, X: Any, y: np.ndarray, pred: np.ndarray, weight: np.ndarray | None = None
+    ) -> float:
         """The first metric, given what it gets during the fit. ``pred``: what ``predict`` or
         ``predict_proba`` says of the rows ``X``."""
         if hasattr(self, "classes_") and self.out_dim_ == 1:
             pred = pred[:, 1]
         metric = self._resolve_metrics(self.objective_)[0]
-        return evaluate_metric(metric, self._encode_eval_target(y), pred)
+        return evaluate_metric(metric, self._encode_eval_target(y), pred, weight)
 
     def _learn_from_training_rows(
         self, X: Any, y: np.ndarray, weight: np.ndarray | None, *, unwatched: bool
@@ -602,13 +605,16 @@ class BaseMasaModel(BaseEstimator):
                 reduction ``(loss * w).sum() / w.sum()``. The classifier
                 multiplies these by ``class_weight``. None means uniform, and
                 any positive constant vector is canonicalized to the exact
-                unweighted path.
+                unweighted path. For classification and regression, rows held out by
+                ``validation_fraction`` or ``validation_folds`` keep their ``sample_weight``
+                without ``class_weight``. If any metric lacks a ``sample_weight`` keyword,
+                a warning is given and all metrics score those rows without weights.
             eval_set: Optional list of ``(X, y)`` or ``(X, y, sample_weight)`` entries
                 (pairs only for survival), evaluated after every
                 epoch as ``valid_0``, ``valid_1``, ... in ``evals_result_``.
                 The first metric on ``valid_0`` drives early stopping. With
                 soft binary training targets, validation labels must still be
-                hard 0/1 labels. Only explicit validation weights affect metrics.
+                hard 0/1 labels. A pair is always scored without weights.
                 ``tabr``, ``modernnca`` and ``gnn`` find a training row among their
                 training rows, label included. Only the whole training table, in its
                 order, is recognized and scored without that; pass other rows.
@@ -933,12 +939,14 @@ class BaseMasaModel(BaseEstimator):
             # Keep zero-weight placeholders out of transforms that combine rows.
             positive = counts if weight is None else weight > 0
             target = y_enc if is_classifier(self) else self._encode_eval_target(y_arr)
+            scoring = self._held_out_weights(sample_weight)
             for draw in folds:
                 for j in range(k):
                     held = np.flatnonzero(draw == j)
                     splits.append((np.flatnonzero(positive & (draw != j)), held))
                     data = TabularData(train.x_num[held], train.x_cat[held])
-                    eval_sets.append(EvalSet("valid_0", data, target[held]))
+                    we = _score_weight(scoring, held)
+                    eval_sets.append(EvalSet("valid_0", data, target[held], weight=we))
         for sets in ([[es] for es in eval_sets] if splits else [eval_sets]):
             _check_metrics_are_defined(
                 metrics, sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
@@ -1949,9 +1957,26 @@ class BaseMasaModel(BaseEstimator):
                 f"validation_fraction must be a number between 0 and 1, got {fraction!r}"
             )
 
+    def _held_out_weights(self, sample_weight: Any) -> np.ndarray | None:
+        """Keep metric precision and decide once for all folds and scores of this fit."""
+        if sample_weight is None or not (is_classifier(self) or is_regressor(self)):
+            return None
+        w = np.array(sample_weight, dtype=np.float64).reshape(-1)
+        positive = w[w > 0]
+        if np.all(positive == positive[0]):
+            return None
+        spec = self.eval_metric
+        for metric in spec if isinstance(spec, list | tuple) else [spec]:
+            if callable(metric) and not accepts_weight(metric):
+                name = getattr(metric, "name", getattr(metric, "__name__", "custom_metric"))
+                warn(f"eval_metric {name!r}: held-out rows are scored without weights for all "
+                     "metrics. Add a sample_weight keyword argument to the metric")
+                return None
+        return w
+
     def _hold_out(
         self, X: Any, y: np.ndarray, sample_weight: Any, init_model: BaseMasaModel | None = None
-    ) -> tuple[Any, np.ndarray, np.ndarray | None, list[tuple[Any, np.ndarray]]]:
+    ) -> tuple[Any, np.ndarray, np.ndarray | None, list[tuple[Any, ...]]]:
         """The training rows and an ``eval_set`` of ``validation_fraction`` of them."""
         check_consistent_length(len(X), y)
         weight = as_sample_weight(sample_weight, len(y))
@@ -1960,9 +1985,11 @@ class BaseMasaModel(BaseEstimator):
             take = X.iloc
         else:
             take = _as_the_preprocessing_reads(X, init_model)
+        we = _score_weight(self._held_out_weights(sample_weight), held)
+        pair = (take[held], y[held])
         return (
             take[train], y[train], None if weight is None else weight[train],
-            [(take[held], y[held])],
+            [pair if we is None else (*pair, we)],
         )
 
     def _hold_out_indices(self, y, weight):
@@ -2217,6 +2244,14 @@ def _as_the_preprocessing_reads(X: Any, init_model: BaseMasaModel | None) -> np.
     if init_model is not None and not init_model.preprocessor_.times_in_seconds_:
         return np.asarray(X)  # fitted before 0.17, on rows read this way
     return as_matrix(X)
+
+
+def _score_weight(weight: np.ndarray | None, rows: np.ndarray) -> np.ndarray | None:
+    """A fold can be uniform even when the full table is not."""
+    if weight is None:
+        return None
+    w = weight[rows]
+    return None if np.all(w == w[0]) else w
 
 
 def _check_metrics_are_defined(

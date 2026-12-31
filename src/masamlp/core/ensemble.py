@@ -431,11 +431,11 @@ def fit_vectorized(
     separate = train_rows is not None
     if separate:
         # A short fold needs one extra input for vmap, never an extra score.
-        targets = [es.y_metric for es in eval_sets]
+        folds = eval_sets
         pad = nn.utils.rnn.pad_sequence
         data = TabularData(pad([es.data.x_num for es in eval_sets]),
                            pad([es.data.x_cat for es in eval_sets]))
-        eval_sets = [EvalSet("valid_0", data, targets[0])]
+        eval_sets = [EvalSet("valid_0", data, folds[0].y_metric)]
     eval_sets = [es.to(device) for es in eval_sets]
 
     stacked_params, stacked_buffers = stack_module_state(models)
@@ -601,7 +601,7 @@ def fit_vectorized(
         raw = torch.cat(chunks, dim=1)  # (k, n, out)
         preds = {}
         for j in members:
-            own = raw[j, :len(targets[j])] if separate else raw[j]
+            own = raw[j, :len(folds[j].y_metric)] if separate else raw[j]
             pred = prediction_dtype(objective.transform(own), raw).cpu().numpy()
             if pred.ndim == 2 and pred.shape[1] == 1:
                 pred = pred[:, 0]
@@ -654,12 +654,11 @@ def fit_vectorized(
                 mean = to_target(np.mean([preds[j] for j in members], axis=0))
                 shared_score = evaluate_metric(metrics[0], es.y_metric, mean, es.weight)
             for j in members:
+                valid = folds[j] if separate else es
                 pred = to_target(preds[j])
                 for name, metric in zip(metric_names, metrics, strict=True):
                     results[j].evals_result[es.name][name].append(
-                        evaluate_metric(
-                            metric, targets[j] if separate else es.y_metric, pred, es.weight
-                        )
+                        evaluate_metric(metric, valid.y_metric, pred, valid.weight)
                     )
         if stoppers is not None:
             name0, metric0 = eval_sets[0].name, metrics[0].name
