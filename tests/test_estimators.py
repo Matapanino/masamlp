@@ -75,13 +75,16 @@ def test_zero_rows(kind, method):
             model.score(X[:0], y[:0])
 
 
-@pytest.mark.parametrize("table", [None, 3.0, scipy.sparse.eye(8, format="csr")])
-def test_what_is_no_table(table):
+@pytest.mark.parametrize("table, message", [
+    (None, "X must be 2-D"), (3.0, "X must be 2-D"),
+    (scipy.sparse.eye(8, format="csr"), "sparse input is not supported"),
+])  # fmt: skip
+def test_what_is_no_table(table, message):
     X, y = np.arange(8)[:, None], np.arange(8) % 2
     model = MasaClassifier(device="cpu", n_epochs=1)
-    with pytest.raises(ValueError, match="X must be 2-D"):
+    with pytest.raises(ValueError, match=message):
         model.fit(table, y)
-    with pytest.raises(ValueError, match="X must be 2-D"):
+    with pytest.raises(ValueError, match=message):
         model.fit(X, y).predict(table)
 
 
