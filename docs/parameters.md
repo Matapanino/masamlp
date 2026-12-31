@@ -109,7 +109,31 @@ validation included:
 | One other column, which the model sees | 1.5% higher on average. On the worst table 25% higher | 10 of 41 |
 
 So leave them out in the second case: the model learns from the column itself, and weights only make fewer rows
-count. We did not measure stronger weights than 1 to 5.
+count. We did not measure stronger weights than 1 to 5 for a target of numbers or for another column.
+
+**If only the class decided** which rows are in your table, there is something better than weights. Say you kept all
+rows of the rare class and one in five of the others. Train without weights, and divide the probabilities by the
+share of each class that you kept:
+
+```python
+kept = {"yes": 1.0, "no": 0.2}  # the share of each class that is in your table
+p = model.fit(X, y).predict_proba(X_new) / [kept[c] for c in model.classes_]
+p /= p.sum(axis=1, keepdims=True)
+labels = model.classes_[p.argmax(axis=1)]  # `predict` does not know of the division
+```
+
+On 25 public datasets (8,000 rows before some were left out), the test loss of TreeMix against TreeMix with weights:
+
+| Kept of the common classes | On average | Median | Better on | Worst dataset |
+|---|---|---|---|---|
+| One row in two | 0.6% lower | 0.2% lower | 15 of 25 | 2.0% higher |
+| One in five | 2.8% lower | 1.2% lower | 20 of 25 | 1.1% higher |
+| One in ten | 5.7% lower | 1.7% lower | 19 of 25 | 1.2% higher |
+
+One RealMLP gained less: 1.9% on average with one row in five and 1.6% with one in ten, where the worst dataset had
+5.9% more. With one in two it gained nothing, and the worst had 5.3% more. If you do not know the shares that you
+kept, but the shares of the classes among the rows to predict, multiply by these and divide by the shares in your
+table instead. That did as well.
 
 `tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
 leaves itself out during training, but `predict` does not know which rows it was trained on.

@@ -22,6 +22,9 @@ Guide:
 
 - [When weights help](docs/parameters.md#weights-of-validation-rows): if the chance of a row depended on its target,
   not if it depended on a column that the model sees.
+- [If you left out rows of the common classes](docs/parameters.md#weights-of-validation-rows), train without weights
+  and divide the probabilities by the share of each class that you kept. With one row in five kept, the test loss of
+  TreeMix was 2.8% lower on average than with weights (median 1.2%) and lower on 20 of 25 datasets.
 
 ## 0.24 (unreleased)
 
