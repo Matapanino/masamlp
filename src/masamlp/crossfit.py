@@ -41,6 +41,7 @@ from masamlp.sklearn import (
     _as_the_preprocessing_reads,
     _score_weight,
     _stratified_draw,
+    _uneven,
 )
 from masamlp.survival import GAPS
 from masamlp.treemix import _TreeMix
@@ -270,6 +271,7 @@ def cross_fit(
                 "checkpoint_dir with validation_fraction needs a random_state: without one, every "
                 "call sets other rows aside"
             )
+    scoring = estimator._held_out_weights(sample_weight)
     while splits is not own:  # again if another process was first to begin, with other folds
         own = splits
         _check_splits(own, weight, groups, len(y), missing)
@@ -279,7 +281,7 @@ def cross_fit(
                 _set_aside(estimator, y, labels, weight, groups, train, seeds and seeds[i])
                 for i, (train, _) in enumerate(own)
             ]
-        _check_fits(fits, estimator, y, weight, classes, start, groups)
+        _check_fits(fits, estimator, y, weight, classes, start, groups, scoring)
         learned = [(train, held) for (train, _), (_, held) in zip(fits, own, strict=True)]
         there = np.ones(len(y)) if weight is None else weight.copy()
         there[missing] = 0
@@ -295,7 +297,6 @@ def cross_fit(
             "give the subject of every row as groups",
         )
 
-    scoring = estimator._held_out_weights(sample_weight)
     take = X.iloc if isinstance(X, pd.DataFrame) else X
     fitted = CrossFitted()
     estimators, preds, scores = [None] * len(splits), [None] * len(splits), np.empty(len(splits))
@@ -741,6 +742,7 @@ def _check_fits(
     classes: np.ndarray | None,
     start: BaseMasaModel | None,
     groups: np.ndarray | None,
+    scoring: np.ndarray | None,
 ) -> None:
     """Find what would stop a later fold, or spoil its predictions, before the first fit. Each
     has the rows to train on and those to choose the epoch on."""
@@ -781,7 +783,8 @@ def _check_fits(
                     f"on, {why[0]}, so it cannot select the best epoch; {why[1]}, or use other "
                     "folds"
                 )
-            if less := est._too_few(seen, None if groups is None else groups[valid]):
+            less = est._too_few(seen, None if groups is None else groups[valid])
+            if less := less or _uneven(None if scoring is None else scoring[valid]):
                 few[i] = less
     if gaps:
         others = f" ({len(gaps)} of {len(fits)} folds have such times)" if len(gaps) > 1 else ""

@@ -23,5 +23,6 @@ def test_the_examples_of_a_guide_run(guide, monkeypatch, tmp_path):
     names = {}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        warnings.filterwarnings("error", message=".*scored without weights")
         for line, block in blocks:  # an error names the line of the guide
             exec(compile("\n" * line + block, guide, "exec"), names)

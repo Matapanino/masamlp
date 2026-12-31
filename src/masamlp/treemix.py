@@ -223,6 +223,7 @@ class _TreeMix(BaseEstimator):
                 "numbers use TreeMixRegressor"
             )
         w = None if sample_weight is None else row_weights(sample_weight, len(y), "training")
+        given = eval_set is not None
         if eval_set is None:
             if self.validation_fraction is None:
                 raise ValueError(
@@ -265,9 +266,9 @@ class _TreeMix(BaseEstimator):
             raise ValueError("xrfm must be 'auto', True or False")
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
-            return self._fit(X, y, valid, yv, w, wv)
+            return self._fit(X, y, valid, yv, w, wv, given)
 
-    def _fit(self, X, y, valid, yv, w, wv):
+    def _fit(self, X, y, valid, yv, w, wv, given):
         lgb = _lightgbm()
         classifier = self._task == "classification"
         kind = MasaClassifier if classifier else MasaRegressor
@@ -290,6 +291,12 @@ class _TreeMix(BaseEstimator):
                 "the refit repeats the epochs that validate best: keep snapshots or "
                 "early_stopping_rounds in network_params, or set restore_best=True"
             )
+        if given and wv is not None and np.ptp(wv) and (name := net._metric_without_weight()):
+            raise ValueError(  # now, not after the trees
+                f"eval_metric {name!r} in network_params needs an optional sample_weight=None "
+                "argument. Add it to the metric, or leave out both weight vectors"
+            )
+        scoring = wv if given else net._held_out_weights(wv)
         if classifier:
             _, yt = net._setup_target(y)
             target = net._encode_eval_target(yv)
@@ -352,7 +359,7 @@ class _TreeMix(BaseEstimator):
 
         start = perf_counter()
         net._takes_cross_fit = False  # so its warnings do not advise that
-        net.fit(X, y, sample_weight=w, eval_set=[(valid, yv, wv)])
+        net.fit(X, y, sample_weight=w, eval_set=[(valid, yv, scoring)])
         p = predict(net)
         report("network", start, p)
         s = _share(p, q, loss)

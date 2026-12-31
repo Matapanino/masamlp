@@ -218,8 +218,9 @@ from masamlp import MasaRegressor, make_metric
 def loss(y_true, raw):          # a number for each row. Both are (rows, targets), standardized
     return (torch.where(raw < y_true, 4.0, 1.0) * (raw - y_true) ** 2).mean(dim=1)
 
-def cost(y_true, pred):         # the same as one number for all rows, in the units of the target
-    return np.mean(np.where(pred < y_true, 4.0, 1.0) * (pred - y_true) ** 2)
+def cost(y_true, pred, sample_weight=None):     # one number for all rows, in the units of the target
+    rows = np.where(pred < y_true, 4.0, 1.0) * (pred - y_true) ** 2
+    return np.average(rows, weights=sample_weight)
 
 X_num, y_num = load_diabetes(return_X_y=True, as_frame=True)
 reg = MasaRegressor(**realmlp_td_params("regression"), objective=loss,
@@ -238,7 +239,7 @@ reg.evals_result_["valid_0"]["cost"]    # after every epoch
   by the balanced accuracy (KI-012).
 - **Weights** multiply the loss of each row, and `class_weight="balanced"` does so by class. The
   probabilities then lean towards the classes that weigh more. Rows held out by `validation_fraction` keep their
-  `sample_weight` in the metrics. An `eval_set` [needs its own](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#weights-of-validation-rows): `eval_set=[(X_valid, y_valid, w_valid)]`.
+  `sample_weight` in the metrics, if your own metrics take it, like `cost`. An `eval_set` [needs its own](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#weights-of-validation-rows): `eval_set=[(X_valid, y_valid, w_valid)]`.
   Give `sample_weight` to `refit` again: it does not remember them.
 
 ## Survival times

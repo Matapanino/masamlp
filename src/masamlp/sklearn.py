@@ -952,7 +952,7 @@ class BaseMasaModel(BaseEstimator):
                 metrics, sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
             )
         for i, es in enumerate(eval_sets if splits else eval_sets[:1]):
-            if selects_epoch and (few := self._too_few(es.targets())):
+            if selects_epoch and (few := self._too_few(es.targets()) or _uneven(es.weight)):
                 if splits:
                     warn(f"the fold of member {i} has {few}. Use fewer validation_folds")
                 else:
@@ -1965,14 +1965,19 @@ class BaseMasaModel(BaseEstimator):
         positive = w[w > 0]
         if np.all(positive == positive[0]):
             return None
+        if name := self._metric_without_weight():
+            warn(f"eval_metric {name!r}: held-out rows are scored without weights for all "
+                 "metrics. Add an optional sample_weight=None argument to the metric")
+            return None
+        return w
+
+    def _metric_without_weight(self) -> str | None:
+        """The name of a metric of the user's own that takes no weights."""
         spec = self.eval_metric
         for metric in spec if isinstance(spec, list | tuple) else [spec]:
             if callable(metric) and not accepts_weight(metric):
-                name = getattr(metric, "name", getattr(metric, "__name__", "custom_metric"))
-                warn(f"eval_metric {name!r}: held-out rows are scored without weights for all "
-                     "metrics. Add a sample_weight keyword argument to the metric")
-                return None
-        return w
+                return getattr(metric, "name", getattr(metric, "__name__", "custom_metric"))
+        return None
 
     def _hold_out(
         self, X: Any, y: np.ndarray, sample_weight: Any, init_model: BaseMasaModel | None = None
@@ -2252,6 +2257,21 @@ def _score_weight(weight: np.ndarray | None, rows: np.ndarray) -> np.ndarray | N
         return None
     w = weight[rows]
     return None if np.all(w == w[0]) else w
+
+
+def _uneven(weight: np.ndarray | None) -> str | None:
+    """Says so if a few rows hold so much of the weight that they alone choose the epoch: by the
+    effective number of rows, which for equal weights is their number."""
+    if weight is None:
+        return None
+    w = weight / weight.max()
+    n = w.sum() ** 2 / (w @ w)
+    if n >= 10:
+        return None
+    return (
+        f"only the weight of about {n:.0f} equal {'row' if n < 1.5 else 'rows'}, because a few "
+        "rows hold most of it: too few to be sure of the best epoch"
+    )
 
 
 def _check_metrics_are_defined(

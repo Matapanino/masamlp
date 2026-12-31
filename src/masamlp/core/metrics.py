@@ -265,8 +265,8 @@ def accepts_weight(metric: Callable) -> bool:
 def check_weighted_metric(metric: BaseMetric) -> None:
     if not accepts_weight(metric):
         raise ValueError(
-            f"eval_metric {metric.name!r} needs a sample_weight keyword argument for weighted "
-            "validation. Add it to the metric or pass (X, y) pairs"
+            f"eval_metric {metric.name!r} needs an optional sample_weight=None argument for "
+            "weighted validation. Add it to the metric or pass (X, y) pairs"
         ) from None
 
 
@@ -310,8 +310,8 @@ def make_metric(
     Args:
         fn: ``(y_true, y_pred) -> float``. ``y_pred`` is on the prediction
             scale (probabilities for classification, original-scale values
-            for regression). For weighted validation, accept a
-            ``sample_weight`` keyword argument.
+            for regression). For weighted validation, accept an optional
+            ``sample_weight=None`` argument.
         name: Key used in ``evals_result_``; defaults to ``fn.__name__``.
         minimize: False for greater-is-better metrics — this drives the early
             stopping direction.

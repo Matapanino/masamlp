@@ -86,7 +86,10 @@ def check_pairs(eval_set: Any, *, survival: bool = False) -> None:
     if issparse(X) or getattr(X, "ndim", 0) == 2 or (
         isinstance(X, list) and len(X) > 3  # no (X, y), nor (X, y, weight)
     ) or (hasattr(y, "__iter__") and np.ndim(next(iter(y), ())) == 0):
-        raise ValueError("eval_set needs a list of pairs. Pass eval_set=[(X_valid, y_valid)]")
+        weights = ", w_valid" if len(eval_set) == 3 and not survival else ""
+        raise ValueError(
+            f"eval_set needs a list of pairs. Pass eval_set=[(X_valid, y_valid{weights})]"
+        )
 
 
 def count_rows(X: Any) -> int:

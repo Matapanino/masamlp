@@ -88,8 +88,10 @@ model.fit(X_train, y_train, sample_weight=w_train, eval_set=[(X_valid, y_valid, 
   rows, a row of weight 0 like none. Only the ratios within one table matter.
 - **They never train.** `sample_weight` does that. Each works without the other, except in
   [TreeMix](#treemixclassifier--treemixregressor), which trains on both tables in the end.
-- **A metric of your own** needs a `sample_weight` argument for this, as the metrics of scikit-learn have. Without
-  one, `fit` stops with an error before it trains.
+- **A metric of your own** needs an optional argument `sample_weight=None` for this, as the metrics of scikit-learn
+  have. Without one, `fit` stops with an error before it trains.
+- **A few rows with nearly all the weight** choose the epoch alone. `fit` and `cross_fit` warn if the weights count
+  like fewer than ten equal rows, `w.sum() ** 2 / (w ** 2).sum()`.
 - **Rows that the estimator holds out itself**, by `validation_fraction`, `validation_folds` or in `cross_fit`, keep
   the weights they have in `sample_weight`. A `class_weight` does not count in the metrics. With a metric of your own
   that takes no `sample_weight`, these rows are scored without weights, and a warning says so.
@@ -1839,6 +1841,7 @@ estimator predicts the same as that code with the same `random_state`.
 - **Weights:** `fit(X, y, sample_weight=w)` with a `validation_fraction` gives the held-out rows theirs. With an
   `eval_set` it needs `eval_set=[(X_valid, y_valid, w_valid)]` on the same scale, because the refits train on
   both tables. The weights count in every fit, in the epochs, the number of trees and the shares.
+  An `objective` of your own in `tree_params` gets them only as a third argument, `(y_true, y_pred, weight)`.
 - **Not in it:** soft labels and several target columns. A `class_weight` in `network_params` or `tree_params` weights only that model,
   and the shares are still chosen by the loss without it.
 

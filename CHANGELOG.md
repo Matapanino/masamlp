@@ -10,6 +10,7 @@ Before you upgrade:
   and 5), a RealMLP that chose its epochs in this way had a test loss 4% lower on average and lower on 38. All of
   that came from rows drawn by their target (8%). Drawn by another column, the average was the same, and the worst
   table had 15% more. To score without weights, split the table yourself and pass `eval_set=[(X_valid, y_valid)]`.
+  In `cross_fit`, a metric of your own without a `sample_weight` argument does the same.
 
 New:
 

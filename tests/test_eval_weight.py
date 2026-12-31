@@ -1,5 +1,6 @@
 """Weights on explicit and automatically held-out validation rows."""
 
+import warnings
 from functools import partial
 
 import numpy as np
@@ -400,3 +401,51 @@ def test_fraction_uses_raw_weights_for_member_and_ensemble_selection(reg_data, o
     assert model.snapshot_weights_ == other.snapshot_weights_
     assert model.best_iterations_ == other.best_iterations_
     np.testing.assert_array_equal(model.predict_proba(x), other.predict_proba(x))
+
+
+UNEVEN = "only the weight of about 1 equal row"
+
+
+def test_warns_if_one_row_holds_the_weight(reg_data):
+    x, y, u, v = reg_data
+    w = np.r_[1e6, np.ones(len(v) - 1)]
+    with pytest.warns(UserWarning, match=UNEVEN):
+        mlp.MasaRegressor(**NET, restore_best=True).fit(x, y, eval_set=[(u, v, w)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # one row in five weighs 5 times as much
+        mlp.MasaRegressor(**NET, restore_best=True).fit(
+            x, y, eval_set=[(u, v, np.where(np.arange(len(v)) % 5, 1, 5))])
+
+
+@pytest.mark.parametrize("own", [None, mlp.make_metric(lambda y, p: 0., "legacy", True)])
+def test_cross_fit_warns_once_of_uneven_weights_that_choose(reg_data, own):
+    x, y, _, _ = reg_data
+    w = np.r_[1e6, np.ones(len(y) - 1)]
+    with warnings.catch_warnings(record=True) as given:
+        warnings.simplefilter("always")
+        mlp.cross_fit(mlp.MasaRegressor(**NET, restore_best=True, eval_metric=own), x, y,
+                      sample_weight=w, cv=2)
+    assert sum(UNEVEN in str(g.message) for g in given) == (own is None)
+
+
+def test_triple_without_the_list_keeps_its_weights_in_the_advice(reg_data):
+    x, y, u, v = reg_data
+    with pytest.raises(ValueError, match=r"\[\(X_valid, y_valid, w_valid\)\]"):
+        mlp.MasaRegressor(**NET).fit(x, y, eval_set=(u, v, np.arange(len(v))))
+
+
+def test_treemix_with_a_metric_without_weights(reg_data, monkeypatch):
+    lightgbm = pytest.importorskip("lightgbm")
+    x, y, u, v = reg_data
+    w = np.linspace(.2, 2, len(y))
+    params = {**NET, "eval_metric": mlp.make_metric(lambda y, p: 0., "legacy", True),
+              "restore_best": True, "snapshots": None, "early_stopping_rounds": None}
+    for name in ("device", "random_state"):
+        params.pop(name, None)
+    mix = mlp.TreeMixRegressor(network_params=params, tree_params={"n_estimators": 5},
+                               xrfm=False, device="cpu")
+    with pytest.warns(UserWarning, match="legacy.*without weights"):
+        clone(mix).set_params(validation_fraction=.3).fit(x, y, w)
+    monkeypatch.setattr(lightgbm.LGBMRegressor, "fit", lambda *a, **k: pytest.fail("trained"))
+    with pytest.raises(ValueError, match="legacy.*network_params"):
+        mix.fit(x, y, w, eval_set=[(u, v, np.arange(1, len(v) + 1))])
