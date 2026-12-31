@@ -95,7 +95,7 @@ settings](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#tre
   10,000 training rows. On 14 tables with [15,000 and 37,500](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables)
   it was 5.0% lower (2.4%).
 - With the `xrfm`: 8.5% lower on the 42 (3.8%) and 16.0% on the 22 (7.6%), or 8.5% without the three best of
-  these. With more than 4,000 rows its two fits take a third longer than the rest together. `xrfm=False` leaves it out.
+  these. With more than 4,000 rows its two fits take longer than the rest together. `xrfm=False` leaves it out.
 - To correct its probabilities with [a temperature](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss),
   set rows aside before the fit.
 

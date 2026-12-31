@@ -73,7 +73,9 @@ def _guide(classifier, X, y, n, new, settings):
     if n > 4000 and losses[k] > 0.995 * losses[0]:
         k = 0
 
-    net_all = net.refit(X, y)
+    net_all = net
+    if n <= 4000 or not share or loss(p_two) <= 0.995 * loss(p_trees):
+        net_all = net.refit(X, y)
     rounds = ceil(trees.best_iteration_ * len(X) / n)
     trees_all = tree(**{**trees.get_params(), "n_estimators": rounds}).fit(X, y)
     r = 0.75 if n > 3000 else 0.5
@@ -210,6 +212,34 @@ def test_tree_alone_skips_network_refit(monkeypatch):
     weights, calls = _stub_fit(monkeypatch, 60, trees=0)
     assert list(weights) == ["trees", "trees_refit"]
     assert "network_refit" not in calls
+
+
+@pytest.mark.parametrize("n,mixed,again", [(4000, .996, True), (4001, .996, False),
+                                           (4001, .99, True)])
+def test_network_that_adds_little_to_the_trees_keeps_its_first_fit(monkeypatch, n, mixed, again):
+    # The trees have the loss 1 and the share 3/4.
+    weights, calls = _stub_fit(monkeypatch, n, net=-3 - 4 * mixed, trees=1, xrfm=False)
+    assert ("network_refit" in calls) == ("network_refit" in weights) == again
+    assert weights["network"] == (.0625 if again else .25)
+    assert "trees_refit" in calls
+
+
+def test_first_fit_alone_predicts_after_loading(monkeypatch, tmp_path):
+    _shares(monkeypatch, .5)
+    x, y = _rows()
+    model = _small(xrfm=False).fit(x, y)
+    assert "network_refit" in model.weights_
+    del model.models_["network_refit"]
+    model.weights_["network"] += model.weights_.pop("network_refit")
+    model.save_model(tmp_path / "mix")
+    trees = [model.models_[name] for name in ("trees", "trees_refit")]
+    table = mlp.treemix._trees(pd.DataFrame(x), [], model._held, trees[0].pandas_categorical)
+    r = model.weights_["trees_refit"] / .5
+    expected = .5 * model.models_["network"].predict_proba(x) + .5 * sum(
+        w * model._tree_prediction(t, table) for w, t in zip((1 - r, r), trees, strict=True))
+    for mix in (model, mlp.TreeMixClassifier.load_model(tmp_path / "mix")):
+        assert list(mix.models_) == ["network", "trees", "trees_refit"]
+        np.testing.assert_allclose(mix.predict_proba(x), expected, rtol=1e-6)
 
 
 def test_kernel_share_after_trees(monkeypatch):

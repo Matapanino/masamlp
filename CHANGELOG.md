@@ -16,6 +16,10 @@ New:
   chosen on validation rows, and trained again on all rows. Pass an `eval_set`, or let `validation_fraction` draw
   these rows, as `cross_val_score` needs. LightGBM is not installed with masaMLP:
   `pip install "masamlp[trees]"`.
+- [The recipe](docs/parameters.md#after-a-refit) with more than 4,000 training rows skips the refit of a network
+  that adds little to the trees. On 14 public tables with 15,000 and 37,500 training rows it took 0.74 times as
+  long, with the same test loss on average and 0.1% more on the worst. [For numbers](docs/parameters.md#large-tables)
+  the settings for large tables halve the time once more.
 
 Fixed:
 

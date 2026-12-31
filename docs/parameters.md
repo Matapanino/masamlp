@@ -441,10 +441,18 @@ each), by rules that were fixed before the fits. The figure of a table is the me
 - **Is the network worth its time beside trees?** On most of these tables it lowers the loss a little, on a
   few a lot: by 51% and 22% on two, by 6% on a third and by at most 1.8% on the others. On one CPU core and
   37,500 training rows a network took 9 minutes on average, its refit 10, and LightGBM 11 and 9 seconds.
-- **Keep the 256 epochs, batches of 256 and layers of 256 of the preset if you have the time.** The settings
-  above took 0.56 times as long. In the recipe they were as good in the median and at most 0.7% worse on 13
-  tables, but 15% worse on the last, which has seven classes. Alone, that network was 1.6% worse on
-  average, 0.1% in the median and 21% on the same table.
+- **For numbers, take the settings above in the recipe too.** On the 6 of these tables with numbers as the target
+  (two new splits, and again a rule fixed before) the recipe with them took 0.52 times as long as with the preset.
+  The test loss was 0.1% lower on average and 0.1% higher on the worst table.
+  In one `fit`: `TreeMixRegressor(network_params=dict(n_epochs=32, batch_size=1024,
+  model_params={"hidden_sizes": (512, 512, 512)}))`.
+- **For classes, keep the 256 epochs, batches of 256 and layers of 256 of the preset if you have the time.** On
+  all 14 tables the settings above took 0.56 times as long. In the recipe they were as good in the median and at
+  most 0.7% worse on 13 tables, but 15% worse on the last, which has seven classes. Alone, that network was
+  1.6% worse on average, 0.1% in the median and 21% on the same table.
+- **For numbers and little time, LightGBM and its refit alone** had a test loss 0.4% higher on average than the
+  recipe on these 6 tables, and 2.0% on the worst, in 2.4% of its time on one CPU core. For classes this
+  is no advice: on two of the 8 tables the loss was 27% and 68% higher.
 - **Leave out the `xrfm` above 10,000 training rows.** With 15,000 it lowered the loss on 4 of the 14
   tables, by 0.2% to 8.2%, raised it by 1.7% on one and got no share on the others. Its two fits took
   longer than those of the network.
@@ -781,7 +789,10 @@ if len(X_train) <= 10_000:
     if len(X_train) > 4000 and losses[share_kernel] > 0.995 * losses[0]:
         share_kernel = 0                                # not worth the second fit
 
-net_all = net.refit(X, y)
+net_all = net
+mixed, alone = (log_loss(y_valid, (1 - s) * p_net + s * p_trees) for s in (share, 1))
+if len(X_train) <= 4000 or not share or mixed <= 0.995 * alone:   # not where the network adds little
+    net_all = net.refit(X, y)
 rounds = ceil(trees.best_iteration_ * len(X) / len(X_train))      # more rows, more trees
 trees_all = LGBMClassifier(**{**trees.get_params(), "n_estimators": rounds}).fit(X, y)
 r = 0.75 if len(X_train) > 3000 else 0.5                          # share of the refits
@@ -798,7 +809,8 @@ if share_kernel:                                                  # its second f
     proba = (1 - share_kernel) * proba + share_kernel * kernel_all.predict_proba(X_new)
 ```
 
-For numbers compare root mean squared errors, or 0.99 instead of 0.995 with squared errors.
+For numbers compare root mean squared errors, or 0.99 instead of 0.995 with squared errors. With a share of 1
+for the trees the network does not predict, and needs no refit.
 
 We found this recipe on 42 public tables with up to 10,000 training rows and then tried it on 22 others,
 once with 4,200 to 10,000 training rows and once cut to 2,000. The test loss against the
@@ -839,6 +851,12 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
   in 31 of these its best share was 0. In the other 31, skipping the second fit raised the test loss by 0.2% on
   average and by 1.1% at worst. It saved 11% of the time of the whole recipe. With up to 4,000 rows there is
   little to save, because `refit` is fast.
+- **Skip the refit of the network where it adds little to the trees**, with more than 4,000 training rows: the
+  first fit then keeps the whole share of the network. We fixed the limit of 0.5% of the validation loss, then
+  tried it on the 14 [large tables](#large-tables) with new splits. It skipped 23 of 56 refits, 19 of these on the
+  six tables with numbers as the target. The test loss of the recipe was the same on average and 0.1% higher on the
+  worst table, and it took 0.74 times as long (0.57 for numbers, 0.96 for classes). On the 52 tables with 4,200 to
+  10,000 training rows it would have saved 5% of the time, with a loss at most 0.2% higher.
 - **Search for one bandwidth the second time.** On the same tables we compared two searches
   with `screen_rows`, the second for the bandwidth of the first, with two full searches as in version 0.22.
   The loss of the mixture was the same on average, 1.6% higher on the worst table and 4.4% lower on the best.
@@ -1740,7 +1758,8 @@ mix.save_model("my_mixture")    # a folder, without pickled code
    trees and the share of the trees.
 2. With up to 10,000 training rows it fits an `xrfm` and chooses its share in the same way.
 3. It trains each model that got a share again on the training and validation rows together, and mixes
-   these refits with the first fits. Of the `xrfm` only the second fit predicts.
+   these refits with the first fits. Of the `xrfm` only the second fit predicts. With more than 4,000 training
+   rows, a network that lowers the validation loss of the trees by less than 0.5% keeps its first fit alone.
 
 How the shares are chosen, and what each step gained on public tables, is told [above](#after-a-refit). The
 estimator predicts the same as that code with the same `random_state`.

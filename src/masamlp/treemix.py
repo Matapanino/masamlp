@@ -325,10 +325,13 @@ class _TreeMix(BaseEstimator):
         if s < 1 and k < 1:
             start = perf_counter()
             models["network"] = net
-            models["network_refit"] = net.refit(all_x, all_y)
-            weights["network"] = (1 - k) * (1 - s) * (1 - r)
-            weights["network_refit"] = (1 - k) * (1 - s) * r
-            report("network_refit", start)
+            weights["network"] = (1 - k) * (1 - s)
+            # On more rows the refit takes long. Not where the network adds little to the trees.
+            if n <= 4000 or not s or scores["with_trees"] <= 0.995 * scores["trees"]:
+                models["network_refit"] = net.refit(all_x, all_y)
+                weights["network"] = (1 - k) * (1 - s) * (1 - r)
+                weights["network_refit"] = (1 - k) * (1 - s) * r
+                report("network_refit", start)
         if s and k < 1:
             start = perf_counter()
             settings["n_estimators"] = ceil(trees.best_iteration_ * len(all_x) / n)
@@ -403,9 +406,11 @@ class _TreeMix(BaseEstimator):
             for name in ("network", "trees"):
                 if name in self.models_:
                     refit = name + "_refit"
-                    weight = self.weights_[name] + self.weights_[refit]
-                    r = self.weights_[refit] / weight
-                    pair = (1 - r) * predict(name) + r * predict(refit)
+                    weight, pair = self.weights_[name], predict(name)
+                    if refit in self.models_:
+                        weight += self.weights_[refit]
+                        r = self.weights_[refit] / weight
+                        pair = (1 - r) * pair + r * predict(refit)
                     total += (weight / (1 - k) * pair).astype(np.float64)
             if k:
                 total = (1 - k) * total + k * predict("xrfm_refit")
