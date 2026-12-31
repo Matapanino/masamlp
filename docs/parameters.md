@@ -839,9 +839,10 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
   same tables, with other splits.
 - **Choose its share.** In an earlier test a fixed quarter raised the loss by 18% on the worst table,
   where the `xrfm` alone was much worse than the network.
-- **Only the refits** are less to keep. With more than 3,000 training rows their mixture was as good
-  on average without the first fits. With fewer rows its loss was 1.2% higher on average, and 10% on
-  the worst table.
+- **Only the refits** are less to keep, but the first fits guard against a refit that goes wrong. With
+  3,000 to 10,000 training rows the mixture was as good on average without them. With fewer rows its
+  loss was 1.2% higher on average, and 10% on the worst table. On the 15 [large tables](#large-tables) it
+  was 0.8% higher on average and 0.1% in the median, and 8.9% and 3.1% on the two worst.
 
 ### Hardware and execution
 
