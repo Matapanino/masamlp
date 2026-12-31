@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "masamlp"
-version = "0.23.0"
+version = "0.24.0.dev0"
 description = "Extensible tabular deep learning: RealMLP, TabM, FT-Transformer, TabR, ModernNCA and more, with first-class sample_weight, custom objectives, and custom metrics."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,11 +28,14 @@ dependencies = [
 
 [project.optional-dependencies]
 optimizers = ["schedulefree>=1.4.1,<2"]
-# Benchmark tooling only; the library (src/) never imports these.
+# The trees of TreeMixClassifier and TreeMixRegressor.
+trees = ["lightgbm>=4.0"]
+# Benchmark tooling only; the library (src/) never imports pytabkit or optuna.
 bench = ["lightgbm>=4.0", "pytabkit>=1.5", "optuna>=3"]
 # API reference generation (scripts/build_docs.sh).
 docs = ["pdoc>=14"]
 dev = [
+    "lightgbm>=4.0",
     "pytest>=7.0",
     "pytest-cov>=4",
     "ruff>=0.4",
