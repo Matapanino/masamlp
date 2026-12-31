@@ -207,6 +207,70 @@ def test_one_number_in_two_types(kind, values):
             same(pre, narrow, narrow.to_numpy())
 
 
+@pytest.mark.parametrize("scaler", ["quantile", "midrank"])
+@pytest.mark.parametrize("fitted", ["float32", "Float32"])
+@pytest.mark.parametrize("values", [np.arange(1, 41) / 10, np.arange(1, 41) / 1024 + 1])
+def test_half_precision_after_single(scaler, fitted, values):
+    x = pd.DataFrame({"v": values.repeat(3)})  # such as 37.4, 37.40625 in float16
+    pre = TabularPreprocessor(scaler).fit(x.astype("float32").astype(fitted))
+    same(pre, x, x.astype("float16"))
+
+
+@pytest.mark.parametrize("values", [np.arange(1, 41) / 10, np.arange(1, 41) / 1024 + 1])
+def test_categories_in_half_precision_after_single(values):
+    x = pd.DataFrame({"c": values})
+    same(TabularPreprocessor(categorical_features=[0]).fit(x.astype("float32")), x,
+         x.astype("float16"))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_array_that_widened_single_precision(kind):
+    x = pd.DataFrame({"v": (np.arange(1, 41) / 10).repeat(3), "n": np.arange(120)})
+    wide = x.astype({"v": "float32"}).to_numpy()
+    assert wide.dtype == float
+    pre = kind.from_state(*kind().fit(wide).get_state())
+    assert pre.held_ == {0: "float32", 1: "exact"}
+    same(pre, wide, x.to_numpy())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_widened_cells_after_a_fit_on_decimals(kind):
+    x = pd.DataFrame({"v": (np.arange(1, 41) / 10).repeat(3), "w": np.arange(120) / 100 + 5000,
+                      "n": np.arange(120)})
+    narrow = x.astype({"v": "float32", "w": "float32"})
+    pre = kind.from_state(*kind().fit(x).get_state())
+    assert pre.held_ == {2: "exact"}
+    same(pre, x, narrow.to_numpy())  # float64, as the integers need
+    same(pre, x[7:8], narrow.iloc[7].to_frame().T)
+    same(pre, x[7:8], narrow.assign(t="a").iloc[7:8, :3].astype(object))
+
+
+def test_a_widened_column_of_large_decimals():
+    x = pd.DataFrame({"v": np.r_[np.arange(60000, 69999, 40) + .3, np.nan]})  # 65520.296875
+    same(TabularPreprocessor().fit(x), x, x.astype("float32").astype(float))
+
+
+def test_doubles_that_single_precision_holds_are_themselves():
+    x = pd.DataFrame({"v": [.1, .5, 2048.125, 1.0009765625, 1e6 + .125, 2.**24, np.inf, np.nan]})
+    pre = TabularPreprocessor("none").fit(x)
+    np.testing.assert_array_equal(pre._numbers(x), x)
+
+
+def test_a_fraction_behind_the_first_rows():
+    x = pd.DataFrame({"v": np.r_[np.nan, np.arange(1000.) % 7, (np.arange(1, 41) / 10).repeat(30)]})
+    pre = TabularPreprocessor().fit(x)
+    assert pre.held_ == {}
+    same(pre, x, x.astype("float32"))
+
+
+@pytest.mark.parametrize("later", ["object", "category"])
+def test_objects_and_categories_after_single_precision(later):
+    # The text makes the place of a column differ from its place among the numbers.
+    x = pd.DataFrame({"t": ["a", "b"] * 60, "v": (np.arange(1, 41) / 10).repeat(3)})
+    pre = TabularPreprocessor().fit(x.astype({"v": "float32"}))
+    same(pre, x, x.astype({"v": later}))
+
+
 def test_narrow_types_are_fitted_as_they_are():
     x = pd.DataFrame({"v": (np.arange(1, 41) / 10).astype("float32")})
     same(TabularPreprocessor().fit(x), x, x.astype(float))
@@ -251,6 +315,27 @@ def test_foreign_decimals_are_numbers(missing):
     x = pd.DataFrame({"cost": [Decimal("1.2"), missing]})
     pd.testing.assert_frame_equal(as_table(Table(x)), pd.DataFrame({"cost": [1.2, np.nan]}))
     assert x.cost.dtype == object
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_decimal_categories_in_every_table(kind):
+    texts = ["0.00", "1.50", "10.00", "20.0", "Infinity"] * 3
+    x = pd.DataFrame({"rate": [Decimal(t) for t in texts], "city": list("abcde") * 3})
+    for train in (x, x.to_numpy(), Table(x)):
+        pre = kind(categorical_features=[0, 1]).fit(train)
+        assert 0 not in pre.transform(x)[1]
+        for later in (x.to_numpy(), x.astype({"rate": float}), Table(x)):
+            same(pre, x, later)
+        same(pre, x[:1], x[:1].to_numpy())
+    # No float holds these two apart.
+    near = pd.DataFrame({"id": [Decimal("0.1000000000000000001"), Decimal("0.1")]})
+    assert len(set(kind(categorical_features=[0]).fit_transform(near)[1][:, 0])) == 2
+    # A model from before still holds the text of the decimals.
+    meta, arrays = kind(categorical_features=[0]).fit(x[["rate"]].astype(str)).get_state()
+    meta.pop("same_values", None)
+    old = kind.from_state(meta, arrays)
+    assert old.transform(x[["rate"]])[1][:5, 0].min() > 0
+    assert old.transform(pd.DataFrame({"rate": [Decimal("1.5")]}))[1].tolist() == [[0]]
 
 
 def test_foreign_days_are_dates():
@@ -349,7 +434,8 @@ def test_former_models_read_as_before(kind):
     same(old, narrow, narrow.astype(float))
     same(old, narrow.astype(object), narrow.astype(float))
     costs = pd.DataFrame({"c": [Decimal(f"{a:.2f}") for a in v]})
-    old = former(kind(categorical_features=[0]).fit(costs))
+    old = former(kind(categorical_features=[0]).fit(costs.astype(str)))
+    assert old.transform(costs)[1].min() > 0
     same(old, Table(costs), costs)
     same(old, costs.to_numpy(), costs)
 

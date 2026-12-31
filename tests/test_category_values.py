@@ -157,7 +157,7 @@ def test_strings_stay_strings():
     assert codes(text, [1.0, 5.0]) == [3, 0]
     assert codes(["1", "2"], [2.0, np.nan]) == [2, 0]  # 2.0 is 2
     prices = [Decimal("1.0"), Decimal("2")]
-    assert codes(prices, [Decimal("1.0"), Decimal("1")]) == [1, 0]
+    assert codes(prices, [Decimal("1.0"), Decimal("1")]) == [1, 1]
 
 
 @pytest.mark.parametrize("stored,new,expected", [

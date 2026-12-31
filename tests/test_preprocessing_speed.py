@@ -25,7 +25,7 @@ from masamlp.data.preprocessing import (
 def _reference_categories(name: str) -> list[str]:
     # Equal numbers share a category, so these have fewer than str() gives.
     merged = {"signed_zero": ["0.0", "1.0"], "object_signed_zero": ["0.0", "1.0"],
-              "mixed_bool_int": ["0", "1", "True"]}
+              "mixed_bool_int": ["0", "1", "True"], "decimal": ["1", "2"]}
     return merged.get(name) or sorted({_cat_key(v) for v in _cells(COLUMNS[name])} - {_MISSING})
 
 
@@ -38,7 +38,7 @@ def _cells(col):
 def _reference_code(value: object, categories: list[str]) -> int:
     if _cat_key(value) in categories:
         return categories.index(_cat_key(value)) + 1
-    if isinstance(value, Real):  # True and False are the numbers 1 and 0
+    if isinstance(value, Real | Decimal):  # True and False are the numbers 1 and 0
         for k, key in enumerate(categories):
             number = {"False": 0.0, "True": 1.0}.get(key)
             if (float(key) if key[-1].isdigit() else number) == value:

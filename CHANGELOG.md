@@ -4,8 +4,10 @@
 
 Before you upgrade:
 
-- Models saved before predict as they did. A new fit gives the inputs of 0.23, except for decimals, days and masked
-  cells (below) and, for `gpt` and for categories, `float32` and `float16` columns.
+- Models saved before predict as they did. A new fit on a DataFrame or an array gives the inputs of 0.23, except for
+  decimals, days and masked cells (below) and, for `gpt` and for categories, numbers that are or were `float32` or
+  `float16`. A new fit on a table of polars or Arrow reads its types, so its columns of `True` and `False` are
+  categories now.
 - Dates or durations as a regression target, and labels that mix numbers and text, are errors now. The first were
   trained in the unit of their type, such as nanoseconds.
 
@@ -27,12 +29,14 @@ Fixed:
   took its columns by position, so another order than in `fit` gave wrong predictions without a message.
   Such a table is now read as the DataFrame it converts to: another order is an error, and its dates are
   numbers. For polars the conversion needs pyarrow. A model fitted before on such a table predicts as it did.
-- A model fitted on `float64` and asked with `float32`, or the other way round, could give other predictions
-  without a message: a repeated value such as 0.1 got another rank from the default scaler, a category such as 0.1
-  was unknown, and `gnn` found no neighbours. [A later table is now read in the precision of
-  `fit`](docs/parameters.md#preprocessing-and-numeric-embeddings).
+- A model fitted on `float64` and asked with `float32` or `float16`, or the other way round, could give other
+  predictions without a message: a repeated value such as 0.1 got another rank from the default scaler, a category
+  such as 0.1 was unknown, and `gnn` found no neighbours. [Decimals of a few
+  digits](docs/parameters.md#preprocessing-and-numeric-embeddings) are now the same in all of them, also after
+  `df.to_numpy()` made `float64` of a table with `float32` and integers.
 - Decimals of polars and Arrow were a category per value and are now numbers. For a pandas column of
-  `decimal.Decimal`, or of other numbers as Python objects, `fit` warns and names it.
+  `decimal.Decimal`, or of other numbers as Python objects, `fit` warns and names it. As a category,
+  `Decimal("1.50")` is now the 1.5 of an array or a column of numbers, where it was unknown.
 - A missing label in a list of texts became a class named `nan`. It is now an error, as in a Series.
 - A column of dates that comes back as plain numbers, such as the milliseconds of JSON, was read as seconds
   without a message. There is now a warning.
