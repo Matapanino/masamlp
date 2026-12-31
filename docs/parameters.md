@@ -484,7 +484,11 @@ before the fits:
   LightGBM 34 seconds and its refit 38. With 225,000 it was about half an hour each for the network, and 4 and 6
   minutes. LightGBM and its refit alone need an eighth of the time of the recipe.
 - **Do not trust the refit of LightGBM alone.** On one table with 0.2% positives its loss was 2.6 times
-  that of the first fit. The mixture of both in the recipe was better than the first fit on all 12 tables.
+  that of the first fit; for such a table see the next point. The mixture of both in the recipe was better than the first fit on all 12 tables.
+- **Give LightGBM [`min_child_weight=1`](#trees-as-the-second-model) if one of two classes is rare.** We found this
+  after the measurements on this page for large tables. The gains of 51% and 41% over LightGBM and the loss of 68%
+  without the network are all from one table with 0.2% positives. There the recipe was only 6% to 8% better than
+  LightGBM with this setting, on new splits.
 - **For classes, 64 epochs in place of 32** did not pay in the mixture of the first fits: 0.4% lower on average, all
   of it from one table (5.7%), and 3.5% higher on another, in 2.3 times the time.
 - **With up to 675,000 training rows** we have tried only the mixture of the first fits, on 7 tables. It was better
@@ -790,6 +794,15 @@ took 4% of the time of the second RealMLP, on one CPU core.
   a sixth they did not end within an hour.
 - **Choose the share.** With equal weights the loss was 1.1% higher on average than with the chosen
   share, and 26% higher on the worst table, where the trees alone were much worse than the network.
+- **With two classes and a rare one**, below 10% of the training rows but at least 25 of them, give LightGBM
+  `min_child_weight=1`. With its default of 0.001 a single row of the rare class can move a leaf very far. On 8
+  such public tables (0.2% to 9%, 2,900 to 75,000 training rows, new splits) it lowered the test loss of the refit
+  of LightGBM alone by 17% on average and 0.5% in the median. Most of that came from the table with 0.2%, where
+  the loss fell by 75%. The [whole recipe](#after-a-refit) gained 0.8% on average, 0.1% in the median and 5.2% on that table.
+  Averaged over its splits, no table lost more than 0.03%. Single splits lost up to 1.6%.
+  **Keep the default otherwise.** With fewer rows of the class, or with class weights that are small numbers, the
+  trees may not split at all. On 37 other tables, two classes without a rare one or three and more classes, the
+  recipe was the same on average, but up to 2.4% worse on a table.
 - **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
   came from two of them, and the worst was 7% worse than two RealMLPs (507 training rows).
 - **`xrfm` in place of the trees** gave 2.9% on average (1.0% in the median), lower on 37 tables, but it
@@ -1798,12 +1811,14 @@ mix.save_model("my_mixture")    # a folder, without pickled code
    rows, a network that lowers the validation loss of the trees by less than 0.5% keeps its first fit alone.
 
 How the shares are chosen, and what each step gained on public tables, is told [above](#after-a-refit). The
-estimator predicts the same as that code with the same `random_state`.
+estimator predicts the same as that code with the same `random_state`, and with `min_child_weight=1` for the trees
+[where one of two classes is rare](#trees-as-the-second-model). It sets this by itself, unless you give
+`min_child_weight` or a `class_weight` in `tree_params`.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `network_params` | `None` | Settings of the network on top of `realmlp_td_params()` with `snapshots="cycle"` and `early_stopping_rounds="cycle"`. For a RealMLP its `model_params` are added to those of the preset. |
-| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). LightGBM's other names for the number of rounds, the patience, the learning rate or the leaves, and `"dart"`, are errors. Take more threads on Linux; on a Mac they can crash the process. |
+| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). Some other names of LightGBM, such as `eta` for `learning_rate`, are errors that tell the right one. `"dart"` is an error too. Take more threads on Linux; on a Mac they can crash the process. |
 | `xrfm` | `"auto"` | `"auto"` uses it with up to 10,000 training rows, without those held out for validation. `True` always, `False` never. |
 | `validation_fraction` | `None` | Share of the rows, between 0 and 1, that `fit(X, y)` holds out when no `eval_set` is given. `random_state` draws them, for classes in proportion. |
 | `device` | `"auto"` | For the network and the `xrfm`; LightGBM stays on the CPU. Can be changed after a fit or a load. |

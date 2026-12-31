@@ -801,11 +801,53 @@ def _fixed_shares(monkeypatch, *shares):
 @pytest.mark.parametrize("name", [
     "num_iterations", "nrounds", "max_iter", "early_stopping_round", "early_stopping",
     "eta", "shrinkage_rate", "num_leaf", "max_leaves", "max_leaf", "max_leaf_nodes",
+    "l1_regularization", "l2_regularization", "min_data_per_leaf", "min_sum_hessian_per_leaf",
+    "num_threads", "num_thread", "nthread", "nthreads",
 ])
 def test_names_that_would_lose_are_errors(monkeypatch, name):
     monkeypatch.setattr(lgb.LGBMClassifier, "fit", lambda *a, **kw: pytest.fail("trained"))
     with pytest.raises(ValueError, match="under the name"):
         _small(tree_params={name: 5}).fit(*_rows())
+
+
+def _least_hessian(booster):
+    return float(booster.model_to_string().split("[min_sum_hessian_in_leaf: ")[1].split("]")[0])
+
+
+@pytest.mark.parametrize("counts,settings,least", [
+    ((361, 39), {}, 1), ((39, 361), {}, 1),  # the rarer class can be either
+    ((360, 40), {}, 0.001),
+    ((375, 25), {}, 1), ((376, 24), {}, 0.001),  # too few rows for a leaf to reach 1
+    ((345, 30, 25), {}, 0.001),  # only with two classes
+    ((361, 39), {"class_weight": {0: 0.01, 1: 0.1}}, 0.001),  # weights scale the hessian
+    ((361, 39), {"min_child_weight": 0.5}, 0.5),
+    ((361, 39), {"min_sum_hessian_in_leaf": 0.5}, 0.5),
+    ((361, 39), {"min_sum_hessian": 0.5}, 0.5),
+    ((361, 39), {"min_hessian": 0.5}, 0.5),
+])
+def test_leaves_with_a_rare_class_need_more_hessian(monkeypatch, tmp_path, counts, settings, least):
+    _fixed_shares(monkeypatch, 0.5)
+    x = np.random.default_rng(3).normal(size=(500, 3))
+    y = np.repeat(np.arange(len(counts)), counts)
+    x[:400, 0] += y
+    # Only the training rows count: the validation rows are even.
+    yv = np.arange(100) % len(counts)
+    model = _model(xrfm=False, tree_params={**TREES, **settings})
+    model.fit(x[:400], y, eval_set=(x[400:], yv))
+    assert set(model.models_) == {"network", "network_refit", "trees", "trees_refit"}
+    for name in ("trees", "trees_refit"):
+        assert _least_hessian(model.models_[name]) == least
+    assert model.tree_params == {**TREES, **settings}
+    model.save_model(tmp_path)
+    loaded = mlp.TreeMixClassifier.load_model(tmp_path)
+    np.testing.assert_array_equal(loaded.predict_proba(x), model.predict_proba(x))
+
+
+def test_numbers_keep_the_least_hessian(monkeypatch):
+    _fixed_shares(monkeypatch, 0.5)
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    model = _small(False).fit(x, (x[:, 0] > 1.6).astype(float))
+    assert _least_hessian(model.models_["trees"]) == 0.001
 
 
 @pytest.mark.parametrize("settings,message", [
