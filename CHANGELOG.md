@@ -12,6 +12,10 @@ New:
 
 Fixed:
 
+- A table of polars, or another library with `to_pandas()`, was read as an array without names. A model
+  took its columns by position, so another order than in `fit` gave wrong predictions without a message.
+  Such a table is now read as the DataFrame it converts to: another order is an error, and its dates are
+  numbers. For polars the conversion needs pyarrow. A model fitted before on such a table predicts as it did.
 - `random_state` takes integers of NumPy, such as those of `for seed in np.arange(3)`.
 
 Guide:

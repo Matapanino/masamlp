@@ -68,6 +68,12 @@ def check_rows(X: Any) -> None:
         raise ValueError("X has 0 rows, expected at least one row")
 
 
+def as_table(X: Any) -> Any:
+    """A table of another library, such as polars, as a DataFrame. As an array it would lose
+    the names, and columns in another order would be taken for the fitted ones."""
+    return X if isinstance(X, pd.DataFrame) or not hasattr(X, "to_pandas") else X.to_pandas()
+
+
 def check_missing_labels(arr: np.ndarray) -> None:
     if arr.dtype == object and pd.isna(arr).any():
         raise ValueError("y contains missing labels")

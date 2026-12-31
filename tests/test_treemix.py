@@ -898,3 +898,19 @@ def test_cross_fit_names_the_other_way():
     x, y = _rows()
     with pytest.raises(TypeError, match="cross_val_predict"):
         mlp.cross_fit(_small(), x, y)
+
+
+@pytest.mark.parametrize("share", [0, 1])
+def test_tables_of_other_libraries_keep_their_names(monkeypatch, share):
+    _fixed_shares(monkeypatch, share, share)
+    x, y = _rows()
+    df = pd.DataFrame(x, columns=list("abc")).assign(t=np.tile(["u", "v"], 60))
+
+    def other(df):  # such as polars
+        return SimpleNamespace(shape=df.shape, to_pandas=lambda: df)
+
+    expected = _small().fit(df, y, eval_set=(df, y)).predict_proba(df)
+    model = _small().fit(other(df), y, eval_set=(other(df), y))
+    np.testing.assert_array_equal(model.predict_proba(other(df)), expected)
+    with pytest.raises(ValueError, match="only the order differs"):
+        model.predict_proba(other(df[["b", "a", "c", "t"]]))

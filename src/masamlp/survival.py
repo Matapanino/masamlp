@@ -42,7 +42,7 @@ from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import check_missing_labels, check_rows, count_rows
+from masamlp.utils.validation import as_table, check_missing_labels, check_rows, count_rows
 
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
@@ -391,6 +391,7 @@ class MasaSurvival(BaseMasaModel):
         if len(died) < FEW_EVENTS:
             return
         rows = np.r_[tuple(part[:: len(part) // 1000 or 1] for part in (died, others))]
+        X = as_table(X)
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
         risk = mean_log_odds(self._cumulative_hazard(take[rows], self._curve.times))
         try:

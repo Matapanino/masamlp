@@ -35,6 +35,7 @@ from masamlp.data.preprocessing import (
     _lookup_codes,
     _seconds,
 )
+from masamlp.utils.validation import as_table
 
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
@@ -168,6 +169,8 @@ class FieldTokenizer(TabularPreprocessor):
         return ((i, c["keys"]) for i, c in enumerate(self.columns_) if c["kind"] == "category")
 
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
+        if self.fitted_dataframe_:
+            X = as_table(X)
         df = self._as_frame(X)
         self._check_columns(X, df)
         slots, numbers = [], []

@@ -36,7 +36,7 @@ from masamlp.data.preprocessing import (
 from masamlp.presets import realmlp_td_params, xrfm_params
 from masamlp.regressor import MasaRegressor
 from masamlp.utils.notices import unrepeated, warn
-from masamlp.utils.validation import as_target, check_consistent_length, check_rows
+from masamlp.utils.validation import as_table, as_target, check_consistent_length, check_rows
 
 # LightGBM would follow the names of the first two instead of the number that TreeMix sets for
 # the refit, and ignore those of the others next to the settings below.
@@ -179,7 +179,7 @@ class _TreeMix(BaseEstimator):
 
         Without the pair, ``validation_fraction`` of the rows are held out for it."""
         check_rows(X)
-        y = as_target(y)
+        X, y = as_table(X), as_target(y)
         if self._task == "classification" and (
             y.ndim != 1 or (np.issubdtype(y.dtype, np.floating) and np.any(y != np.floor(y)))
         ):
@@ -200,6 +200,7 @@ class _TreeMix(BaseEstimator):
             net._check_validation_fraction()
             X, y, _, eval_set = net._hold_out(X, y, None)
         valid, yv = _one_pair(eval_set)
+        valid = as_table(valid)
         if self.xrfm != "auto" and not isinstance(self.xrfm, bool):
             raise ValueError("xrfm must be 'auto', True or False")
         with unrepeated(), warnings.catch_warnings():
@@ -360,7 +361,9 @@ class _TreeMix(BaseEstimator):
 
     def _predict(self, X):
         check_is_fitted(self, "models_")
-        if isinstance(X, pd.DataFrame) and not self._dataframe:
+        if self._dataframe:
+            X = as_table(X)
+        elif isinstance(X, pd.DataFrame):
             # The refits saw a joined frame with positional names.
             X = X.set_axis(range(X.shape[1]), axis=1)
         if "trees" in self.models_:

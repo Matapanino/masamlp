@@ -32,6 +32,7 @@ import pandas as pd
 import torch
 
 from masamlp.utils.notices import warn
+from masamlp.utils.validation import as_table
 
 # 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
 _YEAR, _MONTH, _DAY = r"[12]\d{3}", r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
@@ -456,6 +457,8 @@ class TabularPreprocessor:
     # Transform
     # ------------------------------------------------------------------ #
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
+        if self.fitted_dataframe_:
+            X = as_table(X)
         df = self._as_frame(X)
         self._check_columns(X, df)
         n_num, n_cat = self.transform_width()

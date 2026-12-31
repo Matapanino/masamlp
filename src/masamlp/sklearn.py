@@ -137,6 +137,7 @@ from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import (
     as_list,
     as_sample_weight,
+    as_table,
     as_target,
     check_consistent_length,
     check_pairs,
@@ -725,6 +726,7 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         check_rows(X)
+        X = as_table(X)
         y_arr = self._read_target(y)
         # Only this call to fit repeats a mixture. A later fit chooses its own.
         refit_weights = vars(self).pop("_refit_weights", None)

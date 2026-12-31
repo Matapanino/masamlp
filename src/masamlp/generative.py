@@ -16,6 +16,7 @@ from masamlp.classifier import MasaClassifier
 from masamlp.core.device import module_device
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models.gpt import TabularGPT
+from masamlp.utils.validation import as_table
 
 
 def _members(est: MasaClassifier) -> list[TabularGPT]:
@@ -111,7 +112,7 @@ def sample(
         codes = np.full((n, n_slots), -1, dtype=np.int64)
         numbers = np.zeros((n, n_numbers), dtype=np.float32)
     else:
-        given = pre._as_frame(given)
+        given = pre._as_frame(as_table(given))
         given = given.set_axis([str(c) for c in given.columns], axis=1)
         if len(given) != n:
             raise ValueError(f"given has {len(given)} rows, but n={n}")

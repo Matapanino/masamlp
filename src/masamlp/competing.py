@@ -51,7 +51,13 @@ from masamlp.survival import (
     warn_of_gaps,
 )
 from masamlp.utils.notices import once, warn
-from masamlp.utils.validation import as_sample_weight, check_pairs, check_rows, count_rows
+from masamlp.utils.validation import (
+    as_sample_weight,
+    as_table,
+    check_pairs,
+    check_rows,
+    count_rows,
+)
 
 _VALUES_AT_ONCE = 5_000_000  # of rows x causes (or members) x event times, as float64
 
@@ -113,6 +119,7 @@ class CompetingRisks(BaseEstimator):
         if isinstance(callbacks, dict) and (other := [c for c in callbacks if c not in causes]):
             raise ValueError(f"callbacks has the causes {other}, which are not in {causes}")
         check_rows(X)
+        X = as_table(X)
         y, weight = _read(y, sample_weight, causes)
         if not (y[:, 1] == 0).any():
             warn(
