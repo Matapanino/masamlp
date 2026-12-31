@@ -23,7 +23,8 @@ New:
   of the network cost there.
 - The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
   preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
-  the mean was 1.6% lower on average (0.2% in the median, lower on 42), and the second fit took 0.56 times as long on one CPU core.
+  the mean was 1.6% lower on average (0.1% in the median, lower on 42), and the second fit took 0.56 times as
+  long on one CPU core.
 - The guide to survival times says when to [average the curves with a Cox
   regression](docs/survival.md#next-to-a-cox-regression): with fewer than 1,000 events. On 39 such public
   tables the score was 0.3% lower than that of four networks alone, and one network with a regression
@@ -36,7 +37,7 @@ New:
     `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
   - A column holds what looks like numbers, as text, such as `1,234.50`, `12.5%` or `73,4`, and would be
     a category for each value.
-  - `predict_survival_function` gets a list of times that is as long as the table and does not rise,
+  - `predict_survival_function` gets a list of times that is as long as the table and falls somewhere,
     together with an `alive_at` for each row: this mostly means one time for each row.
 - With few validation rows of the rarer class, or few events, `fit` no longer advises to leave out
   `restore_best`: on small, unbalanced tables the last epoch can be far worse. It asks for more rows.

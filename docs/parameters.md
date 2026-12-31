@@ -429,13 +429,15 @@ On a T4 one such network took 15 to 22 seconds with 75,000 training rows and abo
 
 **Up to 50,000 rows, use [the recipe with trees](#after-a-refit), without the `xrfm`.** We tried it on
 15 public tables with 15,000 and with 37,500 training rows, and a third as many for validation (two splits
-each), by rules that were fixed before the fits:
+each), by rules that were fixed before the fits. The figure of a table is the mean over both sizes:
 
 | Test loss of the recipe against | On average | Median | Without its two best tables | Lower on | Worst table |
 |---|---:|---:|---:|---:|---:|
 | The first network alone | 5.1% lower | 2.5% lower | 2.1% lower | 15 of 15 | equal |
 | LightGBM and its refit | 6.9% lower | 0.5% lower | 0.9% lower | 13 of 15 | 0.7% higher |
 
+- **With 15,000 training rows alone** the recipe was better than the network on 14 of the 15 tables and
+  better than LightGBM on 11, with 37,500 on 15 and 14.
 - **Is the network worth its time beside trees?** On most of these tables it lowers the loss a little, on a
   few a lot: by 51% and 22% on two, by 6% on a third and by at most 2.2% on the others. On one CPU core and
   37,500 training rows a network took 9 minutes on average, its refit 10, and LightGBM 11 and 9 seconds.
@@ -449,7 +451,9 @@ each), by rules that were fixed before the fits:
 - **Keep the first fits in the mixture.** The refit of the network alone had a higher loss than the first
   fit on 7 of the 15 tables, by 9% on the worst.
 
-With more than 50,000 rows we compared only networks with each other.
+**With more than 50,000 rows** we have not measured the mixture. On 7 public tables with 90,000 to 900,000
+rows we compared each model alone, without refits: the network with the settings above and LightGBM. The trees
+had the lower loss on 5, by 0.3% to 2.8%, the network on 2, by 2% and 67%. So fit both here too.
 
 ### Shared per-step schedules
 
@@ -644,10 +648,10 @@ had chosen this network (now with new splits), and on 13 of 22 others. On one CP
 0.56 times as long as one with another seed. For numbers, take `MasaRegressor` and
 `realmlp_td_params("regression")`.
 
-- **Often it hardly matters.** The loss was 0.2% lower in the median. Without the two best and the two
+- **Often it hardly matters.** The loss was 0.1% lower in the median. Without the two best and the two
   worst tables it was 0.9% lower on average. On the worst table it was 8.5% higher.
-- **On small tables there was no clear winner:** of the 12 with up to 4,000 training rows, the narrower partner
-  was better on 6.
+- **On small tables it is less certain.** With up to 4,000 training rows (12 tables, and the 22 others cut to
+  2,000 rows) the narrower partner was better on 21 of 34, by 1.0% on average and 0.1% in the median.
 - **Not in place of the first network.** Alone, the narrower one was better than the preset on 32 of the
   62 tables, and 24% worse on one.
 - **Not beside trees and an `xrfm`.** Added to [that mixture](#after-a-refit), with its refit, it lowered
@@ -666,8 +670,9 @@ from lightgbm import LGBMClassifier, early_stopping
 from sklearn.metrics import log_loss
 from sklearn.model_selection import train_test_split
 
-X, X_test, y, y_test = train_test_split(X_all, y_all, random_state=0)          # your table
-X_train, X_valid, y_train, y_valid = train_test_split(X, y, random_state=0)    # without X_test
+# X_all, y_all: your table. Leave out stratify if y_all holds numbers.
+X, X_test, y, y_test = train_test_split(X_all, y_all, stratify=y_all, random_state=0)
+X_train, X_valid, y_train, y_valid = train_test_split(X, y, stratify=y, random_state=0)
 
 net = MasaClassifier(**realmlp_td_params("classification"),
                      snapshots="cycle", early_stopping_rounds="cycle")
@@ -693,10 +698,12 @@ on the validation rows too, so its predictions there cannot tell you how much to
 little. The gain below was measured this way, on separate test rows. For a stack that learns
 more than one share, use [out-of-fold predictions](validation.md#one-fit-per-fold).
 
-LightGBM needs text columns as pandas categories, with the same categories in all three tables, and
-dates as numbers, such as `(X[c] - pd.Timestamp("1970-01-01")).dt.total_seconds()`.
+LightGBM needs text columns as pandas categories, with the same categories in every table, and dates as
+numbers, such as `(X_all[c] - pd.Timestamp("1970-01-01")).dt.total_seconds()`. Convert both in `X_all`,
+before the splits, and new rows in the same way.
 Version 4.7 warns that `eval_set` is deprecated, but still takes it.
-For numbers, take the regressors, `realmlp_td_params("regression")`, `predict` and the squared error.
+For numbers, take the regressors, `realmlp_td_params("regression")`, `predict`, the squared error and
+splits without `stratify`.
 
 PyTorch and LightGBM each bring an OpenMP library. On a Mac the two crashed the process in our
 tests, unless `masamlp` was imported first and LightGBM had `n_jobs=1`. On Linux you can try
@@ -715,9 +722,10 @@ took 4% of the time of the second RealMLP, on one CPU core.
   refits was then 1.0% lower on average and 0.3% in the median. It was lower on 50 tables, equal on 5
   and 1.6% higher on the worst. We used 5,000 rounds at most, `learning_rate=0.05`,
   `early_stopping_rounds=200` and text columns as `cat_features`, with missing text as `"<NA>"`. For the
-  refit, scale `tree_count_` like the rounds of LightGBM. On one CPU core the two fits of CatBoost took
-  0.43 times as long as the network and its refit with more than 4,000 training rows, 0.69 times with
-  fewer, and up to 11 times on one table. On another, with three classes, they did not end within an hour.
+  refit, scale `tree_count_` like the rounds of LightGBM. With two classes or numbers the two fits of
+  CatBoost took 0.15 times as long as the network and its refit on the median table, on one CPU core. **With three
+  or more classes they can take very long:** 5 to 9 times as long on 5 of 9 such tables, and on
+  a sixth they did not end within an hour.
 - **Choose the share.** With equal weights the loss was 1.1% higher on average than with the chosen
   share, and 26% higher on the worst table, where the trees alone were much worse than the network.
 - **With few rows it is less certain.** On the nine tables with fewer than 3,000 training rows the gain
@@ -737,22 +745,23 @@ took 4% of the time of the second RealMLP, on one CPU core.
 
 ##### After a refit
 
-With the share of the trees chosen, add an `xrfm` and choose its share in the same way. (With more than
-10,000 training rows [leave it out](#large-tables): `share_kernel = 0`.) Then train all three again on
-the training and validation rows together, here `X` and `y`. `X_new` are rows that none of the models
-has seen:
+With the share of the trees chosen, add an `xrfm` and choose its share in the same way, but [not with more
+than 10,000 training rows](#large-tables). Then train them again on the training and validation rows
+together, here `X` and `y`. `X_new` are rows that none of the models has seen:
 
 ```python
 from math import ceil
 from masamlp import xrfm_params
 
-kernel = MasaClassifier(**xrfm_params()).fit(X_train, y_train)
-p_two = (1 - share) * p_net + share * p_trees
-p_kernel = kernel.predict_proba(X_valid)
-losses = {s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel) for s in [0, 0.25, 0.5, 0.75, 1]}
-share_kernel = min(losses, key=losses.get)
-if len(X_train) > 4000 and losses[share_kernel] > 0.995 * losses[0]:
-    share_kernel = 0                                    # not worth the second fit
+share_kernel = 0
+if len(X_train) <= 10_000:
+    kernel = MasaClassifier(**xrfm_params()).fit(X_train, y_train)
+    p_two = (1 - share) * p_net + share * p_trees
+    p_kernel = kernel.predict_proba(X_valid)
+    losses = {s: log_loss(y_valid, (1 - s) * p_two + s * p_kernel) for s in [0, 0.25, 0.5, 0.75, 1]}
+    share_kernel = min(losses, key=losses.get)
+    if len(X_train) > 4000 and losses[share_kernel] > 0.995 * losses[0]:
+        share_kernel = 0                                # not worth the second fit
 
 net_all = net.refit(X, y)
 rounds = ceil(trees.best_iteration_ * len(X) / len(X_train))      # more rows, more trees
@@ -1422,9 +1431,9 @@ the networks are better. Every category level counts as one 0/1 input.
 
 **Beside two RealMLPs.** On the same 27 tables, the equal-weight mean of two RealMLPs
 and the default `xrfm` beat the mean of three RealMLPs on 21. Test loss was 2.1% lower
-on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` took
-about 1.5 times as long as training a third RealMLP for all 256 epochs in total, about as long on the
-median table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` and
+on average and 10% higher on the worst table. On one CPU core, fitting `xrfm` with the longer search of
+version 0.18 took about 1.5 times as long as training a third RealMLP for all 256 epochs in total, about as
+long on the median table, and 10 times as long on the slowest. The RealMLPs used `realmlp_td_params(task)` and
 kept their best epoch on validation rows (`restore_best=True`).
 
 So choose its weight on validation rows that none of the three was fitted to: of 0, 1/6, 1/3, 1/2 and
@@ -1461,7 +1470,8 @@ metric and carries the coefficients, which are then fitted to all rows; time gro
 rows × `max_centers`². Without `screen_rows`, as in version 0.22, a fit takes about twice as long: on
 52 public tables with 4,200 to 10,000 training rows (two splits each) the two stages needed 0.49 times the
 time on one CPU core. The test loss was the same in the median and 1.2% lower on average, mostly
-from one table. On the worst table it was 2.3% higher. We measured no larger tables and no GPU. When a fit takes
+from one table. On the worst table it was 2.3% higher. We did not compare the two searches on larger
+tables or on a GPU. When a fit takes
 too long, try fewer `bandwidths` or one scaler. With many more rows, lower `max_centers`. A larger
 one, such as 20,000 with 4.8 GB, can predict better. The model
 keeps its centers, so it contains training rows.

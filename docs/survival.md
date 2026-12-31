@@ -87,8 +87,8 @@ level with four networks (lower on 21 of the 39 tables) in about a quarter of th
 events, four networks were better than one, with or without the regression, on at least 12 of the 13
 tables.
 
-In an earlier run on these tables neither boosted trees with the Cox loss nor a random survival forest
-could be told apart from the regression. With fewer than 1,000 events both were about 1% worse.
+In an earlier run, over all 52 tables, neither boosted trees with the Cox loss nor a random survival forest
+could be told apart from the regression. On those with fewer than 1,000 events alone, both were about 1% worse.
 
 For the mean, ask both models for the same times and average the probabilities:
 `(net.predict_survival_function(new, times) + cox) / 2`, where `cox` holds the curves of the
