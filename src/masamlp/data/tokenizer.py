@@ -32,10 +32,9 @@ from masamlp.data.preprocessing import (
     TabularPreprocessor,
     _as_float,
     _fit_categories,
-    _lookup_codes,
+    _numeric_column,
     _seconds,
 )
-from masamlp.utils.validation import as_table
 
 _MAX_DECIMALS = 4
 _COARSE_BINS = 64
@@ -66,15 +65,8 @@ class FieldTokenizer(TabularPreprocessor):
     # Fitting
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> FieldTokenizer:
-        self.times_in_seconds_ = True
-        self.exact_values_ = True
-        df = self._as_frame(X, fitting=True)
-        self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
-        self.feature_names_in_ = [str(c) for c in df.columns]
-        self.n_features_in_ = df.shape[1]
+        df = self._fit_frame(X)
         self.dtypes_ = [str(dtype) for dtype in df.dtypes]
-        self.categorical_idx_ = sorted(self._resolve_categorical(df))
-        self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in self.categorical_idx_]
         categorical = set(self.categorical_idx_)
         self.columns_ = [
             self._fit_categorical(df.iloc[:, i])
@@ -169,16 +161,13 @@ class FieldTokenizer(TabularPreprocessor):
         return ((i, c["keys"]) for i, c in enumerate(self.columns_) if c["kind"] == "category")
 
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
-        if self.fitted_dataframe_:
-            X = as_table(X)
-        df = self._as_frame(X)
-        self._check_columns(X, df)
+        df = self._transform_frame(X)
         slots, numbers = [], []
         for i, spec in enumerate(self.columns_):
             if spec["kind"] == "category":
                 present = df.iloc[:, i].notna().to_numpy()
                 mapping = {key: k for k, key in enumerate(spec["keys"])}
-                level = _lookup_codes(df.iloc[:, i], mapping, default=-1)
+                level = self._codes(df.iloc[:, i], i, mapping, -1)
                 known = level >= 0
             else:
                 values = self._numeric(df, i)
@@ -252,6 +241,8 @@ class FieldTokenizer(TabularPreprocessor):
 
     def _numeric(self, df: pd.DataFrame, i: int) -> np.ndarray:
         col = df.iloc[:, i]
+        if self.same_values_:
+            return _numeric_column(col)
         if col.dtype.kind in "mM" and self.times_in_seconds_:
             return _seconds(col, exact=self.exact_values_)
         values = _as_float(df.iloc[:, [i]])[:, 0]
@@ -285,6 +276,9 @@ class FieldTokenizer(TabularPreprocessor):
             "fitted_dataframe": self.fitted_dataframe_,
             "times_in_seconds": self.times_in_seconds_,
             "exact_values": self.exact_values_,
+            "same_values": self.same_values_,
+            "dates": self.dates_,
+            "float_categories": self.float_categories_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,
@@ -296,8 +290,7 @@ class FieldTokenizer(TabularPreprocessor):
                    meta.get("exact_numbers", False))
         self.feature_names_in_ = list(meta["feature_names_in"])
         self.fitted_dataframe_ = meta["fitted_dataframe"]
-        self.times_in_seconds_ = meta.get("times_in_seconds", False)
-        self.exact_values_ = meta.get("exact_values", False)
+        self._restore_types(meta)
         self.n_features_in_ = len(self.feature_names_in_)
         self.columns_ = meta["columns"]
         self.dtypes_ = list(meta["dtypes"])

@@ -26,7 +26,13 @@ def _reference_categories(name: str) -> list[str]:
     # Equal numbers share a category, so these have fewer than str() gives.
     merged = {"signed_zero": ["0.0", "1.0"], "object_signed_zero": ["0.0", "1.0"],
               "mixed_bool_int": ["0", "1", "True"]}
-    return merged.get(name) or sorted({_cat_key(v) for v in COLUMNS[name]} - {_MISSING})
+    return merged.get(name) or sorted({_cat_key(v) for v in _cells(COLUMNS[name])} - {_MISSING})
+
+
+def _cells(col):
+    if col.dtype == np.float32:
+        return [v if float(v).is_integer() else float(str(np.float32(v))) for v in col]
+    return col
 
 
 def _reference_code(value: object, categories: list[str]) -> int:
@@ -41,7 +47,7 @@ def _reference_code(value: object, categories: list[str]) -> int:
 
 
 def _reference_codes(col: pd.Series, categories: list[str]) -> np.ndarray:
-    return np.array([_reference_code(v, categories) for v in col], dtype=np.int64)
+    return np.array([_reference_code(v, categories) for v in _cells(col)], dtype=np.int64)
 
 
 COLUMNS = {

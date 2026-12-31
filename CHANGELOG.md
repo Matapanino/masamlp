@@ -2,6 +2,14 @@
 
 ## 0.24 (unreleased)
 
+Before you upgrade:
+
+- A new fit on a table with `float32` or `float16` columns reads them as the decimals they stand for, so its
+  predictions can differ a little from those of 0.23. Models saved before predict as they did, and fits on
+  `float64` and integers are the same.
+- Dates or durations as a regression target, and labels that mix numbers and text, are errors now. The first were
+  trained in the unit of their type, such as nanoseconds.
+
 New:
 
 - [`TreeMixClassifier` and `TreeMixRegressor`](docs/parameters.md#treemixclassifier--treemixregressor) are the
@@ -16,7 +24,21 @@ Fixed:
   took its columns by position, so another order than in `fit` gave wrong predictions without a message.
   Such a table is now read as the DataFrame it converts to: another order is an error, and its dates are
   numbers. For polars the conversion needs pyarrow. A model fitted before on such a table predicts as it did.
-- `random_state` takes integers of NumPy, such as those of `for seed in np.arange(3)`.
+- A model fitted on `float64` and asked with `float32`, or the other way round, could give other predictions
+  without a message: a repeated value such as 0.1 got another rank from the default scaler, a category such as 0.1
+  was unknown, and `gnn` found no neighbours. [A number is now the same in every
+  type](docs/parameters.md#preprocessing-and-numeric-embeddings).
+- Decimals of polars and Arrow were a category per value and are now numbers. For a pandas column of
+  `decimal.Decimal`, or of other numbers as Python objects, `fit` warns and names it.
+- A missing label in a list of texts became a class named `nan`. It is now an error, as in a Series.
+- A column of dates that comes back as plain numbers, such as the milliseconds of JSON, was read as seconds
+  without a message. There is now a warning.
+- The masked cells of a NumPy masked array count as missing. The number under the mask was used.
+- One row as `X.iloc[3].to_frame().T`, with `pd.NA`, `NaT` or time stamps in object columns, is predicted like
+  `X.iloc[[3]]`.
+- `random_state` takes integers of NumPy, such as those of `for seed in np.arange(3)`, and `cross_fit` no longer
+  changes the seed of the caller if this is an array.
+- A dict, a list of records, a single row or a lazy polars table gets an error that says how to make a table of it.
 
 Guide:
 

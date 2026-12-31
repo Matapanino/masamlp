@@ -27,16 +27,23 @@ from masamlp.core.serialization import (
 )
 from masamlp.data.preprocessing import (
     TabularPreprocessor,
-    _as_float,
     _cat_key,
+    _category_column,
     _factorize,
     _lookup_codes,
-    _seconds,
+    _numeric_column,
 )
 from masamlp.presets import realmlp_td_params, xrfm_params
 from masamlp.regressor import MasaRegressor
 from masamlp.utils.notices import unrepeated, warn
-from masamlp.utils.validation import as_table, as_target, check_consistent_length, check_rows
+from masamlp.utils.random import as_seed
+from masamlp.utils.validation import (
+    as_table,
+    as_target,
+    check_consistent_length,
+    check_rows,
+    regression_target,
+)
 
 # LightGBM would follow the names of the first two instead of the number that TreeMix sets for
 # the refit, and ignore those of the others next to the settings below.
@@ -105,10 +112,6 @@ def _share(left, right, loss):
     return min((0, 0.25, 0.5, 0.75, 1), key=lambda s: loss((1 - s) * left + s * right))
 
 
-def _numbers(col):
-    return _seconds(col) if col.dtype.kind in "mM" else _as_float(col.to_frame())[:, 0]
-
-
 def _joined(train, valid, categorical):
     # Join by position. In particular, pandas can turn two categorical columns
     # with different sets of integer levels into a column of numbers.
@@ -116,12 +119,13 @@ def _joined(train, valid, categorical):
     for i in range(train.shape[1]):
         a, b = train.iloc[:, i], valid.iloc[:, i]
         if i not in categorical and (a.dtype != b.dtype or a.dtype.kind == "O"):
-            columns[i] = np.concatenate([_numbers(a), _numbers(b)])  # as the network reads them
+            columns[i] = np.concatenate([_numeric_column(a), _numeric_column(b)])
         elif a.dtype == b.dtype:
             columns[i] = pd.concat([a, b], ignore_index=True)
         else:
             # Objects avoid any promotion to float, even for big integers. A category that the
             # first fit found under another type, such as 1 for True, gets the value of `train`.
+            a, b = _category_column(a), _category_column(b)
             values = pd.Series(_factorize(a)[1], dtype=object)
             found = _lookup_codes(b, {_cat_key(v): k for k, v in enumerate(values)}, -1)
             cells = np.where(found >= 0, values.reindex(found).to_numpy(), b.to_numpy(object))
@@ -140,14 +144,15 @@ def _trees(df, categorical, levels=None):
         col = df.iloc[:, i]
         if i in categorical:
             if levels is None:
-                raw = pd.Categorical(col.array).remove_unused_categories().categories
+                levels_here = pd.Categorical(_category_column(col).array)
+                raw = levels_here.remove_unused_categories().categories
                 keys = list(dict.fromkeys(map(_cat_key, raw)))
             else:
                 keys = levels[categorical.index(i)]
             codes = _lookup_codes(col, {key: j for j, key in enumerate(keys)}, -1)
             value = pd.Categorical.from_codes(codes, keys)
         else:
-            value = _numbers(col)
+            value = _numeric_column(col)
         columns[str(i)] = value
     return pd.DataFrame(columns)
 
@@ -179,7 +184,8 @@ class _TreeMix(BaseEstimator):
 
         Without the pair, ``validation_fraction`` of the rows are held out for it."""
         check_rows(X)
-        X, y = as_table(X), as_target(y)
+        target = as_target if self._task == "classification" else regression_target
+        X, y = as_table(X), target(y)
         if self._task == "classification" and (
             y.ndim != 1 or (np.issubdtype(y.dtype, np.floating) and np.any(y != np.floor(y)))
         ):
@@ -195,7 +201,8 @@ class _TreeMix(BaseEstimator):
                 )
             kind = MasaClassifier if self._task == "classification" else MasaRegressor
             net = kind(
-                validation_fraction=self.validation_fraction, random_state=self.random_state
+                validation_fraction=self.validation_fraction,
+                random_state=as_seed(self.random_state),
             )
             net._check_validation_fraction()
             X, y, _, eval_set = net._hold_out(X, y, None)
@@ -205,15 +212,16 @@ class _TreeMix(BaseEstimator):
             raise ValueError("xrfm must be 'auto', True or False")
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
-            return self._fit(X, y, valid, as_target(yv))
+            return self._fit(X, y, valid, target(yv))
 
     def _fit(self, X, y, valid, yv):
         lgb = _lightgbm()
         classifier = self._task == "classification"
         kind = MasaClassifier if classifier else MasaRegressor
         tree = lgb.LGBMClassifier if classifier else lgb.LGBMRegressor
-        settings, patience = _tree_settings(self.tree_params, self.random_state)
-        common = dict(device=self.device, random_state=self.random_state)
+        seed = as_seed(self.random_state)
+        settings, patience = _tree_settings(self.tree_params, seed)
+        common = dict(device=self.device, random_state=seed)
         for name in (*common, "validation_fraction"):
             if name in (self.network_params or {}):
                 raise ValueError(f"set {name} on {type(self).__name__}, for all its models")
@@ -346,6 +354,7 @@ class _TreeMix(BaseEstimator):
         self.weights_, self.models_, self.validation_scores_ = weights, models, scores
         self.feature_names_in_, self.n_features_in_ = net.feature_names_in_, net.n_features_in_
         self._categorical = cats
+        self._dates = pre.dates_
         self._dataframe = isinstance(X, pd.DataFrame)
         if classifier:
             self.classes_ = net.classes_
@@ -361,15 +370,15 @@ class _TreeMix(BaseEstimator):
 
     def _predict(self, X):
         check_is_fitted(self, "models_")
-        if self._dataframe:
-            X = as_table(X)
-        elif isinstance(X, pd.DataFrame):
+        X = as_table(X)
+        if not self._dataframe and isinstance(X, pd.DataFrame):
             # The refits saw a joined frame with positional names.
             X = X.set_axis(range(X.shape[1]), axis=1)
         if "trees" in self.models_:
             # The checks of the network, for trees without one.
             pre = TabularPreprocessor()
-            pre.times_in_seconds_ = pre.exact_values_ = True
+            pre.times_in_seconds_ = pre.exact_values_ = pre.same_values_ = True
+            pre.dates_ = self._dates
             pre.fitted_dataframe_, pre.n_features_in_ = self._dataframe, self.n_features_in_
             pre.feature_names_in_ = list(self.feature_names_in_)
             pre.categorical_idx_, pre.rare_keys_ = self._categorical, {}
@@ -427,7 +436,7 @@ class _TreeMix(BaseEstimator):
             stored = dict(library="masamlp", version=__version__, estimator=type(self).__name__,
                           params=params, weights=self.weights_, scores=self.validation_scores_,
                           names=self.feature_names_in_.tolist(), categorical=self._categorical,
-                          dataframe=self._dataframe, levels={})
+                          dataframe=self._dataframe, dates=self._dates, levels={})
             if hasattr(self, "classes_"):
                 dtype = self.classes_.dtype
                 stored.update(classes=self.classes_.tolist(),
@@ -457,6 +466,7 @@ class _TreeMix(BaseEstimator):
             mix.weights_, mix.validation_scores_ = stored["weights"], stored["scores"]
             mix.feature_names_in_ = np.asarray(stored["names"], dtype=object)
             mix.n_features_in_ = len(mix.feature_names_in_)
+            mix._dates = stored.get("dates", [])
             mix._categorical, mix._dataframe = stored["categorical"], stored["dataframe"]
             if "classes" in stored:
                 mix.classes_ = np.asarray(stored["classes"], dtype=stored["classes_dtype"])

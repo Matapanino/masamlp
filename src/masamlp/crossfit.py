@@ -40,10 +40,12 @@ from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads, _stratif
 from masamlp.survival import GAPS
 from masamlp.treemix import _TreeMix
 from masamlp.utils.notices import once, warn
+from masamlp.utils.random import as_seed
 from masamlp.utils.validation import (
     as_sample_weight,
     as_table,
     check_consistent_length,
+    check_mask,
     check_rows,
 )
 
@@ -537,7 +539,7 @@ def _are_written_dates(numbers: np.ndarray) -> bool:
 
 def _seeds(estimator: BaseMasaModel, n_folds: int) -> list[int] | None:
     """One ``random_state`` per fold, so that no two members are the same network."""
-    if (seed := estimator.random_state) is None:
+    if (seed := as_seed(estimator.random_state)) is None:
         return None
     members = estimator.member_params or [{}] * estimator.n_ens
     taken = {member["random_state"] for member in members if "random_state" in member}
@@ -784,6 +786,7 @@ def _check_fits(
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:
     """The targets, and which rows have none. No fold may use these, but they have a place."""
+    check_mask(y)
     table = y if isinstance(y, pd.Series | pd.DataFrame) else np.asarray(y)
     if isinstance(y, tuple) or getattr(table.dtype if table.ndim == 1 else None, "names", None):
         return estimator._read_target(y), np.empty(0, dtype=np.int64)

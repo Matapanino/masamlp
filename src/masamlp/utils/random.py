@@ -11,11 +11,19 @@ import numpy as np
 import torch
 
 
+def as_seed(seed: int | None) -> int | None:
+    if seed is None:
+        return None
+    try:
+        return int(index(seed))  # LightGBM takes no True
+    except TypeError:
+        raise ValueError(f"random_state must be an integer, got {seed!r}") from None
+
+
 def seed_everything(seed: int | None) -> None:
     """Seed python, NumPy, and torch (all devices). No-op when seed is None."""
-    if seed is None:
+    if (seed := as_seed(seed)) is None:
         return
-    seed = index(seed)  # such as np.int64
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)  # seeds CPU and all CUDA/MPS devices

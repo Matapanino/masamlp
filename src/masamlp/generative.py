@@ -14,6 +14,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core.device import module_device
+from masamlp.data.preprocessing import _category_precision
 from masamlp.data.tokenizer import FieldTokenizer
 from masamlp.models.gpt import TabularGPT
 from masamlp.utils.validation import as_table
@@ -112,12 +113,14 @@ def sample(
         codes = np.full((n, n_slots), -1, dtype=np.int64)
         numbers = np.zeros((n, n_numbers), dtype=np.float32)
     else:
-        given = pre._as_frame(as_table(given))
+        given = pre._as_frame(as_table(given, same_values=pre.same_values_))
         given = given.set_axis([str(c) for c in given.columns], axis=1)
         if len(given) != n:
             raise ValueError(f"given has {len(given)} rows, but n={n}")
         codes, numbers = _given_codes(pre, given)
     if label is not None:
+        if np.ndim(label):
+            raise ValueError("Pass one label for all rows of a sample.")
         index = np.flatnonzero(est.classes_ == label)
         if len(index) == 0:
             raise ValueError(f"unknown label {label!r}; the classes are {est.classes_.tolist()}")
@@ -156,6 +159,11 @@ def sample(
                 drawn = out[name][~known]
                 if kinds[name] == "category":
                     drawn = _typed_like(column, drawn)
+                    # Return short keys in the precision of the given cells.
+                    dtype = _category_precision(column.dtype)
+                    fitted = pre.float_categories_.get(pre.feature_names_in_.index(name))
+                    if dtype is not None and dtype.name == fitted:
+                        drawn = drawn.astype(dtype)
                 filled = column.to_numpy(object, copy=True)
                 filled[~known] = drawn.to_numpy(object)
                 filled = pd.Series(filled, given.index).infer_objects()

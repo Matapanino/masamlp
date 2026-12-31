@@ -24,6 +24,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from datetime import date
+from decimal import Decimal
 from itertools import chain
 from typing import Any
 
@@ -32,7 +33,7 @@ import pandas as pd
 import torch
 
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import as_table
+from masamlp.utils.validation import as_table, object_numbers
 
 # 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
 _YEAR, _MONTH, _DAY = r"[12]\d{3}", r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
@@ -149,9 +150,38 @@ def _factorize(col: pd.Series) -> tuple[np.ndarray, list[Any]]:
     return np.array([index.get(k, -1) for k in kinds], dtype=np.int64), list(values.values())
 
 
+def _category_precision(dtype: Any) -> np.dtype | None:
+    if isinstance(dtype, pd.CategoricalDtype):
+        levels = dtype.categories
+        dtype = levels.dtype
+        # pandas 1 widens float levels to double. Only recover an exact widening.
+        if pd.__version__.startswith("1.") and dtype == np.float64:
+            with np.errstate(over="ignore"):
+                for kind in (np.float16, np.float32):
+                    if np.array_equal(levels.to_numpy().astype(kind).astype(float), levels):
+                        return np.dtype(kind)
+    return _precision(dtype)
+
+
+def _short_keys(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    # Keep integral identifiers exact: 123456792 can print as 123456790 in float32.
+    fractions = values != np.rint(values)
+    values[fractions] = _shortest(values[fractions], dtype)
+    return values
+
+
+def _category_column(col: pd.Series) -> pd.Series:
+    if (dtype := _category_precision(col.dtype)) is None:
+        return col
+    values = col.to_numpy(dtype=float, na_value=np.nan, copy=True)
+    return pd.Series(_short_keys(values, dtype), index=col.index, name=col.name)
+
+
 def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
     """The sorted keys of a column's categories, and whether cells are missing."""
     codes, values = _factorize(col)
+    if (dtype := _category_precision(col.dtype)) is not None:
+        values = _short_keys(np.asarray(values, dtype=float), dtype).tolist()
     # The fractions that _same_number does not look up by their float32 text.
     values = [
         v.item() if isinstance(v, np.float32) and len(str(v.item())) <= 12 else v for v in values
@@ -162,9 +192,25 @@ def _fit_categories(col: pd.Series) -> tuple[list[str], bool]:
     return sorted(keys), bool((codes < 0).any())
 
 
-def _lookup_codes(col: pd.Series, mapping: dict[str, int], default: int) -> np.ndarray:
+def _lookup_codes(
+    col: pd.Series, mapping: dict[str, int], default: int, *, same_values: bool = True,
+    fitted: str | None = None,
+) -> np.ndarray:
     """The code in ``mapping`` of every cell; ``default`` if it has none."""
     codes, values = _factorize(col)
+    dtype = _category_precision(col.dtype) if same_values else None
+    if dtype is not None or (fitted and col.dtype.kind == "f"):
+        raw = np.asarray(values, dtype=float)
+        short = raw.copy()
+        if dtype is not None:
+            _short_keys(short, dtype)
+        if fitted and dtype != np.dtype(fitted):
+            # A fitted value may itself have been widened. Never round a nearby double.
+            with np.errstate(over="ignore"):
+                exact = raw.astype(fitted) == raw
+            short[exact] = _short_keys(raw[exact], np.dtype(fitted))
+        values = [v if str(v) in mapping else w
+                  for v, w in zip(short.tolist(), raw.tolist(), strict=True)]
     # The extra last slot is what code -1 (missing) indexes.
     table = [_find(mapping, value, default) for value in [*values, None]]
     return np.array(table, dtype=np.int64)[codes]
@@ -183,6 +229,62 @@ def _as_float(block: pd.DataFrame) -> np.ndarray:
                         f"column {str(name)!r} is one of numbers, and it holds {value!r}"
                     ) from None
         raise
+
+
+def _precision(dtype: Any) -> np.dtype | None:
+    if isinstance(dtype, pd.SparseDtype):
+        dtype = dtype.subtype
+    dtype = getattr(dtype, "numpy_dtype", dtype)
+    return dtype if dtype.kind == "f" and dtype.itemsize < 8 else None
+
+
+def _shortest(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    """First decimal that rounds back to the cell, working on one float64 column."""
+    half = dtype.itemsize == 2
+    size = np.abs(values)
+    # Powers of two have asymmetric rounding intervals. Subnormals may need
+    # fewer digits, and above 10**22 the scale itself would be rounded.
+    present = (size > 0) & np.isfinite(size)
+    special = (size < (2**-14 if half else 1e-14)) | (size >= 1e28)
+    special |= (np.frexp(size)[0] == 0.5) & ((size < 1) | (size >= 2**np.finfo(dtype).nmant))
+    rows = np.flatnonzero(present & ~special)
+    special &= present
+    if special.any():
+        unique, inverse = np.unique(values[special], return_inverse=True)
+        values[special] = unique.astype(dtype).astype(str).astype(float)[inverse]
+    v = values[rows]
+    exponent = np.floor(np.log10(abs(v)))
+    with np.errstate(over="ignore", under="ignore"):
+        for digits in (range(2, 5) if half else range(5, 9)):
+            p = digits - exponent
+            scale = 10.0 ** np.abs(p)
+            c = np.where(p >= 0, np.rint(v * scale) / scale, np.rint(v / scale) * scale)
+            values[rows] = c
+            more = c.astype(dtype) != v
+            if not more.any():
+                break
+            rows, v, exponent = rows[more], v[more], exponent[more]
+    return values
+
+
+def _typed(col: pd.Series) -> pd.Series:
+    """A numeric field may arrive as a category of dates or a row of Python objects."""
+    if isinstance(col.dtype, pd.CategoricalDtype):
+        dtype = col.cat.categories.dtype
+        if dtype.kind in "mMf":
+            return col.astype(dtype)
+    if col.dtype == object:
+        return col.where(col.notna(), None).infer_objects()
+    return col
+
+
+def _numeric_column(col: pd.Series) -> np.ndarray:
+    col = _typed(col)
+    if col.dtype.kind in "mM":
+        return _seconds(col)
+    values = _as_float(col.to_frame())[:, 0]
+    dtype = _precision(col.dtype)
+    return values if dtype is None else _shortest(values, dtype)
 
 
 def _seconds(col: pd.Series, *, exact: bool = True) -> np.ndarray:
@@ -316,6 +418,10 @@ class TabularPreprocessor:
     times_in_seconds_ = False
     # Before 0.21, large integers next to a missing cell and durations were rounded.
     exact_values_ = False
+    # Before 0.24, the two preprocessors read single precision differently.
+    same_values_ = False
+    dates_: list[int] = []
+    float_categories_: dict[int, str] = {}
     # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
     # of two known ones.
     onehot_ranked_ = True
@@ -361,17 +467,8 @@ class TabularPreprocessor:
     # Fitting
     # ------------------------------------------------------------------ #
     def fit(self, X: Any) -> TabularPreprocessor:
-        self.times_in_seconds_ = True
-        self.exact_values_ = True
         self.onehot_ranked_ = False
-        df = self._as_frame(X, fitting=True)
-        self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
-        self.feature_names_in_ = [str(c) for c in df.columns]
-        self.n_features_in_ = df.shape[1]
-
-        cat_idx = self._resolve_categorical(df)
-        self.categorical_idx_ = sorted(cat_idx)
-        self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in cat_idx]
+        df = self._fit_frame(X)
         if isinstance(self.categorical_features, str):
             # The dates that "auto" finds go last: options hold positions of the others.
             kinds = [dtype.kind for dtype in df.dtypes]
@@ -457,10 +554,7 @@ class TabularPreprocessor:
     # Transform
     # ------------------------------------------------------------------ #
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
-        if self.fitted_dataframe_:
-            X = as_table(X)
-        df = self._as_frame(X)
-        self._check_columns(X, df)
+        df = self._transform_frame(X)
         n_num, n_cat = self.transform_width()
         x_num = np.empty((len(df), n_num), dtype=np.float32)
         x_cat = np.empty((len(df), n_cat), dtype=np.int64)
@@ -578,7 +672,13 @@ class TabularPreprocessor:
         former = not self.times_in_seconds_  # fitted before 0.17, on columns read this way
         arr = np.asarray(X) if former else as_matrix(X)
         if arr.ndim != 2:
-            raise ValueError(f"X must be 2-D, got shape {arr.shape}")
+            records = isinstance(X, dict) or arr.dtype.names or (
+                isinstance(X, list) and X and isinstance(X[0], dict)
+            )
+            hint = "For one row use X.reshape(1, -1) or X.iloc[[i]]"
+            if records:
+                hint = "Use pd.DataFrame(X)"
+            raise ValueError(f"X must be 2-D, got shape {arr.shape}. {hint}")
         if arr.dtype == object and not former:
             # Such as df.to_numpy() of mixed columns: each gets its own dtype back. A
             # pd.NA among numbers would prevent that.
@@ -587,6 +687,10 @@ class TabularPreprocessor:
             if not self.exact_values_:
                 return df
             for i, dtype in enumerate(df.dtypes):
+                if self.same_values_ and pd.api.types.is_object_dtype(dtype):
+                    cells = df[i].dropna().to_numpy()
+                    if object_numbers(cells) and any(isinstance(v, Decimal) for v in cells):
+                        df[i] = df[i].astype(float)
                 if dtype.kind != "f" or not df[i].isna().any():
                     continue
                 # A float cannot hold every integer above 2**53. Restore
@@ -603,6 +707,42 @@ class TabularPreprocessor:
                     df[i] = values
             return df
         return pd.DataFrame(arr, copy=False)
+
+    def _fit_frame(self, X: Any) -> pd.DataFrame:
+        self.times_in_seconds_ = self.exact_values_ = self.same_values_ = True
+        X = as_table(X)
+        df = self._as_frame(X, fitting=True)
+        self.fitted_dataframe_ = isinstance(X, pd.DataFrame)
+        self.feature_names_in_ = [str(c) for c in df.columns]
+        self.n_features_in_ = df.shape[1]
+
+        cat_idx = self._resolve_categorical(df)
+        self.categorical_idx_ = sorted(cat_idx)
+        self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in cat_idx]
+        dtypes = list(df.dtypes)
+        self.dates_ = [i for i in self.numeric_idx_ if dtypes[i].kind in "mM" or (
+            dtypes[i].kind == "O" and _typed(df.iloc[:, i]).dtype.kind in "mM"
+        )]
+        self.float_categories_ = {
+            i: t.name for i in self.categorical_idx_
+            if (t := _category_precision(dtypes[i])) is not None
+        }
+        return df
+
+    def _restore_types(self, meta: dict[str, Any]) -> None:
+        self.times_in_seconds_ = meta.get("times_in_seconds", False)
+        self.exact_values_ = meta.get("exact_values", False)
+        self.same_values_ = meta.get("same_values", False)
+        if self.same_values_:
+            self.dates_ = meta["dates"]
+            self.float_categories_ = {int(i): t for i, t in meta["float_categories"].items()}
+
+    def _transform_frame(self, X: Any) -> pd.DataFrame:
+        if self.same_values_ or self.fitted_dataframe_:
+            X = as_table(X, same_values=self.same_values_)
+        df = self._as_frame(X)
+        self._check_columns(X, df)
+        return df
 
     def _check_columns(self, X: Any, df: pd.DataFrame) -> None:
         if isinstance(X, pd.DataFrame) and self.fitted_dataframe_:
@@ -621,22 +761,40 @@ class TabularPreprocessor:
             raise ValueError(
                 f"X has {df.shape[1]} features, expected {self.n_features_in_}"
             )
+        for i in self.dates_:
+            col = _typed(df.iloc[:, i])
+            if col.dtype.kind in "mM" or col.isna().all():
+                continue
+            name = self.feature_names_in_[i]
+            if not pd.api.types.is_numeric_dtype(col.dtype) and not object_numbers(
+                col.dropna().to_numpy()
+            ):
+                raise ValueError(
+                    f"column {name!r} held dates or durations in `fit`, and it holds "
+                    f"{col.dropna().iloc[0]!r}. Convert with pd.to_datetime or pd.to_timedelta"
+                )
+            warn(
+                f"column {name!r} held dates or durations in `fit`. Plain numbers are read as "
+                "seconds, for dates since 1970. For milliseconds use "
+                'pd.to_datetime(column, unit="ms")',
+                topic=f"numbers for dates in {name!r}",
+            )
         if len(df) >= _ENOUGH_ROWS:
             for pos, (i, keys) in enumerate(self._categories()):
                 keys = keys + self.rare_keys_.get(pos, [])
-                self._check_categories(df.iloc[:, i], self.feature_names_in_[i], keys)
+                self._check_categories(df.iloc[:, i], i, keys)
 
     def _categories(self) -> Iterator[tuple[int, list[str]]]:
         """The position and the categories of each categorical column."""
         return zip(self.categorical_idx_, self.categories_, strict=True)
 
-    @staticmethod
-    def _check_categories(col: pd.Series, name: Any, keys: list[str]) -> None:
+    def _check_categories(self, col: pd.Series, i: int, keys: list[str]) -> None:
         """A column can arrive in a form that has none of its categories, such as Yes for yes."""
+        name = self.feature_names_in_[i]
         mapping = dict.fromkeys(keys, 1)
         for part in (col.iloc[:1000], col):  # the first rows decide almost always
             part = part[part.notna()]
-            if _lookup_codes(part, mapping, default=0).any():
+            if self._codes(part, i, mapping, 0).any():
                 return
         if len(part) >= _ENOUGH_ROWS:
             new, old = _cat_key(part.iloc[0]), next((k for k in keys if k != _MISSING), None)
@@ -669,6 +827,14 @@ class TabularPreprocessor:
                         "it with pd.to_datetime, which reads 5.3. as May 3 without dayfirst=True "
                         "(periods: .dt.to_timestamp()). Or, to keep the categories, name it in "
                         "categorical_features together with all others",
+                    )
+                elif cells.dtype == object and len(cells) and object_numbers(cells.to_numpy()):
+                    name = str(df.columns[i])
+                    warn(
+                        f"column {name!r} holds numbers as Python objects, such as "
+                        f"{cells.iloc[0]!r}. Each is a category. Convert it with .astype(float). "
+                        'If these are codes, .astype("category") keeps them',
+                        topic=f"numbers as objects in {name!r}",
                     )
                 elif not isinstance(cells.dtype, pd.CategoricalDtype) and (
                     example := _number_as_text(cells, len(df))
@@ -718,16 +884,26 @@ class TabularPreprocessor:
     def _numbers(self, df: pd.DataFrame) -> np.ndarray:
         every = self.numeric_idx_ == list(range(df.shape[1]))
         block = df if every else df.iloc[:, self.numeric_idx_]  # iloc would copy an array
-        times = [j for j, dtype in enumerate(block.dtypes) if dtype.kind in "mM"]
-        if not times:
-            return _as_float(block)
-        if not self.times_in_seconds_:
+        dtypes = list(block.dtypes)
+        special = [j for j, t in enumerate(dtypes) if t.kind in "mM" or (
+            self.same_values_ and t.kind == "O"
+        )]
+        if not special:
+            out = _as_float(block)
+        elif not self.times_in_seconds_:
             return block.to_numpy(dtype=np.float64, copy=True)
-        out = np.empty(block.shape, dtype=np.float64)
-        rest = [j for j in range(block.shape[1]) if j not in times]
-        out[:, rest] = _as_float(block.iloc[:, rest])
-        for j in times:
-            out[:, j] = _seconds(block.iloc[:, j], exact=self.exact_values_)
+        else:
+            out = np.empty(block.shape, dtype=np.float64)
+            rest = [j for j in range(block.shape[1]) if j not in special]
+            out[:, rest] = _as_float(block.iloc[:, rest])
+            for j in special:
+                col = block.iloc[:, j]
+                out[:, j] = (_numeric_column(col) if self.same_values_
+                             else _seconds(col, exact=self.exact_values_))
+        if self.same_values_:
+            for j, t in enumerate(dtypes):
+                if (dtype := _precision(t)) is not None:
+                    _shortest(out[:, j], dtype)
         return out
 
     def _matrix(self, df: pd.DataFrame) -> np.ndarray:
@@ -742,6 +918,10 @@ class TabularPreprocessor:
             return np.zeros((df.shape[0], 0), dtype=np.float64)
         return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
 
+    def _codes(self, col: pd.Series, i: int, mapping: dict[str, int], default: int) -> np.ndarray:
+        return _lookup_codes(col, mapping, default, same_values=self.same_values_,
+                             fitted=self.float_categories_.get(i))
+
     def _category_codes(self, df: pd.DataFrame, pos: int) -> np.ndarray:
         mapping = {key: k + 1 for k, key in enumerate(self.categories_[pos])}
         default = 0
@@ -755,7 +935,7 @@ class TabularPreprocessor:
                 default = merged
             mapping.setdefault(_MISSING, 0)
         col = df.iloc[:, self.categorical_idx_[pos]]
-        return _lookup_codes(col, mapping, default=default)
+        return self._codes(col, self.categorical_idx_[pos], mapping, default)
 
     def _onehot_block(self, df: pd.DataFrame) -> np.ndarray:
         n = df.shape[0]
@@ -800,6 +980,9 @@ class TabularPreprocessor:
             "fitted_dataframe": self.fitted_dataframe_,
             "times_in_seconds": self.times_in_seconds_,
             "exact_values": self.exact_values_,
+            "same_values": self.same_values_,
+            "dates": self.dates_,
+            "float_categories": self.float_categories_,
             "onehot_ranked": self.onehot_ranked_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,
@@ -842,8 +1025,7 @@ class TabularPreprocessor:
             "fitted_dataframe",
             pre.feature_names_in_ != [str(i) for i in range(meta["n_features_in"])]
         )
-        pre.times_in_seconds_ = meta.get("times_in_seconds", False)
-        pre.exact_values_ = meta.get("exact_values", False)
+        pre._restore_types(meta)
         pre.onehot_ranked_ = meta.get("onehot_ranked", True)
         pre.n_features_in_ = int(meta["n_features_in"])
         pre.numeric_idx_ = [int(i) for i in meta["numeric_idx"]]

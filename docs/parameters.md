@@ -506,6 +506,16 @@ need no transformer in front of it. If you have one:
 - A pipeline does not transform an `eval_set`. Set `validation_fraction` instead: the estimator then
   holds out rows that the steps before it have transformed.
 
+**Types of numbers.** A number is the same input in every type: 0.1 in a `float32` column is the 0.1 of
+a `float64` column, also as a category, so a model fitted on one can be asked with the other. The type
+has to arrive, though: `df.to_numpy()` on a table with both makes `float64` of the `float32` column, and
+its cell is then 0.10000000149. Decimals of polars and Arrow are numbers. A pandas column of
+`decimal.Decimal`, as from a `NUMERIC` column of a database, holds objects and is a category per value:
+`fit` warns of it, and `.astype(float)` makes it one of numbers.
+
+**The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. The index
+of a Series is not compared with that of the table, so sort both alike first: `y = y.loc[X.index]`.
+
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a
 column, and one of `datetime.date` objects, with `pd.to_datetime` first, and periods with
@@ -515,7 +525,9 @@ categories, name the column in `categorical_features`, and all your other catego
 too, because a list there replaces `"auto"`.
 A `datetime64` or `timedelta64` column is one numeric
 input, in seconds: since 1970 in UTC for a date (one without a time zone counts
-as UTC), its length for a duration. `NaT` is a missing number. All dates after
+as UTC), its length for a duration. `NaT` is a missing number. Where a later table has plain numbers in such a
+column, as after JSON, which counts milliseconds, they are read as seconds with a warning:
+`pd.to_datetime(column, unit="ms")` gives the dates back. All dates after
 the last one in `fit` look the same to the default `"quantile"` scaler and to `"midrank"`;
 `"rssc"`, which the RealMLP presets have, and `"standard"` keep them apart. Seasons, weekdays and hours are
 hard to read from one number, so add the ones that may matter:

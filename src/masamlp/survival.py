@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from datetime import date, timedelta
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
@@ -42,7 +41,14 @@ from masamlp.data.dataset import TabularData
 from masamlp.models import _MODEL_REGISTRY
 from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import as_table, check_missing_labels, check_rows, count_rows
+from masamlp.utils.validation import (
+    as_table,
+    check_mask,
+    check_missing_labels,
+    check_rows,
+    check_times,
+    count_rows,
+)
 
 OBJECTIVES = ("hazard", "cox")
 METRICS = ("survival_nll", "c_index", "ibs")
@@ -1044,16 +1050,7 @@ def brier_score(
 
 
 def _numbers(values: Any, what: str) -> np.ndarray:
-    # NumPy would count them in the unit of their type, which for pandas is mostly microseconds.
-    kind = (given := np.asarray(values)).dtype.kind
-    if kind in "mM" or kind == "O" and any(
-        isinstance(v, date | timedelta | np.datetime64 | np.timedelta64 | pd.Period)
-        for v in given.flat
-    ):
-        raise ValueError(
-            f"{what} must be numbers, not dates or durations. Count from time 0 of the row, for "
-            "example (end - begin) / pd.Timedelta(days=1)"
-        )
+    check_times(values, what, ". Count from time 0 of the row")
     try:
         return np.asarray(values, dtype=np.float64)
     except (TypeError, ValueError) as err:
@@ -1069,6 +1066,7 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
     elif isinstance(y, pd.DataFrame) and y.shape[1] in (2, 3):
         *start, time, event = (y.iloc[:, i] for i in range(y.shape[1]))
     else:
+        check_mask(y)
         y = np.asarray(y)
         if y.dtype.names is not None:
             flags = [name for name in y.dtype.names if y.dtype[name].kind == "b"]
@@ -1087,6 +1085,7 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
                 f"with these columns, or a structured array, got shape {y.shape}"
             )
     for column in (*start, time, event):
+        check_mask(column)
         check_missing_labels(np.asarray(column))
     order = "the start comes first, then the time" if start else "the time comes first"
     time = _numbers(time, "times").reshape(-1)

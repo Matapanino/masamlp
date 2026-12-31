@@ -12,6 +12,7 @@ from masamlp.core.metrics import BaseMetric, Pinball
 from masamlp.core.objectives import BaseObjective, Quantile, get_objective
 from masamlp.data.dataset import TabularData
 from masamlp.sklearn import BaseMasaModel, resolve_custom_objective
+from masamlp.utils.validation import regression_target
 
 
 class MasaRegressor(RegressorMixin, BaseMasaModel):
@@ -154,14 +155,15 @@ class MasaRegressor(RegressorMixin, BaseMasaModel):
         self.target_standardize = target_standardize
         self.clip_predictions = clip_predictions
 
+    def _read_target(self, y: Any) -> np.ndarray:
+        return regression_target(y)
+
     def _setup_target(
         self,
         y: np.ndarray,
         weight: np.ndarray | None = None,
         init_model: BaseMasaModel | None = None,
     ) -> tuple[BaseObjective, np.ndarray]:
-        if y.dtype == object:
-            raise ValueError("regression targets must be numeric")
         spec = "squared_error" if self.objective is None else self.objective
         if isinstance(spec, str):
             objective = get_objective(spec, **(self.objective_params or {}))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -25,6 +27,8 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     """
     if weight is None:
         return None
+    if np.ma.is_masked(weight):
+        raise ValueError("sample_weight must be finite")
     w = np.array(weight, dtype=np.float32).reshape(-1)
     if w.shape[0] != n_rows:
         raise ValueError(f"sample_weight has length {w.shape[0]}, expected {n_rows}")
@@ -68,20 +72,65 @@ def check_rows(X: Any) -> None:
         raise ValueError("X has 0 rows, expected at least one row")
 
 
-def as_table(X: Any) -> Any:
+def as_table(X: Any, *, same_values: bool = True) -> Any:
     """A table of another library, such as polars, as a DataFrame. As an array it would lose
     the names, and columns in another order would be taken for the fitted ones."""
-    return X if isinstance(X, pd.DataFrame) or not hasattr(X, "to_pandas") else X.to_pandas()
+    if isinstance(X, pd.DataFrame):
+        return X
+    if not same_values:
+        return X.to_pandas() if hasattr(X, "to_pandas") else X
+    if isinstance(X, np.ma.MaskedArray):
+        if not np.ma.is_masked(X):
+            return X.data
+        if X.dtype.kind in "mM":
+            return X.filled(np.array("NaT", dtype=X.dtype))
+        if X.dtype.kind != "f":
+            X = X.astype(object)  # keep large integers and text intact
+        return X.filled(np.nan)
+    if hasattr(X, "collect"):
+        raise ValueError("X must be a 2-D table. Call X.collect() first")
+    if not hasattr(X, "to_pandas"):
+        return X
+    df = X.to_pandas()
+    if isinstance(df, pd.DataFrame):  # their decimals and days have a type, here they are objects
+        for i, dtype in enumerate(df.dtypes):
+            kind = pd.api.types.infer_dtype(col := df.iloc[:, i]) if dtype.kind == "O" else None
+            if kind in ("decimal", "date"):
+                df = df.copy(deep=False)
+                df.isetitem(i, pd.to_datetime(col) if kind == "date" else
+                            col.where(col.notna(), np.nan).astype(float))
+    return df
+
+
+def object_numbers(cells: np.ndarray) -> bool:
+    return all(
+        isinstance(v, (int, float, np.integer, np.floating, Decimal))
+        and not isinstance(v, (bool, np.timedelta64)) for v in cells.flat
+    )
+
+
+def check_mask(y: Any) -> None:
+    if np.ma.is_masked(y):
+        raise ValueError("y contains missing labels")
 
 
 def check_missing_labels(arr: np.ndarray) -> None:
     if arr.dtype == object and pd.isna(arr).any():
         raise ValueError("y contains missing labels")
+    if arr.dtype == object and pd.api.types.infer_dtype(arr.ravel()) in ("mixed", "mixed-integer"):
+        if any(isinstance(v, str | bytes) for v in arr.flat) and any(
+            isinstance(v, (int, float, np.number, Decimal)) for v in arr.flat
+        ):
+            raise ValueError("y mixes numbers and text. Use one type for all labels")
 
 
 def as_target(y: Any) -> np.ndarray:
     """Validate a target: numeric ndarray, 1-D or 2-D, no NaN."""
+    check_mask(y)
     arr = np.asarray(y)
+    if arr.dtype.kind in "US" and isinstance(y, list | tuple):
+        # NumPy has already turned nan into "nan" and numbers into strings.
+        check_missing_labels(np.asarray(y, dtype=object))
     if arr.ndim == 2 and arr.shape[1] == 1:
         arr = arr[:, 0]
     if arr.ndim not in (1, 2):
@@ -95,3 +144,28 @@ def as_target(y: Any) -> np.ndarray:
 def check_consistent_length(n_rows: int, y: np.ndarray) -> None:
     if y.shape[0] != n_rows:
         raise ValueError(f"X has {n_rows} rows but y has {y.shape[0]}")
+
+
+def check_times(values: Any, what: str, since: str = "") -> None:
+    # NumPy would count them in the unit of their type, which for pandas is mostly microseconds.
+    kind = (given := np.asarray(values)).dtype.kind
+    if kind in "mM" or kind == "O" and any(
+        isinstance(v, date | timedelta | np.datetime64 | np.timedelta64 | pd.Period)
+        for v in given.flat
+    ):
+        raise ValueError(
+            f"{what} must be numbers, not dates or durations{since}, for example "
+            "(end - begin) / pd.Timedelta(days=1)"
+        )
+
+
+def regression_target(values: Any) -> np.ndarray:
+    y = as_target(values)
+    check_times(y, "regression targets")
+    if y.dtype == object:
+        if not object_numbers(y):
+            raise ValueError("regression targets must be numeric. Convert y with .astype(float)")
+        y = y.astype(np.float64)
+        if not np.isfinite(y).all():
+            raise ValueError("y contains NaN or infinite values")
+    return y

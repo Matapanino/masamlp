@@ -1,10 +1,14 @@
+from decimal import Decimal
+
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse
 
 from conftest import ALL_MODELS, TINY_PARAMS, TRAIN_KWARGS
+from masamlp import cross_fit
 from masamlp.classifier import MasaClassifier
+from masamlp.generative import sample
 from masamlp.regressor import MasaRegressor
 
 
@@ -219,3 +223,106 @@ def test_eval_batch_size_reaches_training_eval_and_predict(monkeypatch, reg_data
     m.fit(X, y, eval_set=[(X_val, y_val)])  # per-epoch eval batches
     m.predict(X_val)  # inference batches
     assert seen and set(seen) == {64}
+
+
+FAST = dict(n_epochs=1, device="cpu", random_state=0)
+
+
+def test_gnn_finds_the_same_neighbours():
+    rng = np.random.default_rng(0)
+    keys = rng.integers(0, 40, 600)
+    x = pd.DataFrame({"key": (101 + keys) / 10, "v": rng.normal(size=len(keys))})
+    y = rng.normal(size=40)[keys] * 3 + x.v > 0
+    model = MasaClassifier(model="gnn", numeric_scaler="standard", **FAST).fit(x, y)
+    assert model.model_.connections()
+    new = x.assign(key=x.key.astype("float32"))
+    np.testing.assert_array_equal(model.predict_proba(x), model.predict_proba(new))
+
+
+def test_sample_fills_object_gaps():
+    x = pd.DataFrame({"a": np.arange(40.)})
+    model = MasaClassifier(model="gpt", **FAST).fit(x, x.a > 20)
+    given = pd.DataFrame({"a": pd.Series([1., pd.NA], dtype=object)})
+    assert sample(model, 2, given=given).a.notna().all()
+
+
+def test_sample_takes_one_label():
+    x = np.arange(40.)[:, None]
+    model = MasaClassifier(model="gpt", **FAST).fit(x, x[:, 0] > 20)
+    with pytest.raises(ValueError, match="one label"):
+        sample(model, 3, label=np.array([1, 0, 1]))
+
+
+@pytest.mark.parametrize("what", ["y", "sample_weight"])
+def test_masked_labels_and_weights(what):
+    x = np.arange(40.)[:, None]
+    data = dict(y=np.arange(40) % 2, sample_weight=np.ones(40))
+    data[what] = np.ma.array(data[what], mask=x[:, 0] == 1)
+    with pytest.raises(ValueError, match="missing|NaN|finite"):
+        MasaClassifier(**FAST).fit(x, **data)
+
+
+@pytest.mark.parametrize("labels", [["a", np.nan, "b"], ("a", np.nan, "b"), [1, "a", 1],
+                                   pd.Series([1, "a", 1], dtype=object)])
+def test_invalid_labels(labels):
+    message = "y contains missing labels" if pd.isna(labels[1]) else "numbers and text"
+    with pytest.raises(ValueError, match=message):
+        MasaClassifier(**FAST).fit(np.arange(3)[:, None], labels)
+
+
+@pytest.mark.parametrize("where", ["train", "eval", "folds"])
+def test_regression_refuses_times(where):
+    x = np.arange(40.)[:, None]
+    y = pd.to_timedelta(x[:, 0], "h")
+    est = MasaRegressor(**FAST)
+    with pytest.raises(ValueError, match="dates or durations"):
+        if where == "folds":
+            cross_fit(est, x, y, cv=2)
+        elif where == "eval":
+            est.fit(x, x[:, 0], eval_set=[(x, y)])
+        else:
+            est.fit(x, pd.Timestamp("2024") + y)
+
+
+def test_object_targets_of_numbers():
+    x = np.arange(40.)[:, None]
+    y = np.array([Decimal(str(v)) for v in x[:, 0]])
+    a, b = MasaRegressor(**FAST).fit(x, y), MasaRegressor(**FAST).fit(x, y.astype(float))
+    np.testing.assert_array_equal(a.predict(x), b.predict(x))
+    with pytest.raises(ValueError, match="astype"):
+        a.fit(x, y.astype(str).astype(object))
+
+
+def test_lazy_table():
+    class Lazy:
+        def collect(self):
+            return None
+
+    with pytest.raises(ValueError, match="collect"):
+        MasaRegressor(**FAST).fit(Lazy(), [1, 2])
+
+
+def test_fold_seeds_leave_the_caller_alone():
+    seed = np.array(3)
+    x = np.arange(40.)[:, None]
+    cross_fit(MasaRegressor(n_epochs=1, device="cpu", random_state=seed), x, x[:, 0], cv=2)
+    assert seed == 3
+
+
+def test_non_integer_seed():
+    with pytest.raises(ValueError, match="random_state"):
+        MasaRegressor(device="cpu", random_state=3.).fit([[1], [2]], [1, 2])
+
+
+@pytest.mark.parametrize("folds", [True, False])
+def test_masks_are_kept_when_rows_are_taken(folds):
+    x = np.arange(320.).reshape(160, 2)
+    masked = np.ma.array(x, mask=x % 5 == 0)
+    y = x[:, 0]
+
+    def predict(table):
+        est = MasaRegressor(**FAST, restore_best=True, validation_fraction=.25)
+        fitted = cross_fit(est, table, y, cv=2) if folds else est.fit(table, y)
+        return fitted.predict(x)
+
+    np.testing.assert_array_equal(predict(masked), predict(masked.filled(np.nan)))

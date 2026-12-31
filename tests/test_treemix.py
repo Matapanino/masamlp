@@ -914,3 +914,32 @@ def test_tables_of_other_libraries_keep_their_names(monkeypatch, share):
     np.testing.assert_array_equal(model.predict_proba(other(df)), expected)
     with pytest.raises(ValueError, match="only the order differs"):
         model.predict_proba(other(df[["b", "a", "c", "t"]]))
+
+
+def test_other_tables_after_an_array_fit(monkeypatch):
+    _fixed_shares(monkeypatch, 0, 1)
+    x, y = _rows()
+    model = _small(xrfm=True).fit(x, y)
+    table = SimpleNamespace(to_pandas=lambda: pd.DataFrame(x, columns=list("abc")))
+    np.testing.assert_array_equal(model.predict_proba(table), model.predict_proba(x))
+
+
+def test_trees_and_refits_use_the_same_fractional_keys():
+    from masamlp.treemix import _joined, _trees
+
+    x = pd.DataFrame({"c": [.1, .2]})
+    narrow = x.astype("float32")
+    assert _trees(narrow, [0])["0"].tolist() == ["0.1", "0.2"]
+    for a, b in [(x, narrow), (narrow, x)]:
+        assert _trees(_joined(a, b, [0]), [0])["0"].tolist() == ["0.1", "0.2"] * 2
+
+
+def test_regression_refuses_dates_before_the_trees():
+    x, _ = _rows()
+    with pytest.raises(ValueError, match="dates or durations"):
+        _small(False).fit(x, pd.date_range("2024", periods=len(x)))
+
+
+def test_non_integer_seed_names_random_state():
+    with pytest.raises(ValueError, match="random_state"):
+        _small(random_state=3.).fit(*_rows())

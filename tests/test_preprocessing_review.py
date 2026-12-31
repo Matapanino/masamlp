@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,6 +13,7 @@ import torch
 from masamlp import MasaRegressor
 from masamlp.data.preprocessing import TabularPreprocessor, as_matrix
 from masamlp.data.tokenizer import FieldTokenizer
+from masamlp.utils.validation import as_table
 
 
 @pytest.mark.parametrize("fitted,near", [(0.1, 0.10001), (12.35, 12.352), (1.5, 1.5001)])
@@ -104,3 +108,191 @@ def test_text_in_a_column_of_numbers_is_named_by_the_tokenizer_too():
     tokens = FieldTokenizer([]).fit(pd.DataFrame({"x": np.arange(50.0)}))
     with pytest.raises(ValueError, match="'x'.*'many'"):
         tokens.transform(pd.DataFrame({"x": [1.0, "many"]}))
+
+
+KINDS = [TabularPreprocessor, FieldTokenizer]
+
+
+class Table:
+    def __init__(self, frame):
+        self.frame = frame
+
+    def to_pandas(self):
+        return self.frame
+
+    def __array__(self, dtype=None, copy=None):
+        return np.zeros(self.frame.shape, dtype=dtype)  # the lossy array conversion
+
+
+def same(pre, a, b):
+    for left, right in zip(pre.transform(a), pre.transform(b), strict=True):
+        np.testing.assert_array_equal(left, right)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_array_fit_reads_the_columns_of_other_tables_by_position(kind):
+    x = np.arange(12.).reshape(6, 2)
+    frame = pd.DataFrame({"b": x[:, 0], "a": pd.to_timedelta(x[:, 1], unit="s")})
+    same(kind().fit(x), Table(frame), x)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_state_before_same_values(kind):
+    x = np.array([[.1, 1234567., 0], [.9, 1234567.125, 1], [.9, 1234567.25, 2]])
+    meta, arrays = kind().fit(x).get_state()
+    meta.pop("same_values", None)
+    old = kind.from_state(meta, arrays)
+    dates = pd.DataFrame(x)
+    dates[2] = pd.date_range("1970", periods=3, freq="s")
+    same(old, dates, x)
+    same(old, Table(dates), np.zeros_like(x))
+    if kind is FieldTokenizer:
+        assert old.transform(x)[1].tolist() == [[1, 1, 1], [2, 2, 2], [2, 3, 3]]
+        assert old.transform(x.astype("f"))[1].tolist() == [[1, 1, 1], [2, 1, 2], [2, 1, 3]]
+    else:
+        end = np.float32(5.1993375)
+        expected = np.array([[-end] * 3, [end, 0, 0], [end] * 3], dtype="f")
+        np.testing.assert_array_equal(old.transform(x)[0], expected)
+        expected[1:, 0] = -3.7351672e-8
+        np.testing.assert_array_equal(old.transform(x.astype("f"))[0], expected)
+
+
+def test_double_integer_and_text_keep_their_inputs():
+    x = pd.DataFrame({"a": [.1, .9, .9], "b": [0, 1, 2], "c": ["z", "q", "q"]})
+    numbers, codes = TabularPreprocessor().fit_transform(x)
+    end = np.float32(5.1993375)
+    np.testing.assert_array_equal(numbers, [[-end, -end], [end, 0], [end, end]])
+    assert codes.tolist() == [[2], [1], [1]]
+    assert FieldTokenizer().fit_transform(x)[1].tolist() == [[1, 1, 2], [2, 2, 1], [2, 3, 1]]
+
+
+@pytest.mark.parametrize("dtype", [
+    "float16", "float32", "Float32", "Sparse[float32]", "float[pyarrow]",
+])
+def test_short_decimals_before_scaling(dtype):
+    if "arrow" in dtype:
+        pytest.importorskip("pyarrow")
+    x = pd.DataFrame({"price": [.1, .9, .9, np.nan]})
+    narrow = x.astype(dtype)
+    for train in (x, narrow):
+        same(TabularPreprocessor().fit(train), x, narrow)
+
+
+def test_every_half_precision_value_and_neighbouring_measurements():
+    half = np.arange(65536, dtype="uint16").view("float16")
+    steps = np.float32(1e6 + np.arange(100) / 16)
+    for x in (half[np.isfinite(half)], steps):
+        frame = pd.DataFrame({"x": x})
+        values = TabularPreprocessor().fit(frame)._numbers(frame)[:, 0]
+        np.testing.assert_array_equal(values, x.astype(str).astype(float))
+        np.testing.assert_array_equal(values.astype(x.dtype), x)
+
+
+def test_tokenizer_keeps_neighbours():
+    x = np.array([[1234567.], [1234567.125]], dtype="float32")
+    assert FieldTokenizer().fit_transform(x)[1].tolist() == [[1], [2]]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("dtype", ["float16", "float32", "Float32", "category"])
+def test_short_fractional_keys_in_both_directions(kind, dtype):
+    x = pd.DataFrame({"c": [.1, .9]})
+    narrow = x.astype("float32").astype(dtype)
+    for train in (narrow, x, x.astype(str)):
+        pre = kind(categorical_features=[0]).fit(train)
+        same(pre, narrow, x)
+        same(pre, narrow, x.astype(str))
+        assert pre.transform(x.assign(c=.1000000001))[1][0, 0] == 0
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_saved_long_keys(kind):
+    x = pd.DataFrame({"c": np.float32([.1, .9])})
+    meta, arrays = kind(categorical_features=[0]).fit(x.astype(float)).get_state()
+    meta.pop("same_values", None)
+    assert kind.from_state(meta, arrays).transform(x)[1].tolist() == [[1], [2]]
+
+
+@pytest.mark.parametrize("missing", [pd.NA, None])
+def test_foreign_decimals_are_numbers(missing):
+    x = pd.DataFrame({"cost": [Decimal("1.2"), missing]})
+    pd.testing.assert_frame_equal(as_table(Table(x)), pd.DataFrame({"cost": [1.2, np.nan]}))
+    assert x.cost.dtype == object
+
+
+def test_foreign_days_are_dates():
+    x = pd.DataFrame({"d": [date(2024, 1, 2), None, date(2024, 1, 5)]})
+    pre = TabularPreprocessor().fit(Table(x))
+    assert pre.numeric_idx_ == [0]
+    same(pre, x.assign(d=pd.to_datetime(x.d)), Table(x))
+
+
+def test_object_numbers_depend_on_the_container():
+    x = pd.DataFrame({"cost": [Decimal("1.2"), 3, 4.5, None]})
+    with pytest.warns(UserWarning, match=r"'cost'.*astype\(float\).*astype\(\"category\"\)"):
+        assert TabularPreprocessor().fit(x).categorical_idx_ == [0]
+    assert TabularPreprocessor().fit(x.to_numpy()).numeric_idx_ == [0]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("dates", [pd.date_range("2024", periods=4), pd.to_timedelta(range(4))])
+def test_numeric_dates_in_categories_and_objects(kind, dates):
+    x = pd.DataFrame({"d": dates})
+    pre = kind().fit(x)
+    same(pre, x, x.astype("category"))
+    same(pre, x, x.astype(object))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_numbers_or_text_in_a_date_column(kind):
+    x = pd.DataFrame({"d": pd.date_range("2024", periods=4)})
+    pre = kind.from_state(*kind().fit(x).get_state())
+    with pytest.warns(UserWarning, match="'d'.*seconds.* since 1970.*pd.to_datetime.*ms") as seen:
+        pre.transform(x.assign(d=1000))
+    assert len(seen) == 1
+    for value in ("2024-01-01", x.d[0].date()):
+        with pytest.raises(ValueError, match="'d'.*pd.to_datetime"):
+            pre.transform(x.assign(d=value))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_object_cells_in_a_numeric_column(kind):
+    x = pd.DataFrame({"v": [1., np.nan, 3., 4.], "d": pd.date_range("2024", periods=4)})
+    pre = kind().fit(x)
+    same(pre, x.iloc[[3]], x.iloc[3].to_frame().T)
+    for missing in (pd.NA, pd.NaT, None):
+        same(pre, x, x.assign(v=pd.Series([1., missing, 3., 4.], dtype=object)))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_masked_features(kind):
+    x = np.ma.array([[1], [-9999], [2]], mask=[[0], [1], [0]])
+    expected = np.array([[1.], [np.nan], [2.]])
+    same(kind().fit(expected), x, expected)
+
+
+@pytest.mark.parametrize("x,hint", [({"a": [1]}, "pd.DataFrame"), ([{"a": 1}], "pd.DataFrame"),
+                                   (np.arange(3), "reshape"), (pd.Series([1]), "iloc")])
+def test_not_a_table(x, hint):
+    with pytest.raises(ValueError, match=hint):
+        TabularPreprocessor().fit(x)
+
+
+def test_an_array_of_booleans_with_gaps_still_holds_categories():
+    x = np.array([[True], [None], [False]], dtype=object)
+    assert TabularPreprocessor().fit(x).categorical_idx_ == [0]
+
+
+def test_rare_fractions_have_the_same_onehot_codes():
+    x = pd.DataFrame({"c": [.1, .1, .2, .3]})
+    pre = TabularPreprocessor(categorical_features=[0], cat_encoding="onehot",
+                              onehot_max_categories=2, cat_min_count=2).fit(x.astype("f"))
+    assert pre.rare_keys_ == {0: ["0.2", "0.3"]}
+    same(pre, x, x.astype("f"))
+    same(pre, x, x.astype(str))
+
+
+@pytest.mark.parametrize("dtype", ["M8[D]", "m8[h]"])
+def test_masked_times(dtype):
+    x = np.ma.array([[1], [2]], mask=[[0], [1]], dtype=dtype)
+    np.testing.assert_array_equal(np.isnat(as_table(x)), x.mask)
