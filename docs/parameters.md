@@ -1732,7 +1732,7 @@ estimator predicts the same as that code with the same `random_state`.
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `network_params` | `None` | Settings of the network on top of `realmlp_td_params()` with `snapshots="cycle"` and `early_stopping_rounds="cycle"`. Its `model_params` are added to those of the preset. |
-| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). Take more threads on Linux; on a Mac they can crash the process. |
+| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). LightGBM's other names for the number of rounds or the patience, and `"dart"`, are errors. Take more threads on Linux; on a Mac they can crash the process. |
 | `xrfm` | `"auto"` | `"auto"` uses it with up to 10,000 training rows, `True` always, `False` never. |
 | `device` | `"auto"` | For the network and the `xrfm`; LightGBM stays on the CPU. Can be changed after a fit or a load. |
 | `random_state` | `42` | The seed of every model. |
@@ -1745,8 +1745,11 @@ estimator predicts the same as that code with the same `random_state`.
   squared error, of each first fit and of the mixtures. The same rows chose the shares, so these are a little too good.
 - **Text and categories** need no conversion for LightGBM here: it gets the columns that the network
   treats as categories, and dates as numbers.
+- **Rows for validation:** we measured with a third to a half as many as training rows. With more
+  validation than training rows the refit can get too many trees: it grows their number with the rows.
 - **Not in it:** `sample_weight`, soft labels and several target columns. We have not measured the
-  recipe with weights.
+  recipe with weights. A `class_weight` in `network_params` or `tree_params` weights only that model,
+  and the shares are still chosen by the loss without weights.
 
 ## Reference-implementation options
 

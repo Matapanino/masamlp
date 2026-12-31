@@ -87,7 +87,7 @@ def _guide(classifier, X, y, n, new, settings):
             kernel_all = kind(**mlp.xrfm_params(), **common,
                               model_params=dict(SMALL, bandwidths=[width])).fit(X, y)
         result = (1 - k) * result + k * predict(kernel_all, new)
-    return result, k, losses[k], loss(p_trees)
+    return result, k, losses[k], loss(p_trees), net
 
 
 @pytest.mark.filterwarnings("ignore:The argument 'eval_set' is deprecated")
@@ -106,10 +106,12 @@ def test_guide(classifier, n, categories, tmp_path):
         x["d"] = pd.Categorical(np.where(x.d > 0, "hot", "cold"))
     X, y, new = x[:-20], y[:-20], x[-20:]
     settings = dict(TREES, n_estimators=100 if categories else 40)
-    expected, k, score, tree_loss = _guide(classifier, X, y, n, new, settings)
+    expected, k, score, tree_loss, net = _guide(classifier, X, y, n, new, settings)
     model = _model(classifier, tree_params=settings)
     model.fit(X[:n], y[:n], eval_set=[(X[n:], y[n:])])
     assert model.validation_scores_["trees"] == pytest.approx(tree_loss)
+    if n > 4000:  # so few epochs would predict the same without snapshots or early stopping
+        assert model.models_["network"].get_params() == net.get_params()
     if n > 4000 and categories:
         assert "trees_refit" in model.weights_
     assert k > 0  # exercise both ways of fitting the second kernel
@@ -125,7 +127,7 @@ def test_guide(classifier, n, categories, tmp_path):
     assert loaded.validation_scores_ == model.validation_scores_
 
 
-def _stub_fit(monkeypatch, n, net=1, trees=-1, kernel=2, xrfm="auto"):
+def _stub_fit(monkeypatch, n, net=1, trees=-1, kernel=2, xrfm="auto", scores=False):
     calls = []
     X = np.arange(n + 3).reshape(-1, 1)
     y = np.zeros(len(X))
@@ -168,7 +170,7 @@ def _stub_fit(monkeypatch, n, net=1, trees=-1, kernel=2, xrfm="auto"):
     model.fit(X[:n], y[:n], eval_set=(X[n:], y[n:]))
     assert sum(model.weights_.values()) == 1
     assert len(model.models_) == len(model.weights_)
-    return model.weights_, calls
+    return (model.weights_, calls) + ((model.validation_scores_,) if scores else ())
 
 
 @pytest.mark.parametrize("n,r", [(3000, 0.5), (3001, 0.75)])
@@ -188,7 +190,8 @@ def test_kernel_alone_skips_both_refits(monkeypatch, n, last):
 @pytest.mark.parametrize("n,error,keep", [(4000, .996, True), (4001, .996, False),
                                           (4001, .995, True)])
 def test_kernel_gain_in_rmse(monkeypatch, n, error, keep):
-    weights, calls = _stub_fit(monkeypatch, n, trees=2, kernel=error)
+    weights, calls, scores = _stub_fit(monkeypatch, n, trees=2, kernel=error, scores=True)
+    assert scores["with_xrfm"] == (error if keep else 1)
     assert ("xrfm_refit" in weights) == keep
     assert ("refit" in calls or "search" in calls) == keep
 
@@ -337,6 +340,8 @@ def test_validation_before_training(monkeypatch):
         _model(False).fit(x, np.column_stack((y, y)), eval_set=(x, y))
     with pytest.raises(ValueError, match="xrfm"):
         _model(xrfm="no").fit(x, y, eval_set=(x, y))
+    with pytest.raises(ValueError, match="0 rows"):
+        _model().fit(x[:0], np.array([]), eval_set=(x, y))
     with pytest.raises(TypeError, match="sample_weight"):
         _model().fit(x, y, eval_set=(x, y), sample_weight=y)
 
@@ -482,3 +487,224 @@ def test_settings_of_all_parts(name):
     x = np.arange(20).reshape(-1, 1)
     with pytest.raises(ValueError, match=f"{name} .*TreeMixClassifier"):
         _model(network_params={name: 0}).fit(x, x[:, 0] % 2, eval_set=(x, x[:, 0] % 2))
+
+
+def _table(column, n=120):
+    """A table with this column and noise, and a target that only the column tells."""
+    level = np.arange(n) % 4
+    noise = np.random.default_rng(1).normal(size=n)
+    return pd.DataFrame({"c": column(level), "v": noise}), np.array([5.0, -5.0, 3.0, -3.0])[level]
+
+
+@pytest.mark.filterwarnings("ignore:column 'c' holds dates")
+@pytest.mark.parametrize("days", [pd.date_range("2024-01-01", periods=5),
+                                  pd.to_timedelta(np.arange(5), unit="D")])
+def test_categories_of_dates_stay_categories(monkeypatch, days):
+    _shares(monkeypatch, .5, .25)
+    x, y = _table(lambda level: pd.Categorical.from_codes(level, days[:4]))
+    valid = x[90:].assign(c=x.c[90:].cat.add_categories([days[4]]))
+    model = _model(False).fit(x[:90], y[:90], eval_set=(valid, y[90:]))
+    for name in ("network", "network_refit", "xrfm_refit"):
+        assert model.models_[name].preprocessor_.categorical_idx_ == [0]
+    assert np.isfinite(model.predict(x)).all()
+
+
+@pytest.mark.parametrize("ours,theirs", [("bool", "int64"), ("float64", "float32"),
+                                         ("str", "int64"), ("float64", "category")])
+def test_a_category_of_two_types_is_one(monkeypatch, ours, theirs):
+    _shares(monkeypatch, .5, .25)
+    x, y = _table(lambda level: level > 1 if ours == "bool" else level / 10)
+    if ours == "str":
+        x["c"] = (x.c * 10).round().astype(int)
+    params = dict(NET, categorical_features=["c"])
+    model = _model(False, network_params=params)
+    other = x.astype({"c": theirs})
+    model.fit(x[:90].astype({"c": ours}), y[:90], eval_set=(other[90:], y[90:]))
+    levels = 2 if ours == "bool" else 4
+    for name in ("network_refit", "xrfm_refit"):
+        assert len(model.models_[name].preprocessor_.categories_[0]) == levels
+    assert len(model.models_["trees_refit"].pandas_categorical[0]) == levels
+    np.testing.assert_array_equal(model.predict(x.astype({"c": ours})), model.predict(other))
+
+
+DAYS = pd.Series(pd.date_range("2024-01-01", periods=120))
+EMPTY = pd.Series([np.nan] * 120)
+
+
+@pytest.mark.parametrize("a,b", [
+    (DAYS, DAYS.dt.tz_localize("UTC")), (DAYS, EMPTY), (EMPTY, DAYS), (DAYS - DAYS[0], EMPTY),
+    (DAYS.dt.tz_localize("UTC"), DAYS.dt.tz_localize("Asia/Tokyo")),
+    (pd.Series(range(120), dtype="Int64"), EMPTY.astype(object).where(EMPTY.notna(), None)),
+])  # fmt: skip
+def test_columns_of_two_types(monkeypatch, a, b):
+    _shares(monkeypatch, .5, .25)
+    noise = np.random.default_rng(1).normal(size=120)
+    train, valid = (pd.DataFrame({"c": c, "v": noise}) for c in (a, b))
+    params = dict(NET, categorical_features=[])
+    model = _model(False, network_params=params)
+    model.fit(train[:90], noise[:90], eval_set=(valid[90:], noise[90:]))
+    for rows in (train, valid):
+        assert np.isfinite(model.predict(rows)).all()
+    joined = mlp.treemix._joined(train[:90], valid[90:], [])
+    for rows, part in ((train[:90], joined[:90]), (valid[90:], joined[90:])):
+        np.testing.assert_array_equal(mlp.treemix._trees(rows, []), mlp.treemix._trees(part, []))
+
+
+def _untrained(monkeypatch):
+    for kind in (mlp.MasaClassifier, mlp.MasaRegressor):
+        monkeypatch.setattr(kind, "fit", lambda *a, **kw: pytest.fail("trained"))
+
+
+@pytest.mark.parametrize("settings,message", [
+    ({"num_iterations": 30}, "'n_estimators'"), ({"num_boost_round": 30}, "'n_estimators'"),
+    ({"early_stopping_round": 5}, "'early_stopping_rounds'"),
+    ({"n_iter_no_change": 5}, "'early_stopping_rounds'"),
+    ({"early_stopping_rounds": None}, "early_stopping_rounds .* 1 or more"),
+    ({"early_stopping_rounds": 0}, "early_stopping_rounds .* 1 or more"),
+    ({"n_estimators": 0}, "n_estimators .* 1 or more"),
+    ({"boosting_type": "dart"}, "dart"), ({"boosting": "dart"}, "dart"),
+    ({"class_weight": {"maybe": 2}}, "'maybe'"),
+])  # fmt: skip
+def test_tree_settings_are_checked_before_training(monkeypatch, settings, message):
+    _untrained(monkeypatch)
+    x = np.arange(20).reshape(-1, 1)
+    y = np.array(["no", "yes"] * 10)
+    with pytest.raises(ValueError, match=message):
+        _model(tree_params=settings).fit(x, y, eval_set=(x, y))
+
+
+def test_network_settings_and_targets_are_checked_before_training(monkeypatch):
+    _untrained(monkeypatch)
+    x = np.arange(20).reshape(-1, 1)
+    y = np.arange(20) % 2
+    without = dict(NET, snapshots=None, early_stopping_rounds=None)
+    with pytest.raises(ValueError, match="restore_best"):
+        _model(network_params=without).fit(x, y, eval_set=(x, y))
+    with pytest.raises(ValueError, match="every class"):
+        _model().fit(x, np.eye(3)[y], eval_set=(x, y))
+
+
+@pytest.mark.parametrize("own", [{}, {"model_params": {"d": 16, "n_blocks": 1}}])
+def test_another_network_brings_its_own_architecture(monkeypatch, own):
+    _shares(monkeypatch, 0)
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    params = {"model": "resnet", "n_epochs": 8, **own}
+    model = _model(False, network_params=params, xrfm=False)
+    model.fit(x[:90], x[:90, 0], eval_set=(x[90:], x[90:, 0]))
+    assert model.models_["network"].model_params == own.get("model_params", {})
+
+
+def test_validation_target_of_objects(monkeypatch):
+    _shares(monkeypatch, .5, .25, .5, .25)
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    a, b = (_model(False).fit(x[:90], x[:90, 0], eval_set=(x[90:], x[90:, 0].astype(kind)))
+            for kind in (float, object))
+    np.testing.assert_array_equal(a.predict(x), b.predict(x))
+
+
+@pytest.mark.parametrize("labels", [["no", "yes"], [1, 2], [-1, 1]])
+def test_class_weight_of_the_trees_names_labels(monkeypatch, tmp_path, labels):
+    _shares(monkeypatch, 1)
+    x = np.random.default_rng(3).normal(size=(400, 3))
+    code = (x[:, 0] > 1).astype(int)
+    y = np.array(labels)[code]
+    weight = {labels[1]: 10}
+    model = _model(xrfm=False, tree_params=dict(TREES, class_weight=weight))
+    model.fit(x[:300], y[:300], eval_set=(x[300:], y[300:]))
+    same = lgb.LGBMClassifier(**dict(TREES, n_estimators=model.models_["trees"].num_trees()),
+                              learning_rate=0.05, num_leaves=63, colsample_bytree=0.8,
+                              subsample=0.8, subsample_freq=1, n_jobs=1, verbose=-1,
+                              random_state=7, class_weight={1: 10}).fit(x[:300], code[:300])
+    np.testing.assert_allclose(model.models_["trees"].predict(x), same.predict_proba(x)[:, 1])
+    model.save_model(tmp_path)
+    loaded = mlp.TreeMixClassifier.load_model(tmp_path)
+    assert loaded.tree_params == model.tree_params
+    loaded.set_params(network_params={**loaded.network_params, "class_weight": weight})
+    loaded.save_model(tmp_path)
+    assert mlp.TreeMixClassifier.load_model(tmp_path).network_params["class_weight"] == weight
+
+
+def test_trees_alone_check_new_rows(monkeypatch):
+    _shares(monkeypatch, 1)
+    x, y = _table(lambda level: np.array(["a", "b", "c", "d"], dtype=object)[level])
+    model = _model(False, xrfm=False).fit(x[:90], y[:90], eval_set=(x[90:], y[90:]))
+    assert list(model.models_) == ["trees", "trees_refit"]
+    with pytest.warns(UserWarning, match="no row of column 'c'") as caught:
+        model.predict(x.assign(c=x.c.str.upper()))
+    assert len(caught) == 1
+    with pytest.raises(ValueError, match="'v' is one of numbers"):
+        model.predict(x.assign(v="?"))
+    with pytest.raises(ValueError, match=r"missing \['v'\]"):
+        model.predict(x.rename(columns={"v": "w"}))
+
+
+def test_named_categories_reach_the_kernel(monkeypatch):
+    _shares(monkeypatch, 0, .5)
+    x, y = _table(lambda level: level)
+    model = _model(False, network_params=dict(NET, categorical_features=["c"]))
+    model.fit(x[:90], y[:90], eval_set=(x[90:], y[90:]))
+    assert model.models_["xrfm_refit"].preprocessor_.categorical_idx_ == [0]
+
+
+def test_settings_of_the_trees_are_used(monkeypatch):
+    _shares(monkeypatch, 1)
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    settings = dict(min_child_samples=5, n_estimators=400, early_stopping_rounds=1, n_jobs=3)
+    fits, threads = [], []
+    stop, predict, fit = lgb.early_stopping, lgb.Booster.predict, lgb.LGBMRegressor.fit
+    monkeypatch.setattr(lgb, "early_stopping", lambda n, **kw: fits.append(n) or stop(n, **kw))
+    monkeypatch.setattr(lgb.Booster, "predict", lambda self, rows, num_threads=None: (
+        threads.append(num_threads) or predict(self, rows, num_threads=1)))
+    monkeypatch.setattr(lgb.LGBMRegressor, "fit", lambda self, *a, **kw: (
+        fit(self.set_params(n_jobs=1), *a, **kw)))  # several threads can crash a Mac
+    model = _model(False, xrfm=False, tree_params=settings)
+    model.fit(x[:90], x[:90, 0], eval_set=(x[90:], x[90:, 0])).predict(x)
+    assert fits == [1]
+    assert threads == [3] * 3
+
+
+def _string_dtype():
+    return getattr(getattr(np, "dtypes", None), "StringDType", lambda: "<U4")()
+
+
+@pytest.mark.parametrize("dtype", ["<U4", object, "int8", _string_dtype()])
+def test_loaded_labels_and_names(monkeypatch, tmp_path, dtype):
+    _shares(monkeypatch, .5)
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    y = np.array(["10", "7"] * 60).astype(int).astype(dtype)
+    model = _model(xrfm=False).fit(x[:90], y[:90], eval_set=(x[90:], y[90:]))
+    model.save_model(tmp_path)
+    loaded = mlp.TreeMixClassifier.load_model(tmp_path)
+    if model.classes_.dtype.kind != "T":  # comes back as a string of fixed width
+        assert loaded.classes_.dtype == model.classes_.dtype == loaded.predict(x).dtype
+    np.testing.assert_array_equal(loaded.predict(x), model.predict(x))
+    # An array gave no names to check.
+    frame = pd.DataFrame(x, columns=list("abc"))
+    for mix in (model, loaded):
+        np.testing.assert_array_equal(mix.predict_proba(frame), model.predict_proba(x))
+
+
+def test_large_integers_of_an_array_stay_apart(monkeypatch):
+    _shares(monkeypatch, 1)
+    level = np.arange(120) % 4
+    x = np.column_stack([level + 2**60, np.zeros(120)]).astype(object)
+    x[:, 0] = [2**60 + int(k) if k else None for k in level]
+    y = np.array([5.0, -5.0, 3.0, -3.0])[level]
+    params = dict(NET, categorical_features=[0])
+    model = _model(False, xrfm=False, network_params=params)
+    p = model.fit(x[:90], y[:90], eval_set=(x[90:], y[90:])).predict(x[:4])
+    assert len(np.unique(p)) == 4
+
+
+def test_lightgbm_without_its_library(monkeypatch):
+    class Finder:
+        def find_spec(self, name, *args):
+            if name == "lightgbm":
+                raise OSError("Library not loaded: libomp.dylib")
+
+    monkeypatch.delitem(sys.modules, "lightgbm")
+    monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
+    _untrained(monkeypatch)
+    x = np.arange(20).reshape(-1, 1)
+    with pytest.raises(ImportError, match="libomp.dylib.*brew install libomp"):
+        _model(False).fit(x, x[:, 0], eval_set=(x, x[:, 0]))

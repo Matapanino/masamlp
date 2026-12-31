@@ -6,6 +6,7 @@ import json
 import os
 import warnings
 from math import ceil
+from numbers import Integral
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -24,11 +25,44 @@ from masamlp.core.serialization import (
     reading,
     replacing,
 )
-from masamlp.data.preprocessing import TabularPreprocessor, _cat_key, _lookup_codes, _seconds
+from masamlp.data.preprocessing import (
+    TabularPreprocessor,
+    _as_float,
+    _cat_key,
+    _factorize,
+    _lookup_codes,
+    _seconds,
+)
 from masamlp.presets import realmlp_td_params, xrfm_params
 from masamlp.regressor import MasaRegressor
 from masamlp.utils.notices import unrepeated, warn
-from masamlp.utils.validation import as_target
+from masamlp.utils.validation import as_target, check_rows
+
+# LightGBM would follow these names instead of the number that TreeMix sets for the refit.
+_OTHER_NAMES = {
+    "n_estimators": (
+        "num_iterations", "num_iteration", "n_iter", "num_tree", "num_trees", "num_round",
+        "num_rounds", "nrounds", "num_boost_round", "max_iter",
+    ),
+    "early_stopping_rounds": ("early_stopping_round", "early_stopping", "n_iter_no_change"),
+}  # fmt: skip
+
+
+def _tree_settings(given, random_state):
+    """The settings of the trees and the rounds of patience, checked before any model trains."""
+    settings = dict(n_estimators=5000, learning_rate=0.05, num_leaves=63, colsample_bytree=0.8,
+                    subsample=0.8, subsample_freq=1, n_jobs=1, verbose=-1,
+                    random_state=random_state, early_stopping_rounds=200)
+    settings.update(given or {})
+    for name, others in _OTHER_NAMES.items():
+        for other in others:
+            if other in settings:
+                raise ValueError(f"tree_params takes {other!r} under the name {name!r}")
+        if not isinstance(settings[name], Integral) or settings[name] < 1:
+            raise ValueError(f"{name} in tree_params must be 1 or more, got {settings[name]!r}")
+    if "dart" in (settings.get(name) for name in ("boosting_type", "boosting", "boost")):
+        raise ValueError("the trees choose their number by early stopping, and 'dart' has none")
+    return settings, settings.pop("early_stopping_rounds")
 
 
 def _lightgbm():
@@ -46,22 +80,28 @@ def _share(left, right, loss):
     return min((0, 0.25, 0.5, 0.75, 1), key=lambda s: loss((1 - s) * left + s * right))
 
 
+def _numbers(col):
+    return _seconds(col) if col.dtype.kind in "mM" else _as_float(col.to_frame())[:, 0]
+
+
 def _joined(train, valid, categorical):
     # Join by position. In particular, pandas can turn two categorical columns
     # with different sets of integer levels into a column of numbers.
     columns = {}
     for i in range(train.shape[1]):
         a, b = train.iloc[:, i], valid.iloc[:, i]
-        if i in categorical and a.dtype != b.dtype:
-            # Avoid any promotion to float before the join, even for big integers.
-            columns[i] = np.concatenate([a.to_numpy(object), b.to_numpy(object)])
+        if i not in categorical and (a.dtype != b.dtype or a.dtype.kind == "O"):
+            columns[i] = np.concatenate([_numbers(a), _numbers(b)])  # as the network reads them
+        elif a.dtype == b.dtype:
+            columns[i] = pd.concat([a, b], ignore_index=True)
         else:
-            if a.dtype.kind in "mM" and b.dtype.kind == "O" and b.isna().all():
-                b = pd.Series(pd.NaT, index=b.index, dtype=a.dtype)
-            col = pd.concat([a, b], ignore_index=True)
-            if i not in categorical and col.dtype.kind == "O":
-                col = col.to_numpy(dtype=np.float64, na_value=np.nan)
-            columns[i] = col
+            # Objects avoid any promotion to float, even for big integers. A category that the
+            # first fit found under another type, such as 1 for True, gets the value of `train`.
+            values = pd.Series(_factorize(a)[1], dtype=object)
+            found = _lookup_codes(b, {_cat_key(v): k for k, v in enumerate(values)}, -1)
+            cells = np.where(found >= 0, values.reindex(found).to_numpy(), b.to_numpy(object))
+            # As a Series of objects, categories that are dates stay categories.
+            columns[i] = pd.Series(np.concatenate([a.to_numpy(object), cells]), dtype=object)
     result = pd.DataFrame(columns)
     result.columns = train.columns
     return result
@@ -71,7 +111,7 @@ def _trees(df, categorical, levels=None):
     # Every level of the column, even if the network groups rare ones, in the order of pandas.
     # Levels and columns get names that LightGBM can store: the keys of the network, and positions.
     columns = {}
-    for i, dtype in enumerate(df.dtypes):
+    for i in range(df.shape[1]):
         col = df.iloc[:, i]
         if i in categorical:
             if levels is None:
@@ -81,10 +121,8 @@ def _trees(df, categorical, levels=None):
                 keys = levels[categorical.index(i)]
             codes = _lookup_codes(col, {key: j for j, key in enumerate(keys)}, -1)
             value = pd.Categorical.from_codes(codes, keys)
-        elif dtype.kind in "mM":
-            value = _seconds(col)
         else:
-            value = col.to_numpy(dtype=np.float64, na_value=np.nan)
+            value = _numbers(col)
         columns[str(i)] = value
     return pd.DataFrame(columns)
 
@@ -119,10 +157,9 @@ class _TreeMix(BaseEstimator):
             raise ValueError("eval_set needs exactly one (X_valid, y_valid) pair")
         if self.xrfm != "auto" and not isinstance(self.xrfm, bool):
             raise ValueError("xrfm must be 'auto', True or False")
+        check_rows(X)
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
-            warnings.filterwarnings("ignore", message="the training loss ended near 0.*")
-            warnings.filterwarnings("ignore", message="fit keeps the last epoch.*")
             return self._fit(X, as_target(y), pair[0], as_target(pair[1]))
 
     def _fit(self, X, y, valid, yv):
@@ -130,6 +167,7 @@ class _TreeMix(BaseEstimator):
         classifier = self._task == "classification"
         kind = MasaClassifier if classifier else MasaRegressor
         tree = lgb.LGBMClassifier if classifier else lgb.LGBMRegressor
+        settings, patience = _tree_settings(self.tree_params, self.random_state)
         common = dict(device=self.device, random_state=self.random_state)
         for name in common:
             if name in (self.network_params or {}):
@@ -138,13 +176,26 @@ class _TreeMix(BaseEstimator):
         params.update(common, snapshots="cycle", early_stopping_rounds="cycle")
         architecture = params["model_params"]
         params.update(self.network_params or {})
-        params["model_params"] = {**architecture, **(params["model_params"] or {})}
+        own = (self.network_params or {}).get("model_params") or {}
+        params["model_params"] = {**architecture, **own} if params["model"] == "realmlp" else own
         net = kind(**params)
+        if not net._selects_epoch():
+            raise ValueError(
+                "the refit repeats the epochs that validate best: keep snapshots or "
+                "early_stopping_rounds in network_params, or set restore_best=True"
+            )
         if classifier:
             _, yt = net._setup_target(y)
             if net._uses_soft_targets_:
                 raise ValueError("TreeMixClassifier needs hard class labels")
+            if len(np.unique(yt)) < len(net.classes_):
+                raise ValueError("every class of the training target needs a row")
             target = net._encode_eval_target(yv)
+            if isinstance(weight := settings.get("class_weight"), dict):  # LightGBM gets codes
+                codes = {label: k for k, label in enumerate(net.classes_.tolist())}
+                if unknown := [label for label in weight if label not in codes]:
+                    raise ValueError(f"class_weight key {unknown[0]!r} is not a training label")
+                settings["class_weight"] = {codes[label]: w for label, w in weight.items()}
             # Keep the training dtype when joining, even if validation labels
             # arrived in a different integer or string dtype.
             y, yv = net.classes_[yt], net.classes_[target]
@@ -152,7 +203,7 @@ class _TreeMix(BaseEstimator):
         else:
             if y.ndim != 1 or yv.ndim != 1:
                 raise ValueError("TreeMixRegressor supports only one output")
-            yt, target = y, yv
+            yt, target = y, (yv := net._encode_eval_target(yv))
 
         def loss(p):
             if classifier:
@@ -182,11 +233,6 @@ class _TreeMix(BaseEstimator):
         n = len(train)
 
         start = perf_counter()
-        settings = dict(n_estimators=5000, learning_rate=0.05, num_leaves=63,
-                        colsample_bytree=0.8, subsample=0.8, subsample_freq=1,
-                        n_jobs=1, verbose=-1, random_state=self.random_state)
-        settings.update(self.tree_params or {})
-        patience = settings.pop("early_stopping_rounds", 200)
         rows = _trees(train, cats)
         levels = [list(rows.iloc[:, i].cat.categories) for i in cats]
         validation = _trees(held, cats, levels)
@@ -196,6 +242,7 @@ class _TreeMix(BaseEstimator):
         )
         q = self._tree_prediction(trees.booster_, validation).astype("float32")
         report("trees", start, q)
+        del rows, validation
         s = _share(p, q, loss)
         two = (1 - s) * p + s * q
         scores["with_trees"] = loss(two)
@@ -269,15 +316,16 @@ class _TreeMix(BaseEstimator):
             # The refits saw a joined frame with positional names.
             X = X.set_axis(range(X.shape[1]), axis=1)
         if "trees" in self.models_:
+            # The checks of the network, for trees without one.
             pre = TabularPreprocessor()
             pre.times_in_seconds_ = pre.exact_values_ = True
+            pre.fitted_dataframe_, pre.n_features_in_ = self._dataframe, self.n_features_in_
+            pre.feature_names_in_ = list(self.feature_names_in_)
+            pre.categorical_idx_, pre.rare_keys_ = self._categorical, {}
+            pre.categories_ = self.models_["trees_refit"].pandas_categorical
             df = pre._as_frame(X)
-            if df.shape[1] != self.n_features_in_:
-                raise ValueError(f"X has {df.shape[1]} features, expected {self.n_features_in_}")
-            if isinstance(X, pd.DataFrame) and not np.array_equal(
-                self.feature_names_in_, [str(c) for c in df.columns]
-            ):
-                raise ValueError("DataFrame columns must match the fitted names and order")
+            if "network" not in self.models_:
+                pre._check_columns(X, df)
 
         def predict(name):
             model = self.models_[name]
@@ -313,7 +361,12 @@ class _TreeMix(BaseEstimator):
         from masamlp import __version__
 
         check_is_fitted(self, "models_")
-        params, dropped = _json_safe_params(self.get_params())
+        params = self.get_params()
+        for name in ("network_params", "tree_params"):
+            if isinstance((given := params[name] or {}).get("class_weight"), dict):
+                # JSON turns the labels into text.
+                params[name] = {**given, "class_weight": list(given["class_weight"].items())}
+        params, dropped = _json_safe_params(params)
         if dropped:
             warn(
                 f"{dropped} hold custom objects and were not saved. "
@@ -344,6 +397,10 @@ class _TreeMix(BaseEstimator):
         def read(stored: dict[str, Any], folder: Path):
             if (name := stored.get("estimator")) != cls.__name__:
                 raise ValueError(f"{path} holds a {name}, load it with {name}.load_model")
+            for name in ("network_params", "tree_params"):
+                given = stored["params"].get(name) or {}
+                if isinstance(given.get("class_weight"), list):
+                    given["class_weight"] = dict(given["class_weight"])
             mix = cls(**stored["params"])
             kind = MasaClassifier if cls._task == "classification" else MasaRegressor
             mix.weights_, mix.validation_scores_ = stored["weights"], stored["scores"]
