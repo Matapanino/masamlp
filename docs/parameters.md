@@ -496,7 +496,7 @@ not establish identical preprocessing, optimizer updates or ensemble behavior.
 |---|---|---|
 | `numeric_scaler` | `"quantile"` | `"quantile"` (rank → normal), `"midrank"` (the same, but equal values get the middle of their ranks and the ends stop near ±3.3: with `"quantile"`, a 0/1 or count column has its largest value at 5.2 and an imputed value its highest rank; neither of the two ranks one-hot columns), `"standard"`, `"robust"`, `"rssc"` (RealMLP's robust-scale-smooth-clip), or `"none"`. Fitted on the training set only. For `xrfm`, a tuple of distinct names tries each scaler. |
 | `numeric_missing` | `"impute"` | Missing (or infinite) numbers are replaced by the training median. `"indicator"` also appends one input per numeric column that had missing values in `fit`, telling the model which cells were imputed (1, else -1, whatever the scaler). |
-| `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
+| `categorical_features` | `"auto"` | `"auto"` takes the columns that are neither numbers nor dates (strings, booleans, `category`). A DataFrame decides by its dtypes, where a column of `decimal.Decimal` holds numbers, an object array by the values in each column. Or pass a list of columns: names, positions (negative ones count from the end), or a mask with one boolean per column, as in scikit-learn. |
 | `cat_encoding` | `"embedding"` | `"embedding"` (per-column `nn.Embedding`, index 0 reserved for unknown/missing), `"onehot"` (RealMLP-style: binary → ±1, missing → 0), or `"hybrid"` (one-hot up to 9 categories, embeddings above — RealMLP-TD). |
 | `onehot_max_categories` | `9` | Cardinality threshold for `cat_encoding="hybrid"`: columns with at most this many observed categories are one-hot encoded (and then scaled with the numerics, except by `numeric_scaler="quantile"` or `"midrank"`), the rest get embeddings. pytabkit's `max_one_hot_cat_size` counts its reserved missing slot as well, so its 18 corresponds to `17` here. With any `cat_encoding`, `cat_min_count` leaves columns with at most this many categories alone. |
 | `cat_missing` | `"unknown"` | `"unknown"` encodes a missing category like one that `fit` never saw, so what the model learned about missing cells it also applies to every new category (but for columns in which `cat_min_count` gives those a level). `"category"` makes missing a category of its own in the columns that had missing cells in `fit`: the last code, or one more one-hot input. It counts towards `onehot_max_categories`, and a column with two categories and missing cells gets three one-hot inputs instead of one ±1. |
@@ -522,16 +522,17 @@ need no transformer in front of it. If you have one:
 number, and the same category, in `float64`, `float32` and `float16`. This holds too for a `float32` column
 that became `float64`, where 0.1 is 0.10000000149, as in `df.to_numpy()` of a table that also has integers.
 It cannot hold for numbers with more digits than the smaller type keeps, about 6 in `float32` and 3 in
-`float16`. So the result of a calculation, such as 1/9 or 10.399999999999999, can get another rank in another
-type, and be an unknown category. Round such a column before `fit`, or keep its type. If the column of `fit`
-has both 0.1 and 0.10000000149, as after `pd.concat` of the two types, they stay two numbers. Ask about one row
-as `X.iloc[[3]]`: `X.iloc[3]` has one type for all columns, and a `float16` 0.1 cannot be told from 0.09998 then.
+`float16`. So the result of a calculation, such as 1/9 or 10.399999999999999, can be an unknown category in
+another type, and get another rank in `float16`. Round such a column before `fit`, or keep its type. Keep it also
+for a `gnn`, which connects the rows with equal numbers. If the column of `fit` has both 0.1 and 0.10000000149, as
+after `pd.concat` of the two types, they stay two numbers. Ask about one row as `X.iloc[[3]]`: `X.iloc[3]` has one
+type for all columns, and a `float16` 0.1 cannot be told from 0.09998 then.
 
-Decimals of polars and Arrow are numbers. A pandas column of `decimal.Decimal`, as from a `NUMERIC`
-column of a database, holds objects and is a category per value: `fit` warns of it, and
-`.astype(float)` makes it one of numbers. As a category, 1.50 is 1.5 in every kind of table, and whole
-numbers of up to 19 digits, such as ids, keep them all. Text finds a number that is written in the same way,
-`"1.5"`, and after a `fit` on `decimal.Decimal` also `"1.50"`.
+A column of decimals, as from a `NUMERIC` column of a database, holds numbers in tables of pandas, polars and
+Arrow. As with integers, two ids of more than 15 digits can be the same number then: to keep them apart, list the
+column in `categorical_features`. As a category, 1.50 is 1.5 in every kind of table, and whole numbers keep all
+their digits. Text finds a number that is written in the same way, `"1.5"`, and after a `fit` on
+`decimal.Decimal` also `"1.50"`.
 
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. The index
 of a Series is not compared with that of the table, so sort both alike first: `y = y.loc[X.index]`.

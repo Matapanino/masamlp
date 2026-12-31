@@ -234,7 +234,7 @@ def test_first_fit_alone_predicts_after_loading(monkeypatch, tmp_path):
     model.weights_["network"] += model.weights_.pop("network_refit")
     model.save_model(tmp_path / "mix")
     trees = [model.models_[name] for name in ("trees", "trees_refit")]
-    table = mlp.treemix._trees(pd.DataFrame(x), [], model._held, trees[0].pandas_categorical)
+    table = mlp.treemix._trees(pd.DataFrame(x), [], model._decimals, trees[0].pandas_categorical)
     r = model.weights_["trees_refit"] / .5
     expected = .5 * model.models_["network"].predict_proba(x) + .5 * sum(
         w * model._tree_prediction(t, table) for w, t in zip((1 - r, r), trees, strict=True))
@@ -995,8 +995,8 @@ def test_a_widened_table_and_real_decimals_are_joined():
 
     x = pd.DataFrame({"v": (np.arange(1, 41) / 10).repeat(3)})
     wide = x.astype("float32").astype(float)
-    joined = _joined(wide, x, [], {0: "float32"})
-    np.testing.assert_array_equal(joined["v"], np.tile(x["v"].astype("float32"), 2))
+    joined = _joined(wide, x, [], {})
+    np.testing.assert_array_equal(joined["v"], np.r_[wide["v"], x["v"]])
 
 
 def test_trees_read_numbers_as_the_first_fit_had_them(tmp_path):
@@ -1005,12 +1005,11 @@ def test_trees_read_numbers_as_the_first_fit_had_them(tmp_path):
     x, y = _rows()
     x = pd.DataFrame({"v": np.arange(len(x)) % 40 / 10, "w": np.arange(len(x)) % 7})
     narrow = x.astype({"v": "float32"})
-    joined = _joined(narrow, x, [], {0: "float32", 1: "exact"})
-    np.testing.assert_array_equal(joined["v"], np.tile(narrow["v"], 2))
+    joined = _joined(narrow, x, [], {})
+    np.testing.assert_array_equal(joined["v"], np.tile(x["v"], 2))
     model = _small(xrfm=False).fit(narrow, y)
     model.save_model(tmp_path / "mix")
     model = mlp.TreeMixClassifier.load_model(tmp_path / "mix")
-    assert model._held == {0: "float32", 1: "exact"}
     for later in (x, narrow.astype(float)):
         np.testing.assert_array_equal(model.predict_proba(later), model.predict_proba(narrow))
 
@@ -1024,3 +1023,17 @@ def test_regression_refuses_dates_before_the_trees():
 def test_non_integer_seed_names_random_state():
     with pytest.raises(ValueError, match="random_state"):
         _small(random_state=3.).fit(*_rows())
+
+
+def test_only_trees_find_decimal_categories_without_a_warning(monkeypatch, tmp_path):
+    _fixed_shares(monkeypatch, 1)
+    _, y = _rows()
+    texts = np.where(y == "yes", "1.50", "2.00")
+    x = pd.DataFrame({"c": list(map(Decimal, texts))})
+    model = _small(network_params={**NET, "categorical_features": ["c"]}).fit(x, y)
+    model.save_model(tmp_path / "mix")
+    model = mlp.TreeMixClassifier.load_model(tmp_path / "mix")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*no row of column.*")
+        got = model.predict_proba(x.assign(c=texts))
+        np.testing.assert_array_equal(got, model.predict_proba(x))
