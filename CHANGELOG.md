@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.23 (unreleased)
+## 0.23.0 (2026-12-31)
 
 Before you upgrade:
 
