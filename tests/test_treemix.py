@@ -178,14 +178,14 @@ def _stub_fit(monkeypatch, n, net=1, trees=-1, kernel=2, xrfm="auto", scores=Fal
 def test_refit_share_and_rounding(monkeypatch, n, r):
     weights, calls = _stub_fit(monkeypatch, n)
     assert weights == dict(network=(1-r)/2, network_refit=r/2, trees=(1-r)/2, trees_refit=r/2)
-    assert calls == ["network", "trees", "xrfm", "network_refit", "trees_refit"]
+    assert calls == ["trees", "network", "xrfm", "network_refit", "trees_refit"]
 
 
 @pytest.mark.parametrize("n,last", [(4000, "refit"), (4001, "search")])
 def test_kernel_alone_skips_both_refits(monkeypatch, n, last):
     weights, calls = _stub_fit(monkeypatch, n, trees=2, kernel=0)
     assert weights == {"xrfm_refit": 1}
-    assert calls == ["network", "trees", "xrfm", last]
+    assert calls == ["trees", "network", "xrfm", last]
 
 
 @pytest.mark.parametrize("n,error,keep", [(4000, .996, True), (4001, .996, False),
@@ -581,7 +581,7 @@ def test_network_settings_and_targets_are_checked_before_training(monkeypatch):
     without = dict(NET, snapshots=None, early_stopping_rounds=None)
     with pytest.raises(ValueError, match="restore_best"):
         _model(network_params=without).fit(x, y, eval_set=(x, y))
-    with pytest.raises(ValueError, match="every class"):
+    with pytest.raises(ValueError, match="hard class labels"):
         _model().fit(x, np.eye(3)[y], eval_set=(x, y))
 
 
@@ -751,3 +751,150 @@ def test_tools_that_give_no_validation_rows(monkeypatch, tmp_path):
         model.fit(x, np.eye(2)[y])
     with pytest.raises(ValueError, match="validation_fraction"):
         _model(network_params=dict(NET, validation_fraction=.2)).fit(x, y, eval_set=(x, y))
+
+
+def _small(classifier=True, **params):
+    return _model(classifier, **{"xrfm": False, "validation_fraction": 0.25, **params})
+
+
+def _rows():
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    return x, np.where(x[:, 0] > 0, "yes", "no")
+
+
+def _fixed_shares(monkeypatch, *shares):
+    shares = iter(shares)
+    monkeypatch.setattr("masamlp.treemix._share", lambda *args: next(shares))
+
+
+@pytest.mark.parametrize("name", [
+    "num_iterations", "nrounds", "max_iter", "early_stopping_round", "early_stopping",
+    "eta", "shrinkage_rate", "num_leaf", "max_leaves", "max_leaf", "max_leaf_nodes",
+])
+def test_names_that_would_lose_are_errors(monkeypatch, name):
+    monkeypatch.setattr(lgb.LGBMClassifier, "fit", lambda *a, **kw: pytest.fail("trained"))
+    with pytest.raises(ValueError, match="under the name"):
+        _small(tree_params={name: 5}).fit(*_rows())
+
+
+@pytest.mark.parametrize("settings,message", [
+    ({"boost": "dart"}, "dart"), ({"n_estimators": 10.5}, "whole number"),
+    ({"n_estimators": 100.0}, "whole number"),
+])
+def test_rounds_that_cannot_be_chosen(settings, message):
+    with pytest.raises(ValueError, match=message):
+        _small(tree_params=settings).fit(*_rows())
+
+
+@pytest.mark.parametrize("settings", [
+    {"num_leaves": 1}, {"metric": "None"}, {"objective": "binar"}, {"objective": "regression"},
+    {"class_weight": "balance"}, {"monotone_constraints": [1]}, {"colsample_bytree": 1.5},
+    {"objective": lambda y, p: (p - y, np.ones(len(y)))},
+])
+def test_wrong_tree_settings_end_before_the_network(monkeypatch, settings):
+    monkeypatch.setattr(mlp.MasaClassifier, "fit", lambda *a, **kw: pytest.fail("trained"))
+    with pytest.raises(Exception, match="(?i)leaves|metric|objective|class_weight|monotone"
+                                        "|feature_fraction"):
+        _small(tree_params=settings).fit(*_rows())
+
+
+@pytest.mark.parametrize("settings", [{"boosting_type": "goss"}, {"data_sample_strategy": "goss"}])
+def test_goss_draws_its_own_rows(settings):
+    assert _small(tree_params={"n_estimators": 8, **settings}).fit(*_rows()).weights_
+
+
+def test_columns_and_lengths_before_training(monkeypatch):
+    monkeypatch.setattr(lgb.LGBMClassifier, "fit", lambda *a, **kw: pytest.fail("trained"))
+    x, y = _rows()
+    table = pd.DataFrame(x, columns=list("abc"))
+    with pytest.raises(ValueError, match="only the order differs"):
+        _small().fit(table, y, eval_set=[(table[["b", "a", "c"]], y)])
+    with pytest.raises(ValueError, match="X has 120 rows but y has 119"):
+        _small().fit(x, y[1:], eval_set=[(x, y)])
+    with pytest.raises(ValueError, match="X has 120 rows but y has 119"):
+        _small().fit(x, y, eval_set=[(x, y[1:])])
+    with pytest.raises(ValueError, match="0 rows"):
+        _small().fit(x, y, eval_set=[(x[:0], y[:0])])
+
+
+@pytest.mark.parametrize("target", [np.linspace(0, 1, 120), np.linspace(-3, 9, 120)])
+def test_numbers_for_the_classifier(target):
+    x, _ = _rows()
+    for pair in (None, [(x, target)]):
+        with pytest.raises(ValueError, match="hard class labels.*TreeMixRegressor"):
+            _small().fit(x, target, eval_set=pair)
+
+
+def test_one_pair_in_lists_and_tuples():
+    x, y = _rows()
+    expected = _small().fit(x, y, eval_set=[(x, y)]).predict_proba(x)
+    for pair in ([[x, y]], ((x, y),), (x, y), [x, y]):
+        actual = _small().fit(x, y, eval_set=pair).predict_proba(x)
+        np.testing.assert_array_equal(actual, expected)
+    with pytest.raises(ValueError, match="one .*pair"):
+        _small().fit(x, y, eval_set=[[x, y], [x, y]])
+
+
+def test_second_fit_leaves_nothing_of_the_first(monkeypatch):
+    _fixed_shares(monkeypatch, 0.5, 0.5, 0.5)
+    x, y = _rows()
+    table = pd.DataFrame(x, columns=list("abc")).assign(t=np.tile(["u", "v"], 60))
+    used = _small().fit(table, np.arange(120) % 3).fit(x, y)
+    fresh = _small().fit(x, pd.DataFrame({"y": y}))
+    np.testing.assert_array_equal(used.classes_, fresh.classes_)
+    named = pd.DataFrame(x, columns=list("pqr"))
+    np.testing.assert_array_equal(used.predict_proba(named), fresh.predict_proba(x))
+
+
+def test_interrupted_second_fit_keeps_the_first(monkeypatch):
+    _fixed_shares(monkeypatch, 0.5, 0.5)
+    x, y = _rows()
+    model = _small().fit(x, y)
+    expected = model.predict_proba(x)
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mlp.MasaClassifier, "refit", stop)
+    with pytest.raises(KeyboardInterrupt):
+        model.fit(pd.DataFrame(x).assign(t="u"), np.arange(120) % 3)
+    np.testing.assert_array_equal(model.predict_proba(x), expected)
+
+
+def test_refit_of_the_trees_knows_the_levels_of_the_validation_rows(monkeypatch):
+    _fixed_shares(monkeypatch, 1)
+    X = pd.DataFrame({"t": np.repeat(["m", "z", "a"], 60), "v": np.arange(180.0) % 7})
+    y = np.repeat([0.0, 1.0, 9.0], 60)
+    model = _small(False).fit(X[:120], y[:120], eval_set=(X[90:], y[90:]))
+    seen = {}
+
+    def predict(booster, rows):
+        seen["refit" if booster is model.models_["trees_refit"] else "first"] = rows
+        return np.zeros(len(rows))
+
+    monkeypatch.setattr(model, "_tree_prediction", predict)
+    model.predict(X)
+    assert seen["first"]["0"].isna().sum() == 60 and not seen["refit"]["0"].isna().any()
+
+
+def test_advice_that_fits_the_mixture():
+    x, y = _rows()
+    y[:] = "no"
+    y[:20] = "yes"
+    for model, expected in ((_small(), False), (mlp.MasaClassifier(
+            n_epochs=2, device="cpu", restore_best=True, validation_fraction=0.25), True)):
+        with pytest.warns(UserWarning, match="Hold out more rows") as caught:
+            model.fit(x, y)
+        assert any("cross_fit" in str(w.message) for w in caught) == expected
+
+
+def test_seed_of_numpy():
+    x, y = _rows()
+    a, b = (_small(random_state=seed).fit(x, y).predict_proba(x) for seed in (3, np.int64(3)))
+    np.testing.assert_array_equal(a, b)
+
+
+def test_cross_fit_names_the_other_way():
+    x, y = _rows()
+    with pytest.raises(TypeError, match="cross_val_predict"):
+        mlp.cross_fit(_small(), x, y)

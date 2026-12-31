@@ -38,6 +38,7 @@ from masamlp.mean import _FittedPredictions
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads, _stratified_draw
 from masamlp.survival import GAPS
+from masamlp.treemix import _TreeMix
 from masamlp.utils.notices import once, warn
 from masamlp.utils.validation import as_sample_weight, check_consistent_length, check_rows
 
@@ -200,6 +201,11 @@ def cross_fit(
         raise TypeError(
             "cross_fit does not take a CompetingRisks. Fit it one fold after the other, each with "
             "an eval_set of the rows that it holds out, as docs/survival.md shows"
+        )
+    if isinstance(estimator, _TreeMix):
+        raise TypeError(
+            "cross_fit does not take a TreeMix, which in the end trains on its eval_set too. Set "
+            "validation_fraction=0.25 and use cross_val_predict of scikit-learn"
         )
     if not isinstance(estimator, BaseMasaModel):
         raise TypeError(f"cross_fit needs a masamlp estimator, got {type(estimator).__name__}")

@@ -57,6 +57,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import partial
 from numbers import Real
+from operator import index
 from pathlib import Path
 from typing import Any
 
@@ -181,6 +182,8 @@ MEMBER_PARAM_KEYS = (
 
 class BaseMasaModel(BaseEstimator):
     """Do not instantiate directly; use MasaRegressor or MasaClassifier."""
+
+    _takes_cross_fit = True  # not as a part of TreeMix
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         # A pickle from an older version lacks the options added since.
@@ -941,8 +944,10 @@ class BaseMasaModel(BaseEstimator):
                 else:
                     soft = getattr(self, "_uses_soft_targets_", False)
                     other = ", or average the models of cross_fit"
-                    if is_classifier(self) and (soft or y_arr.ndim == 2):
-                        other = ""  # it takes hard labels alone
+                    if not self._takes_cross_fit or (
+                        is_classifier(self) and (soft or y_arr.ndim == 2)  # it takes hard labels
+                    ):
+                        other = ""
                     warn(f"{es.name} has {few}. Hold out more rows{other}")
                 break  # the folds are of one size
 
@@ -1121,6 +1126,7 @@ class BaseMasaModel(BaseEstimator):
             o.get("random_state", None if self.random_state is None else self.random_state + i)
             for i, o in enumerate(overrides)
         ]
+        seeds = [None if seed is None else index(seed) for seed in seeds]  # such as np.int64
         fresh = None
         if self.random_state is None and len({seed is None for seed in seeds}) == 2:
             fresh = int(torch.randint(2**31, ()))  # for what follows the seeded members
@@ -1385,7 +1391,7 @@ class BaseMasaModel(BaseEstimator):
                     "no smaller ens_chunk_size, so that all of them train together"
                 )
             seed = self.random_state
-            batch_seed = int(torch.randint(2**63 - 1, ())) if seed is None else seed
+            batch_seed = int(torch.randint(2**63 - 1, ())) if seed is None else index(seed)
             for group in groups:
                 fitted = fit_vectorized(
                     [members[i] for i in group],

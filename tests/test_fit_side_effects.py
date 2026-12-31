@@ -133,3 +133,21 @@ def test_a_seeded_last_member_does_not_fix_the_batches_of_a_vectorized_pack(reg_
         MasaRegressor(**kw, member_params=[{}, {"random_state": 5}]).fit(X, y)
     (order, masks), (other_order, other_masks) = seen
     assert order != other_order and masks != other_masks
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"n_ens": 2}, {"model": "realmlp", "n_ens": 2, "ens_mode": "vectorized"},
+    {"restore_best": True, "validation_fraction": 0.25},
+])
+def test_a_seed_may_be_an_integer_of_numpy(params, reg_data):
+    X, y, X_test, _ = reg_data
+    model = MasaRegressor(**{**KW, **params})
+    expected = model.fit(X, y).predict(X_test)
+    seeded = model.set_params(random_state=np.int64(0)).fit(X, y)
+    np.testing.assert_array_equal(seeded.predict(X_test), expected)
+    if "n_ens" in params:
+        seeds = [{"random_state": seed} for seed in np.arange(2)]
+        np.testing.assert_array_equal(
+            model.set_params(random_state=0, member_params=seeds).fit(X, y).predict(X_test),
+            expected,
+        )

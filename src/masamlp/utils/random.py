@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator
 from contextlib import contextmanager
+from operator import index
 
 import numpy as np
 import torch
@@ -14,6 +15,7 @@ def seed_everything(seed: int | None) -> None:
     """Seed python, NumPy, and torch (all devices). No-op when seed is None."""
     if seed is None:
         return
+    seed = index(seed)  # such as np.int64
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)  # seeds CPU and all CUDA/MPS devices

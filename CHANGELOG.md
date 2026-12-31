@@ -10,6 +10,10 @@ New:
   these rows, as `cross_val_score` needs. LightGBM is not installed with masaMLP:
   `pip install "masamlp[trees]"`.
 
+Fixed:
+
+- `random_state` takes integers of NumPy, such as those of `for seed in np.arange(3)`.
+
 Guide:
 
 - The figures for [large tables](docs/parameters.md#large-tables) now leave out one of the 15 tables, because one

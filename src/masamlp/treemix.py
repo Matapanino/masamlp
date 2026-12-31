@@ -36,15 +36,18 @@ from masamlp.data.preprocessing import (
 from masamlp.presets import realmlp_td_params, xrfm_params
 from masamlp.regressor import MasaRegressor
 from masamlp.utils.notices import unrepeated, warn
-from masamlp.utils.validation import as_target, check_rows
+from masamlp.utils.validation import as_target, check_consistent_length, check_rows
 
-# LightGBM would follow these names instead of the number that TreeMix sets for the refit.
+# LightGBM would follow the names of the first two instead of the number that TreeMix sets for
+# the refit, and ignore those of the others next to the settings below.
 _OTHER_NAMES = {
     "n_estimators": (
         "num_iterations", "num_iteration", "n_iter", "num_tree", "num_trees", "num_round",
         "num_rounds", "nrounds", "num_boost_round", "max_iter",
     ),
     "early_stopping_rounds": ("early_stopping_round", "early_stopping", "n_iter_no_change"),
+    "learning_rate": ("shrinkage_rate", "eta"),
+    "num_leaves": ("num_leaf", "max_leaves", "max_leaf", "max_leaf_nodes"),
 }  # fmt: skip
 
 
@@ -58,10 +61,18 @@ def _tree_settings(given, random_state):
         for other in others:
             if other in settings:
                 raise ValueError(f"tree_params takes {other!r} under the name {name!r}")
+    for name in ("n_estimators", "early_stopping_rounds"):
         if not isinstance(settings[name], Integral) or settings[name] < 1:
-            raise ValueError(f"{name} in tree_params must be 1 or more, got {settings[name]!r}")
-    if "dart" in (settings.get(name) for name in ("boosting_type", "boosting", "boost")):
+            raise ValueError(
+                f"{name} in tree_params must be a whole number of 1 or more, got {settings[name]!r}"
+            )
+    kinds = [settings.get(name) for name in ("boosting_type", "boosting", "boost")]
+    if "dart" in kinds:
         raise ValueError("the trees choose their number by early stopping, and 'dart' has none")
+    if "goss" in (*kinds, settings.get("data_sample_strategy")) and not (
+        {"subsample_freq", "bagging_freq"} & set(given)
+    ):
+        settings["subsample_freq"] = 0  # it draws the rows itself
     return settings, settings.pop("early_stopping_rounds")
 
 
@@ -74,6 +85,20 @@ def _lightgbm():
             "on a Mac also brew install libomp"
         ) from exc
     return lightgbm
+
+
+def _one_pair(eval_set):
+    """The validation rows, given as in the other estimators or as the pair alone."""
+
+    def is_pair(item):
+        return isinstance(item, list | tuple) and len(item) == 2
+
+    pair = eval_set
+    if isinstance(pair, list | tuple) and len(pair) == 1:
+        pair = pair[0]
+    if not is_pair(pair) or (all(map(is_pair, pair)) and getattr(pair[0][0], "ndim", 0) == 2):
+        raise ValueError("eval_set needs exactly one (X_valid, y_valid) pair")
+    return pair
 
 
 def _share(left, right, loss):
@@ -154,6 +179,14 @@ class _TreeMix(BaseEstimator):
 
         Without the pair, ``validation_fraction`` of the rows are held out for it."""
         check_rows(X)
+        y = as_target(y)
+        if self._task == "classification" and (
+            y.ndim != 1 or (np.issubdtype(y.dtype, np.floating) and np.any(y != np.floor(y)))
+        ):
+            raise ValueError(
+                "TreeMixClassifier needs a vector of hard class labels. For a target of "
+                "numbers use TreeMixRegressor"
+            )
         if eval_set is None:
             if self.validation_fraction is None:
                 raise ValueError(
@@ -165,18 +198,13 @@ class _TreeMix(BaseEstimator):
                 validation_fraction=self.validation_fraction, random_state=self.random_state
             )
             net._check_validation_fraction()
-            X, y, _, eval_set = net._hold_out(X, as_target(y), None)
-        pair = eval_set[0] if isinstance(eval_set, list) and len(eval_set) == 1 else eval_set
-        if not isinstance(pair, tuple) or len(pair) != 2 or (
-            all(isinstance(item, tuple) and len(item) == 2 for item in pair)
-            and getattr(pair[0][0], "ndim", 0) == 2
-        ):
-            raise ValueError("eval_set needs exactly one (X_valid, y_valid) pair")
+            X, y, _, eval_set = net._hold_out(X, y, None)
+        valid, yv = _one_pair(eval_set)
         if self.xrfm != "auto" and not isinstance(self.xrfm, bool):
             raise ValueError("xrfm must be 'auto', True or False")
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
-            return self._fit(X, as_target(y), pair[0], as_target(pair[1]))
+            return self._fit(X, y, valid, as_target(yv))
 
     def _fit(self, X, y, valid, yv):
         lgb = _lightgbm()
@@ -202,10 +230,6 @@ class _TreeMix(BaseEstimator):
             )
         if classifier:
             _, yt = net._setup_target(y)
-            if net._uses_soft_targets_:
-                raise ValueError("TreeMixClassifier needs hard class labels")
-            if len(np.unique(yt)) < len(net.classes_):
-                raise ValueError("every class of the training target needs a row")
             target = net._encode_eval_target(yv)
             if isinstance(weight := settings.get("class_weight"), dict):  # LightGBM gets codes
                 codes = {label: k for k, label in enumerate(net.classes_.tolist())}
@@ -239,16 +263,16 @@ class _TreeMix(BaseEstimator):
             if self.verbose:
                 print(f"{name} {perf_counter() - start:.2f}s validation loss {value}", flush=True)
 
+        # The trees go first: they take less time, and LightGBM checks its settings only here.
         start = perf_counter()
-        net.fit(X, y, eval_set=[(valid, yv)])
-        p = predict(net)
-        report("network", start, p)
-        pre = net.preprocessor_
-        cats = pre.categorical_idx_
+        check_rows(valid)
+        pre = TabularPreprocessor("none", net.categorical_features).fit(X)
+        cats = pre.categorical_idx_  # those of the network
         train, held = pre._as_frame(X, fitting=True), pre._as_frame(valid)
         n = len(train)
-
-        start = perf_counter()
+        check_consistent_length(n, y)
+        check_consistent_length(len(held), yv)
+        pre._check_columns(valid, held)
         rows = _trees(train, cats)
         levels = [list(rows.iloc[:, i].cat.categories) for i in cats]
         validation = _trees(held, cats, levels)
@@ -257,8 +281,16 @@ class _TreeMix(BaseEstimator):
             callbacks=[lgb.early_stopping(patience, verbose=False)],
         )
         q = self._tree_prediction(trees.booster_, validation).astype("float32")
+        if classifier and (callable(settings.get("objective")) or q.min() < 0 or q.max() > 1):
+            raise ValueError("the objective in tree_params gives no class probabilities")
         report("trees", start, q)
         del rows, validation
+
+        start = perf_counter()
+        net._takes_cross_fit = False  # so its warnings do not advise that
+        net.fit(X, y, eval_set=[(valid, yv)])
+        p = predict(net)
+        report("network", start, p)
         s = _share(p, q, loss)
         two = (1 - s) * p + s * q
         scores["with_trees"] = loss(two)

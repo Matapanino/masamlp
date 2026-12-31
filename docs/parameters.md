@@ -1721,7 +1721,7 @@ mix.weights_                    # {"network": 0.13, "network_refit": 0.38, "tree
 mix.save_model("my_mixture")    # a folder, without pickled code
 ```
 
-1. It fits the network and the trees on `X_train`. The validation rows choose the epochs, the number of
+1. It fits the trees and the network on `X_train`. The validation rows choose the epochs, the number of
    trees and the share of the trees.
 2. With up to 10,000 training rows it fits an `xrfm` and chooses its share in the same way.
 3. It trains each model that got a share again on the training and validation rows together, and mixes
@@ -1732,14 +1732,16 @@ estimator predicts the same as that code with the same `random_state`.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `network_params` | `None` | Settings of the network on top of `realmlp_td_params()` with `snapshots="cycle"` and `early_stopping_rounds="cycle"`. Its `model_params` are added to those of the preset. |
-| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). LightGBM's other names for the number of rounds or the patience, and `"dart"`, are errors. Take more threads on Linux; on a Mac they can crash the process. |
-| `xrfm` | `"auto"` | `"auto"` uses it with up to 10,000 training rows, `True` always, `False` never. |
+| `network_params` | `None` | Settings of the network on top of `realmlp_td_params()` with `snapshots="cycle"` and `early_stopping_rounds="cycle"`. For a RealMLP its `model_params` are added to those of the preset. |
+| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). LightGBM's other names for the number of rounds, the patience, the learning rate or the leaves, and `"dart"`, are errors. Take more threads on Linux; on a Mac they can crash the process. |
+| `xrfm` | `"auto"` | `"auto"` uses it with up to 10,000 training rows, without those held out for validation. `True` always, `False` never. |
 | `validation_fraction` | `None` | Share of the rows, between 0 and 1, that `fit(X, y)` holds out when no `eval_set` is given. `random_state` draws them, for classes in proportion. |
 | `device` | `"auto"` | For the network and the `xrfm`; LightGBM stays on the CPU. Can be changed after a fit or a load. |
 | `random_state` | `42` | The seed of every model. |
 | `verbose` | `0` | `1` prints the time of each fit, the validation loss of each first fit, and the shares. |
 
+- **To search over settings**, give whole dictionaries: `{"tree_params": [{"num_leaves": 15}, {"num_leaves": 63}]}`,
+  not `tree_params__num_leaves`.
 - **Validation rows are needed**, and are trained on in the end. Rows that belong together, or are in time
   order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table.
 - **With `validation_fraction=0.25`**, `fit(X, y)` draws them by itself. Tools that give no `eval_set` need
