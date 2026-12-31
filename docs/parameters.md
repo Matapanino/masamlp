@@ -442,10 +442,10 @@ each), by rules that were fixed before the fits. The figure of a table is the me
   few a lot: by 51% and 22% on two, by 6% on a third and by at most 1.8% on the others. On one CPU core and
   37,500 training rows a network took 9 minutes on average, its refit 10, and LightGBM 11 and 9 seconds.
 - **For numbers, take the settings above in the recipe too.** On the 6 of these tables with numbers as the target
-  (two new splits, and again a rule fixed before) the recipe with them took 0.52 times as long as with the preset.
-  The test loss was 0.1% lower on average and 0.1% higher on the worst table.
+  (two new splits) the recipe with them took 0.52 times as long as with the preset. The test loss was 0.1% lower
+  on average and 0.1% higher on the worst table.
   In one `fit`: `TreeMixRegressor(network_params=dict(n_epochs=32, batch_size=1024,
-  model_params={"hidden_sizes": (512, 512, 512)}))`.
+  early_stopping_rounds=None, model_params={"hidden_sizes": (512, 512, 512)}))`.
 - **For classes, keep the 256 epochs, batches of 256 and layers of 256 of the preset if you have the time.** On
   all 14 tables the settings above took 0.56 times as long. In the recipe they were as good in the median and at
   most 0.7% worse on 13 tables, but 15% worse on the last, which has seven classes. Alone, that network was
@@ -459,9 +459,13 @@ each), by rules that were fixed before the fits. The figure of a table is the me
 - **Keep the first fits in the mixture.** The refit of the network alone had a higher loss than the first
   fit on 6 of the 14 tables, by 9% on the worst.
 
-**With more than 50,000 rows** we have not measured the mixture. On 7 public tables with 90,000 to 900,000
-rows we compared each model alone, without refits: the network with the settings above and LightGBM. The trees
-had the lower loss on 5, by 0.3% to 2.8%, the network on 2, by 2% and 67%. So fit both here too.
+**With more than 50,000 rows, mix them as well.** On 7 public tables with 67,500 to 675,000 training
+rows we took one network with the settings above and LightGBM, with its leaves and the share of the
+trees chosen on a third as many validation rows. The test loss of the mixture was lower than that of the
+network on all 7 (1.7% on average and in the median). It was lower than that of LightGBM on 6, by 0.5%
+in the median and 67% on the best, and 0.05% higher on the last. Neither is safe alone: the trees were
+better on 5 of the tables, by 0.3% to 2.8%, the network on 2, by 2% and 67%. `TreeMixClassifier` and
+`TreeMixRegressor` train both again on all rows, which we have not measured here.
 
 ### Shared per-step schedules
 
