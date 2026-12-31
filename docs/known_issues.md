@@ -1,8 +1,8 @@
 # Known issues
 
-- **KI-001 — eval_set does not accept weights.** `eval_set=[(X, y, w)]`
-  raises; metrics are unweighted. Roadmap: weighted metric
-  contract.
+- **KI-001 — eval_set does not accept weights (RESOLVED 0.25.0).** `eval_set=[(X, y, w)]`
+  raised. It now [weights the metrics](parameters.md#weights-of-validation-rows). Survival
+  models still take pairs only.
 - **KI-002 — torch.compile on hosts without a working C++ toolchain.**
   Inductor fails lazily at the first training step; masaMLP catches this and
   falls back to eager with a warning. Nothing to fix on our side, but the

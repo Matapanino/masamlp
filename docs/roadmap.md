@@ -4,8 +4,6 @@ What is open. What has shipped is in the [changelog](../CHANGELOG.md).
 
 ## Fitting
 
-- **Weighted eval sets**: accept `(X, y, w)` in `eval_set`, with metrics that take the
-  weights.
 - **Inner members for `resnet` and `realmlp`** (ADR 0005). `ft_transformer` got `k` in
   0.8.0; an ensemble of independent seeds stayed the stronger choice, so this has a low
   priority.

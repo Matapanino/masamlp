@@ -108,11 +108,11 @@ def test_nonfinite_loss_raises(reg_data):
         m.fit(X, y * 1e6)
 
 
-def test_weighted_eval_set_tuple_rejected(reg_data):
+def test_an_eval_set_of_four_parts_is_an_error(reg_data):
     X, y, X_val, y_val = reg_data
     m = MasaRegressor(n_epochs=2, **_KW)
-    with pytest.raises(ValueError, match="pairs"):
-        m.fit(X, y, eval_set=[(X_val, y_val, np.ones(len(y_val)))])
+    with pytest.raises(ValueError, match=r"must be \(X, y\) or \(X, y, sample_weight\)"):
+        m.fit(X, y, eval_set=[(X_val, y_val, np.ones(len(y_val)), None)])
 
 
 def test_ema_changes_final_weights(reg_data):

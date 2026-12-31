@@ -48,8 +48,8 @@ second one alone, and a one-hot matrix is the same as hard labels.
 `class_weight` and the retrieval models (`tabr`, `modernnca`, `gnn`) do not
 support soft targets; use `sample_weight` for per-row weighting.
 
-Every `eval_set` remains an unweighted `(X, y)` pair. In particular, a soft
-training target still requires **hard validation labels** (0/1, or the column
+An `eval_set` holds pairs `(X, y)`, or `(X, y, w)` with [weights of the validation
+rows](#weights-of-validation-rows). A soft training target still requires **hard validation labels** (0/1, or the column
 numbers of a matrix). Thus
 the configured validation metric (`auc`, `logloss`, and so on), best-epoch
 selection, and early stopping have exactly their hard-label semantics.
@@ -74,6 +74,25 @@ in its place (as a class label: any that also occurs elsewhere; for `MasaSurviva
 time and event), as long as another row with a weight can be retrieved, which may fail in
 `modernnca` with a small batch and `sample_rate`; its features still
 enter the scaling of the inputs.
+
+#### Weights of validation rows
+
+If your validation rows were drawn as unevenly as the training rows, give them their weights too:
+
+```python
+model.fit(X_train, y_train, sample_weight=w_train, eval_set=[(X_valid, y_valid, w_valid)])
+```
+
+- **They count wherever these rows choose or score:** in the built-in metrics, the best epoch, early stopping,
+  the mixture of `snapshots`, and the members and the mixture of RealPack. A row of weight 2 scores like two
+  rows, a row of weight 0 like none. Only the ratios within one table matter.
+- **They never train.** `sample_weight` does that. Each works without the other, except in
+  [TreeMix](#treemixclassifier--treemixregressor), which trains on both tables in the end.
+- **A metric of your own** needs a `sample_weight` argument for this, as the metrics of scikit-learn have. Without
+  one, `fit` stops with an error before it trains.
+- **Rows that the estimator holds out itself**, by `validation_fraction`, `validation_folds` or in `cross_fit`, are
+  scored without weights, except those of weight 0. To weight them, split the table yourself.
+- **Not for survival models:** `MasaSurvival` and `CompetingRisks` take pairs only.
 
 `tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
 leaves itself out during training, but `predict` does not know which rows it was trained on.
@@ -1794,9 +1813,11 @@ estimator predicts the same as that code with the same `random_state`.
   treats as categories, and dates as numbers.
 - **Rows for validation:** we measured with a third to a half as many as training rows. With more
   validation than training rows the refit can get too many trees: it grows their number with the rows.
-- **Not in it:** `sample_weight`, soft labels and several target columns. We have not measured the
-  recipe with weights. A `class_weight` in `network_params` or `tree_params` weights only that model,
-  and the shares are still chosen by the loss without weights.
+- **Weights:** `fit(X, y, sample_weight=w)` with a `validation_fraction` gives the held-out rows theirs. With an
+  `eval_set` it needs `eval_set=[(X_valid, y_valid, w_valid)]` on the same scale, because the refits train on
+  both tables. The weights count in every fit, in the epochs, the number of trees and the shares.
+- **Not in it:** soft labels and several target columns. A `class_weight` in `network_params` or `tree_params` weights only that model,
+  and the shares are still chosen by the loss without it.
 
 ## Reference-implementation options
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25 (unreleased)
+
+New:
+
+- `eval_set=[(X_valid, y_valid, w_valid)]` gives [weights to the validation rows](docs/parameters.md#weights-of-validation-rows).
+  They count in the metrics, the best epoch, early stopping, `snapshots` and RealPack.
+- `TreeMixClassifier` and `TreeMixRegressor` take `sample_weight`.
+
 ## 0.24 (unreleased)
 
 Before you upgrade:
