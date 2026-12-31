@@ -518,15 +518,16 @@ need no transformer in front of it. If you have one:
 - A pipeline does not transform an `eval_set`. Set `validation_fraction` instead: the estimator then
   holds out rows that the steps before it have transformed.
 
-**Types of numbers.** A model fitted on `float64` can be asked with `float32`, and the other way round:
-a later table is read in the precision that the column had in `fit`, also for categories. Two things are
-lost before a table comes here. `float32` keeps about 7 digits, so the result of a calculation, such as
-10.399999999999999, is 10.4 there. And a `float32` column that became `float64`, as by `df.to_numpy()`
-on a table with both, holds 0.10000000149 for 0.1, which a model fitted on `float64` ranks above 0.1.
+**Types of numbers.** The type of a column may change between `fit` and `predict`: 37.4 stays the same
+number in `float64`, `float32` and `float16`. This holds too for a `float32` column that became `float64`,
+where 0.1 is 0.10000000149, as in `df.to_numpy()` of a table that also has integers. It cannot hold for
+numbers with more digits than the smaller type keeps, about 6 in `float32` and 3 in `float16`. So the
+result of a calculation, such as 1/9 or 10.399999999999999, can get another rank in another type, and be
+an unknown category. Round such a column before `fit`, or keep its type.
 
 Decimals of polars and Arrow are numbers. A pandas column of `decimal.Decimal`, as from a `NUMERIC`
 column of a database, holds objects and is a category per value: `fit` warns of it, and
-`.astype(float)` makes it one of numbers.
+`.astype(float)` makes it one of numbers. As a category, 1.50 is 1.5 in every kind of table.
 
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. The index
 of a Series is not compared with that of the table, so sort both alike first: `y = y.loc[X.index]`.

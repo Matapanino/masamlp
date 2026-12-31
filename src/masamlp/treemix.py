@@ -141,8 +141,16 @@ def _joined(train, valid, categorical, held):
     columns = {}
     for i in range(train.shape[1]):
         a, b = train.iloc[:, i], valid.iloc[:, i]
-        if i not in categorical and (a.dtype != b.dtype or a.dtype.kind == "O"):
-            columns[i] = np.concatenate([_numeric_column(c, held.get(i, "")) for c in (a, b)])
+        kind = held.get(i, "")
+        if i not in categorical and (
+            a.dtype != b.dtype or a.dtype.kind == "O" or kind.startswith("float")
+        ):
+            cells = np.concatenate([_numeric_column(c, kind) for c in (a, b)])
+            if kind.startswith("float"):  # the refit network remembers the type too
+                with np.errstate(over="ignore"):
+                    narrow = cells.astype(kind)
+                cells = narrow if np.array_equal(narrow, cells, equal_nan=True) else cells
+            columns[i] = cells
         elif a.dtype == b.dtype:
             columns[i] = pd.concat([a, b], ignore_index=True)
         else:

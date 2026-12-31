@@ -6,6 +6,7 @@ import subprocess
 import sys
 import warnings
 import weakref
+from decimal import Decimal
 from math import ceil
 from types import SimpleNamespace
 
@@ -964,6 +965,40 @@ def test_trees_and_refits_use_the_same_fractional_keys():
     assert _trees(narrow, [0], {})["0"].tolist() == ["0.1", "0.2"]
     for a, b in [(x, narrow), (narrow, x)]:
         assert _trees(_joined(a, b, [0], {}), [0], {})["0"].tolist() == ["0.1", "0.2"] * 2
+
+
+def test_decimals_of_both_tables_are_one_category():
+    from masamlp.treemix import _joined, _trees
+
+    x = pd.DataFrame({"c": [Decimal("1.50"), Decimal("2.00")]})
+    for a, b in [(x, x), (x, x.astype(float)), (x.astype(float), x)]:
+        trees = _trees(_joined(a, b, [0], {}), [0], {})["0"]
+        assert trees.cat.codes.tolist() == [0, 1] * 2
+
+
+@pytest.mark.parametrize("types", [("float32", "float64"), ("float16", "float32"),
+                                   ("float32", "Float32"), ("float64", "float32")])
+def test_a_joined_table_keeps_the_precision_of_the_first_fit(types):
+    from masamlp.data.preprocessing import TabularPreprocessor
+    from masamlp.treemix import _joined
+
+    x = pd.DataFrame({"v": (np.arange(1, 41) / 10).repeat(3)})
+    train, valid = map(x.astype, types)
+    held = TabularPreprocessor().fit(train).held_
+    again = TabularPreprocessor().fit(_joined(train, valid, [], held))
+    for later in (train, valid):
+        np.testing.assert_allclose(again.transform(later)[0], again.transform(x)[0], atol=1e-6)
+    # A number beyond the type of the first rows is no infinite one.
+    assert _joined(x.astype("float16"), x * 1e6, [], {0: "float16"})["v"].max() == 4e6
+
+
+def test_a_widened_table_and_real_decimals_are_joined():
+    from masamlp.treemix import _joined
+
+    x = pd.DataFrame({"v": (np.arange(1, 41) / 10).repeat(3)})
+    wide = x.astype("float32").astype(float)
+    joined = _joined(wide, x, [], {0: "float32"})
+    np.testing.assert_array_equal(joined["v"], np.tile(x["v"].astype("float32"), 2))
 
 
 def test_trees_read_numbers_as_the_first_fit_had_them(tmp_path):
