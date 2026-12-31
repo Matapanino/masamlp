@@ -6,7 +6,8 @@ New:
 
 - [`TreeMixClassifier` and `TreeMixRegressor`](docs/parameters.md#treemixclassifier--treemixregressor) are the
   recipe with trees in one `fit`: a RealMLP, LightGBM and, with up to 10,000 training rows, an `xrfm`, with shares
-  chosen on validation rows, and trained again on all rows. LightGBM is not installed with masaMLP:
+  chosen on validation rows, and trained again on all rows. Pass an `eval_set`, or let `validation_fraction` draw
+  these rows, as `cross_val_score` needs. LightGBM is not installed with masaMLP:
   `pip install "masamlp[trees]"`.
 
 ## 0.23.0 (2026-12-31)

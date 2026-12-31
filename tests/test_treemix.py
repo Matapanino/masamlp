@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 from sklearn.base import clone, is_classifier, is_regressor
 from sklearn.metrics import log_loss, mean_squared_error
+from sklearn.model_selection import cross_val_score
 
 import masamlp as mlp
 
@@ -331,7 +332,7 @@ def test_validation_before_training(monkeypatch):
     monkeypatch.setattr(mlp.MasaClassifier, "fit", lambda *a, **kw: pytest.fail("trained"))
     x = np.arange(20).reshape(-1, 1)
     y = np.arange(20) % 2
-    for invalid in (None, [], [(x, y)] * 2, ((x, y), (x, y)), [(x, y, y)]):
+    for invalid in ([], [(x, y)] * 2, ((x, y), (x, y)), [(x, y, y)]):
         with pytest.raises(ValueError, match="one .*pair"):
             _model().fit(x, y, eval_set=invalid)
     with pytest.raises(ValueError, match="labels not present"):
@@ -708,3 +709,45 @@ def test_lightgbm_without_its_library(monkeypatch):
     x = np.arange(20).reshape(-1, 1)
     with pytest.raises(ImportError, match="libomp.dylib.*brew install libomp"):
         _model(False).fit(x, x[:, 0], eval_set=(x, x[:, 0]))
+
+
+@pytest.mark.parametrize("classifier", [False, True])
+@pytest.mark.parametrize("frame", [False, True])
+def test_holds_out_its_own_validation_rows(monkeypatch, classifier, frame):
+    _shares(monkeypatch, .5, .25, .5, .25)
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    y = np.where(x[:, 0] > .8, "rare", "often") if classifier else x[:, 0]
+    if frame:
+        x = pd.DataFrame(x, columns=list("abc"), index=np.arange(120) + 5)
+    model = _model(classifier, validation_fraction=0.25).fit(x, y)
+    # The rows that a network with this seed would hold out.
+    kind = mlp.MasaClassifier if classifier else mlp.MasaRegressor
+    net = kind(validation_fraction=0.25, random_state=7)
+    train, yt, _, eval_set = net._hold_out(x, y, None)
+    assert len(eval_set[0][1]) == 30
+    same = _model(classifier).fit(train, yt, eval_set=eval_set)
+    np.testing.assert_array_equal(model.predict(x), same.predict(x))
+    # Rows that the caller gives come first.
+    given = _model(classifier, validation_fraction=0.5)
+    _shares(monkeypatch, .5, .25)
+    np.testing.assert_array_equal(
+        given.fit(train, yt, eval_set=eval_set).predict(x), same.predict(x))
+
+
+def test_tools_that_give_no_validation_rows(monkeypatch, tmp_path):
+    x = np.random.default_rng(3).normal(size=(120, 3))
+    y = (x[:, 0] > 0).astype(int)
+    model = _model(xrfm=False, validation_fraction=0.25)
+    assert np.isfinite(cross_val_score(model, x, y, cv=2, scoring="neg_log_loss")).all()
+    model.fit(x, y).save_model(tmp_path)
+    assert mlp.TreeMixClassifier.load_model(tmp_path).validation_fraction == 0.25
+    _untrained(monkeypatch)
+    with pytest.raises(ValueError, match="eval_set=.*validation_fraction=0.25"):
+        _model().fit(x, y)
+    for fraction in (0, 1, "a"):
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            _model(validation_fraction=fraction).fit(x, y)
+    with pytest.raises(ValueError, match="hard class labels"):
+        model.fit(x, np.eye(2)[y])
+    with pytest.raises(ValueError, match="validation_fraction"):
+        _model(network_params=dict(NET, validation_fraction=.2)).fit(x, y, eval_set=(x, y))

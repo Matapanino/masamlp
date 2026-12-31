@@ -136,6 +136,7 @@ class _TreeMix(BaseEstimator):
         network_params: dict[str, Any] | None = None,
         tree_params: dict[str, Any] | None = None,
         xrfm: str | bool = "auto",
+        validation_fraction: float | None = None,
         device: str = "auto",
         random_state: int = 42,
         verbose: int = 0,
@@ -143,12 +144,28 @@ class _TreeMix(BaseEstimator):
         self.network_params = network_params
         self.tree_params = tree_params
         self.xrfm = xrfm
+        self.validation_fraction = validation_fraction
         self.device = device
         self.random_state = random_state
         self.verbose = verbose
 
-    def fit(self, X: Any, y: Any, *, eval_set: Any) -> _TreeMix:
-        """Select on one (X_valid, y_valid) pair, then refit on both tables."""
+    def fit(self, X: Any, y: Any, *, eval_set: Any = None) -> _TreeMix:
+        """Select on one (X_valid, y_valid) pair, then refit on both tables.
+
+        Without the pair, ``validation_fraction`` of the rows are held out for it."""
+        check_rows(X)
+        if eval_set is None:
+            if self.validation_fraction is None:
+                raise ValueError(
+                    f"{type(self).__name__} chooses on validation rows: pass "
+                    "eval_set=[(X_valid, y_valid)], or set validation_fraction=0.25"
+                )
+            kind = MasaClassifier if self._task == "classification" else MasaRegressor
+            net = kind(
+                validation_fraction=self.validation_fraction, random_state=self.random_state
+            )
+            net._check_validation_fraction()
+            X, y, _, eval_set = net._hold_out(X, as_target(y), None)
         pair = eval_set[0] if isinstance(eval_set, list) and len(eval_set) == 1 else eval_set
         if not isinstance(pair, tuple) or len(pair) != 2 or (
             all(isinstance(item, tuple) and len(item) == 2 for item in pair)
@@ -157,7 +174,6 @@ class _TreeMix(BaseEstimator):
             raise ValueError("eval_set needs exactly one (X_valid, y_valid) pair")
         if self.xrfm != "auto" and not isinstance(self.xrfm, bool):
             raise ValueError("xrfm must be 'auto', True or False")
-        check_rows(X)
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
             return self._fit(X, as_target(y), pair[0], as_target(pair[1]))
@@ -169,7 +185,7 @@ class _TreeMix(BaseEstimator):
         tree = lgb.LGBMClassifier if classifier else lgb.LGBMRegressor
         settings, patience = _tree_settings(self.tree_params, self.random_state)
         common = dict(device=self.device, random_state=self.random_state)
-        for name in common:
+        for name in (*common, "validation_fraction"):
             if name in (self.network_params or {}):
                 raise ValueError(f"set {name} on {type(self).__name__}, for all its models")
         params = realmlp_td_params(self._task)

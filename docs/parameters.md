@@ -1735,12 +1735,15 @@ estimator predicts the same as that code with the same `random_state`.
 | `network_params` | `None` | Settings of the network on top of `realmlp_td_params()` with `snapshots="cycle"` and `early_stopping_rounds="cycle"`. Its `model_params` are added to those of the preset. |
 | `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). LightGBM's other names for the number of rounds or the patience, and `"dart"`, are errors. Take more threads on Linux; on a Mac they can crash the process. |
 | `xrfm` | `"auto"` | `"auto"` uses it with up to 10,000 training rows, `True` always, `False` never. |
+| `validation_fraction` | `None` | Share of the rows, between 0 and 1, that `fit(X, y)` holds out when no `eval_set` is given. `random_state` draws them, for classes in proportion. |
 | `device` | `"auto"` | For the network and the `xrfm`; LightGBM stays on the CPU. Can be changed after a fit or a load. |
 | `random_state` | `42` | The seed of every model. |
 | `verbose` | `0` | `1` prints the time of each fit, the validation loss of each first fit, and the shares. |
 
-- **The validation pair is needed**, and is trained on in the end. Rows that belong together, or are in time
+- **Validation rows are needed**, and are trained on in the end. Rows that belong together, or are in time
   order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table.
+- **With `validation_fraction=0.25`**, `fit(X, y)` draws them by itself. Tools that give no `eval_set` need
+  this, such as `cross_val_score`, or `cross_val_predict` for predictions on rows that did not train.
 - **Attributes:** `weights_` holds the share of each model in the prediction and `models_` the models under the
   same names (the trees as LightGBM boosters). `validation_scores_` holds the log loss, or the root mean
   squared error, of each first fit and of the mixtures. The same rows chose the shares, so these are a little too good.

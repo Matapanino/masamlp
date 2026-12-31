@@ -81,13 +81,13 @@ final = MasaClassifier.load_model("my_model")
 ```python
 from masamlp import TreeMixClassifier        # or TreeMixRegressor
 
-X_fit, X_valid, y_fit, y_valid = train_test_split(X_train, y_train, stratify=y_train, random_state=0)
-mix = TreeMixClassifier().fit(X_fit, y_fit, eval_set=[(X_valid, y_valid)])
+mix = TreeMixClassifier(validation_fraction=0.25).fit(X_train, y_train)
 print(log_loss(y_test, mix.predict_proba(X_test)), mix.weights_)
 ```
 
-This is the first fit with `snapshots`, LightGBM and, with up to 10,000 training rows, an `xrfm`. The validation
-rows choose their shares, then the models are trained again on all rows of the two tables. [What it does and its
+This is the first fit with `snapshots`, LightGBM and, with up to 10,000 training rows, an `xrfm`. A
+quarter of the rows, drawn at random, choose their shares, then the models are trained again on all rows. If rows
+belong together, give your own: `TreeMixClassifier().fit(X_fit, y_fit, eval_set=[(X_valid, y_valid)])`. [What it does and its
 settings](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#treemixclassifier--treemixregressor).
 
 - On 42 public tables the network, the trees and their refits had a test loss 6.4% lower on average than the
