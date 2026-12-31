@@ -321,7 +321,8 @@ class _TreeMix(BaseEstimator):
             # without weights. With very few rows, or small weights, no split would reach it.
             # LightGBM follows its other names for this setting, if given, before this one.
             few = 25 <= np.bincount(yt).min() < 0.1 * len(yt)
-            if len(labels) == 2 and few and settings.get("class_weight") is None:
+            unweighted = w is None and settings.get("class_weight") is None
+            if len(labels) == 2 and few and unweighted:
                 settings.setdefault("min_child_weight", 1)
         else:
             if y.ndim != 1 or yv.ndim != 1:

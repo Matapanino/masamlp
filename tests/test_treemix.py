@@ -845,6 +845,20 @@ def test_leaves_with_a_rare_class_need_more_hessian(monkeypatch, tmp_path, count
     np.testing.assert_array_equal(loaded.predict_proba(x), model.predict_proba(x))
 
 
+@pytest.mark.parametrize("weight,least", [(3.0, 1), (np.arange(1.0, 401), 0.001)])
+def test_row_weights_keep_the_least_hessian(monkeypatch, weight, least):
+    # One weight for all rows is no weight. Others were not measured with a rare class.
+    _fixed_shares(monkeypatch, 0.5)
+    x = np.random.default_rng(3).normal(size=(500, 3))
+    y = np.r_[np.repeat([0, 1], (361, 39)), np.arange(100) % 2]
+    w = np.full(400, weight) if np.isscalar(weight) else weight
+    model = _model(xrfm=False).fit(
+        x[:400], y[:400], sample_weight=w, eval_set=[(x[400:], y[400:], w[:100])]
+    )
+    assert _least_hessian(model.models_["trees"]) == least
+    assert _least_hessian(model.models_["trees_refit"]) == least
+
+
 def test_numbers_keep_the_least_hessian(monkeypatch):
     _fixed_shares(monkeypatch, 0.5)
     x = np.random.default_rng(3).normal(size=(120, 3))
