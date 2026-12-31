@@ -134,6 +134,29 @@ def test_a_fit_on_doubles_ranks_them_as_before(scaler):
         np.testing.assert_array_equal(pre.transform(rows)[0], former.transform(rows)[0])
 
 
+@pytest.mark.parametrize("scaler", ["quantile", "midrank"])
+@pytest.mark.parametrize("seed", [3, 7, 8])
+def test_knots_that_interpolation_writes_twice(scaler, seed):
+    x = pd.DataFrame({"v": np.random.default_rng(seed).integers(1, 5, 700) / 10})
+    pre = TabularPreprocessor(scaler).fit(widen(x))
+    np.testing.assert_allclose(parts(pre, x), parts(pre, widen(x)), atol=1e-4)
+
+
+def test_days_with_fractions_of_a_second():
+    """Neighbours are nearly equal, and the whole recording is not."""
+    x = pd.DataFrame({"t": 739000.42 + np.arange(500) / 100 / 86400})
+    pre = TabularPreprocessor().fit(x)
+    assert len(np.unique(pre.transform(x)[0])) == x.t.nunique()
+
+
+def test_a_pickle_is_as_small_as_a_saved_model():
+    x = pd.DataFrame(np.random.default_rng(0).normal(size=(1000, 20)))
+    pre = TabularPreprocessor().fit(x)
+    size = sum(a.nbytes for a in pre.get_state()[1].values())
+    assert len(pickle.dumps(pre)) < 2 * size
+    np.testing.assert_array_equal(parts(pickle.loads(pickle.dumps(pre)), x), parts(pre, x))
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_pickle_of_an_earlier_version(kind):
     x = amounts()
@@ -219,6 +242,13 @@ def test_categories_of_decimals_are_found_by_their_text(kind, dtype):
         assert codes(pre, pd.DataFrame({"c": later})) == [1, 2, 3]
     unknown = ["new", "nan", "Infinity", ""]
     assert codes(pre, pd.DataFrame({"c": unknown})) == [0] * 4
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_categories_of_text_are_found_by_decimals(kind):
+    texts = ["1.50", "2.00", "3.25"]
+    pre = kind(categorical_features=[0]).fit(pd.DataFrame({"c": texts}))
+    assert codes(pre, pd.DataFrame({"c": list(map(Decimal, texts))})) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -369,3 +399,11 @@ def test_the_refit_merges_objects():
         joined = _joined(a, b, [0], {})
         pre = TabularPreprocessor(categorical_features=[0]).fit(joined)
         assert codes(pre, a) == codes(pre, b) == list(range(1, 41))
+
+
+def test_the_refit_reads_numbers_in_objects_as_numbers():
+    x = pd.DataFrame({"n": np.arange(1, 41) / 10})
+    single = pd.DataFrame({"n": pd.Series(list(x.n.astype("float32")), dtype=object)})
+    decimals = pd.DataFrame({"n": pd.Series([Decimal(str(v)) for v in x.n], dtype=object)})
+    for a, b in [(single, single), (decimals, x.astype(object)), (x.astype(object), decimals)]:
+        assert _joined(a, b, [], {}).n.dtype == float
