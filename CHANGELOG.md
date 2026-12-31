@@ -25,6 +25,9 @@ New:
   that adds little to the trees. On 14 public tables with 15,000 and 37,500 training rows it took 0.74 times as
   long, with the same test loss on average and 0.1% more on the worst. [For numbers](docs/parameters.md#large-tables)
   the settings for large tables halve the time once more.
+- The recipe is now measured [with 75,000 and 225,000 training rows](docs/parameters.md#large-tables) too, with these
+  settings: on 12 public tables its test loss was 3.6% lower on average than that of the first network (1.6% in
+  the median) and 6.7% lower than that of LightGBM and its refit (0.5%, and 0.03% higher on the worst).
 
 Fixed:
 

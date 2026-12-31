@@ -459,13 +459,36 @@ each), by rules that were fixed before the fits. The figure of a table is the me
 - **Keep the first fits in the mixture.** The refit of the network alone had a higher loss than the first
   fit on 6 of the 14 tables, by 9% on the worst.
 
-**With more than 50,000 rows, mix them as well.** On 7 public tables with 67,500 to 675,000 training
-rows we took one network with the settings above and LightGBM, with its leaves and the share of the
-trees chosen on a third as many validation rows. The test loss of the mixture was lower than that of the
-network on all 7 (1.7% on average and in the median). It was lower than that of LightGBM on 6, by 0.5%
-in the median and 67% on the best, and 0.05% higher on the last. Neither is safe alone: the trees were
-better on 5 of the tables, by 0.3% to 2.8%, the network on 2, by 2% and 67%. `TreeMixClassifier` and
-`TreeMixRegressor` train both again on all rows, which we have not measured here.
+**With more than 50,000 rows, use the same recipe with the settings above:**
+
+```python
+mix = TreeMixClassifier(validation_fraction=0.25, network_params=dict(
+    n_epochs=32, batch_size=1024, early_stopping_rounds=None,
+    model_params={"hidden_sizes": (512, 512, 512)}))
+```
+
+We tried this on the 12 of these tables that are large enough, with new splits: 75,000 training rows (two splits
+each), on 7 of them also 225,000 (one split), and a third as many for validation. The rules were again fixed
+before the fits:
+
+| Test loss of the recipe against | On average | Median | Without its two best tables | Lower on | Worst table |
+|---|---:|---:|---:|---:|---:|
+| The first network alone | 3.6% lower | 1.6% lower | 1.3% lower | 11 of 12 | 0.6% higher |
+| LightGBM and its refit | 6.7% lower | 0.5% lower | 0.5% lower | 8 of 12 | 0.03% higher |
+| The first network and LightGBM, mixed, without refits | 1.8% lower | 0.3% lower | 0.3% lower | 12 of 12 | 0.04% lower |
+
+- **Where the network pays:** against LightGBM and its refit it lowered the loss by 41% and 22% on two tables, by 2%
+  on a third and by at most 1.1% on the others. On 3 of the 6 tables with numbers as the target it changed nothing
+  (0.03% at most).
+- **Time on one CPU core:** with 75,000 training rows a network took 11 minutes on average and its refit as long,
+  LightGBM 34 seconds and its refit 38. With 225,000 it was about half an hour each for the network, and 4 and 6
+  minutes. LightGBM and its refit alone need an eighth of the time of the recipe.
+- **Do not trust the refit of LightGBM alone.** On one table with 0.2% positives its loss was 2.6 times
+  that of the first fit. The mixture of both in the recipe was better than the first fit on all 12 tables.
+- **For classes, 64 epochs in place of 32** did not pay in the mixture of the first fits: 0.4% lower on average, all
+  of it from one table (5.7%), and 3.5% higher on another, in 2.3 times the time.
+- **With up to 675,000 training rows** we have tried only the mixture of the first fits, on 7 tables. It was better
+  than the network on all 7 (by 1.7% on average) and than LightGBM on 6 (0.5% in the median, 0.05% worse on the last).
 
 ### Shared per-step schedules
 
@@ -1798,6 +1821,8 @@ estimator predicts the same as that code with the same `random_state`.
 - **Attributes:** `weights_` holds the share of each model in the prediction and `models_` the models under the
   same names (the trees as LightGBM boosters). `validation_scores_` holds the log loss, or the root mean
   squared error, of each first fit and of the mixtures. The same rows chose the shares, so these are a little too good.
+- **With more than 50,000 rows**, give the network the [settings for large tables](#large-tables). Those of the
+  preset take much longer there, and we have not measured them.
 - **Text and categories** need no conversion for LightGBM here: it gets the columns that the network
   treats as categories, and dates as numbers.
 - **Rows for validation:** we measured with a third to a half as many as training rows. With more
