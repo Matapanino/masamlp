@@ -144,6 +144,7 @@ def _joined(train, valid, categorical, held):
         kind = held.get(i, "")
         if i not in categorical and (
             a.dtype != b.dtype or a.dtype.kind == "O" or kind.startswith("float")
+            or (not kind and b.dtype.kind == "f")
         ):
             cells = np.concatenate([_numeric_column(c, kind) for c in (a, b)])
             if kind.startswith("float"):  # the refit network remembers the type too
@@ -151,15 +152,16 @@ def _joined(train, valid, categorical, held):
                     narrow = cells.astype(kind)
                 cells = narrow if np.array_equal(narrow, cells, equal_nan=True) else cells
             columns[i] = cells
-        elif a.dtype == b.dtype:
+        elif a.dtype == b.dtype and (i not in categorical or a.dtype not in (float, object)):
             columns[i] = pd.concat([a, b], ignore_index=True)
         else:
             # Objects avoid any promotion to float, even for big integers. A category that the
             # first fit found under another type, such as 1 for True, gets the value of `train`.
-            a, b = _category_column(a), _category_column(b)
+            a, rest = _category_column(a), _category_column(b)
             values = pd.Series(_factorize(a)[1], dtype=object)
-            found = _lookup_codes(b, {_cat_key(v): k for k, v in enumerate(values)}, -1)
-            cells = np.where(found >= 0, values.reindex(found).to_numpy(), b.to_numpy(object))
+            found = _lookup_codes(b, {_cat_key(v): k for k, v in enumerate(values)}, -1,
+                                  fitted=held.get(i))
+            cells = np.where(found >= 0, values.reindex(found).to_numpy(), rest.to_numpy(object))
             # As a Series of objects, categories that are dates stay categories.
             columns[i] = pd.Series(np.concatenate([a.to_numpy(object), cells]), dtype=object)
     result = pd.DataFrame(columns)
@@ -180,7 +182,8 @@ def _trees(df, categorical, held, levels=None):
                 keys = list(dict.fromkeys(map(_cat_key, raw)))
             else:
                 keys = levels[categorical.index(i)]
-            codes = _lookup_codes(col, {key: j for j, key in enumerate(keys)}, -1)
+            codes = _lookup_codes(col, {key: j for j, key in enumerate(keys)}, -1,
+                                  fitted=held.get(i))
             value = pd.Categorical.from_codes(codes, keys)
         else:
             value = _numeric_column(col, held.get(i, ""))
@@ -335,14 +338,15 @@ class _TreeMix(BaseEstimator):
         check_rows(valid)
         pre = TabularPreprocessor("none", net.categorical_features).fit(X)
         cats = pre.categorical_idx_  # those of the network
+        held = {**pre.held_, **pre.float_categories_}  # how both kinds of columns are read
         train, later = pre._as_frame(X, fitting=True), pre._as_frame(valid)
         n = len(train) if w is None else np.count_nonzero(w)
         check_consistent_length(len(train), y)
         check_consistent_length(len(later), yv)
         pre._check_columns(valid, later)
-        rows = _trees(train, cats, pre.held_)
+        rows = _trees(train, cats, held)
         levels = [list(rows.iloc[:, i].cat.categories) for i in cats]
-        validation = _trees(later, cats, pre.held_, levels)
+        validation = _trees(later, cats, held, levels)
         trees = tree(**settings).fit(
             rows, yt, sample_weight=w, eval_set=[(validation, target)],
             eval_sample_weight=None if wv is None else [wv],
@@ -377,7 +381,7 @@ class _TreeMix(BaseEstimator):
                 k, score = 0, scores["with_trees"]
             scores["with_xrfm"] = score
 
-        all_x = _joined(train, later, cats, pre.held_)
+        all_x = _joined(train, later, cats, held)
         all_y = np.concatenate([y, yv])
         refit = {} if w is None else {"sample_weight": np.concatenate([w, wv])}
         r = 0.75 if n > 3000 else 0.5
@@ -397,7 +401,7 @@ class _TreeMix(BaseEstimator):
             settings["n_estimators"] = ceil(trees.best_iteration_ * (n + len(later)) / n)
             models["trees"] = trees.booster_
             models["trees_refit"] = tree(**settings).fit(
-                _trees(all_x, cats, pre.held_), np.concatenate([yt, target]), **refit
+                _trees(all_x, cats, held), np.concatenate([yt, target]), **refit
             ).booster_
             weights["trees"] = (1 - k) * s * (1 - r)
             weights["trees_refit"] = (1 - k) * s * r
@@ -417,7 +421,7 @@ class _TreeMix(BaseEstimator):
         self.weights_, self.models_, self.validation_scores_ = weights, models, scores
         self.feature_names_in_, self.n_features_in_ = net.feature_names_in_, net.n_features_in_
         self._categorical = cats
-        self._dates, self._held = pre.dates_, pre.held_
+        self._dates, self._held = pre.dates_, held
         self._dataframe = isinstance(X, pd.DataFrame)
         if classifier:
             self.classes_ = net.classes_

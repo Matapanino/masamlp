@@ -538,15 +538,19 @@ need no transformer in front of it. If you have one:
   holds out rows that the steps before it have transformed.
 
 **Types of numbers.** The type of a column may change between `fit` and `predict`: 37.4 stays the same
-number in `float64`, `float32` and `float16`. This holds too for a `float32` column that became `float64`,
-where 0.1 is 0.10000000149, as in `df.to_numpy()` of a table that also has integers. It cannot hold for
-numbers with more digits than the smaller type keeps, about 6 in `float32` and 3 in `float16`. So the
-result of a calculation, such as 1/9 or 10.399999999999999, can get another rank in another type, and be
-an unknown category. Round such a column before `fit`, or keep its type.
+number, and the same category, in `float64`, `float32` and `float16`. This holds too for a `float32` column
+that became `float64`, where 0.1 is 0.10000000149, as in `df.to_numpy()` of a table that also has integers.
+It cannot hold for numbers with more digits than the smaller type keeps, about 6 in `float32` and 3 in
+`float16`. So the result of a calculation, such as 1/9 or 10.399999999999999, can get another rank in another
+type, and be an unknown category. Round such a column before `fit`, or keep its type. If the column of `fit`
+has both 0.1 and 0.10000000149, as after `pd.concat` of the two types, they stay two numbers. Ask about one row
+as `X.iloc[[3]]`: `X.iloc[3]` has one type for all columns, and a `float16` 0.1 cannot be told from 0.09998 then.
 
 Decimals of polars and Arrow are numbers. A pandas column of `decimal.Decimal`, as from a `NUMERIC`
 column of a database, holds objects and is a category per value: `fit` warns of it, and
-`.astype(float)` makes it one of numbers. As a category, 1.50 is 1.5 in every kind of table.
+`.astype(float)` makes it one of numbers. As a category, 1.50 is 1.5 in every kind of table, and whole
+numbers of up to 19 digits, such as ids, keep them all. Text finds a number that is written in the same way,
+`"1.5"`, and after a `fit` on `decimal.Decimal` also `"1.50"`.
 
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. The index
 of a Series is not compared with that of the table, so sort both alike first: `y = y.loc[X.index]`.
