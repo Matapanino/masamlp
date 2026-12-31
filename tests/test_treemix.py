@@ -362,7 +362,7 @@ def test_validation_before_training(monkeypatch):
     monkeypatch.setattr(mlp.MasaClassifier, "fit", lambda *a, **kw: pytest.fail("trained"))
     x = np.arange(20).reshape(-1, 1)
     y = np.arange(20) % 2
-    for invalid in ([], [(x, y)] * 2, ((x, y), (x, y)), [(x, y, y)]):
+    for invalid in ([], [(x, y)] * 2, ((x, y), (x, y)), [(x, y, y)] * 2):
         with pytest.raises(ValueError, match="one .*pair"):
             _model().fit(x, y, eval_set=invalid)
     with pytest.raises(ValueError, match="labels not present"):
@@ -373,7 +373,9 @@ def test_validation_before_training(monkeypatch):
         _model(xrfm="no").fit(x, y, eval_set=(x, y))
     with pytest.raises(ValueError, match="0 rows"):
         _model().fit(x[:0], np.array([]), eval_set=(x, y))
-    with pytest.raises(TypeError, match="sample_weight"):
+    with pytest.raises(ValueError, match="sample_weight.*w_valid"):
+        _model().fit(x, y, eval_set=(x, y, y))
+    with pytest.raises(ValueError, match="sample_weight.*w_valid"):
         _model().fit(x, y, eval_set=(x, y), sample_weight=y)
 
 
@@ -989,3 +991,126 @@ def test_regression_refuses_dates_before_the_trees():
 def test_non_integer_seed_names_random_state():
     with pytest.raises(ValueError, match="random_state"):
         _small(random_state=3.).fit(*_rows())
+
+
+@pytest.mark.parametrize("classifier", [False, True])
+def test_weight_scale_and_roundtrip(classifier, tmp_path):
+    x, y = _rows()
+    if not classifier:
+        y = x[:, 0]
+    w = np.linspace(.3, 3, len(y))
+    predict = "predict_proba" if classifier else "predict"
+    a = _model(classifier, validation_fraction=.25).fit(x, y, w)
+    a.save_model(tmp_path)
+    scaled = [_model(classifier, validation_fraction=.25).fit(x, y, w * c)
+              for c in (1e-6, 1e6)]
+    for b in [type(a).load_model(tmp_path), *scaled]:
+        assert b.validation_scores_ == a.validation_scores_
+        assert b.weights_ == a.weights_
+        np.testing.assert_array_equal(getattr(b, predict)(x), getattr(a, predict)(x))
+
+
+def test_constant_weights_and_zero_rows():
+    x, y = _rows()
+    a = _small(xrfm="auto").fit(x, y)
+    b = _small(xrfm="auto").fit(x, y, np.full(len(y), .3))
+    # Counting the extra rows would also put xrfm out of reach.
+    extra = np.tile(x * 1e20, (100, 1))
+    w = np.repeat([.3, 0], [len(y), len(extra)])
+    c = _small(xrfm="auto").fit(np.vstack([x, extra]), np.tile(y, 101), w)
+    for other in (b, c):
+        assert other.weights_ == a.weights_
+        assert other.validation_scores_ == a.validation_scores_
+        np.testing.assert_array_equal(other.predict_proba(x), a.predict_proba(x))
+
+
+def test_weighted_choice_and_refits(monkeypatch):
+    x, _ = _rows()
+    y = x[:, 0]
+    w = np.tile([1., 3.], 60)
+    seen = []
+    fit = lgb.LGBMRegressor.fit
+
+    def spy(self, rows, labels, **kwargs):
+        seen.append(kwargs)
+        return fit(self, rows, labels, **kwargs)
+
+    monkeypatch.setattr(lgb.LGBMRegressor, "fit", spy)
+    _shares(monkeypatch, .5, .25)
+    model = _model(False).fit(x[:80], y[:80], w[:80], [(x[80:], y[80:], w[80:])])
+    np.testing.assert_array_equal(seen[0]["sample_weight"], w[:80] / 2)
+    np.testing.assert_array_equal(seen[0]["eval_sample_weight"][0], w[80:] / 2)
+    np.testing.assert_array_equal(seen[1]["sample_weight"], w / 2)
+    for name in ("network", "network_refit", "xrfm_refit"):
+        assert model.models_[name].used_sample_weight_
+    pred = model.models_["network"].predict(x[80:])
+    loss = mean_squared_error(y[80:], pred, sample_weight=w[80:])
+    assert model.validation_scores_["network"] == pytest.approx(np.sqrt(loss))
+
+
+def test_distinct_constants_reach_refit(monkeypatch):
+    x, y = _rows()
+    _shares(monkeypatch, 1)
+    model = _small().fit(x[:80], y[:80], np.full(80, 2), [(x[80:], y[80:], np.full(40, 6))])
+    n = model.models_["trees_refit"].num_trees()
+    tree = lgb.LGBMClassifier(**dict(TREES, n_estimators=n, learning_rate=.05, num_leaves=63,
+                                    colsample_bytree=.8, subsample=.8, subsample_freq=1,
+                                    n_jobs=1, verbose=-1, random_state=7))
+    tree.fit(x, y, sample_weight=np.repeat([1., 3.], [80, 40]))
+    np.testing.assert_array_equal(model.models_["trees_refit"].predict(x, num_threads=1),
+                                  tree.booster_.predict(x, num_threads=1))
+
+
+def test_weights_change_shares():
+    x, _ = _rows()
+    u = np.tile(x[80:], (2, 1))
+    v = np.r_[x[80:, 0], -x[80:, 0]]
+    w = np.repeat([100, 1], 40)
+    a, b = [_small(False).fit(x[:80], x[:80, 0], np.ones(80), [(u, v, weights)])
+            for weights in (w, w[::-1])]
+    assert a.weights_ != b.weights_
+
+
+def test_zero_weight_class_keeps_its_column():
+    x, y = _rows()
+    y[0] = "zzz"
+    model = _small().fit(x, y, np.arange(len(y)))
+    np.testing.assert_array_equal(model.classes_, np.unique(y))
+    assert model.predict_proba(x).shape == (len(y), 3)
+
+
+def test_weighted_cross_validation():
+    import inspect
+
+    x, y = _rows()
+    key = "params" if "params" in inspect.signature(cross_val_score).parameters else "fit_params"
+    kw = {key: {"sample_weight": np.arange(len(y))}}
+    assert np.isfinite(cross_val_score(_small(), x, y, cv=2, error_score="raise", **kw)).all()
+
+
+def test_fraction_carries_validation_weights(monkeypatch):
+    x, y = _rows()
+    w = np.arange(1., len(y) + 1)
+    net = mlp.MasaClassifier(validation_fraction=.25, random_state=7, device="cpu")
+    rows = np.arange(len(x))[:, None]
+    train, _, _, [(held, _)] = net._hold_out(rows, y, None)
+    i, j = train[:, 0], held[:, 0]
+    _shares(monkeypatch, .5, .25, .5, .25)
+    a = _small(xrfm=True).fit(x, y, w)
+    b = _model().fit(x[i], y[i], w[i], [(x[j], y[j], w[j])])
+    assert a.validation_scores_ == b.validation_scores_
+    np.testing.assert_array_equal(a.predict_proba(x), b.predict_proba(x))
+
+
+def test_class_weights_stay_with_one_model():
+    x, y = _rows()
+    w = np.linspace(1, 2, len(x))
+    scores = []
+    for net, tree in [(None, None), ({"yes": 3}, None), (None, {"yes": 3})]:
+        model = _small(network_params=dict(NET, class_weight=net),
+                       tree_params=dict(TREES, class_weight=tree), xrfm=True)
+        scores.append(model.fit(x, y, w).validation_scores_)
+    base, network, trees = scores
+    assert base["trees"] == network["trees"] != trees["trees"]
+    assert base["network"] == trees["network"] != network["network"]
+    assert base["xrfm"] == trees["xrfm"] == network["xrfm"]

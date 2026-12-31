@@ -21,11 +21,12 @@ from sklearn.utils.validation import check_is_fitted
 
 from masamlp.classifier import MasaClassifier
 from masamlp.core.callbacks import EpochInfo
+from masamlp.core.metrics import evaluate_metric
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
 from masamlp.utils.notices import warn
-from masamlp.utils.validation import as_target
+from masamlp.utils.validation import as_target, eval_target
 
 
 def realpack_search_space(task: str = "regression") -> dict[str, Any]:
@@ -123,7 +124,8 @@ class _RealPack(BaseEstimator):
     ) -> _RealPack:
         """Train every configuration and select on ``eval_set``.
 
-        ``eval_set`` is ``(X_valid, y_valid)`` or a list of such pairs, of
+        ``eval_set`` is ``(X_valid, y_valid)``, optionally with a third entry
+        of row weights, or a list of such tuples, of
         which the first selects. It chooses each member's epoch and the
         members, so its score is optimistic: judge the result on other rows.
         """
@@ -210,7 +212,8 @@ class _RealPack(BaseEstimator):
     ) -> list[int]:
         """Repeatedly add the member that most improves the averaged prediction. ``rows``
         as in ``EvalSet``: a row of the training table does not read its own label."""
-        y_true = est._encode_eval_target(as_target(pair[1]))
+        y, weight = eval_target(pair, as_target(pair[1]), 0)
+        y_true = est._encode_eval_target(y)
         preds, weights = est._member_averages(pair[0], rows)  # as in predict
         inverse = est._inverse_target() or (lambda p: p)
         chosen: list[int] = []
@@ -221,8 +224,9 @@ class _RealPack(BaseEstimator):
                 min(
                     (j for j in usable if j not in chosen),
                     key=lambda j: sign
-                    * metric(
-                        y_true, inverse((total + weights[j] * preds[j]) / (count + weights[j]))
+                    * evaluate_metric(
+                        metric, y_true,
+                        inverse((total + weights[j] * preds[j]) / (count + weights[j])), weight,
                     ),
                 )
             )

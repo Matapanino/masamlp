@@ -32,6 +32,7 @@ from masamlp.data.preprocessing import (
     _factorize,
     _lookup_codes,
     _numeric_column,
+    as_matrix,
 )
 from masamlp.presets import realmlp_td_params, xrfm_params
 from masamlp.regressor import MasaRegressor
@@ -43,6 +44,7 @@ from masamlp.utils.validation import (
     check_consistent_length,
     check_rows,
     regression_target,
+    row_weights,
 )
 
 # LightGBM would follow the names of the first two instead of the number that TreeMix sets for
@@ -98,14 +100,35 @@ def _one_pair(eval_set):
     """The validation rows, given as in the other estimators or as the pair alone."""
 
     def is_pair(item):
-        return isinstance(item, list | tuple) and len(item) == 2
+        return isinstance(item, list | tuple) and len(item) in (2, 3)
 
     pair = eval_set
     if isinstance(pair, list | tuple) and len(pair) == 1:
         pair = pair[0]
     if not is_pair(pair) or (all(map(is_pair, pair)) and getattr(pair[0][0], "ndim", 0) == 2):
         raise ValueError("eval_set needs exactly one (X_valid, y_valid) pair")
-    return pair
+    return (*pair, None) if len(pair) == 2 else pair
+
+
+def _take(X, rows):
+    return X.iloc[rows] if isinstance(X, pd.DataFrame) else as_matrix(X)[rows]
+
+
+def _positive(X, y, weight, *, classes=False):
+    check_consistent_length(len(X), y)
+    if np.all(weight > 0):
+        return X, y, weight
+    rows = np.flatnonzero(weight > 0)
+    if classes:
+        # Like MasaClassifier, keep a column even for a label with no positive rows.
+        # Only its name matters. Give its placeholder an ordinary input.
+        labels, first = np.unique(y, return_index=True)
+        missing = first[~np.isin(labels, y[rows])]
+        if len(missing):
+            inputs = np.r_[rows, np.repeat(rows[0], len(missing))]
+            rows = np.r_[rows, missing]
+            return _take(X, inputs), y[rows], weight[rows]
+    return _take(X, rows), y[rows], weight[rows]
 
 
 def _share(left, right, loss):
@@ -179,10 +202,13 @@ class _TreeMix(BaseEstimator):
         self.random_state = random_state
         self.verbose = verbose
 
-    def fit(self, X: Any, y: Any, *, eval_set: Any = None) -> _TreeMix:
-        """Select on one (X_valid, y_valid) pair, then refit on both tables.
+    def fit(self, X: Any, y: Any, sample_weight: Any = None, eval_set: Any = None) -> _TreeMix:
+        """Select on one validation table, then refit on both tables.
 
-        Without the pair, ``validation_fraction`` of the rows are held out for it."""
+        With ``sample_weight``, pass ``eval_set=[(X_valid, y_valid, w_valid)]`` on
+        the same weight scale. Without an explicit table, ``validation_fraction``
+        holds out rows with their weights for selection and refitting.
+        """
         check_rows(X)
         target = as_target if self._task == "classification" else regression_target
         X, y = as_table(X), target(y)
@@ -193,6 +219,7 @@ class _TreeMix(BaseEstimator):
                 "TreeMixClassifier needs a vector of hard class labels. For a target of "
                 "numbers use TreeMixRegressor"
             )
+        w = None if sample_weight is None else row_weights(sample_weight, len(y), "training")
         if eval_set is None:
             if self.validation_fraction is None:
                 raise ValueError(
@@ -205,16 +232,39 @@ class _TreeMix(BaseEstimator):
                 random_state=as_seed(self.random_state),
             )
             net._check_validation_fraction()
-            X, y, _, eval_set = net._hold_out(X, y, None)
-        valid, yv = _one_pair(eval_set)
-        valid = as_table(valid)
+            check_consistent_length(len(X), y)
+            train, held = net._hold_out_indices(y, w)
+            valid, yv = _take(X, held), y[held]
+            X, y = _take(X, train), y[train]
+            wv = None
+            if w is not None:
+                w, wv = w[train], w[held]
+        else:
+            valid, yv, wv = _one_pair(eval_set)
+            valid, yv = as_table(valid), target(yv)
+            if (w is None) != (wv is None):
+                raise ValueError(
+                    "For the refit, give both sample_weight and eval_set=[(X_valid, y_valid, "
+                    "w_valid)] or neither weight vector"
+                )
+            if wv is not None:
+                wv = row_weights(wv, len(yv), "eval_set[0]")
+        if w is not None:
+            X, y, w = _positive(X, y, w, classes=self._task == "classification")
+            valid, yv, wv = _positive(valid, yv, wv)
+            # LightGBM thresholds depend on absolute weight. Keep the two tables on
+            # one scale through the refit, rounding only after the division.
+            scale = w[w > 0].mean()
+            w, wv = (w / scale).astype("float32"), (wv / scale).astype("float32")
+            if np.all(w == 1) and np.all(wv == 1):
+                w = wv = None
         if self.xrfm != "auto" and not isinstance(self.xrfm, bool):
             raise ValueError("xrfm must be 'auto', True or False")
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
-            return self._fit(X, y, valid, target(yv))
+            return self._fit(X, y, valid, yv, w, wv)
 
-    def _fit(self, X, y, valid, yv):
+    def _fit(self, X, y, valid, yv, w, wv):
         lgb = _lightgbm()
         classifier = self._task == "classification"
         kind = MasaClassifier if classifier else MasaRegressor
@@ -256,8 +306,8 @@ class _TreeMix(BaseEstimator):
 
         def loss(p):
             if classifier:
-                return float(log_loss(target, p, labels=labels))
-            return float(np.sqrt(mean_squared_error(target, p)))
+                return float(log_loss(target, p, labels=labels, sample_weight=wv))
+            return float(np.sqrt(mean_squared_error(target, p, sample_weight=wv)))
 
         def predict(model):
             return model.predict_proba(valid) if classifier else model.predict(valid)
@@ -278,15 +328,16 @@ class _TreeMix(BaseEstimator):
         pre = TabularPreprocessor("none", net.categorical_features).fit(X)
         cats = pre.categorical_idx_  # those of the network
         train, later = pre._as_frame(X, fitting=True), pre._as_frame(valid)
-        n = len(train)
-        check_consistent_length(n, y)
+        n = len(train) if w is None else np.count_nonzero(w)
+        check_consistent_length(len(train), y)
         check_consistent_length(len(later), yv)
         pre._check_columns(valid, later)
         rows = _trees(train, cats, pre.held_)
         levels = [list(rows.iloc[:, i].cat.categories) for i in cats]
         validation = _trees(later, cats, pre.held_, levels)
         trees = tree(**settings).fit(
-            rows, yt, eval_set=[(validation, target)],
+            rows, yt, sample_weight=w, eval_set=[(validation, target)],
+            eval_sample_weight=None if wv is None else [wv],
             callbacks=[lgb.early_stopping(patience, verbose=False)],
         )
         q = self._tree_prediction(trees.booster_, validation).astype("float32")
@@ -297,7 +348,7 @@ class _TreeMix(BaseEstimator):
 
         start = perf_counter()
         net._takes_cross_fit = False  # so its warnings do not advise that
-        net.fit(X, y, eval_set=[(valid, yv)])
+        net.fit(X, y, sample_weight=w, eval_set=[(valid, yv, wv)])
         p = predict(net)
         report("network", start, p)
         s = _share(p, q, loss)
@@ -309,7 +360,7 @@ class _TreeMix(BaseEstimator):
             start = perf_counter()
             kernel_params = dict(xrfm_params(), **common,
                                  categorical_features=net.categorical_features)
-            kernel = kind(**kernel_params).fit(X, y)
+            kernel = kind(**kernel_params).fit(X, y, sample_weight=w)
             pred = predict(kernel)
             report("xrfm", start, pred)
             k = _share(two, pred, loss)
@@ -320,6 +371,7 @@ class _TreeMix(BaseEstimator):
 
         all_x = _joined(train, later, cats, pre.held_)
         all_y = np.concatenate([y, yv])
+        refit = {} if w is None else {"sample_weight": np.concatenate([w, wv])}
         r = 0.75 if n > 3000 else 0.5
         models, weights = {}, {}
         if s < 1 and k < 1:
@@ -328,16 +380,16 @@ class _TreeMix(BaseEstimator):
             weights["network"] = (1 - k) * (1 - s)
             # On more rows the refit takes long. Not where the network adds little to the trees.
             if n <= 4000 or not s or scores["with_trees"] <= 0.995 * scores["trees"]:
-                models["network_refit"] = net.refit(all_x, all_y)
+                models["network_refit"] = net.refit(all_x, all_y, **refit)
                 weights["network"] = (1 - k) * (1 - s) * (1 - r)
                 weights["network_refit"] = (1 - k) * (1 - s) * r
                 report("network_refit", start)
         if s and k < 1:
             start = perf_counter()
-            settings["n_estimators"] = ceil(trees.best_iteration_ * len(all_x) / n)
+            settings["n_estimators"] = ceil(trees.best_iteration_ * (n + len(later)) / n)
             models["trees"] = trees.booster_
             models["trees_refit"] = tree(**settings).fit(
-                _trees(all_x, cats, pre.held_), np.concatenate([yt, target])
+                _trees(all_x, cats, pre.held_), np.concatenate([yt, target]), **refit
             ).booster_
             weights["trees"] = (1 - k) * s * (1 - r)
             weights["trees_refit"] = (1 - k) * s * r
@@ -345,13 +397,13 @@ class _TreeMix(BaseEstimator):
         if k:
             start = perf_counter()
             if n <= 4000:
-                models["xrfm_refit"] = kernel.refit(all_x, all_y)
+                models["xrfm_refit"] = kernel.refit(all_x, all_y, **refit)
             else:
                 width = kernel.model_.refit_params()["settings"]["bandwidth"]
                 kernel_params["model_params"] = {
                     **kernel_params.get("model_params", {}), "bandwidths": [width]
                 }
-                models["xrfm_refit"] = kind(**kernel_params).fit(all_x, all_y)
+                models["xrfm_refit"] = kind(**kernel_params).fit(all_x, all_y, **refit)
             weights["xrfm_refit"] = k
             report("xrfm_refit", start)
         self.weights_, self.models_, self.validation_scores_ = weights, models, scores

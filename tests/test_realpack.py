@@ -368,3 +368,24 @@ def test_the_estimator_has_the_kind_of_the_pack(data, pack, other):
     x, y, xv, yv = data
     with pytest.raises(TypeError, match=f"{pack.__name__} has no kind for {other.__name__}"):
         pack(other(), member_params=_MEMBERS).fit(x, y, eval_set=[(xv, yv)])
+
+
+@pytest.mark.parametrize("selection", ["top-k", "greedy"])
+def test_weights_choose_members(data, selection):
+    x, y, xv, yv = data
+    w = np.ones(len(yv))
+    w[3] = 1000
+    pack = _pack(selection=selection).fit(x, y, eval_set=(xv, yv, w))
+    plain = _pack(selection=selection).fit(x, y, eval_set=(xv, yv))
+    assert pack.selected_indices_ != plain.selected_indices_
+    p = pack.candidates_.predict_proba_members(xv)
+    chosen = []
+    for _ in range(2):
+        rest = [j for j in range(4) if j not in chosen]
+
+        def loss(j):
+            group = chosen + [j] if selection == "greedy" else [j]
+            return log_loss(yv, p[:, group].mean(axis=1), sample_weight=w)
+
+        chosen.append(min(rest, key=loss))
+    assert pack.selected_indices_ == chosen

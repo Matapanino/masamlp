@@ -27,17 +27,7 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     """
     if weight is None:
         return None
-    if np.ma.is_masked(weight):
-        raise ValueError("sample_weight must be finite")
-    w = np.array(weight, dtype=np.float32).reshape(-1)
-    if w.shape[0] != n_rows:
-        raise ValueError(f"sample_weight has length {w.shape[0]}, expected {n_rows}")
-    if not np.all(np.isfinite(w)):
-        raise ValueError("sample_weight must be finite")
-    if np.any(w < 0):
-        raise ValueError("sample_weight must be non-negative")
-    if not np.any(w > 0):
-        raise ValueError("sample_weight must contain at least one positive weight")
+    w = _checked_weight(weight, n_rows, training=True)
     # A uniform vector carries no information. Route it through the exact
     # unweighted reduction so multiplying and dividing by the constant cannot
     # introduce floating-point drift in otherwise identical seeded fits.
@@ -46,11 +36,53 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     return w
 
 
-def check_pairs(eval_set: Any) -> None:
+def _checked_weight(weight: Any, n_rows: int, *, training: bool) -> np.ndarray:
+    if np.ma.is_masked(weight):
+        raise ValueError("sample_weight must be finite")
+    w = np.array(weight, dtype=np.float32 if training else np.float64)
+    if training:
+        w = w.reshape(-1)  # keep accepting column vectors in training
+    elif w.ndim != 1:
+        raise ValueError("sample_weight must be 1-D")
+    if w.shape[0] != n_rows:
+        raise ValueError(f"sample_weight has length {w.shape[0]}, expected {n_rows}")
+    if not np.all(np.isfinite(w)):
+        raise ValueError("sample_weight must be finite")
+    if np.any(w < 0):
+        raise ValueError("sample_weight must be non-negative")
+    if not np.any(w > 0):
+        raise ValueError("sample_weight must contain at least one positive weight")
+    return w
+
+
+def row_weights(weight: Any, n_rows: int, name: str) -> np.ndarray:
+    """Keep precision for metrics, and the relative scale of two tables for a refit."""
+    try:
+        return _checked_weight(weight, n_rows, training=False)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+
+
+def eval_target(pair, y: np.ndarray, i: int) -> tuple[np.ndarray, np.ndarray | None]:
+    if len(pair) == 2 or pair[2] is None:
+        return y, None
+    w = row_weights(pair[2], len(y), f"eval_set[{i}]")
+    if np.all(w == w[0]):
+        return y, None
+    if np.any(w == 0):
+        # Preserve row positions for retrieval, but never encode a placeholder label.
+        y = y.copy()
+        y[w == 0] = y[w.argmax()]
+    return y, w
+
+
+def check_pairs(eval_set: Any, *, survival: bool = False) -> None:
     """The ``eval_set=(X_valid, y_valid)`` of other libraries, which looks like two pairs."""
-    if not isinstance(eval_set, list | tuple) or len(eval_set) != 2:
+    if survival and any(isinstance(p, list | tuple) and len(p) == 3 for p in eval_set or []):
+        raise ValueError("For survival, pass eval_set=[(X, y)] without validation weights")
+    if not isinstance(eval_set, list | tuple) or len(eval_set) not in (2, 3):
         return
-    X, y = eval_set
+    X, y = eval_set[:2]
     if issparse(X) or getattr(X, "ndim", 0) == 2 or (
         isinstance(X, list) and len(X) > 3  # no (X, y), nor (X, y, weight)
     ) or (hasattr(y, "__iter__") and np.ndim(next(iter(y), ())) == 0):

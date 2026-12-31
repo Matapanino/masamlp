@@ -652,12 +652,14 @@ def fit_vectorized(
             to_target = inverse_target or (lambda pred: pred)
             if shared_epoch and es is eval_sets[0]:  # averaged, then mapped back: as in predict
                 mean = to_target(np.mean([preds[j] for j in members], axis=0))
-                shared_score = evaluate_metric(metrics[0], es.y_metric, mean)
+                shared_score = evaluate_metric(metrics[0], es.y_metric, mean, es.weight)
             for j in members:
                 pred = to_target(preds[j])
                 for name, metric in zip(metric_names, metrics, strict=True):
                     results[j].evals_result[es.name][name].append(
-                        evaluate_metric(metric, targets[j] if separate else es.y_metric, pred)
+                        evaluate_metric(
+                            metric, targets[j] if separate else es.y_metric, pred, es.weight
+                        )
                     )
         if stoppers is not None:
             name0, metric0 = eval_sets[0].name, metrics[0].name

@@ -137,7 +137,7 @@ class CompetingRisks(BaseEstimator):
                 )
             X, y, weight, eval_set = estimator._hold_out(X, y, weight)
             estimator = clone(estimator).set_params(validation_fraction=None)
-        check_pairs(eval_set)
+        check_pairs(eval_set, survival=True)
         sets = [(X_other, as_survival_target(other, causes)) for X_other, other in eval_set or []]
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)

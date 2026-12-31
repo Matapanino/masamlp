@@ -307,7 +307,13 @@ def test_overlap_compares_target_values_across_numeric_dtypes():
     assert _notices(X, y, [(X[:30], y[:30].astype("float32"))])
 
 
-def test_a_weighted_pair_keeps_its_own_message(data):
+def test_two_weighted_pairs_keep_both_histories(data):
     x, y, xv, yv = data
-    with pytest.raises(ValueError, match="weighted eval sets are not supported"):
-        MasaClassifier(**_KW).fit(x, y, eval_set=[(xv, yv, np.ones(len(yv)))] * 2)
+    est = MasaClassifier(**_KW).fit(x, y, eval_set=[(xv, yv, np.ones(len(yv)))] * 2)
+    assert est.evals_result_["valid_0"] == est.evals_result_["valid_1"]
+
+
+def test_overlap_only_counts_positive_validation_rows():
+    x, y = _table(100)
+    w = np.arange(len(y)) >= 60
+    assert not _notices(x[:60], y[:60], [(x, y, w)])

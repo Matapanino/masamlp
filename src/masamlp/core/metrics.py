@@ -8,6 +8,7 @@ can be wrapped directly with :func:`make_metric`.
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 
@@ -28,6 +29,13 @@ class UndefinedMetricError(ValueError):
     """The labels do not define this metric, such as the AUC of a single class."""
 
 
+def _mean(values: np.ndarray, weight: np.ndarray | None) -> np.floating:
+    """Over all cells: a row of weight 2 counts as two rows."""
+    if weight is not None:
+        values = np.average(values, axis=0, weights=weight)
+    return np.mean(values)
+
+
 class BaseMetric(ABC):
     """Abstract evaluation metric computed on transformed predictions."""
 
@@ -36,7 +44,9 @@ class BaseMetric(ABC):
     minimize: bool = True
 
     @abstractmethod
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float: ...
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float: ...
 
 
 class RMSE(BaseMetric):
@@ -45,15 +55,19 @@ class RMSE(BaseMetric):
 
     name = "rmse"
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-        return float(np.sqrt(np.mean((y_true - y_pred) ** 2)))
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
+        return float(np.sqrt(_mean((y_true - y_pred) ** 2, sample_weight)))
 
 
 class MAE(BaseMetric):
     name = "mae"
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-        return float(np.mean(np.abs(y_true - y_pred)))
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
+        return float(_mean(np.abs(y_true - y_pred), sample_weight))
 
 
 class Pinball(BaseMetric):
@@ -65,9 +79,12 @@ class Pinball(BaseMetric):
     def __init__(self, alpha: float) -> None:
         self.alpha = alpha
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
         error = y_true - y_pred
-        return float(np.mean(np.maximum(self.alpha * error, (self.alpha - 1.0) * error)))
+        loss = np.maximum(self.alpha * error, (self.alpha - 1.0) * error)
+        return float(_mean(loss, sample_weight))
 
 
 class LogLoss(BaseMetric):
@@ -76,20 +93,22 @@ class LogLoss(BaseMetric):
 
     name = "logloss"
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
         if y_pred.ndim == 2:
             if y_pred.shape[1] < 2:
                 raise ValueError("logloss expects one score or one probability per class")
             # Two columns hold more than one: float32 p1 can round to 1.0 while p0
             # still is a small, nonzero probability of the true class.
-            return MultiLogLoss()(y_true, y_pred)
+            return MultiLogLoss()(y_true, y_pred, sample_weight)
         # One column does not say how far below 1 a rounded p1 was, so p stays away from 0
         # and 1 by the eps of its dtype, as in scikit-learn. In float64: in float32 the
         # upper limit can round to 1.
         p = np.asarray(y_pred)
         eps = np.finfo(p.dtype if p.dtype.kind == "f" else np.float64).eps
         p = np.clip(p.astype(np.float64), eps, 1.0 - eps)
-        return float(-np.mean(y_true * np.log(p) + (1 - y_true) * np.log(1 - p)))
+        return float(-_mean(y_true * np.log(p) + (1 - y_true) * np.log(1 - p), sample_weight))
 
 
 class MultiLogLoss(BaseMetric):
@@ -99,12 +118,14 @@ class MultiLogLoss(BaseMetric):
 
     name = "multi_logloss"
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
         if y_pred.ndim == 1:
-            return LogLoss()(y_true, y_pred)
+            return LogLoss()(y_true, y_pred, sample_weight)
         rows = np.arange(y_true.shape[0])
         p = y_pred[rows, y_true.astype(np.int64)].astype(np.float64)
-        return float(-np.mean(np.log(np.clip(p, 1e-12, 1.0))))
+        return float(-_mean(np.log(np.clip(p, 1e-12, 1.0)), sample_weight))
 
 
 class Accuracy(BaseMetric):
@@ -115,10 +136,14 @@ class Accuracy(BaseMetric):
     name = "accuracy"
     minimize = False
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
         if y_pred.ndim == 2:
-            return float(np.mean(np.argmax(y_pred, axis=1) == y_true))
-        return float(np.mean((y_pred > 0.5) == (y_true == 1)))
+            correct = np.argmax(y_pred, axis=1) == y_true
+        else:
+            correct = (y_pred > 0.5) == (y_true == 1)
+        return float(_mean(correct, sample_weight))
 
 
 class BalancedAccuracy(BaseMetric):
@@ -133,13 +158,21 @@ class BalancedAccuracy(BaseMetric):
     name = "balanced_accuracy"
     minimize = False
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
         if y_pred.ndim == 2:
             pred = np.argmax(y_pred, axis=1)
             true = y_true.astype(np.int64)
         else:
             pred = (y_pred > 0.5).astype(np.int64)
             true = (y_true == 1).astype(np.int64)
+        if sample_weight is not None:
+            w = np.asarray(sample_weight, dtype=float)
+            _, codes = np.unique(true, return_inverse=True)
+            total = np.bincount(codes, weights=w)
+            correct = np.bincount(codes, weights=w * (true == pred))
+            return float(np.mean(correct[total > 0] / total[total > 0]))
         recalls = []
         for c in np.unique(true):
             mask = true == c
@@ -154,24 +187,44 @@ class AUC(BaseMetric):
     holds a single class; in ``evals_result_``, NaN.
 
     Sorting each class and merging is several times faster than ranking all
-    rows, and ``2U`` is an integer, so the value is exactly the rank-sum one."""
+    rows. Without weights, ``2U`` is an integer, giving the exact rank-sum value."""
 
     name = "auc"
     minimize = False
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
+        if sample_weight is not None:
+            sample_weight = np.asarray(sample_weight, dtype=float)
+            if np.any(sample_weight == 0):
+                keep = sample_weight > 0
+                y_true, y_pred = y_true[keep], y_pred[keep]
+                sample_weight = sample_weight[keep]
         if not np.isfinite(y_pred).all():
             raise ValueError("AUC predictions must be finite")
         if y_pred.ndim == 2:
             if y_pred.shape[1] > 2:
                 classes = np.unique(y_true).astype(np.int64)
-                return float(np.mean([self(y_true == c, y_pred[:, c]) for c in classes]))
+                if sample_weight is None:
+                    return float(np.mean([self(y_true == c, y_pred[:, c]) for c in classes]))
+                return float(np.mean([
+                    self(y_true == c, y_pred[:, c], sample_weight=sample_weight) for c in classes
+                ]))
             y_pred = y_pred[:, -1]
         pos = y_true == 1
         n_pos = int(pos.sum())
         n_neg = len(y_true) - n_pos
         if n_pos == 0 or n_neg == 0:
             raise UndefinedMetricError("AUC is undefined when y_true contains a single class")
+        if sample_weight is not None:
+            # Prefix sums replace counts of negatives below and tied with each positive.
+            order = np.argsort(y_pred[~pos])
+            neg = y_pred[~pos][order]
+            mass = np.r_[0., np.cumsum(sample_weight[~pos][order])]
+            left = mass[np.searchsorted(neg, y_pred[pos], side="left")]
+            right = mass[np.searchsorted(neg, y_pred[pos], side="right")]
+            return float(np.average((left + right) / (2 * mass[-1]), weights=sample_weight[pos]))
         scores_pos, scores_neg = np.sort(y_pred[pos]), np.sort(y_pred[~pos])
         # Negatives strictly below each positive, plus those at or below it.
         below = np.searchsorted(scores_neg, scores_pos, side="left").sum()
@@ -192,17 +245,37 @@ class _CallableMetric(BaseMetric):
         self.name = name
         self.minimize = minimize
 
-    def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-        return float(self._fn(y_true, y_pred))
+    def __call__(
+        self, y_true: np.ndarray, y_pred: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> float:
+        if sample_weight is None:
+            return float(self._fn(y_true, y_pred))
+        return float(self._fn(y_true, y_pred, sample_weight=sample_weight))
 
 
-def evaluate_metric(metric: BaseMetric, y_true: np.ndarray, y_pred: np.ndarray) -> float:
+def check_weighted_metric(metric: BaseMetric) -> None:
+    fn = metric._fn if isinstance(metric, _CallableMetric) else metric
+    try:
+        inspect.signature(fn).bind(None, None, sample_weight=None)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"eval_metric {metric.name!r} needs a sample_weight keyword argument for weighted "
+            "validation. Add it to the metric or pass (X, y) pairs"
+        ) from None
+
+
+def evaluate_metric(
+    metric: BaseMetric, y_true: np.ndarray, y_pred: np.ndarray,
+    sample_weight: np.ndarray | None = None,
+) -> float:
     """Reject invalid predictions before they are scored. The score itself may be
     undefined on a monitoring set; early stopping checks the one it uses."""
     if not np.isfinite(y_pred).all():
         raise NonFiniteError(NOT_FINITE)
     try:
-        return metric(y_true, y_pred)
+        if sample_weight is None:
+            return metric(y_true, y_pred)
+        return metric(y_true, y_pred, sample_weight=sample_weight)
     except UndefinedMetricError:
         return float("nan")
 
@@ -231,7 +304,8 @@ def make_metric(
     Args:
         fn: ``(y_true, y_pred) -> float``. ``y_pred`` is on the prediction
             scale (probabilities for classification, original-scale values
-            for regression).
+            for regression). For weighted validation, accept a
+            ``sample_weight`` keyword argument.
         name: Key used in ``evals_result_``; defaults to ``fn.__name__``.
         minimize: False for greater-is-better metrics — this drives the early
             stopping direction.

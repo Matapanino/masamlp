@@ -151,10 +151,14 @@ class EvalSet:
     y_metric: np.ndarray
     # For a retrieval model: the corpus row that each row is (-1: none), if it is known.
     rows: Tensor | None = None
+    weight: np.ndarray | None = None
+
+    def targets(self) -> np.ndarray:
+        return self.y_metric if self.weight is None else self.y_metric[self.weight > 0]
 
     def to(self, device: torch.device) -> EvalSet:
         rows = None if self.rows is None else self.rows.to(device)
-        return EvalSet(self.name, self.data.to(device), self.y_metric, rows)
+        return EvalSet(self.name, self.data.to(device), self.y_metric, rows, self.weight)
 
 
 @dataclass
@@ -952,7 +956,7 @@ class Trainer:
                 try:
                     for name, metric in zip(metric_names, metrics, strict=True):
                         result.evals_result[es.name][name].append(
-                            evaluate_metric(metric, es.y_metric, pred)
+                            evaluate_metric(metric, es.y_metric, pred, es.weight)
                         )
                 except NonFiniteError as err:
                     diverge(epoch, str(err))
@@ -1325,7 +1329,8 @@ def _fit_solved(
         if inverse_target is not None:
             pred = inverse_target(pred)
         for name, metric in zip(history_names(metrics), metrics, strict=True):
-            result.evals_result[es.name][name] = [evaluate_metric(metric, es.y_metric, pred)]
+            score = evaluate_metric(metric, es.y_metric, pred, es.weight)
+            result.evals_result[es.name][name] = [score]
     if config.early_stopping_rounds is not None and eval_sets:
         score = result.evals_result[eval_sets[0].name][metrics[0].name][0]
         if not np.isfinite(score):

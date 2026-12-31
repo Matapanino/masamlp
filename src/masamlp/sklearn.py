@@ -83,6 +83,7 @@ from masamlp.core.metrics import (
     AUC,
     BaseMetric,
     NonFiniteError,
+    check_weighted_metric,
     evaluate_metric,
     get_metric,
     make_metric,
@@ -142,6 +143,7 @@ from masamlp.utils.validation import (
     check_consistent_length,
     check_pairs,
     check_rows,
+    eval_target,
 )
 
 #: Settings that change how a fit runs but not what it learns: a checkpoint
@@ -576,7 +578,7 @@ class BaseMasaModel(BaseEstimator):
         X: Any,
         y: Any,
         sample_weight: Any = None,
-        eval_set: list[tuple[Any, Any]] | None = None,
+        eval_set: list[tuple[Any, Any] | tuple[Any, Any, Any]] | None = None,
         *,
         ple_bins: dict[str, Any] | None = None,
         init_model: BaseMasaModel | None = None,
@@ -601,11 +603,12 @@ class BaseMasaModel(BaseEstimator):
                 multiplies these by ``class_weight``. None means uniform, and
                 any positive constant vector is canonicalized to the exact
                 unweighted path.
-            eval_set: Optional list of ``(X, y)`` pairs evaluated after every
+            eval_set: Optional list of ``(X, y)`` or ``(X, y, sample_weight)`` entries
+                (pairs only for survival), evaluated after every
                 epoch as ``valid_0``, ``valid_1``, ... in ``evals_result_``.
                 The first metric on ``valid_0`` drives early stopping. With
                 soft binary training targets, validation labels must still be
-                hard 0/1 labels; validation metrics remain unweighted.
+                hard 0/1 labels. Only explicit validation weights affect metrics.
                 ``tabr``, ``modernnca`` and ``gnn`` find a training row among their
                 training rows, label included. Only the whole training table, in its
                 order, is recognized and scored without that; pass other rows.
@@ -680,7 +683,7 @@ class BaseMasaModel(BaseEstimator):
         X: Any,
         y: Any,
         sample_weight: Any,
-        eval_set: list[tuple[Any, Any]] | None,
+        eval_set: list[tuple[Any, Any] | tuple[Any, Any, Any]] | None,
         ple_bins: dict[str, Any] | None,
         init_model: BaseMasaModel | None,
         checkpoint_dir: str | os.PathLike[str] | None,
@@ -711,7 +714,7 @@ class BaseMasaModel(BaseEstimator):
             cycle_ends(self.lr_scheduler, self.n_epochs)
         if not is_solved(self.model):  # which has no epochs, as the error below says
             resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
-        check_pairs(eval_set)
+        check_pairs(eval_set, survival=not (is_classifier(self) or is_regressor(self)))
         k = self._fold_count(eval_set, checkpoint_dir)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
@@ -879,14 +882,11 @@ class BaseMasaModel(BaseEstimator):
         eval_sets: list[EvalSet] = []
         watched = None  # the first of them with other rows than those of the training
         for i, pair in enumerate(eval_set or []):
-            if len(pair) != 2:
-                raise ValueError(
-                    "eval_set entries must be (X, y) pairs; weighted eval sets are "
-                    "not supported yet (metrics are unweighted)"
-                )
+            if len(pair) not in (2, 3):
+                raise ValueError(f"eval_set[{i}] must be (X, y) or (X, y, sample_weight)")
             check_rows(pair[0])
             xe_num, xe_cat = transform(pair[0])
-            ye = self._read_target(pair[1])
+            ye, we = eval_target(pair, self._read_target(pair[1]), i)
             check_consistent_length(xe_num.shape[0], ye)
             # A vector of hard labels is valid even after training on a class matrix.
             if is_regressor(self) or (ye.ndim == 2 and is_classifier(self)):
@@ -902,11 +902,15 @@ class BaseMasaModel(BaseEstimator):
                     name=f"valid_{i}",
                     data=TabularData(torch.from_numpy(xe_num), torch.from_numpy(xe_cat)),
                     y_metric=self._encode_eval_target(ye),
+                    weight=we,
                 )
             )
             # Compared after the transform: X[:800] is a new object each time.
             if i == 0 or (watched is None and not selects_epoch):
-                share = _training_rows((x_num, x_cat, y_arr), (xe_num, xe_cat, ye), weight)
+                valid = (xe_num, xe_cat, ye)
+                if we is not None and np.any(we == 0):
+                    valid = tuple(a[we > 0] for a in valid)
+                share = _training_rows((x_num, x_cat, y_arr), valid, weight)
                 if share < 0.5:
                     watched = i
                 elif selects_epoch:
@@ -940,7 +944,7 @@ class BaseMasaModel(BaseEstimator):
                 metrics, sets, selects_epoch, partial(self._why_undefined, out_dim=out_dim)
             )
         for i, es in enumerate(eval_sets if splits else eval_sets[:1]):
-            if selects_epoch and (few := self._too_few(es.y_metric)):
+            if selects_epoch and (few := self._too_few(es.targets())):
                 if splits:
                     warn(f"the fold of member {i} has {few}. Use fewer validation_folds")
                 else:
@@ -1323,6 +1327,8 @@ class BaseMasaModel(BaseEstimator):
                 settings.pop("validation_folds", None)  # existing checkpoints
             for es in eval_sets:
                 arrays += [es.data.x_num, es.data.x_cat, es.y_metric]
+                if es.weight is not None:
+                    arrays.append(es.weight)
             begins = None if init_model is None else [
                 list(state_now(model).items()) for model in init_model.models_
             ]
@@ -1563,7 +1569,9 @@ class BaseMasaModel(BaseEstimator):
         predict = partial(self._predict_valid, valid=valid, objective=objective)
 
         def score(pred: np.ndarray) -> float:
-            return evaluate_metric(metric, valid.y_metric, inverse(pred) if inverse else pred)
+            return evaluate_metric(
+                metric, valid.y_metric, inverse(pred) if inverse else pred, valid.weight
+            )
 
         return predict, score
 
@@ -1945,9 +1953,20 @@ class BaseMasaModel(BaseEstimator):
         self, X: Any, y: np.ndarray, sample_weight: Any, init_model: BaseMasaModel | None = None
     ) -> tuple[Any, np.ndarray, np.ndarray | None, list[tuple[Any, np.ndarray]]]:
         """The training rows and an ``eval_set`` of ``validation_fraction`` of them."""
-        fraction = self.validation_fraction
         check_consistent_length(len(X), y)
         weight = as_sample_weight(sample_weight, len(y))
+        train, held = self._hold_out_indices(y, weight)
+        if isinstance(X, pd.DataFrame):
+            take = X.iloc
+        else:
+            take = _as_the_preprocessing_reads(X, init_model)
+        return (
+            take[train], y[train], None if weight is None else weight[train],
+            [(take[held], y[held])],
+        )
+
+    def _hold_out_indices(self, y, weight):
+        fraction = self.validation_fraction
         # A row without weight has no say in the choice of the epoch either.
         rows = np.arange(len(y)) if weight is None else np.flatnonzero(weight > 0)
         labels = self._strata(y[rows])
@@ -1969,14 +1988,7 @@ class BaseMasaModel(BaseEstimator):
         kept = _stratified_draw(rows, labels, n_train, self.random_state, spare_one=True)
         held = np.setdiff1d(rows, kept)
         train = np.setdiff1d(np.arange(len(y)), held)
-        if isinstance(X, pd.DataFrame):
-            take = X.iloc
-        else:
-            take = _as_the_preprocessing_reads(X, init_model)
-        return (
-            take[train], y[train], None if weight is None else weight[train],
-            [(take[held], y[held])],
-        )
+        return train, held
 
     def _candidate_corpus_index(
         self, y_enc: np.ndarray, weight: torch.Tensor | None
@@ -2216,7 +2228,11 @@ def _check_metrics_are_defined(
     """Warn about every eval set on which a metric is undefined, and raise if it is needed
     there to select the epoch."""
     for es in eval_sets:
-        reasons = ((metric, why_undefined(metric, es.y_metric)) for metric in metrics)
+        if es.weight is not None:
+            for metric in metrics:
+                check_weighted_metric(metric)
+        targets = es.targets()
+        reasons = ((metric, why_undefined(metric, targets)) for metric in metrics)
         metric, why = next((found for found in reasons if found[1] is not None), (None, None))
         if why is None:
             continue
