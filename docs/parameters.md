@@ -1011,6 +1011,18 @@ calibrated.fit(X_calib, np.asarray(y_calib))    # version 1.9.0 fails on most pa
 calibrated.predict_proba(X_test)
 ```
 
+If no rows are left for a temperature, mix a thousandth of the class shares into the probabilities of a
+single network. This limits the loss of a row that it is sure about and wrong:
+
+```python
+shares = np.array([np.mean(np.asarray(y_train) == label) for label in model.classes_])
+proba = 0.999 * model.predict_proba(X_test) + 0.001 * shares
+```
+
+On 37 public tables (up to 3,750 training rows) it lowered the test log loss of one RealMLP by 0.4% on average and 0.03%
+in the median, and raised it by at most 0.3%. A temperature did more, even one fitted on the `eval_set` rows that
+had chosen the epochs: 1.0% on average and 0.6% in the median, but 2.0% higher on the worst table.
+
 The mean of several members (`n_ens`) needs it less. scikit-learn's `log_loss` can warn that these
 probabilities do not sum to one. They do up to the rounding of float32, about 1e-7, which does not
 change the score.
@@ -1849,7 +1861,7 @@ mix.save_model("my_mixture")    # a folder, without pickled code
 How the shares are chosen, and what each step gained on public tables, is told [above](#after-a-refit). The
 estimator predicts the same as that code with the same `random_state`, and with `min_child_weight=1` for the trees
 [where one of two classes is rare](#trees-as-the-second-model). It sets this by itself, unless you give
-`min_child_weight` or a `class_weight` in `tree_params`.
+`min_child_weight` or a `class_weight` in `tree_params`, or weights of the rows that differ.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
