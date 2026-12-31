@@ -22,6 +22,7 @@ Sample weights, a loss or metrics of your own, and early stopping on any metric 
 
 ```bash
 pip install masamlp        # Python 3.10 or newer; brings torch, pandas and scikit-learn
+pip install "masamlp[trees]"        # with LightGBM, for the mixture with trees below
 ```
 
 ## The first model
@@ -75,19 +76,28 @@ final = MasaClassifier.load_model("my_model")
 
 ## Next steps
 
-**On a table with up to 50,000 rows, do the first three together**: the first fit with `snapshots`, its
-refit, and trees fitted the same two times. Here is the code [for the first fits](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#trees-as-the-second-model)
-and [for the refits](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit).
+**On a table with up to 50,000 rows, mix the network with trees**:
 
-- On 42 public tables their mixture had a test loss 6.4% lower on average than the first fit alone
-  (3.7% in the median), and on 22 other tables, tried afterwards, 8.3% lower (6.5%). These had up to 10,000
-  training rows. On 15 tables with [15,000 and 37,500](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables)
+```python
+from masamlp import TreeMixClassifier        # or TreeMixRegressor
+
+X_fit, X_valid, y_fit, y_valid = train_test_split(X_train, y_train, stratify=y_train, random_state=0)
+mix = TreeMixClassifier().fit(X_fit, y_fit, eval_set=[(X_valid, y_valid)])
+print(log_loss(y_test, mix.predict_proba(X_test)), mix.weights_)
+```
+
+This is the first fit with `snapshots`, LightGBM and, with up to 10,000 training rows, an `xrfm`. The validation
+rows choose their shares, then the models are trained again on all rows of the two tables. [What it does and its
+settings](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#treemixclassifier--treemixregressor).
+
+- On 42 public tables the network, the trees and their refits had a test loss 6.4% lower on average than the
+  first fit alone (3.7% in the median), and on 22 other tables, tried afterwards, 8.3% lower (6.5%). These had up to
+  10,000 training rows. On 15 tables with [15,000 and 37,500](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#large-tables)
   it was 5.1% lower (2.5%).
-- With up to 10,000 training rows and time to spare add an `xrfm` as well: 8.5% lower on the 42 (3.8%) and
-  16.0% on the 22 (7.6%), or 8.5% without the three best of these. With more than 4,000 rows its two fits take a third longer than the
-  rest together, and the second is only [worth it where the first gains](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#after-a-refit).
-- A temperature corrects one network, or a mean of networks (`FittedMean`), not this mixture. Fit it last, but
-  set its rows aside before the first fit.
+- With the `xrfm`: 8.5% lower on the 42 (3.8%) and 16.0% on the 22 (7.6%), or 8.5% without the three best of
+  these. With more than 4,000 rows its two fits take a third longer than the rest together. `xrfm=False` leaves it out.
+- To correct its probabilities with [a temperature](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#probabilities-for-a-log-loss),
+  set rows aside before the fit.
 
 The table goes roughly from cheap to expensive. Each figure is for that step alone.
 

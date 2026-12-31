@@ -660,6 +660,9 @@ had chosen this network (now with new splits), and on 13 of 22 others. On one CP
 
 #### Trees as the second model
 
+[`TreeMixClassifier` and `TreeMixRegressor`](#treemixclassifier--treemixregressor) do all of this section in one
+`fit`. Here are the steps and what we measured of them, for a mixture of your own.
+
 A second network with another seed makes much the same mistakes as the first. Boosted trees make
 others, and on a CPU they take a small part of the time. [LightGBM](https://lightgbm.readthedocs.io)
 is not part of masaMLP: `pip install lightgbm`.
@@ -1700,6 +1703,50 @@ estimators, not `model=` values.
 | `search_space` | `None` | Setting name to a list of choices or a scipy distribution. `None` is `realpack_search_space()` (RealMLP only). |
 | `member_params` | `None` | The configurations themselves (see `member_params` above), instead of a search space. |
 | `random_state` | `42` | Seeds the sampling; member `j` starts from seed `random_state + j`. |
+
+## TreeMixClassifier / TreeMixRegressor
+
+The mixture of a RealMLP, LightGBM and an `xrfm` of [the recipe above](#trees-as-the-second-model), in one
+`fit`. These are separate estimators, not `model=` values. They need LightGBM:
+`pip install "masamlp[trees]"`, on a Mac also `brew install libomp`.
+
+```python
+from masamlp import TreeMixClassifier
+
+mix = TreeMixClassifier(random_state=0)
+mix.fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+mix.predict_proba(X_test)
+mix.weights_                    # {"network": 0.13, "network_refit": 0.38, "trees": ...}
+mix.save_model("my_mixture")    # a folder, without pickled code
+```
+
+1. It fits the network and the trees on `X_train`. The validation rows choose the epochs, the number of
+   trees and the share of the trees.
+2. With up to 10,000 training rows it fits an `xrfm` and chooses its share in the same way.
+3. It trains each model that got a share again on the training and validation rows together, and mixes
+   these refits with the first fits. Of the `xrfm` only the second fit predicts.
+
+How the shares are chosen, and what each step gained on public tables, is told [above](#after-a-refit). The
+estimator predicts the same as that code with the same `random_state`.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `network_params` | `None` | Settings of the network on top of `realmlp_td_params()` with `snapshots="cycle"` and `early_stopping_rounds="cycle"`. Its `model_params` are added to those of the preset. |
+| `tree_params` | `None` | Settings of `LGBMClassifier` / `LGBMRegressor` on top of those above (5,000 rounds at most, `early_stopping_rounds=200`, `n_jobs=1`). Take more threads on Linux; on a Mac they can crash the process. |
+| `xrfm` | `"auto"` | `"auto"` uses it with up to 10,000 training rows, `True` always, `False` never. |
+| `device` | `"auto"` | For the network and the `xrfm`; LightGBM stays on the CPU. Can be changed after a fit or a load. |
+| `random_state` | `42` | The seed of every model. |
+| `verbose` | `0` | `1` prints the time of each fit, the validation loss of each first fit, and the shares. |
+
+- **The validation pair is needed**, and is trained on in the end. Rows that belong together, or are in time
+  order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table.
+- **Attributes:** `weights_` holds the share of each model in the prediction and `models_` the models under the
+  same names (the trees as LightGBM boosters). `validation_scores_` holds the log loss, or the root mean
+  squared error, of each first fit and of the mixtures. The same rows chose the shares, so these are a little too good.
+- **Text and categories** need no conversion for LightGBM here: it gets the columns that the network
+  treats as categories, and dates as numbers.
+- **Not in it:** `sample_weight`, soft labels and several target columns. We have not measured the
+  recipe with weights.
 
 ## Reference-implementation options
 

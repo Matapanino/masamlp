@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24 (unreleased)
+
+New:
+
+- [`TreeMixClassifier` and `TreeMixRegressor`](docs/parameters.md#treemixclassifier--treemixregressor) are the
+  recipe with trees in one `fit`: a RealMLP, LightGBM and, with up to 10,000 training rows, an `xrfm`, with shares
+  chosen on validation rows, and trained again on all rows. LightGBM is not installed with masaMLP:
+  `pip install "masamlp[trees]"`.
+
 ## 0.23.0 (2026-12-31)
 
 Before you upgrade:
