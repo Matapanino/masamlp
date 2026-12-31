@@ -518,15 +518,18 @@ need no transformer in front of it. If you have one:
 - A pipeline does not transform an `eval_set`. Set `validation_fraction` instead: the estimator then
   holds out rows that the steps before it have transformed.
 
-**Types of numbers.** The type of a column may change between `fit` and `predict`: 37.4 stays the same
-number, and the same category, in `float64`, `float32` and `float16`. This holds too for a `float32` column
-that became `float64`, where 0.1 is 0.10000000149, as in `df.to_numpy()` of a table that also has integers.
-It cannot hold for numbers with more digits than the smaller type keeps, about 6 in `float32` and 3 in
-`float16`. So the result of a calculation, such as 1/9 or 10.399999999999999, can be an unknown category in
-another type, and get another rank in `float16`. Round such a column before `fit`, or keep its type. Keep it also
-for a `gnn`, which connects the rows with equal numbers. If the column of `fit` has both 0.1 and 0.10000000149, as
-after `pd.concat` of the two types, they stay two numbers. Ask about one row as `X.iloc[[3]]`: `X.iloc[3]` has one
-type for all columns, and a `float16` 0.1 cannot be told from 0.09998 then.
+**Types of numbers.** The type of a column may change between `fit` and `predict`: 37.4 stays the same number,
+and the same category, in `float64`, `float32` and `float16`. This holds too for a `float32` column that
+became `float64`, where 0.1 is 0.10000000149, as in `df.to_numpy()` of a table that also has integers. It
+cannot hold for numbers with more digits than the smaller type keeps, about 6 in `float32` and 3 in `float16`,
+nor for whole numbers above 16.7 million in `float32` and 2,048 in `float16`. So the result of a calculation,
+such as 1/9 or 10.399999999999999, can be an unknown category in another type, and get another rank in
+`float16`. Round such a column before `fit`, or keep its type. As a category, a number above 100 that `fit`
+did not have can also be read as its neighbour, 129.25 as 129.2, because both are the same in `float16`. Keep
+the type also for a `gnn`, which connects the rows with equal numbers. If the column of `fit` has both 0.1 and
+0.10000000149, as after `pd.concat` of the two types, they stay two numbers. For the same reason give an
+`eval_set` the types of the training table. Ask about one row as `X.iloc[[3]]`: `X.iloc[3]` has one type for
+all columns, and a `float16` 0.1 cannot be told from 0.09998 then.
 
 A column of decimals, as from a `NUMERIC` column of a database, holds numbers in tables of pandas, polars and
 Arrow. As with integers, two ids of more than 15 digits can be the same number then: to keep them apart, list the

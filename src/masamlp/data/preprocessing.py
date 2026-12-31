@@ -229,7 +229,7 @@ def _lookup_codes(
             values = [
                 _from_text(v) if isinstance(v, str) and v not in mapping else v for v in values
             ]
-        values = list(map(_plain, values))
+        values = [v if str(v) in mapping else _plain(v) for v in values]
     # The extra last slot is what code -1 (missing) indexes.
     table = [_find(mapping, value, default, same_values) for value in [*values, None]]
     return np.array(table, dtype=np.int64)[codes]
@@ -332,9 +332,11 @@ def _flat_steps(knots: np.ndarray, ranks: np.ndarray) -> tuple[np.ndarray, np.nd
         def likely(k):  # to be the number itself
             return np.float32(x[k]) == x[k], rows[k], -len(str(x[k]))
 
-        ends = np.r_[start[1:], len(x)]
-        x = x[[max(range(a, b), key=likely) if b - a > 1 else a
-               for a, b in zip(start, ends, strict=True)]]
+        # In days with fractions of a second all neighbours are alike, but not the two ends.
+        last = np.r_[start[1:], len(x)] - 1
+        one = (start < last) & (x[last] - x[start] <= 1e-12 * np.abs(x[start]))
+        x = x[[k for a, b, same in zip(start, last, one, strict=True)
+               for k in ([max(range(a, b + 1), key=likely)] if same else range(a, b + 1))]]
     low, high = _spellings(x)
     flat = low < high
     if not flat.any():
@@ -551,6 +553,9 @@ class TabularPreprocessor:
         self.common_scale_cols = common_scale_cols
         self.cat_missing = cat_missing
         self.cat_min_count = None if cat_min_count is None else int(cat_min_count)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**vars(self), "steps_": []}  # larger than all the rest, and `transform` makes them
 
     # ------------------------------------------------------------------ #
     # Fitting

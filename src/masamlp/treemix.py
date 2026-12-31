@@ -119,7 +119,7 @@ def _joined(train, valid, categorical, decimals):
     columns = {}
     for i in range(train.shape[1]):
         a, b = train.iloc[:, i], valid.iloc[:, i]
-        if a.dtype == b.dtype and (i not in categorical or a.dtype != object):
+        if a.dtype == b.dtype != object:
             columns[i] = pd.concat([a, b], ignore_index=True)
         elif i not in categorical:
             columns[i] = np.concatenate([_numeric_column(c) for c in (a, b)])

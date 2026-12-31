@@ -5,8 +5,10 @@
 Before you upgrade:
 
 - Models saved before predict as they did. A new fit on a DataFrame or an array gives the inputs of 0.23, except for
-  decimals, days and masked cells (below) and, for `gpt` and for categories, columns of `float32` or `float16`. A new
-  fit on a table of polars or Arrow reads its types, so its columns of `True` and `False` are categories now.
+  decimals, days and masked cells (below) and, for `gpt` and for categories, columns of `float32` or `float16`. With
+  the default scaler and `gpt`, the ranks also change a little in columns of computed decimals, such as `k / 10 +
+  0.1`, and beside a repeated number of 8 or more digits. A new fit on a table of polars or Arrow reads its types,
+  so its columns of `True` and `False` are categories now.
 - A pandas column of `decimal.Decimal` was a category per value and holds numbers now. To keep the categories,
   list it in `categorical_features`, and all your other categorical columns too.
 - Dates or durations as a regression target, and labels that mix numbers and text, are errors now. The first were
