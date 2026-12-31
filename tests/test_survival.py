@@ -2521,7 +2521,8 @@ def test_stretches_of_one_subject_need_an_eval_set():
         MasaSurvival(**kw, validation_fraction=0.3).fit(*mixed)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        MasaSurvival(**kw).fit(X, y, eval_set=[(X, y)])
+        MasaSurvival(**kw).fit(X[subject < 140], y[subject < 140],
+                               eval_set=[(X[subject >= 140], y[subject >= 140])])
         MasaSurvival(**kw, validation_fraction=0.3).fit(*(np.r_[part] for part in (X, y[:, 1:])))
         MasaSurvival(**kw, validation_fraction=0.3).fit(*late_table(200))
         scores = cross_val_score(MasaSurvival(**{**STILL, "n_epochs": 2}), X, y,
@@ -2788,15 +2789,17 @@ def test_few_validation_events_choose_an_epoch_by_chance(events, found):
     X, time, event, _ = table(200)
     rows = np.r_[np.flatnonzero(event == 0), np.flatnonzero(event)[:events]]
     held = X[rows], (time[rows], event[rows])
+    X, time, event, _ = table(200, seed=1)
     kw = {**STILL, "n_epochs": 2}
-    with pytest.warns(UserWarning, match=f"valid_0 has {found}.*hold out more rows") as given:
+    with pytest.warns(UserWarning, match=f"valid_0 has {found}.*Hold out more rows") as given:
         MasaSurvival(**kw, restore_best=True).fit(X, (time, event), eval_set=[held])
     assert given[0].filename == __file__ and len(given) == 1
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         MasaSurvival(**kw).fit(X, (time, event), eval_set=[held])  # it chooses none
         MasaSurvival(**kw, restore_best=True).fit(
-            X, (time, event), eval_set=[(X, (time, event)), held])
+            X[:140], (time[:140], event[:140]),
+            eval_set=[(X[140:], (time[140:], event[140:])), held])
 
 
 def test_score_of_an_event_in_a_quiet_interval_after_a_large_hazard():
@@ -2810,3 +2813,99 @@ def test_score_of_an_event_in_a_quiet_interval_after_a_large_hazard():
     lived, own = output[0, 0] @ at[1], output[0, 0] @ (at[2] - at[1])
     expected = -lived + np.log(own / (step - before))
     np.testing.assert_allclose(model._log_likelihood(y, output, warn_late=False), expected)
+
+
+def _texts(run, word):
+    with warnings.catch_warnings(record=True) as given:
+        warnings.simplefilter("always")
+        run()
+    return [str(w.message) for w in given if word in str(w.message)]
+
+
+@pytest.mark.parametrize("objective", OBJECTIVES)
+def test_a_network_that_knows_its_rows_by_heart_says_so(objective):
+    X, time, event, _ = table(200)
+    noise = np.random.default_rng(1).normal(size=(200, 8))
+    y = (time, event)
+    kw = dict(model="realmlp", model_params={"hidden_sizes": [128, 128]}, learning_rate=0.02,
+              n_epochs=150, objective=objective, device="cpu", random_state=0)
+    model = MasaSurvival(**kw)
+    (text,) = _texts(lambda: model.fit(noise, y), "by heart")
+    assert model.score(noise, y) > 0.95
+    assert "validation_fraction=0.2, restore_best=True, and then refit(X, y)" in text
+    # Which times it answers for changes nothing in the network.
+    few_times = MasaSurvival(**kw, times=np.quantile(time, [0.2, 0.4]))
+    assert _texts(lambda: few_times.fit(noise, y), "by heart") == [text]
+    assert objective == "cox" or few_times.score(noise, y) < 0.95
+    stop = lambda info: info.stop() if info.epoch == 148 else None  # noqa: E731
+    assert not _texts(lambda: MasaSurvival(**kw).fit(noise, y, callbacks=[stop]), "by heart")
+
+    class Rows:  # all that a table has to have
+        shape = noise.shape
+        __len__ = lambda self: len(noise)  # noqa: E731
+        __array__ = lambda self, dtype=None, copy=None: noise  # noqa: E731
+
+    assert _texts(lambda: MasaSurvival(**kw).fit(Rows(), y), "by heart") == [text]
+    assert not _texts(lambda: MasaSurvival(**kw, stop_epoch=150).fit(noise, y), "by heart")
+    chosen = MasaSurvival(**kw, restore_best=True, validation_fraction=0.2)
+    assert not _texts(lambda: chosen.fit(noise, y).refit(noise, y), "by heart")
+    assert not _texts(lambda: MasaSurvival(**{**kw, "n_epochs": 2}).fit(noise, y), "by heart")
+    frame = pd.DataFrame(np.repeat(noise, 25, axis=0))  # 5,000 rows, of which it looks at some
+    y = pair(time, event).repeat(25, 0)
+    assert _texts(lambda: MasaSurvival(**kw).fit(frame, y), "by heart")
+    few = time, np.where(np.cumsum(event) > 9, 0, event)  # of these it can order all by chance
+    assert not _texts(lambda: MasaSurvival(**kw).fit(noise, few), "by heart")
+
+
+def test_dates_and_durations_are_no_times():
+    X, time, event, _ = table(60)
+    days = pd.to_timedelta(np.ceil(time * 100), unit="D")
+    model = MasaSurvival(**UNTRAINED)
+    for wrong in (days, pd.Series(days), pd.Timestamp("2024-01-01") + days):
+        for y in ((wrong, event), pd.DataFrame({"t": wrong, "e": event})):
+            with pytest.raises(ValueError, match=r"times must be numbers, not .*Timedelta"):
+                model.fit(X, y)
+    with pytest.raises(ValueError, match=r"starts must be numbers, not .*Timedelta"):
+        model.fit(X, (days, days.days + 1, event))
+    model.fit(X, (days.days, event))
+    with pytest.raises(ValueError, match="times must be numbers, not"):
+        model.predict_survival_function(X, days[:2])
+    with pytest.raises(ValueError, match="alive_at must be numbers, not"):
+        model.predict_survival_function(X, [900], alive_at=days)
+    with_zone = pd.Series(pd.date_range("2024-01-01", periods=60, tz="UTC"))
+    whole = days.to_numpy().astype("m8[D]")
+    for wrong in (with_zone, whole, list(days), list(days.to_pytimedelta())):
+        with pytest.raises(ValueError, match="^times must be numbers, not"):
+            model.fit(X, (wrong, event))
+    for ask in (model.n_at_risk, lambda t: MasaSurvival(**UNTRAINED, times=t).fit(X, (time, event)),
+                lambda t: model.evaluate(X, (days.days, event), "ibs", times=t)):
+        for wrong in (days[:2], list(days[:2])):
+            with pytest.raises(ValueError, match="^times must be numbers, not"):
+                ask(wrong)
+
+
+def test_a_sparse_table_is_refused_by_every_question():
+    from scipy.sparse import csr_matrix
+
+    X, time, event, _ = table(60)
+    y, wrong = (time, event), csr_matrix(X)
+    model = MasaSurvival(**UNTRAINED).fit(X, y)
+    risks = CompetingRisks(MasaSurvival(**UNTRAINED), [1]).fit(X, y)
+    for ask in (model.predict, model.predict_survival_function, model.predict_cumulative_hazard,
+                lambda t: model.evaluate(t, y), lambda t: model.score(t, y),
+                risks.predict_cumulative_incidence, lambda t: risks.evaluate(t, y, "ibs")):
+        with pytest.raises(ValueError, match="sparse input is not supported"):
+            ask(wrong)
+
+
+def test_a_list_of_times_as_long_as_the_table_is_pointed_out():
+    X, time, event, _ = table(60)
+    model = MasaSurvival(**UNTRAINED).fit(X, (time, event))
+    age = np.linspace(0.1, 0, 60)
+    later = lambda times, at: lambda: model.predict_survival_function(X, times, alive_at=at)  # noqa
+    (text,) = _texts(later(age + 0.1, age), "[:, None]")
+    assert "(60, 60)" in text
+    for times, at in ((age[:, None] + 0.1, age), (age + 0.1, 0.0), (age[:9] + 0.1, age),
+                      (np.sort(age) + 0.1, age)):  # that is a list for all rows
+        assert not _texts(later(times, at), "[:, None]")
+    assert not _texts(lambda: model.predict_survival_function(X, age), "[:, None]")

@@ -45,6 +45,8 @@ def realmlp_params(task: str = "regression") -> dict[str, Any]:
     zero-init output) come with ``model="realmlp"``. Add
     ``model_params={"num_embedding": "pbld"}`` — via ``num_embedding="pbld"``
     on the estimator — to move toward RealMLP-TD.
+
+    As with :func:`realmlp_td_params`, set ``restore_best=True`` and hold out validation rows.
     """
     if task not in ("regression", "classification", "survival"):
         raise ValueError("task must be 'regression', 'classification' or 'survival'")
@@ -98,6 +100,9 @@ def realmlp_td_params(task: str = "regression", pytabkit_fidelity: bool = False)
     Classification leaves label smoothing off by default. Pass
     ``label_smoothing=0.1`` to the classifier to match the paper.
     ``pytabkit_fidelity=True`` sets it to 0.1 for classification.
+
+    The best epoch is yours to choose: without ``restore_best=True`` and validation rows, such as
+    ``validation_fraction=0.2``, ``fit`` keeps the last of the 256, which is often overfitted.
     """
     if task not in ("regression", "classification", "survival"):
         raise ValueError("task must be 'regression', 'classification' or 'survival'")
@@ -225,7 +230,7 @@ def gpt_params() -> dict[str, Any]:
 def xrfm_params() -> dict[str, Any]:
     """Preprocessing for ``model="xrfm"``, whose kernel measures distances. The fit tries
     standardized numbers and midranks, which keep extreme values from dominating the
-    distances, and takes what is better on held-out rows. For the faster fit of 0.18, use
+    distances, and takes what is better on held-out rows. For a faster fit, use
     ``{**xrfm_params(), "numeric_scaler": "standard"}``. The model makes 0/1 columns of the
     categories itself: ``cat_encoding="onehot"`` would scale them too."""
     return {"model": "xrfm", "numeric_scaler": ("standard", "midrank"), "cat_encoding": "embedding"}

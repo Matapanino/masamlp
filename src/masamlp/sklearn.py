@@ -138,6 +138,7 @@ from masamlp.utils.validation import (
     as_sample_weight,
     as_target,
     check_consistent_length,
+    check_pairs,
     check_rows,
 )
 
@@ -395,8 +396,7 @@ class BaseMasaModel(BaseEstimator):
         if n >= 10:
             return None
         return (
-            f"only {n} {what}{once}: too few to choose an epoch by. Leave out "
-            "restore_best, early_stopping_rounds and snapshots"
+            f"only {n} {what}{once}: too few to be sure of the best epoch"
         )
 
     def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
@@ -419,8 +419,11 @@ class BaseMasaModel(BaseEstimator):
         metric = self._resolve_metrics(self.objective_)[0]
         return evaluate_metric(metric, self._encode_eval_target(y), pred)
 
-    def _learn_from_training_rows(self, X: Any, y: np.ndarray, weight: np.ndarray | None) -> None:
-        """Called at the end of ``fit``, with the rows that trained the networks."""
+    def _learn_from_training_rows(
+        self, X: Any, y: np.ndarray, weight: np.ndarray | None, *, unwatched: bool
+    ) -> None:
+        """Called at the end of ``fit``, with the rows that trained the networks. ``unwatched``:
+        these kept the last epoch, and nothing says how good it is for other rows."""
 
     def _model_param_defaults(self, model: str | None = None) -> dict[str, Any]:
         """Architecture defaults per model/task, overridable via
@@ -704,6 +707,7 @@ class BaseMasaModel(BaseEstimator):
             cycle_ends(self.lr_scheduler, self.n_epochs)
         if not is_solved(self.model):  # which has no epochs, as the error below says
             resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
+        check_pairs(eval_set)
         k = self._fold_count(eval_set, checkpoint_dir)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
@@ -868,6 +872,7 @@ class BaseMasaModel(BaseEstimator):
             weight=torch.from_numpy(weight) if weight is not None else None,
         )
         eval_sets: list[EvalSet] = []
+        watched = None  # the first of them with other rows than those of the training
         for i, pair in enumerate(eval_set or []):
             if len(pair) != 2:
                 raise ValueError(
@@ -894,6 +899,18 @@ class BaseMasaModel(BaseEstimator):
                     y_metric=self._encode_eval_target(ye),
                 )
             )
+            # Compared after the transform: X[:800] is a new object each time.
+            if i == 0 or (watched is None and not selects_epoch):
+                share = _training_rows((x_num, x_cat, y_arr), (xe_num, xe_cat, ye), weight)
+                if share < 0.5:
+                    watched = i
+                elif selects_epoch:
+                    warn(
+                        f"{share:.0%} of the rows of the first eval_set are training rows "
+                        "themselves, so the best epoch is chosen on rows that the network trains "
+                        "on. Put rows it does not train on first",
+                        topic="training rows in eval_set",
+                    )
         splits = []
         if k is not None:
             if getattr(self, "_uses_soft_targets_", False):
@@ -920,9 +937,13 @@ class BaseMasaModel(BaseEstimator):
         for i, es in enumerate(eval_sets if splits else eval_sets[:1]):
             if selects_epoch and (few := self._too_few(es.y_metric)):
                 if splits:
-                    warn(f"the fold of member {i} has {few}, or use fewer validation_folds")
+                    warn(f"the fold of member {i} has {few}. Use fewer validation_folds")
                 else:
-                    warn(f"{es.name} has {few}, or hold out more rows")
+                    soft = getattr(self, "_uses_soft_targets_", False)
+                    other = ", or average the models of cross_fit"
+                    if is_classifier(self) and (soft or y_arr.ndim == 2):
+                        other = ""  # it takes hard labels alone
+                    warn(f"{es.name} has {few}. Hold out more rows{other}")
                 break  # the folds are of one size
 
         if not isinstance(self.n_ens, int) or self.n_ens < 1:
@@ -1441,8 +1462,18 @@ class BaseMasaModel(BaseEstimator):
                     "n_ens members makes them differ",
                 )
 
-        if eval_sets and not selects_epoch:
-            _warn_of_a_worse_last_epoch(results, eval_sets[0].name, metrics[0])
+        if watched is not None and not selects_epoch:
+            _warn_of_a_worse_last_epoch(results, eval_sets[watched].name, metrics[0])
+        elif (watched is None and not splits and is_classifier(self)
+              and not self._uses_soft_targets_
+              and type(objective) in (BinaryLogistic, MulticlassSoftmax)
+              and not is_solved(self.model) and not reads_tokens(self.model)
+              and not hasattr(members[0], "set_candidates")):
+            # A fixed stop_epoch (including a refit) sets best_iteration too.
+            losses = [r.last_loss for r, obj in zip(results, objectives, strict=True)
+                      if not r.diverged and r.best_iteration is None and not obj.label_smoothing]
+            if losses:
+                _warn_of_memorization(losses, y_enc, weight)
 
         weights, others = refit_weights, None
         if refit_weights is not None:
@@ -1504,7 +1535,10 @@ class BaseMasaModel(BaseEstimator):
         else:
             vars(self).pop("validation_folds_", None)
             vars(self).pop("oof_prediction_", None)
-        self._learn_from_training_rows(X, y_arr, weight)
+        unwatched = watched is None and not splits and all(
+            r.best_iteration is None and np.isfinite(r.last_loss) for r in results if not r.diverged
+        )
+        self._learn_from_training_rows(X, y_arr, weight, unwatched=unwatched)
         return self
 
     def _predict_valid(
@@ -2239,6 +2273,50 @@ def _stratified_draw(
     return np.sort(rows[order[np.argsort(place, kind="stable")[:size]]])
 
 
+def _training_rows(
+    train: tuple[np.ndarray, ...], valid: tuple[np.ndarray, ...], weight: np.ndarray | None
+) -> float:
+    """The share of the validation rows that, with their target, occur among the training rows
+    of a weight above 0. It is 0 if in one of the tables many rows are equal by nature."""
+    counts = np.ones(len(train[-1]), dtype=bool) if weight is None else weight > 0
+    if all(a.shape == b.shape and np.array_equal(a, b, equal_nan=a.dtype.kind == "f")
+           for a, b in zip(train, valid, strict=True)):
+        return counts.mean()
+    if train[-1].shape[1:] != valid[-1].shape[1:]:
+        return 0.0
+    dtype = np.result_type(train[-1], valid[-1])
+    if dtype.kind == "f":
+        dtype = np.float32  # for a copy of the targets that was made for another library
+
+    def hashes(parts):  # each block alone, without a copy of the table
+        with np.errstate(over="ignore"):
+            blocks = (*parts[:-1], parts[-1].astype(dtype, copy=False))
+        columns = [pd.util.hash_pandas_object(pd.DataFrame(a, copy=False), index=False)
+                   for a in blocks if a.ndim == 1 or a.shape[1]]
+        return pd.util.hash_pandas_object(pd.concat(columns, axis=1), index=False)
+
+    rows, others = hashes(train)[counts], hashes(valid)
+    if any((~part.duplicated(keep=False)).mean() < 0.9 for part in (rows, others)):
+        return 0.0
+    return others.isin(rows).mean()
+
+
+def _warn_of_memorization(
+    losses: list[float], y: np.ndarray, weight: np.ndarray | None
+) -> None:
+    counts = np.bincount(y, weights=weight)
+    p = counts[counts > 0] / counts.sum()
+    entropy = -(p @ np.log(p))
+    if any(loss < 0.1 * entropy for loss in losses):
+        warn(
+            "the training loss ended near 0. Either the classes are easy to tell apart, or the "
+            "network knows its rows by heart, and is far too sure of new ones: fit saw no other "
+            "rows to tell which. Set validation_fraction=0.2, restore_best=True, and then "
+            "refit(X, y)",
+            topic="memorized training rows",
+        )
+
+
 def _warn_of_a_worse_last_epoch(
     results: list[TrainResult], valid: str, metric: BaseMetric
 ) -> None:
@@ -2249,10 +2327,11 @@ def _warn_of_a_worse_last_epoch(
         return
     best = np.nanmin(scores) if metric.minimize else np.nanmax(scores)
     if abs(scores[-1] - best) > 0.05 * abs(best) > 0:
+        first = "" if valid == "valid_0" else f", if the pair of {valid} comes first"
         warn(
             f"fit keeps the last epoch, but an earlier one was better on {valid}: {name} was "
             f"{best:.4g} there and is {scores[-1]:.4g} now. An eval_set alone chooses no epoch: "
-            "restore_best=True keeps the best one",
+            f"restore_best=True keeps the best one{first}",
             each=True,
             topic="a worse last epoch",
         )

@@ -32,7 +32,7 @@ model.evaluate(new, y_new, "ipa", times=[0.5, 1, 2]) # 0: no better than one cur
 **All times count from time 0 of the row**, in predictions too. `[3]` is the first three months
 of a new customer. For one who has been with you for 12 months, the next three are `[15]` with
 `alive_at=12`; without it you get the risk of a beginner, and no warning. Several rows at once
-take `times=age[:, None] + 3, alive_at=age` ([example](#rows-that-enter-late)). The columns stay
+take `times=age[:, None] + 3, alive_at=age`, with `age` as a NumPy array ([example](#rows-that-enter-late)). The columns stay
 those of time 0 all the same, as in the training rows. With the invoices of today, the answer is
 about a customer who had that many on the first day. A model that knows columns as they change
 learns from [one row per stretch](#rows-that-enter-late).
@@ -45,38 +45,50 @@ learns from [one row per stretch](#rows-that-enter-late).
 
 `y` is a tuple, or an array or DataFrame with these columns in this order, whatever they are
 called, or a structured array as in scikit-survival, whose boolean field is the event. Times are
-not negative. `cross_val_score` and `GridSearchCV` cannot split a tuple, so give them another
-form.
+numbers and not negative: from two dates, `(end - begin) / pd.Timedelta(days=1)`. `cross_val_score`
+and `GridSearchCV` cannot split a tuple, so give them another form.
 
 `sample_weight`, `eval_set`, early stopping, `n_ens`, `refit` and saving work as for the other
 estimators: the network keeps its best epoch with `early_stopping_rounds` or `restore_best`, mixes
-several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. Less than ten events in the validation rows are too few to choose it, and
-warn. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
+several with [`snapshots`](#several-epochs-of-one-fit), and keeps its last one otherwise. With a few
+hundred rows that is often worse than one curve for all of them, so set `restore_best=True` and hold
+out validation rows; `fit` warns if a network without them orders its training rows almost perfectly.
+With less than ten events in the validation rows the choice of the epoch is unsure, and `fit` warns
+of it. Weights also count in the curves of the training rows. `validation_fraction` keeps the share
 of events. A row of weight 0 still needs a valid time and event.
 `realmlp_params("survival")` and `realmlp_td_params("survival")` are the RealMLP recipes for
 classification. They are a starting point, not a tuned setting.
 
 ## Next to a Cox regression
 
-Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. On held-out
-rows of 52 public tables, this is how the `"ibs"` of the mean of four networks compared with that of
-such a regression, whose penalty was chosen within the training rows. The networks were those of
-`realmlp_td_params("survival")`, each with another quarter of the rows to choose its epoch, as from
-[`cross_fit(..., cv=4)`](#one-fit-per-fold). They had `n_epochs=48`, and more on small tables, so that
-each trained for at least 384 batches of 32 to 256 rows. If no epoch of a network had a better
-`"survival_nll"` on its validation rows than the Kaplan-Meier curve of its training rows, we took
-that curve instead. `evaluate(X_valid, y_valid, "ipa")` tells you much the same: at 0 or below, the
-network predicts no better than that curve.
+Fit a Cox regression with a ridge penalty as well, for example with scikit-survival. With fewer than
+1,000 events, average its survival curves and those of the network. With more, take the network
+alone. This is how the `"ibs"` compared on held-out rows of 52 public tables:
 
-| Events in the table | Tables | Network against regression | Mean of both curves against regression |
-|---|---|---|---|
-| fewer than 1,000 | 39 | level: better on 17, worse on 20 | 0.5% lower: better on 26, worse on 10 |
-| 1,000 and more | 13 | 3.6% lower: better on 10, worse on 1 | 2.7% lower: better on 11, worse on none |
+| Events in the table | Tables | Networks against regression | Mean of both against regression | Mean of both against networks |
+|---|---|---|---|---|
+| fewer than 1,000 | 39 | level: lower on 20, higher on 19 | 0.6% lower: lower on 30 | 0.3% lower: lower on 28 |
+| 1,000 and more | 13 | 3.8% lower: lower on 12 | 2.8% lower: lower on 13 | 1% higher: lower on 2 |
 
-In the second row one table, check times of software packages, makes about half of the difference.
-Over all 52 tables neither the network nor boosted trees with the Cox loss nor a random survival
-forest could be told apart from the regression. With fewer than 1,000 events the trees and the
-forest were about 1% worse than it.
+In the second row one table, check times of software packages, makes about half of each difference.
+A share of the networks chosen on held-out rows, from 0 to 1 in quarters, did no better than this
+rule.
+
+"Networks" is the mean of four of `realmlp_td_params("survival")` with `snapshots="cycle"`, each with
+another quarter of the rows to choose its epochs, as from [`cross_fit(..., cv=4)`](#one-fit-per-fold).
+They had `n_epochs=48`, and more on small tables, so that each trained for at least 384 batches of 32
+to 256 rows. The penalty of the regression was chosen within the training rows. If no epoch of a
+network had a better `"survival_nll"` on its validation rows than the Kaplan-Meier curve of its
+training rows, we took that curve instead. `evaluate(X_valid, y_valid, "ipa")` tells you much the same:
+at 0 or below, the network predicts no better than that curve.
+
+**With little time, fit one network and the regression.** With fewer than 1,000 events their mean was
+level with four networks (lower on 21 of the 39 tables) in about a quarter of the time. With more
+events, four networks were better than one, with or without the regression, on at least 12 of the 13
+tables.
+
+In an earlier run, over all 52 tables, neither boosted trees with the Cox loss nor a random survival forest
+could be told apart from the regression. On those with fewer than 1,000 events alone, both were about 1% worse.
 
 For the mean, ask both models for the same times and average the probabilities:
 `(net.predict_survival_function(new, times) + cox) / 2`, where `cox` holds the curves of the
@@ -146,7 +158,7 @@ with `snapshots`, two of them were 0.7% better than one and four were 1.0% bette
 Often a row is not watched from time 0 on: patients join a registry some time after their
 diagnosis, machines are followed from the day the sensors were installed. A row that had its
 event before that is not in the table at all, so the rows that did join look as if early events
-were rare. Give the start of the observation as well, first, as in `Surv(start, stop, event)`
+were rare. No score shows that: without the start, `"c_index"` often looks better. Give the start of the observation as well, first, as in `Surv(start, stop, event)`
 of R:
 
 ```python
@@ -273,6 +285,11 @@ own. For a rare cause that may be nothing: in made-up tables with about 28 event
 curves were no better than one curve for all rows, and with about 140 events (and 14 intervals)
 12 % better.
 
+**Next to a Cox regression.** [The mean](#next-to-a-cox-regression) has to be one of cumulative
+incidences. Fit a Cox regression for each cause, with the other causes as censored, and add up the
+steps of its cumulative hazard, each times the probability of no event of any cause before it. When
+the mean helps we measured only on tables with one kind of event.
+
 **Settings.** Every cause gets its own best epoch, or with `snapshots` its own mixture of epochs,
 on the same validation rows. `refit` keeps these epochs and takes all other settings from `estimator` as they are then. Another `n_epochs`,
 `stop_epoch`, `lr_scheduler`, `n_ens` or first `eval_metric` is an error, because the epochs were
@@ -340,17 +357,24 @@ from masamlp import time_folds
 
 began = rng.integers(0, 700, 1000)                    # the day of the time 0 of each row
 days = np.ceil(365 * time)                            # how many days it was watched
+apart = rng.random(1000) < 0.2                        # no fold trains on these
 for train, held in time_folds(began, test_days=90, n_splits=3):
-    known = began[held].min() - began[train]          # so many of them until that day
-    y_then = np.minimum(days[train], known), event[train] & (days[train] < known)
+    known = began[held].min() - began                 # so many days of each row until that day
+    y_then = np.stack([np.minimum(days, known), event & (days < known)], axis=1)
+    train = train[~apart[train]]
     fold = MasaSurvival(model="realmlp", restore_best=True, validation_fraction=0.2)
-    fold.fit(X[train], y_then)                        # the held rows do not choose the epoch
+    fold.fit(X[train], y_then[train])                 # the held rows do not choose the epoch
     fold.evaluate(X[held], (days[held], event[held]), "auc", times=30)
+    # The next 90 days of rows that are under way on that day:
+    k = np.flatnonzero(apart & (known > 0) & (known < np.minimum(days, fold.last_time_)))
+    left = event[k] & (days[k] <= known[k] + 90)
+    fold.evaluate(X[k], (known[k], np.minimum(days[k], known[k] + 90), left), "survival_nll")
 ```
 
-This judges predictions for rows that begin in the 90 days, from their time 0 on. If you predict
-for rows that are under way, judge those: keep some of the rows with `days > known` out of
-`train`, and give them to `evaluate` as `(known, days, event)`, for `"survival_nll"`. Of
+The first score judges predictions for rows that begin in the 90 days, from their time 0 on, the
+second those for rows that are under way. If none of the rows `k` was censored within its 90 days,
+scikit-learn can score them too: `roc_auc_score(left, 1 - p)` and `brier_score_loss(left, 1 - p)`,
+with `p = fold.predict_survival_function(X[k], known[k, None] + 90, alive_at=known[k])[:, 0]`. Of
 [rows that enter late](#rows-that-enter-late), only those with `start < known` were in the table
 on that day.
 
@@ -464,6 +488,10 @@ intervals, up to the end of the last one, and hold other shares of the events. I
 `times`, `times_` holds the ends up to `watched_until_`, and that time instead of those after it.
 `last_time_` is the longest time of the training rows. With one interval the hazards of the rows
 are proportional.
+
+A date that matters to one group only, such as the renewal of yearly contracts, is spread over all
+rows, because within an interval the hazards of all rows rise and fall together. Up to 30 intervals did not
+reliably help in made-up tables, but a fit for each group did.
 
 `"cox"` learns nothing per interval. There `n_intervals` (5 to 30 by default) only sets the
 times over which `predict` averages and `"ibs"` integrates.

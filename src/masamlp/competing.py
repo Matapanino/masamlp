@@ -51,7 +51,7 @@ from masamlp.survival import (
     warn_of_gaps,
 )
 from masamlp.utils.notices import once, warn
-from masamlp.utils.validation import as_sample_weight
+from masamlp.utils.validation import as_sample_weight, check_pairs, check_rows, count_rows
 
 _VALUES_AT_ONCE = 5_000_000  # of rows x causes (or members) x event times, as float64
 
@@ -112,6 +112,7 @@ class CompetingRisks(BaseEstimator):
         self._check_init_model(init_model, causes)
         if isinstance(callbacks, dict) and (other := [c for c in callbacks if c not in causes]):
             raise ValueError(f"callbacks has the causes {other}, which are not in {causes}")
+        check_rows(X)
         y, weight = _read(y, sample_weight, causes)
         if not (y[:, 1] == 0).any():
             warn(
@@ -128,6 +129,7 @@ class CompetingRisks(BaseEstimator):
                 )
             X, y, weight, eval_set = estimator._hold_out(X, y, weight)
             estimator = clone(estimator).set_params(validation_fraction=None)
+        check_pairs(eval_set)
         sets = [(X_other, as_survival_target(other, causes)) for X_other, other in eval_set or []]
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
@@ -362,7 +364,7 @@ class CompetingRisks(BaseEstimator):
         check_is_fitted(self, "estimators_")
         times = self.times_ if times is None else times
         # All causes have the same training rows.
-        self.estimators_[0]._warn_of_times(len(X), times, alive_at)
+        self.estimators_[0]._warn_of_times(count_rows(X), times, alive_at)
 
     def score(self, X: Any, y: Any) -> float:
         """The mean log-likelihood of when the rows had their event and by which cause, larger
@@ -397,7 +399,7 @@ class CompetingRisks(BaseEstimator):
         if metric == "ibs":
             grid = self.times_ if times is None else check_rising(np.atleast_1d(times))
         y = as_survival_target(y, causes)
-        if len(X) != len(y):
+        if count_rows(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
         if metric == "auc":
             grid = time_of_auc(times, y, seen)

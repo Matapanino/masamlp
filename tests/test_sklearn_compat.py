@@ -55,3 +55,19 @@ def test_fitted_attributes(mixed_df):
     assert m.n_features_in_ == 3
     assert list(m.feature_names_in_) == ["num1", "num2", "cat"]
     assert m.best_iteration_ is None  # no early stopping requested
+
+
+@pytest.mark.parametrize("where", ["fit", "predict", "eval_set"])
+def test_sparse_features_explain_how_to_get_dense_input(where):
+    from scipy.sparse import csr_matrix
+
+    X = np.arange(40).reshape(20, 2)
+    y = X[:, 0]
+    model = MasaRegressor(**_KW).fit(X, y)
+    with pytest.raises(ValueError, match="sparse.*sparse_output=False.*toarray.*text columns"):
+        if where == "predict":
+            model.predict(csr_matrix(X))
+        elif where == "fit":
+            model.fit(csr_matrix(X), y)
+        else:
+            model.fit(X, y, eval_set=[(csr_matrix(X), y)])

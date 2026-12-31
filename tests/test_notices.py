@@ -31,7 +31,7 @@ def test_warnings_of_a_fit_and_of_what_calls_it():
     assert lines(lambda: cross_fit(MasaRegressor(**several), X, y, cv=2)) == {__file__}
     best = MasaRegressor(**SMALL, restore_best=True)
     few = [(X[:6], y[:6])]
-    assert lines(lambda: best.fit(X, y, np.ones(120), eval_set=few)) == {__file__}
+    assert lines(lambda: best.fit(X[6:], y[6:], np.ones(114), eval_set=few)) == {__file__}
     assert lines(lambda: best.refit(X, y)) == {__file__}
 
 

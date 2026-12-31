@@ -170,3 +170,47 @@ def test_reload_keeps_weights_exactly(tmp_path):
     loaded = FittedMean.load_model(tmp_path)
     _same(loaded.weights_, mean.weights_)
     _same(loaded.predict(_X), mean.predict(_X))
+
+
+@pytest.mark.parametrize("folds", [False, True])
+def test_sklearn_recognizes_the_fitted_task(folds):
+    from sklearn.base import is_classifier, is_regressor
+
+    def wrap(est, y):
+        if folds:
+            return cross_fit(est, _X, y, cv=2)
+        return FittedMean([est.fit(_X, y)])
+
+    clf = wrap(MasaClassifier(**_KW), _Y)
+    reg = wrap(MasaRegressor(**_KW), _X[:, 0])
+    assert is_classifier(clf) and not is_regressor(clf)
+    assert is_regressor(reg) and not is_classifier(reg)
+    assert not hasattr(clf, "get_params")
+    with pytest.raises(TypeError, match="already fitted"):
+        clf.fit(_X, _Y)
+    if folds:
+        survival = wrap(MasaSurvival(**_KW), (np.arange(1, 91), _Y))
+        assert not is_classifier(survival) and not is_regressor(survival)
+        assert not hasattr(survival, "fit")
+
+
+@pytest.mark.parametrize("folds", [False, True])
+def test_temperature_calibration_of_frozen_predictions(folds):
+    import sklearn
+    from sklearn.calibration import CalibratedClassifierCV
+
+    if tuple(map(int, sklearn.__version__.split(".")[:2])) < (1, 8):
+        pytest.skip("temperature calibration needs scikit-learn 1.8")
+    from sklearn.frozen import FrozenEstimator
+
+    model = MasaClassifier(**_KW)
+    if folds:
+        fitted = cross_fit(model, _X[:60], _Y[:60], cv=2)
+    else:
+        fitted = FittedMean([model.fit(_X[:60], _Y[:60]),
+                             MasaClassifier(**_KW).fit(_X[:60], _Y[:60])])
+    before = fitted.predict_proba(_X)
+    calibrated = CalibratedClassifierCV(FrozenEstimator(fitted), method="temperature")
+    calibrated.fit(_X[60:], _Y[60:])
+    np.testing.assert_allclose(calibrated.predict_proba(_X).sum(axis=1), 1, atol=1e-6)
+    _same(before, fitted.predict_proba(_X))

@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.sparse import issparse
 
 
 def as_list(value: Any) -> Any:
@@ -41,8 +42,28 @@ def as_sample_weight(weight: Any, n_rows: int) -> np.ndarray | None:
     return w
 
 
+def check_pairs(eval_set: Any) -> None:
+    """The ``eval_set=(X_valid, y_valid)`` of other libraries, which looks like two pairs."""
+    if not isinstance(eval_set, list | tuple) or len(eval_set) != 2:
+        return
+    X, y = eval_set
+    if issparse(X) or getattr(X, "ndim", 0) == 2 or (
+        isinstance(X, list) and len(X) > 3  # no (X, y), nor (X, y, weight)
+    ) or (hasattr(y, "__iter__") and np.ndim(next(iter(y), ())) == 0):
+        raise ValueError("eval_set needs a list of pairs. Pass eval_set=[(X_valid, y_valid)]")
+
+
+def count_rows(X: Any) -> int:
+    check_rows(X)
+    return len(X)
+
+
 def check_rows(X: Any) -> None:
-    # What is no table, such as a sparse matrix, gets its error where it is read.
+    if issparse(X):
+        raise ValueError(
+            "sparse input is not supported. Use OneHotEncoder(sparse_output=False) or "
+            ".toarray() if the dense table fits in memory, or pass text columns without an encoder"
+        )
     if not X if isinstance(X, list | tuple) else 0 in getattr(X, "shape", ())[:1]:
         raise ValueError("X has 0 rows, expected at least one row")
 

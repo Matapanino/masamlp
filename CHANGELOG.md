@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.23.0 (2026-12-31)
+
+Before you upgrade:
+
+- An `xrfm` with more than 3,750 training rows can choose other settings than in 0.22, so its predictions can
+  change. `model_params={"screen_rows": None}` searches as before.
+
+New:
+
+- An [`xrfm`](docs/parameters.md#xrfm--kernel-regression-with-a-learned-metric) with 4,200 to 10,000 training
+  rows fits in about half the time on a CPU. From 3,751 rows on it compares the scalers and bandwidths on 2,000
+  rows (`screen_rows`), and the rest of the settings on `selection_rows` for the best pair alone. On 52 public
+  tables the test loss was the same in the median and at most 2.3% higher.
+- With more than 4,000 training rows, [the recipe](docs/parameters.md#after-a-refit) with trees and an `xrfm`
+  takes 0.6 times as long: its second search tries one bandwidth, and it is left out where the first `xrfm` gains
+  less than 0.5%. On the same tables its loss was 0.1% higher on average and 2.1% on the worst. The guide
+  also says how to tell early which tables gain most, and when CatBoost helps beside LightGBM.
+- The recipe with trees, without the `xrfm`, is now measured [up to 50,000 rows](docs/parameters.md#large-tables):
+  on 15 public tables its test loss was 5.1% lower on average than that of the first network (2.5% in the
+  median) and 6.9% lower than that of LightGBM and its refit (0.5%). The guide says what faster settings
+  of the network cost there.
+- The guide names [a second network](docs/parameters.md#a-second-network) that is a better partner for the
+  preset than another seed: narrower, and with ranks of the numbers. On 62 public tables the test loss of
+  the mean was 1.6% lower on average (0.1% in the median, lower on 42), and the second fit took 0.56 times as
+  long on one CPU core.
+- The guide to survival times says when to [average the curves with a Cox
+  regression](docs/survival.md#next-to-a-cox-regression): with fewer than 1,000 events. On 39 such public
+  tables the score was 0.3% lower than that of four networks alone, and one network with a regression
+  was level with four. On 13 tables with more events the mean was 1% worse than the networks.
+- `fit` warns in more cases that nothing showed before:
+  - No other rows chose the epoch, and the training loss ended near 0, or a survival model orders its
+    training rows almost perfectly. On a made-up table with 7.5% positives, such a fit of a preset had a
+    log loss of 1.12 on new rows, the same probability for all rows 0.27.
+  - Half of the first pair of `eval_set` or more are training rows, and it chooses the epoch, as after
+    `eval_set=[(X_train, y_train), (X_valid, y_valid)]`. XGBoost takes the last pair, this library the first.
+    If nothing chooses the epoch, `fit` compares the last one with earlier ones on the first pair of other rows.
+  - A column holds what looks like numbers, as text, such as `1,234.50`, `12.5%` or `73,4`, and would be
+    a category for each value.
+  - `predict_survival_function` gets a list of times that is as long as the table and falls somewhere,
+    together with an `alive_at` for each row: this mostly means one time for each row.
+- With few validation rows of the rarer class, or few events, `fit` no longer advises to leave out
+  `restore_best`: on small, unbalanced tables the last epoch can be far worse. It asks for more rows.
+- `CalibratedClassifierCV(FrozenEstimator(...))` of scikit-learn takes a `FittedMean` and what `cross_fit`
+  returns, so a temperature can follow a refit.
+- The guides have a recipe with trees that makes its own splits, notes on pipelines, and how to score
+  survival times of rows that are under way.
+
+Fixed:
+
+- Dates and durations as survival times are an error. They were read in the unit of their type, for
+  pandas mostly microseconds, so that nobody seemed to have an event within any number of days.
+- Sparse tables, an `eval_set=(X_valid, y_valid)` without the list, and columns that differ from those of
+  `fit` get an error that says what to change, or which columns.
+
 ## 0.22.0 (2026-12-30)
 
 Before you upgrade:

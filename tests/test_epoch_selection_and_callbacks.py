@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from sklearn.metrics import log_loss
 
-from masamlp import MasaClassifier, MasaRegressor, RealPackClassifier
+from masamlp import MasaClassifier, MasaRegressor, MasaSurvival, RealPackClassifier
+from masamlp.sklearn import _training_rows
+from masamlp.utils.validation import check_pairs
 
 _KW = dict(
     model="realmlp", model_params={"hidden_sizes": [16]}, n_epochs=12, batch_size=32,
@@ -184,3 +189,125 @@ def test_clipped_ensemble_is_scored_like_predict(data, seed):
     est.set_params(random_state=seed).fit(x[:30], target[:30], eval_set=[(xv, valid)])
     rmse = np.sqrt(np.mean((est.predict(xv) - valid) ** 2))
     assert est.best_score_ == pytest.approx(rmse, rel=1e-6)
+
+
+def _table(rows=48):
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"a": rng.normal(size=rows), "b": rng.choice(["u", "v", None], rows)})
+    X.loc[3, "a"] = np.nan
+    return X, X.a.fillna(0).to_numpy() + rng.normal(size=rows)
+
+
+def _notices(X, y, eval_set, cls=MasaRegressor, **params):
+    params = {"n_epochs": 2, "restore_best": True, "random_state": 0, "device": "cpu", **params}
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        cls(**params).fit(X, y, eval_set=eval_set)
+    return [w for w in seen if "training rows themselves" in str(w.message)]
+
+
+@pytest.mark.parametrize("chooses", [
+    {}, {"restore_best": False, "early_stopping_rounds": 2},
+    {"restore_best": False, "snapshots": [1, 2]},
+])
+def test_training_rows_that_choose_the_epoch_are_noticed(chooses):
+    X, y = _table()
+    both = [(X[:32], y[:32]), (X[32:], y[32:])]  # the order of other libraries
+    (notice,) = _notices(X[:32], y[:32], both, **chooses)
+    assert notice.filename == __file__
+    assert not _notices(X[:32], y[:32], both[::-1], **chooses)
+
+
+def test_training_rows_are_noticed_for_classes_and_survival():
+    X, y = _table()
+    labels = np.where(y > 0, "yes", "no")
+    assert _notices(X, labels, [(X, labels)], MasaClassifier)
+    assert not _notices(X[:32], labels[:32], [(X[32:], labels[32:])], MasaClassifier)
+    seen = np.exp(y), np.arange(len(y)) % 3 > 0
+    assert _notices(X, seen, [(X, seen)], MasaSurvival)
+
+
+def test_other_rows_are_not_taken_for_training_rows():
+    X, y = _table()
+    assert not _notices(X, y, [(X, y)], restore_best=False)  # chooses nothing
+    assert not _notices(X, y, [(X, y + 1)])  # the same design, measured again
+    assert _notices(X, y, [(X[::-1], y[::-1])])
+    assert not _notices(X, y, None, validation_fraction=0.25)
+
+
+def test_half_of_the_validation_rows_are_training_rows():
+    X, y = _table(150)
+    for known, warned in [(100, True), (80, True), (50, True), (49, False)]:
+        valid = y[:100].copy()
+        valid[known:] += 1
+        notices = _notices(X, y, [(X[:100], valid)])
+        assert [str(w.message)[:4].strip() for w in notices] == [f"{known}%"] * warned
+        assert not _notices(X, y, [(X[:100], valid)], restore_best=False)
+
+
+def test_rows_without_weight_are_no_training_rows():
+    X, y = _table(100)
+    weight = np.ones(100)
+    weight[80:] = 0
+    kw = dict(n_epochs=2, restore_best=True, random_state=0, device="cpu")
+    for start, warned in [(80, False), (70, False), (50, True), (0, True)]:
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            MasaRegressor(**kw).fit(X, y, sample_weight=weight, eval_set=[(X[start:], y[start:])])
+        assert any("training rows themselves" in str(w.message) for w in seen) == warned
+
+
+def test_overlap_counts_rows_with_no_twin():
+    X, y = _table(100)
+    for n, warned in [(5, True), (6, False), (50, False)]:
+        rows = np.arange(100)
+        rows[-n:] = rows[:n]
+        train, target = X.iloc[rows], y[rows]
+        assert bool(_notices(train, target, [(X[:40], y[:40])])) == warned
+        assert _notices(train, target, [(train, target)])
+    rows = np.arange(100) % 3
+    assert not _notices(X.iloc[rows], y[rows], [(X[:3], y[:3])])
+    assert not _notices(X[:3], y[:3], [(X.iloc[rows], y[rows])])  # train grouped, valid not
+
+
+def test_targets_beyond_float32_are_compared_without_a_warning():
+    X, y = _table()
+    y = np.where(np.arange(len(y)) % 2, 1e39, 1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        _training_rows((X.to_numpy(), y), (X[:50].to_numpy(), y[:50]), None)
+
+
+@pytest.mark.parametrize("size", [2, 32])
+def test_bare_validation_pair_needs_a_list(data, size):
+    x, y, xv, yv = data
+    model = MasaClassifier(**_KW, restore_best=True)
+    ask = r"eval_set=\[\(X_valid, y_valid\)\]"
+    for pair in [(xv[:size], yv[:size]), (xv[:size].tolist(), yv[:size].tolist())]:
+        with pytest.raises(ValueError, match=ask):
+            model.fit(x, y, eval_set=pair)
+    rows, table = xv.tolist(), np.eye(2)[np.asarray(yv, dtype=int)]
+    for target in (table, table.tolist(), (yv, yv), [[label] for label in yv]):
+        with pytest.raises(ValueError, match=ask):
+            check_pairs((rows, target))
+    pairs = [(xv, yv), (xv[20:], yv[20:])]
+    packed = []
+    for pair in pairs:
+        packed.append(np.empty(2, dtype=object))
+        packed[-1][:] = pair
+    for valid in (pairs, tuple(pairs), packed, [(a.tolist(), b.tolist()) for a, b in pairs]):
+        assert len(model.fit(x, y, eval_set=valid).evals_result_) == 2
+
+
+def test_overlap_compares_target_values_across_numeric_dtypes():
+    X, _ = _table(60)
+    y = np.arange(60)
+    assert _notices(X, y, [(X[:30], y[:30].astype(float))])
+    y = np.random.default_rng(0).normal(size=60)
+    assert _notices(X, y, [(X[:30], y[:30].astype("float32"))])
+
+
+def test_a_weighted_pair_keeps_its_own_message(data):
+    x, y, xv, yv = data
+    with pytest.raises(ValueError, match="weighted eval sets are not supported"):
+        MasaClassifier(**_KW).fit(x, y, eval_set=[(xv, yv, np.ones(len(yv)))] * 2)

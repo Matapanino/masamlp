@@ -34,6 +34,7 @@ from sklearn.utils.metaestimators import available_if
 from masamlp.competing import CompetingRisks
 from masamlp.core.checkpoint import AnotherFit
 from masamlp.core.metrics import NonFiniteError
+from masamlp.mean import _FittedPredictions
 from masamlp.realpack import _RealPack
 from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads, _stratified_draw
 from masamlp.survival import GAPS
@@ -44,7 +45,7 @@ Splits = list[tuple[np.ndarray, np.ndarray]]
 _NEVER = np.iinfo(np.int64).max  # the day of a target that is not complete yet
 
 
-class CrossFitted:
+class CrossFitted(_FittedPredictions):
     """What :func:`cross_fit` returns: the fitted estimators and their out-of-fold predictions.
 
     Attributes:
@@ -70,6 +71,10 @@ class CrossFitted:
     oof_prediction_: np.ndarray
     oof_score_: float
     fold_scores_: np.ndarray
+
+    @property
+    def _first(self):
+        return self.estimators_[0]
 
     @available_if(lambda self: hasattr(self, "classes_"))
     def predict_proba(self, X: Any) -> np.ndarray:
@@ -758,10 +763,11 @@ def _check_fits(
     if few:
         fold, less = next(iter(few.items()))
         others = f" ({len(few)} of {len(fits)} folds have too few)" if len(few) > 1 else ""
-        more = "raise validation_fraction"
+        more = "Raise validation_fraction"
         if estimator.validation_fraction is None:
-            more = "hold out more rows in each fold"
-        warn(f"fold {fold} validates on {less}, or {more}{others}")
+            more = "Hold out more rows in each fold"
+        warn(f"fold {fold} validates on {less}{others}. {more}, or go on with the mean of the "
+             "folds, which depends less on each of these choices than one fit does")
 
 
 def _read_target(estimator: BaseMasaModel, y: Any) -> tuple[np.ndarray, np.ndarray]:
