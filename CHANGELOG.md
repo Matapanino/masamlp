@@ -13,12 +13,14 @@ New:
   and names the column. Validation rows do not warn. `TreeMix` counts the rows of `eval_set` as seen, because its
   refits learned from them. Models saved before do not have it until you fit them again. See [Rows beyond the range of
   training](docs/validation.md#rows-beyond-the-range-of-training).
-- `fit` now warns when the targets of the first `eval_set` cannot be on the scale of the training targets, as after
-  `np.log1p` or a scaler on only one of the two, or prices in cents. Before, such a fit ended without a word, with the
-  epochs chosen by a wrong loss. In `TreeMixRegressor` the shares of the models were wrong too, and its refits learned
-  from both scales. `MasaSurvival` and `CompetingRisks` compare the observed times, such as days against months. It
-  needs 20 rows in each table and two distributions that hardly overlap: on 26 public tables no ordinary pair was
-  named. A change that leaves the numbers in the same place, such as `log1p` of a target between 0 and 1, is not seen.
+- `fit` now warns when the targets of the first `eval_set` can hardly be on the scale of the training targets, as
+  after `np.log1p` or a scaler on only one of the two, or prices in cents. Such a mistake chooses the epochs by a wrong
+  loss. In `TreeMixRegressor` the shares of the models are wrong too, and its refits learn from both scales.
+  `MasaSurvival` and `CompetingRisks` compare the observed times, such as days against months. It needs 20 rows in each
+  table, two sets of absolute values that hardly overlap, and a typical one three times as large: on 26 public tables
+  no ordinary pair was named. So it does not see a change of unit that is small beside the spread of the targets, nor
+  `log1p` of a target between 0 and 1. Later rows of a target that grows slowly stay silent. Another season or a much
+  larger shop can differ as much as another unit, and the message says so.
 
 Documentation:
 

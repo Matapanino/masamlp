@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from masamlp import CompetingRisks, MasaClassifier, MasaRegressor, MasaSurvival, cross_fit
+from masamlp.utils.validation import warn_target_scale
 
 X = np.random.default_rng(42).normal(size=(100, 3))
 Y = np.arange(100, 120)
@@ -24,8 +25,9 @@ def notices(model, a, b, w=None, v=None, extra=()):
 @pytest.mark.parametrize("b", [100 * Y, np.log1p(Y), (Y - Y.mean()) / Y.std()])
 def test_one_transform(b):
     [message] = notices(MasaRegressor(**SMALL), Y, b)
-    assert "eval_set[0]" in message and "transform" in message and "110" in message
-    assert f"{np.median(b):.3g}" in message
+    size = np.sort(np.abs(b))[9]
+    assert "The targets of the first eval_set differ greatly in size from those of tr" in message
+    assert f"(typical absolute value {size:.3g}, in training 109)" in message
 
 
 def test_only_first_and_enough_positive_rows():
@@ -40,14 +42,62 @@ def test_only_first_and_enough_positive_rows():
     assert len(notices(model, np.r_[Y, Y * 100], np.r_[Y * 100, Y], w, w)) == 1
 
 
-def test_spread_and_columns():
+def test_columns():
     x = np.arange(-10, 11)
-    a = np.column_stack((x, x))
+    a = np.column_stack((x, x, x))
     model = MasaRegressor(**SMALL)
     assert not notices(model, a, a * 3)
-    [message] = notices(model, a, np.column_stack((x, x * 100)))
-    assert "column 1" in message and "-800" in message and "-8" in message
-    assert len(notices(model, x * 100, x)) == 1
+    [message] = notices(model, a, a * [1, 100, 1])
+    assert "first eval_set in column 1 differ" in message
+    assert "value 500, in training 5)" in message
+    [message] = notices(model, a, a * [1, 100, 100])
+    assert "first eval_set in column 1 and 1 others differ" in message
+    [message] = notices(model, x * 100, x)
+    assert "first eval_set differ" in message
+
+
+def test_ordinary_shifts_are_silent():
+    """Later rows of a growing target, years, and a price that moves little beside its level."""
+    model = MasaRegressor(**SMALL)
+    growth = 100 * 2 ** np.linspace(0, 3, 100)
+    for y in (growth, np.log1p(growth), np.linspace(1990, 2020, 100), 9.99 + np.arange(100) / 1e4):
+        assert not notices(model, y[:80], y[80:])
+
+
+def scale(y, valid, *weights, **kwargs):
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        warn_target_scale(np.asarray(y, float), np.asarray(valid, float), *weights, **kwargs)
+    return [str(item.message) for item in seen]
+
+
+def test_limits():
+    y = np.random.default_rng(0).permutation(np.arange(1, 101))
+    assert scale(y, 3 * y) == [] and scale(3 * y, y) == []  # they overlap
+    flat = np.ones(50)
+    assert len(scale(flat, 3 * flat)) == len(scale(3 * flat, flat)) == 1
+    assert scale(flat, 2.99 * flat) == scale(2.99 * flat, flat) == []
+    for share, warns in ((0.79, 0), (0.80, 1)):
+        other = np.where(np.arange(100) < 100 * share, 5, 1)[y - 1]
+        assert len(scale(flat, other)) == len(scale(other, flat)) == warns
+    with_gaps = np.r_[flat, np.nan, np.inf]
+    assert len(scale(with_gaps, np.r_[9 * flat[:20], np.nan])) == 1
+    assert scale(with_gaps, np.r_[9 * flat[:19], np.nan]) == []
+
+
+def test_weights_count_by_their_size():
+    light, own = np.arange(900) / 900, 10 + np.arange(100) / 100
+    order = np.random.default_rng(0).permutation(1000)
+    y, w = np.r_[light, own][order], np.r_[np.full(900, 0.001), np.ones(100)][order]
+    assert scale(y, own, w) == [] and len(scale(y, own)) == 1
+    assert scale(own, y, None, w) == [] and len(scale(own, y)) == 1
+    [message] = scale(y, light, w)
+    assert "typical absolute value 0.499, in training 10.5" in message
+    # As many rows as 20 equal ones are needed, whatever the scale of the weights.
+    for n, warns in ((19, 0), (20, 1)):
+        w = np.r_[np.full(n, 0.3), np.full(40 - n, 1e-9)].astype("float32")
+        assert len(scale(np.ones(40), 9 * np.ones(40), w)) == warns
+        assert len(scale(np.ones(40), 9 * np.ones(40), None, w)) == warns
 
 
 def test_ties_and_types():
@@ -84,9 +134,21 @@ def test_observed_times(competing):
         model = CompetingRisks(model, [1, 2])
     else:
         event = event > 0
+    # Row by row: the light rows have the times of the other table.
+    w = np.tile([1, 0.01], 20)
+    times = np.where(w == 1, np.repeat(Y, 2), 100.0 * np.repeat(Y, 2))
+    both = np.repeat(event, 2)
     with pytest.warns(UserWarning, match="same unit") as seen:
-        model.fit(X[:20], (Y, event), eval_set=[(X[20:40], (100 * Y, event))])
-    assert sum("same unit" in str(item.message) for item in seen) == 1
+        sets = [(X[40:60], (100 * Y, event)), (X[60:80], (Y, event))]
+        model.fit(X[:40], (times, both), w, eval_set=sets)
+    [message] = [str(item.message) for item in seen if "same unit" in str(item.message)]
+    assert "The observed times of the first eval_set differ" in message
+    assert "value 1.09e+04, in training 110)" in message
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        model.fit(X[:40], (times, both), w, eval_set=[(X[40:60], (Y, event))])
+        model.fit(X[:40], (times, both), w)
+    assert not any("same unit" in str(item.message) for item in seen)
 
 
 def test_predictions_unchanged(monkeypatch):

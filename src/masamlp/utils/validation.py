@@ -356,6 +356,23 @@ def regression_target(values: Any) -> np.ndarray:
     return y
 
 
+def _sizes(values: Any, weight: np.ndarray | None) -> tuple[np.ndarray, np.ndarray] | None:
+    """The finite values without their signs, in order, and the share of the weight up to each.
+    None if they count as less than 20 equal rows."""
+    sizes = np.abs(np.asarray(values, dtype=np.float64))
+    w = np.ones(len(sizes)) if weight is None else np.asarray(weight, dtype=np.float64)
+    keep = np.isfinite(sizes) & (w > 0)
+    sizes, w = sizes[keep], w[keep]
+    if len(w) < 20:
+        return None
+    w = w / w.max()
+    if w.sum() ** 2 < 19.99 * (w @ w):
+        return None
+    order = np.argsort(sizes)
+    share = np.cumsum(w[order])
+    return sizes[order], share / share[-1]
+
+
 def warn_target_scale(
     y: np.ndarray,
     valid: np.ndarray,
@@ -364,51 +381,35 @@ def warn_target_scale(
     *,
     survival: bool = False,
 ) -> None:
-    """Warn if the targets of the first ``eval_set`` cannot be on the scale of training.
+    """Warn if the targets of the first ``eval_set`` can hardly be on the scale of training.
 
-    The distribution functions of the two, or those of the distance from the median of
-    training, are at least 0.8 apart. With 20 rows chance does not do that, whatever the
-    distribution. A comparison of quantiles fails on many zeros beside a few large values.
+    Their sizes hardly overlap, with distribution functions that are at least 0.8 apart, which
+    chance does not do with 20 rows, and the median size of one is at least 3 times the other.
+    The second keeps later rows of a growing target, and years or prices that move little, silent.
     """
-    if min(len(y), len(valid)) < 20:
-        return
-    if weight is not None:
-        y = y[weight > 0]
-    if scoring is not None:
-        valid = valid[scoring > 0]
     if survival:
         y, valid = y[:, 0], valid[:, 0]
     if y.ndim == 1:
         y, valid = y[:, None], valid[:, None]
-
-    def sorted_values(column):
-        values = np.asarray(column, dtype=np.float64)
-        return np.sort(values[np.isfinite(values)])
-
-    def apart(a, b):
-        at = np.concatenate([a, b])
-        gap = a.searchsorted(at, "right") * len(b) - b.searchsorted(at, "right") * len(a)
-        return 10 * int(np.abs(gap).max()) >= 8 * len(a) * len(b)
-
+    found = []
     for i in range(y.shape[1]):
-        a, b = sorted_values(y[:, i]), sorted_values(valid[:, i])
-        if min(len(a), len(b)) < 20:
+        sides = _sizes(y[:, i], weight), _sizes(valid[:, i], scoring)
+        if None in sides:
             continue
-        low, middle, high = np.percentile(a, [10, 50, 90])
-        lo, mid, hi = np.percentile(b, [10, 50, 90])
-        if apart(a, b):
-            detail = f"median {mid:.3g} versus {middle:.3g} in training"
-        elif apart(np.sort(np.abs(a - middle)), np.sort(np.abs(b - middle))):
-            detail = (
-                f"10th to 90th percentiles {lo:.3g} to {hi:.3g} versus "
-                f"{low:.3g} to {high:.3g} in training"
-            )
-        else:
-            continue
-        name = "observed times" if survival else "targets"
-        column = f" column {i}" if y.shape[1] > 1 else ""
-        warn(
-            f"The {name} in eval_set[0]{column} differ greatly from training ({detail}). "
-            "Check that both use the same unit and the same transform",
-            topic=f"target scale{column}",
-        )
+        at = np.concatenate([sizes for sizes, _ in sides])
+        a, b = (np.r_[0, share][sizes.searchsorted(at, "right")] for sizes, share in sides)
+        typical = [sizes[share.searchsorted(0.5)] for sizes, share in sides]
+        if np.abs(a - b).max() >= 0.8 - 1e-9 and max(typical) >= 3 * min(typical):
+            found.append((i, *typical))
+    if not found:
+        return
+    i, ours, other = found[0]
+    where = ""
+    if y.shape[1] > 1:
+        where = f" in column {i}" + (f" and {len(found) - 1} others" if len(found) > 1 else "")
+    warn(
+        f"The {'observed times' if survival else 'targets'} of the first eval_set{where} differ "
+        f"greatly in size from those of training (typical absolute value {other:.3g}, in training "
+        f"{ours:.3g}). Check that both have the same unit and the same transform, such as "
+        "np.log1p. If the rows are from another time or group, the difference can be real"
+    )

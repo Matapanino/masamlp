@@ -1236,5 +1236,10 @@ def test_target_scale_once_before_trees(monkeypatch):
             return fit(*args, **kwargs)
 
         monkeypatch.setattr(lgb.LGBMRegressor, "fit", record)
-        _model(False, xrfm=False).fit(X[:40], y, eval_set=[(X[40:], y * 100)])
+        # Row by row: the light rows have the targets of the other table.
+        w = np.tile([1, 0.01], 20)
+        a, b = np.where(w == 1, y, y * 100), np.where(w == 1, y * 100, y)
+        _model(False, xrfm=False).fit(X[:40], a, w, eval_set=[(X[40:], b, w)])
         assert count() == 1
+        [message] = [str(item.message) for item in seen if "same unit" in str(item.message)]
+        assert "value 1.18e+04, in training 120)" in message
