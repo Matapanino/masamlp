@@ -234,6 +234,30 @@ folds = [(train[~new[train]], held[new[held]]) for train, held in folds]
 fitted = cross_fit(estimator, X, y, cv=folds, groups=person)
 ```
 
+## Rows beyond the range of training
+
+Prices rise and machines get older: soon the rows to predict hold larger values than any row of the training. A score on
+rows drawn at random knows nothing of this. On up to 19 public tables with a number as the target, we took out the rows
+with the largest values of one column, at least 15%, trained `TreeMixRegressor` on up to 5,000 of the others, and
+predicted those that we took out. Then the same with the smallest values. Their loss (RMSE) against the validation loss:
+
+| The column | Median | Higher than the validation loss |
+|---|---|---|
+| The one that the target follows most closely | 1.6 times | on all 19 tables, on a quarter of them 3 times or more |
+| Another one that the target follows | 1.2 times | on 9 of 10 tables |
+| One that says little about the target | 1.1 times | on 13 of 16 tables |
+
+With classes there was no rule: the log loss was lower on 10 of 18 tables and more than 1.5 times as high on 6.
+
+- **The score.** Hold out the training rows with the largest values of the column instead of random ones. That came
+  closer, but was still too good: the loss beyond the range was 1.4 times as high in the median.
+- **The model.** Nothing that we tried was reliably better than `TreeMixRegressor` as it is: a linear model first and the
+  mixture on what it leaves, the network alone without `clip_predictions`, `numeric_scaler="standard"`, or the rows
+  with the largest values as validation rows of the fit. Each of them won on some tables and was far worse on others.
+  The choice by held-out rows with the largest values went wrong as well, by up to 47%.
+
+So fit again as soon as you have the targets of rows with the new values.
+
 ## Start from a fitted model
 
 ```python
