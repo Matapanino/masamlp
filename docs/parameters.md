@@ -2103,6 +2103,37 @@ estimator predicts the same as that code with the same `random_state`, and with 
 - **Not in it:** soft labels and several target columns. A `class_weight` in `network_params` or `tree_params` weights only that model,
   and the shares are still chosen by the loss without it.
 
+### With CatBoost, for categories with many levels
+
+If two or more of your columns are categories with 100 levels or more, such as shops, car models or places, train
+[CatBoost](https://catboost.ai) as well and average the predictions. There is no share to choose:
+
+```python
+from catboost import CatBoostClassifier     # pip install catboost
+
+text = list(X_train.select_dtypes(exclude="number"))
+plain = lambda X: X.assign(**{c: X[c].astype(object).where(X[c].notna(), "<NA>").astype(str) for c in text})
+
+mix = TreeMixClassifier(random_state=0).fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+cat = CatBoostClassifier(iterations=5000, learning_rate=0.05, cat_features=text, verbose=0)
+cat.fit(plain(X_train), y_train, eval_set=(plain(X_valid), y_valid), early_stopping_rounds=200)
+assert list(cat.classes_) == list(mix.classes_)
+proba = (mix.predict_proba(X_test) + cat.predict_proba(plain(X_test))) / 2
+```
+
+Put a column of numbers that are codes, such as a shop number, into `text` too, and store it as text.
+
+| Public tables, 300 to 10,000 training rows | Log loss or RMSE against `TreeMix` alone | Better on |
+| --- | --- | --- |
+| Two or more columns with 100 levels or more | 1.6% lower on average (0.9% to 2.2%) | 5 of 5 |
+| Fewer, but a category with 20 levels or more | 0.6% higher on average (0.5% lower to 1.6% higher) | 2 of 5 |
+
+On one CPU core CatBoost took 6% to 10% of the time of `TreeMix` at 10,000 training rows and two classes, and 41% to 70%
+with three. All five tables of the first line have classes; we have not measured numbers there.
+
+We also gave the LightGBM of `TreeMix` the mean of the target and the number of rows of each level in place of such
+columns. That lowered the loss by only 0.5% on these ten tables, so it is not built in.
+
 ### The mean of several fits
 
 If you have four times the time, for training and for predictions, fit the classifier four times. Each seed draws

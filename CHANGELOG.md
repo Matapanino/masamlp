@@ -14,6 +14,12 @@ New:
   refits learned from them. Models saved before do not have it until you fit them again. See [Rows beyond the range of
   training](docs/validation.md#rows-beyond-the-range-of-training).
 
+Documentation:
+
+- For tables with two or more category columns of 100 levels or more, the guide shows how to average `TreeMix` with
+  CatBoost. That lowered the log loss on all five such public tables, by 1.6% on average. See [With CatBoost, for
+  categories with many levels](docs/parameters.md#with-catboost-for-categories-with-many-levels).
+
 ## 0.24 (unreleased)
 
 Before you upgrade:
