@@ -1,49 +1,5 @@
 # Changelog
 
-## 0.25 (unreleased)
-
-Before you upgrade:
-
-- With a `sample_weight`, the rows that `validation_fraction`, `validation_folds` and `cross_fit` hold out are now
-  scored with their weights. Such a fit can choose other epochs, and `oof_score_` and `fold_scores_` change. Fits
-  without weights, and survival models, stay as they are. On 41 public tables with rows drawn unevenly (weights 1
-  and 5), a RealMLP that chose its epochs in this way had a test loss 4% lower on average and lower on 38. All of
-  that came from rows drawn by their target (8%). Drawn by another column, the average was the same, and the worst
-  table had 15% more. To score without weights, split the table yourself and pass `eval_set=[(X_valid, y_valid)]`.
-  In `cross_fit`, a metric of your own without a `sample_weight` argument does the same.
-- Three new warnings (below) can appear. If you turn warnings into errors, try this version first.
-
-New:
-
-- `eval_set=[(X_valid, y_valid, w_valid)]` gives [weights to the validation rows](docs/parameters.md#weights-of-validation-rows).
-  They count in the metrics, the best epoch, early stopping, `snapshots` and RealPack.
-- `TreeMixClassifier` and `TreeMixRegressor` take `sample_weight`.
-- A warning when `X`, `y`, the weights or the groups have the same index labels in another order, as after sorting only
-  one of them, also if the table was split since. Rows are still matched by position. See "The order of rows" in
-  [the guide](docs/parameters.md#preprocessing-and-numeric-embeddings).
-- A warning when a column of `X` holds the target itself, or the same classes under other names.
-- A warning when TreeMix predicts the whole table of its `eval_set`. It trains on these rows in the end, so a score on
-  them is too good.
-
-Guide:
-
-- [When weights help](docs/parameters.md#weights-of-validation-rows): if the chance of a row depended on its target,
-  not if it depended on a column that the model sees.
-- [If you left out rows of the common classes](docs/parameters.md#weights-of-validation-rows), train without weights
-  and divide the probabilities by the share of each class that you kept. With one row in five kept, the test loss of
-  TreeMix was 2.8% lower on average than with weights (median 1.2%) and lower on 20 of 25 datasets.
-- [Labels when rare classes count as much](docs/parameters.md#labels-when-rare-classes-count-as-much): for the
-  balanced accuracy and macro F1, choose them from the probabilities of a fit without weights. On 15 public tables
-  the balanced accuracy of TreeMix rose from 0.641 to 0.737 and macro F1 from 0.661 to 0.690, without a new fit.
-  Training with balanced weights gave 0.729 and 0.633.
-- [Labels when one error costs more than another](docs/parameters.md#labels-when-one-error-costs-more-than-another),
-  from the same probabilities and a table of costs.
-- [A range for each prediction](docs/parameters.md#a-range-for-each-prediction) of a regressor that holds about 90% of
-  new rows, in a few lines and with any model: 90.6% on average on 25 public tables.
-- When to mark [missing numbers](docs/parameters.md#preprocessing-and-numeric-embeddings) for a network: if they are
-  missing because of what they would have been.
-- [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).
-
 ## 0.24 (unreleased)
 
 Before you upgrade:
@@ -57,13 +13,21 @@ Before you upgrade:
   list it in `categorical_features`, and all your other categorical columns too.
 - Dates or durations as a regression target, and labels that mix numbers and text, are errors now. The first were
   trained in the unit of their type, such as nanoseconds.
+- With a `sample_weight`, the rows that `validation_fraction`, `validation_folds` and `cross_fit` hold out are now
+  scored with their weights. Such a fit can choose other epochs, and `oof_score_` and `fold_scores_` change. Fits
+  without weights, and survival models, stay as they are. On 41 public tables with rows drawn unevenly (weights 1
+  and 5), a RealMLP that chose its epochs in this way had a test loss 4% lower on average and lower on 38. All of
+  that came from rows drawn by their target (8%). Drawn by another column, the average was the same, and the worst
+  table had 15% more. To score without weights, split the table yourself and pass `eval_set=[(X_valid, y_valid)]`.
+  In `cross_fit`, a metric of your own without a `sample_weight` argument does the same.
+- New warnings (below) can appear. If you turn warnings into errors, try this version first.
 
 New:
 
 - [`TreeMixClassifier` and `TreeMixRegressor`](docs/parameters.md#treemixclassifier--treemixregressor) are the
   recipe with trees in one `fit`: a RealMLP, LightGBM and, with up to 10,000 training rows, an `xrfm`, with shares
   chosen on validation rows, and trained again on all rows. Pass an `eval_set`, or let `validation_fraction` draw
-  these rows, as `cross_val_score` needs. LightGBM is not installed with masaMLP:
+  these rows, as `cross_val_score` needs. They take a `sample_weight`. LightGBM is not installed with masaMLP:
   `pip install "masamlp[trees]"`.
 - [For two classes, one of them rare](docs/parameters.md#trees-as-the-second-model) (below 10%), the guide advises
   `min_child_weight=1` for LightGBM, and `TreeMixClassifier` sets it by itself. On 8 public tables the test loss
@@ -77,6 +41,14 @@ New:
   settings: on 12 public tables its test loss was 3.6% lower on average than that of the first network (1.6% in
   the median) and 6.7% lower than that of LightGBM and its refit (0.5%, and 0.03% higher on the worst). The
   largest gain over LightGBM, 41% on a table with a rare class, was 8% with the setting above.
+- `eval_set=[(X_valid, y_valid, w_valid)]` gives [weights to the validation rows](docs/parameters.md#weights-of-validation-rows).
+  They count in the metrics, the best epoch, early stopping, `snapshots` and RealPack.
+- A warning when `X`, `y`, the weights or the groups have the same index labels in another order, as after sorting only
+  one of them, also if the table was split since. Rows are still matched by position. See "The order of rows" in
+  [the guide](docs/parameters.md#preprocessing-and-numeric-embeddings).
+- A warning when a column of `X` holds the target itself, or the same classes under other names.
+- A warning when TreeMix predicts the whole table of its `eval_set`. It trains on these rows in the end, so a score on
+  them is too good.
 
 Fixed:
 
@@ -104,6 +76,22 @@ Fixed:
 
 Guide:
 
+- [When weights help](docs/parameters.md#weights-of-validation-rows): if the chance of a row depended on its target,
+  not if it depended on a column that the model sees.
+- [If you left out rows of the common classes](docs/parameters.md#weights-of-validation-rows), train without weights
+  and divide the probabilities by the share of each class that you kept. With one row in five kept, the test loss of
+  TreeMix was 2.8% lower on average than with weights (median 1.2%) and lower on 20 of 25 datasets.
+- [Labels when rare classes count as much](docs/parameters.md#labels-when-rare-classes-count-as-much): for the
+  balanced accuracy and macro F1, choose them from the probabilities of a fit without weights. On 15 public tables
+  the balanced accuracy of TreeMix rose from 0.641 to 0.737 and macro F1 from 0.661 to 0.690, without a new fit.
+  Training with balanced weights gave 0.729 and 0.633.
+- [Labels when one error costs more than another](docs/parameters.md#labels-when-one-error-costs-more-than-another),
+  from the same probabilities and a table of costs.
+- [A range for each prediction](docs/parameters.md#a-range-for-each-prediction) of a regressor that holds about 90% of
+  new rows, in a few lines and with any model: 90.6% on average on 25 public tables.
+- When to mark [missing numbers](docs/parameters.md#preprocessing-and-numeric-embeddings) for a network: if they are
+  missing because of what they would have been.
+- [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).
 - The figures for [large tables](docs/parameters.md#large-tables) now leave out one of the 15 tables, because one
   of its columns gives the target away. The advice is the same.
 

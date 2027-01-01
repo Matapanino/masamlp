@@ -246,7 +246,7 @@ def test_refit_rows_with_text_and_dates(tmp_path):
     model.save_model(tmp_path / "mix")
     file = next((tmp_path / "mix").glob("*.json"))
     stored = json.loads(file.read_text())
-    del stored["validation_mark"]  # as 0.24 saved it
+    del stored["validation_mark"]  # as an earlier state without it
     file.write_text(json.dumps(stored))
     old = type(model).load_model(tmp_path / "mix")
     assert not notices(lambda: old.predict(x[80:]))
