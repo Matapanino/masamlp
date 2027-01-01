@@ -628,6 +628,16 @@ column in `categorical_features`. As a category, 1.50 is 1.5 in every kind of ta
 their digits. Text finds a number that is written in the same way, `"1.5"`, and after a `fit` on
 `decimal.Decimal` also `"1.50"`.
 
+**Missing numbers.** A network gets the training median for a missing number, and does not learn that it was missing.
+Set `numeric_missing="indicator"` if a number is missing because of what it would have been, such as incomes that
+people leave out when they are high. We blanked 40% of the numbers above the median on 20 public tables with up to
+1,600 training rows: with the marks the test loss of a RealMLP was 8% lower on average (4% in the median) and lower on
+17 tables. Do not expect a gain for other reasons. On nine public tables with missing numbers of their own the loss was
+the same on average and lower on three. With 20% of all numbers blanked at random it was higher on 13 of 20 (0.9% in
+the median; one table made the average 1.3% lower). The trees of TreeMix see missing numbers by themselves, so marks
+for its network (`network_params={"numeric_missing": "indicator"}`) gave less there: 1.2% on average in the first case
+(0.2% in the median), nothing on the nine tables, and 15% more loss on one table with random blanks.
+
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. If `X` was sorted or
 shuffled and `y` was not, the model learns noise. `fit`, `refit` and `cross_fit` warn when the pandas objects among
 them have the same index labels in another order, or many of them, as after a split. They do not reorder anything.

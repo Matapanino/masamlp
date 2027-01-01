@@ -39,7 +39,9 @@ Guide:
 - [Labels when one error costs more than another](docs/parameters.md#labels-when-one-error-costs-more-than-another),
   from the same probabilities and a table of costs.
 - [A range for each prediction](docs/parameters.md#a-range-for-each-prediction) of a regressor that holds about 90% of
-  new rows, in 15 lines and with any model: 90.6% on average on 25 public tables.
+  new rows, in a few lines and with any model: 90.6% on average on 25 public tables.
+- When to mark [missing numbers](docs/parameters.md#preprocessing-and-numeric-embeddings) for a network: if they are
+  missing because of what they would have been.
 - [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).
 
 ## 0.24 (unreleased)
