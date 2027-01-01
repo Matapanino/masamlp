@@ -1003,7 +1003,7 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft targets. |
+| `class_weight` | `None` | `"balanced"` or a `{label: weight}` dict for hard-label classification; multiplied into `sample_weight` before the shared weighted reduction, so it composes with custom objectives. Not supported for soft targets. For balanced accuracy or macro F1, [choose the labels afterwards](#labels-when-rare-classes-count-as-much) instead. |
 | `label_smoothing` | `0.0` | Label smoothing for the built-in logistic/softmax objectives. |
 
 #### Probabilities for a log loss
@@ -1050,6 +1050,43 @@ had chosen the epochs: 1.0% on average and 0.6% in the median, but 2.0% higher o
 The mean of several members (`n_ens`) needs it less. scikit-learn's `log_loss` can warn that these
 probabilities do not sum to one. They do up to the rounding of float32, about 1e-7, which does not
 change the score.
+
+#### Labels when rare classes count as much
+
+`predict` returns the most probable class. That is right for the accuracy, but for the balanced accuracy or the macro
+F1 it names rare classes too seldom. Train without weights and choose the labels from the probabilities:
+
+```python
+import numpy as np
+
+proba = model.predict_proba(X_test)
+shares = np.array([np.mean(np.asarray(y_train) == label) for label in model.classes_])
+
+# balanced accuracy
+labels = model.classes_[(proba / shares).argmax(axis=1)]
+
+# macro F1: divide by a power of the shares, the one with the best score if the probabilities are right
+def expected_f1(h):
+    return np.mean([2 * proba[h == c, c].sum() / (np.sum(h == c) + proba[:, c].sum()) for c in range(len(shares))])
+
+choices = [(proba / shares**b).argmax(axis=1) for b in np.arange(0, 1.51, 0.05)]
+labels = model.classes_[max(choices, key=expected_f1)]
+```
+
+No label of `X_test` is needed, and no validation row. For macro F1, predict many rows at once. For the F1 of one class,
+take its term in place of the mean. The mean test score of 15 public tables, whose rarest class has 0.1% to 29% of the
+rows, with up to 8,000 rows to train and validate:
+
+| Score | The most probable class | Chosen as above | Trained with balanced weights |
+|---|---|---|---|
+| Balanced accuracy, TreeMix | 0.641 | **0.737** | 0.729 |
+| Balanced accuracy, one RealMLP | 0.615 | **0.704** | 0.691 |
+| Macro F1, TreeMix | 0.661 | **0.690** | 0.633 |
+| Macro F1, one RealMLP | 0.630 | **0.658** | 0.607 |
+
+Each time it was better than the most probable class on all 15 tables. Balanced weights, as `class_weight="balanced"`
+gives them, came close in the balanced accuracy only: better on 4 and 2 of the 15 tables, by at most 0.013. They also
+spoil the probabilities: the log loss of TreeMix was 0.57 with them and 0.37 without.
 
 ### MasaRegressor only
 

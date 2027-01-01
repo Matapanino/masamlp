@@ -64,7 +64,7 @@
   imbalanced tasks, stopping on `balanced_accuracy` (or accuracy) was
   measurably worse than stopping on a probability-quality metric. Prefer
   `eval_metric="logloss"`/`"multi_logloss"` for the stop signal and convert to
-  your task metric post-hoc; a discrete metric is a jumpy early-stopping
+  your task metric [afterwards](parameters.md#labels-when-rare-classes-count-as-much); a discrete metric is a jumpy early-stopping
   signal.
 - **KI-013 — tab_transformer trains slowly on TPU: the attention backward
   is the tax.** Profiled on v5e (batch 1024, bf16): the full train step is

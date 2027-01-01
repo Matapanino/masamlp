@@ -25,6 +25,10 @@ Guide:
 - [If you left out rows of the common classes](docs/parameters.md#weights-of-validation-rows), train without weights
   and divide the probabilities by the share of each class that you kept. With one row in five kept, the test loss of
   TreeMix was 2.8% lower on average than with weights (median 1.2%) and lower on 20 of 25 datasets.
+- [Labels when rare classes count as much](docs/parameters.md#labels-when-rare-classes-count-as-much): for the
+  balanced accuracy and macro F1, choose them from the probabilities of a fit without weights. On 15 public tables
+  the balanced accuracy of TreeMix rose from 0.641 to 0.737 and macro F1 from 0.661 to 0.690, without a new fit.
+  `class_weight="balanced"` gave 0.729 and 0.633.
 
 ## 0.24 (unreleased)
 

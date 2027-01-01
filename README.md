@@ -240,7 +240,8 @@ reg.evals_result_["valid_0"]["cost"]    # after every epoch
   from epoch to epoch, and with rare classes it was [measurably worse](https://github.com/Matapanino/masamlp/blob/main/docs/known_issues.md) to stop
   by the balanced accuracy (KI-012).
 - **Weights** multiply the loss of each row, and `class_weight="balanced"` does so by class. The
-  probabilities then lean towards the classes that weigh more. Rows held out by `validation_fraction` keep their
+  probabilities then lean towards the classes that weigh more. For a better balanced accuracy or macro F1, train
+  without them and [choose the labels afterwards](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#labels-when-rare-classes-count-as-much). Rows held out by `validation_fraction` keep their
   `sample_weight` in the metrics, if your own metrics take it, like `cost`. An `eval_set` [needs its own](https://github.com/Matapanino/masamlp/blob/main/docs/parameters.md#weights-of-validation-rows): `eval_set=[(X_valid, y_valid, w_valid)]`.
   Give `sample_weight` to `refit` again: it does not remember them.
 
