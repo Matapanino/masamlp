@@ -19,6 +19,8 @@ Documentation:
 - For tables with two or more category columns of 100 levels or more, the guide shows how to average `TreeMix` with
   CatBoost. That lowered the log loss on all five such public tables, by 1.6% on average. See [With CatBoost, for
   categories with many levels](docs/parameters.md#with-catboost-for-categories-with-many-levels).
+- How to return a [list of labels that holds the true one](docs/parameters.md#a-list-of-labels-that-holds-the-true-one)
+  for 90% of the new rows of every class, instead of a single label.
 
 ## 0.24 (unreleased)
 

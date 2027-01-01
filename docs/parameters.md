@@ -1146,6 +1146,44 @@ points of accuracy on average, and 2.8 at worst. Nothing else is needed for the 
 yes-or-no models ("above the first class?" and so on), and the average with a regression on the class numbers did not
 reliably give better probabilities.
 
+#### A list of labels that holds the true one
+
+To say "one of A and C" instead of "A" where the model is not sure, keep some rows away from every fit and set a limit
+for each class there. Each class is then in the list for about 90% of its own new rows:
+
+```python
+import numpy as np
+from sklearn.model_selection import train_test_split
+from masamlp import TreeMixClassifier
+
+X_fit, X_keep, y_fit, y_keep = train_test_split(X, y, test_size=0.2, stratify=y, random_state=0)
+model = TreeMixClassifier(validation_fraction=0.25).fit(X_fit, y_fit)
+
+def limit(p, outside=0.1):                     # p: the probability of a class on its own kept rows
+    k = int((len(p) + 1) * outside)
+    return np.sort(p)[k - 1] if k else 0.0
+
+proba = model.predict_proba(X_keep)
+limits = [limit(proba[np.asarray(y_keep) == c, j]) for j, c in enumerate(model.classes_)]
+
+inside = model.predict_proba(X_test) >= limits
+labels = [list(model.classes_[row]) for row in inside]
+```
+
+It works with any classifier. On 9 public tables with 3 to 7 classes, with 94 to 1,000 rows kept away:
+
+| List | Rows with the true label inside | The same for the worst class | Labels in a list |
+| --- | --- | --- | --- |
+| The most probable labels until they sum to 90% | 96% | 78% | 2.2 |
+| One limit for all classes | 90% | 58% | 1.8 |
+| **A limit for each class** | 90% | 86% | 2.4 |
+
+- With two classes, a list with both labels marks the rows that a person should look at.
+- A class with fewer than 9 kept rows is in every list. Two such classes made the lists of one table 4.9 labels long.
+- An empty list means that no class reached its limit; under 1% of the rows had one. Take the most probable label there.
+- The 90% are an average over rows like those kept away. If rows belong together or are in time order, keep whole
+  groups or the latest rows away.
+
 ### MasaRegressor only
 
 | Parameter | Default | Meaning |
