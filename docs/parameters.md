@@ -1127,6 +1127,25 @@ with up to 8,000 rows to train and validate, cost 40% less on average than those
 less on 27 tables and at most 0.3% more on the other two. Against one label for every row, the cheaper one, the median
 was 20% less, and three tables cost up to 0.3% more.
 
+#### Labels when the classes have an order
+
+For ratings or grades, an error of two steps is worse than an error of one. Fit `MasaClassifier` or
+`TreeMixClassifier` as usual, and take the median class instead of the most probable one: the first class at which
+the sum of the probabilities reaches one half. It is the best answer for the mean absolute error, if the
+probabilities are right.
+
+```python
+# model.classes_ must be in the order of the grades: numbers are sorted, and text is sorted by the alphabet
+proba = model.predict_proba(X_test)
+labels = model.classes_[(proba.cumsum(axis=1) >= 0.5).argmax(axis=1)]
+```
+
+With `TreeMixClassifier` on 24 public tables whose target was cut into five ordered classes, this had a mean absolute
+error 1.8% below that of the most probable class on average (median 1.2%), and at worst 0.6% above. It gave up 0.16
+points of accuracy on average, and 2.8 at worst. Nothing else is needed for the order: a loss that knows it, four
+yes-or-no models ("above the first class?" and so on), and the average with a regression on the class numbers did not
+reliably give better probabilities.
+
 ### MasaRegressor only
 
 | Parameter | Default | Meaning |
