@@ -2525,6 +2525,8 @@ def test_stretches_of_one_subject_need_an_eval_set():
                                eval_set=[(X[subject >= 140], y[subject >= 140])])
         MasaSurvival(**kw, validation_fraction=0.3).fit(*(np.r_[part] for part in (X, y[:, 1:])))
         MasaSurvival(**kw, validation_fraction=0.3).fit(*late_table(200))
+        # GroupKFold can hold out both stretches of several subjects below the training min.
+        warnings.filterwarnings("ignore", "in .* rows, column '1' is below .*larger loss")
         scores = cross_val_score(MasaSurvival(**{**STILL, "n_epochs": 2}), X, y,
                                  cv=GroupKFold(4), groups=subject)
     assert np.isfinite(scores).all()

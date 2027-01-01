@@ -38,7 +38,7 @@ from masamlp.data.preprocessing import (
 )
 from masamlp.presets import realmlp_td_params, xrfm_params
 from masamlp.regressor import MasaRegressor
-from masamlp.utils.notices import unrepeated, warn
+from masamlp.utils.notices import unrepeated, validation_rows, warn
 from masamlp.utils.random import as_seed
 from masamlp.utils.validation import (
     as_table,
@@ -301,7 +301,7 @@ class _TreeMix(BaseEstimator):
                 w = wv = None
         if self.xrfm != "auto" and not isinstance(self.xrfm, bool):
             raise ValueError("xrfm must be 'auto', True or False")
-        with unrepeated(), warnings.catch_warnings():
+        with unrepeated(), validation_rows(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
             self._fit(X, y, valid, yv, w, wv, given)
         self._validation_mark = mark
@@ -470,6 +470,12 @@ class _TreeMix(BaseEstimator):
         self._categorical = cats
         self._dates, self._decimals = pre.dates_, decimals
         self._blank_share = net.preprocessor_.blank_share_
+        self._ranges = ranges = net.preprocessor_.ranges_
+        for i, (low, high, count, type_) in ranges.items():
+            # The refits learned from the validation rows too.
+            more = _numeric_column(later.iloc[:, i])
+            more = np.append(more[np.isfinite(more)], [low, high]).astype(float)
+            ranges[i] = float(more.min()), float(more.max()), count + more.size - 2, type_
         self._dataframe = isinstance(X, pd.DataFrame)
         if classifier:
             self.classes_ = net.classes_
@@ -508,6 +514,13 @@ class _TreeMix(BaseEstimator):
             model = self.models_[name]
             if name.startswith("trees"):
                 rows = _trees(df, self._categorical, self._decimals, model.pandas_categorical)
+                if name == "trees" and "network" not in self.models_:
+                    pre.ranges_ = getattr(self, "_ranges", {})
+                    counts = pre._range_counts(len(rows))
+                    if counts is not None:
+                        for i in pre.numeric_idx_:
+                            pre._count_range(counts, i, rows[str(i)].to_numpy())
+                        pre._warn_range(counts, len(rows))
                 return self._tree_prediction(model, rows)
             model.set_params(device=self.device)
             return model.predict_proba(X) if self._task == "classification" else model.predict(X)
@@ -564,7 +577,8 @@ class _TreeMix(BaseEstimator):
                           names=self.feature_names_in_.tolist(), categorical=self._categorical,
                           dataframe=self._dataframe, dates=self._dates, decimals=self._decimals,
                           validation_mark=getattr(self, "_validation_mark", None), levels={},
-                          blank_share=getattr(self, "_blank_share", {}))
+                          blank_share=getattr(self, "_blank_share", {}),
+                          ranges=getattr(self, "_ranges", {}))
             if hasattr(self, "classes_"):
                 dtype = self.classes_.dtype
                 stored.update(classes=self.classes_.tolist(),
@@ -597,6 +611,7 @@ class _TreeMix(BaseEstimator):
             mix._validation_mark = stored.get("validation_mark")
             mix._dates = stored["dates"]
             mix._decimals = stored["decimals"]
+            mix._ranges = {int(i): v for i, v in stored.get("ranges", {}).items()}
             mix._blank_share = {int(i): v for i, v in stored.get("blank_share", {}).items()}
             mix._categorical, mix._dataframe = stored["categorical"], stored["dataframe"]
             if "classes" in stored:

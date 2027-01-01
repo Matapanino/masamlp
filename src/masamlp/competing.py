@@ -50,7 +50,7 @@ from masamlp.survival import (
     time_of_auc,
     warn_of_gaps,
 )
-from masamlp.utils.notices import once, warn
+from masamlp.utils.notices import once, unrepeated, warn
 from masamlp.utils.validation import (
     as_sample_weight,
     as_table,
@@ -389,8 +389,9 @@ class CompetingRisks(BaseEstimator):
         causes = self.causes_
         y = as_survival_target(y, causes)
         total = 0.0
+        said: set[str] = set()
         for cause, est in zip(causes, self.estimators_, strict=True):
-            with once(set(), f"for the cause {cause}"):
+            with once(said, f"for the cause {cause}"):
                 total -= est.evaluate(X, _only(y, cause))
         return total
 
@@ -453,7 +454,8 @@ class CompetingRisks(BaseEstimator):
         least[np.searchsorted(steps, tied)] = self._least[: len(tied)]
         place = np.searchsorted(steps, times, side="right")
         place = np.broadcast_to(place, (len(X), place.shape[-1]))
-        outputs = [est._outputs(X) for est in self.estimators_]
+        with unrepeated():
+            outputs = [est._outputs(X) for est in self.estimators_]
         each = np.empty((len(X), len(outputs), place.shape[1]))
         left = np.empty(place.shape)
         size = max(len(outputs), *(out.shape[1] for out, _ in outputs)) * max(len(steps), 1)

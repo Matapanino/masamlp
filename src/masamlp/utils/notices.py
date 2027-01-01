@@ -10,6 +10,19 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from types import FrameType
 
+validating: ContextVar[bool] = ContextVar("validating", default=False)
+
+
+@contextmanager
+def validation_rows() -> Iterator[None]:
+    """Rows held out in fit may deliberately come after all the training rows."""
+    token = validating.set(True)
+    try:
+        yield
+    finally:
+        validating.reset(token)
+
+
 _PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 _said: ContextVar[tuple[set[str], str] | None] = ContextVar("said", default=None)
 _line: ContextVar[tuple[str, int] | None] = ContextVar("line", default=None)

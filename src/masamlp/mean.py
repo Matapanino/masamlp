@@ -16,6 +16,7 @@ from sklearn.utils.metaestimators import available_if
 from masamlp.classifier import MasaClassifier
 from masamlp.core.serialization import _MANIFEST, reading, replacing
 from masamlp.regressor import MasaRegressor
+from masamlp.utils.notices import unrepeated
 
 
 class _FittedPredictions:
@@ -92,10 +93,11 @@ class FittedMean(_FittedPredictions):
 
     def _mean(self, method: str, X: Any) -> np.ndarray:
         total = 0.0
-        for model, weight in zip(self.models_, self.weights_, strict=True):
-            if weight:
-                values = getattr(model, method)(X)
-                total += weight * values.astype(np.float64)
+        with unrepeated():
+            for model, weight in zip(self.models_, self.weights_, strict=True):
+                if weight:
+                    values = getattr(model, method)(X)
+                    total += weight * values.astype(np.float64)
         return total.astype(values.dtype)
 
     @available_if(lambda self: hasattr(self, "classes_"))

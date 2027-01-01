@@ -45,7 +45,7 @@ from masamlp.sklearn import (
 )
 from masamlp.survival import GAPS, MasaSurvival
 from masamlp.treemix import _TreeMix
-from masamlp.utils.notices import once, warn
+from masamlp.utils.notices import once, unrepeated, validation_rows, warn
 from masamlp.utils.random import as_seed
 from masamlp.utils.validation import (
     as_sample_weight,
@@ -95,14 +95,16 @@ class CrossFitted(_FittedPredictions):
     @available_if(lambda self: hasattr(self, "classes_"))
     def predict_proba(self, X: Any) -> np.ndarray:
         """The mean of the class probabilities of all estimators."""
-        return np.mean([est.predict_proba(X) for est in self.estimators_], axis=0)
+        with unrepeated():
+            return np.mean([est.predict_proba(X) for est in self.estimators_], axis=0)
 
     def predict(self, X: Any) -> np.ndarray:
         """The mean of the predictions of all estimators, or the class that is most probable
         by the mean of their probabilities."""
         if hasattr(self, "classes_"):
             return self.classes_[np.argmax(self.predict_proba(X), axis=1)]
-        return np.mean([est.predict(X) for est in self.estimators_], axis=0)
+        with unrepeated():
+            return np.mean([est.predict(X) for est in self.estimators_], axis=0)
 
     def out_of_fold(self, predict: Callable[[Any, np.ndarray], Any]) -> np.ndarray:
         """Any other out-of-fold prediction, one for every row of ``X``, as
@@ -115,7 +117,8 @@ class CrossFitted(_FittedPredictions):
         With a DataFrame ``X``, take ``X.iloc[rows]``."""
         parts = []
         for est, (_, held) in zip(self.estimators_, self.splits_, strict=True):
-            parts.append(np.asarray(predict(est, held)))
+            with validation_rows():
+                parts.append(np.asarray(predict(est, held)))
             if parts[-1].shape[:1] != (len(held),):
                 raise ValueError(
                     f"predict was asked about {len(held)} rows and returned an array of the "
@@ -350,12 +353,12 @@ def cross_fit(
                 f"on in {checkpoint_dir}"
             ) from err
         done.append(i)
-        with once(said, f"fold {i}"):
+        with once(said, f"fold {i}"), validation_rows():
             pred = est.predict(take[held]) if classes is None else est.predict_proba(take[held])
         preds[i] = pred
         scored = slice(None) if weight is None else weight[held] > 0
         rows = held[scored]
-        with once(said, f"fold {i}"):
+        with once(said, f"fold {i}"), validation_rows():
             scores[i] = est._score_rows(
                 take[rows], _targets(est, y, rows), pred[scored], _score_weight(scoring, rows)
             )

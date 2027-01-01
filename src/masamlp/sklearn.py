@@ -134,7 +134,7 @@ from masamlp.models import (
 )
 from masamlp.models.realmlp import RealMLPNet
 from masamlp.models.retrieval import move_corpus
-from masamlp.utils.notices import unrepeated, warn
+from masamlp.utils.notices import unrepeated, validation_rows, warn
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import (
     as_list,
@@ -787,7 +787,7 @@ class BaseMasaModel(BaseEstimator):
                     each.fit(X)
 
         def transform(data):
-            with unrepeated():
+            with unrepeated(), validation_rows():
                 numbers, codes = pre.transform(data)
                 if alternatives:
                     # Even one-hot columns can differ between scalers. Keep each block intact.
@@ -1101,7 +1101,8 @@ class BaseMasaModel(BaseEstimator):
                     quantile_bins[key] = quantile_ple_bins(block, n_bins)
                 elif key not in quantile_bins:
                     indices = list(range(x_num.shape[1])) if embedded_idx is None else embedded_idx
-                    quantile_bins[key] = explicit_ple_bins(ple_bins, pre, X, indices)
+                    with validation_rows():
+                        quantile_bins[key] = explicit_ple_bins(ple_bins, pre, X, indices)
                 params["_ple_bins"] = quantile_bins[key]
             if self.model == "tabm" and (
                 params.get("variant", "mini") == "full"

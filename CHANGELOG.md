@@ -8,6 +8,11 @@ New:
   network reads the training median in every such row, so the predictions looked normal and were far worse. The
   warning appears from 20 rows on, if that many blanks in a row cannot be chance, and for validation rows too. Models
   saved before do not have it until you fit them again.
+- A prediction now warns when many rows lie beyond the largest or smallest number (or date) of a column in `fit`, as
+  after a change of the unit or for later dates. It needs 5% of the rows, at least ten, and more than chance allows,
+  and names the column. Validation rows do not warn. `TreeMix` counts the rows of `eval_set` as seen, because its
+  refits learned from them. Models saved before do not have it until you fit them again. See [Rows beyond the range of
+  training](docs/validation.md#rows-beyond-the-range-of-training).
 
 ## 0.24 (unreleased)
 

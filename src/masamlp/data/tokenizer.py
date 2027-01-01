@@ -77,9 +77,7 @@ class FieldTokenizer(TabularPreprocessor):
                 self.columns_.append(self._fit_categorical(df.iloc[:, i]))
                 continue
             values = self._numeric(df, i)
-            self.columns_.append(self._fit_numeric(values))
-            if (share := 1 - np.isfinite(values).mean()) < 1:
-                self.blank_share_[i] = float(share)
+            self.columns_.append(self._fit_numeric(values, df, i))
         for i in self.numeric_idx_:
             # Digits hold at most four decimals of a second.
             if self.dtypes_[i] == "timedelta64[ns]" and self.columns_[i]["kind"] != "digits":
@@ -124,9 +122,11 @@ class FieldTokenizer(TabularPreprocessor):
             "missing": missing,
         }
 
-    def _fit_numeric(self, values: np.ndarray) -> dict[str, Any]:
+    def _fit_numeric(self, values: np.ndarray, df: pd.DataFrame, i: int) -> dict[str, Any]:
         present = np.isfinite(values)
         seen = values[present]
+        if seen.size:
+            self._record_range(df, i, seen)
         distinct = np.unique(seen)
         spec: dict[str, Any] = {"missing": bool((~present).any())}
         # A vocabulary the rows can support: about sqrt(n) values per slot.
@@ -178,6 +178,7 @@ class FieldTokenizer(TabularPreprocessor):
 
     def transform(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         df = self._transform_frame(X)
+        counts = self._range_counts(len(df))
         slots, numbers = [], []
         for i, spec in enumerate(self.columns_):
             if spec["kind"] == "category":
@@ -187,6 +188,8 @@ class FieldTokenizer(TabularPreprocessor):
                 known = level >= 0
             else:
                 values = self._numeric(df, i)
+                if counts is not None:
+                    self._count_range(counts, i, values)
                 present = known = np.isfinite(values)
                 read = {**spec, "edges": self.edges_[i]} if i in self.edges_ else spec
                 level = _level(read, np.where(present, values, 0.0))
@@ -208,6 +211,7 @@ class FieldTokenizer(TabularPreprocessor):
                 missing = len(observed) + 1 if spec["missing"] else 0
                 slots.append(np.where(present, np.where(known, code, 0), missing))
         n = df.shape[0]
+        self._warn_range(counts, n)
         codes = np.stack(slots, axis=1) if slots else np.zeros((n, 0))
         block = np.stack(numbers, axis=1) if numbers else np.zeros((n, 0))
         return block.astype(np.float32), codes.astype(np.int64, copy=False)
@@ -297,6 +301,7 @@ class FieldTokenizer(TabularPreprocessor):
             "dates": self.dates_,
             "decimal_categories": self.decimal_categories_,
             "blank_share": self.blank_share_,
+            "ranges": self.ranges_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,

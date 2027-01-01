@@ -25,7 +25,7 @@ from masamlp.core.metrics import evaluate_metric
 from masamlp.presets import realmlp_td_params
 from masamlp.regressor import MasaRegressor
 from masamlp.sklearn import MEMBER_PARAM_KEYS, BaseMasaModel
-from masamlp.utils.notices import warn
+from masamlp.utils.notices import validation_rows, warn
 from masamlp.utils.validation import as_target, eval_target
 
 
@@ -175,7 +175,8 @@ class _RealPack(BaseEstimator):
         if self.selection == "top-k":
             chosen = sorted(usable, key=lambda j: (sign * results[j].best_score, j))[: self.top_k]
         else:
-            chosen = self._greedy(candidates, pairs[0], metric, sign, usable, rows)
+            with validation_rows():
+                chosen = self._greedy(candidates, pairs[0], metric, sign, usable, rows)
 
         self.candidates_ = candidates
         self.selected_indices_ = chosen

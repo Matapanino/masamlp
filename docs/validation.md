@@ -258,6 +258,11 @@ With classes there was no rule: the log loss was lower on 10 of 18 tables and mo
 
 So fit again as soon as you have the targets of rows with the new values.
 
+A prediction warns when at least 5% of its rows (and ten) are above the largest or below the smallest value that `fit`
+saw in a column of numbers or dates, and so many cannot be chance. It names the column: if the values are a surprise,
+look at the unit first, such as cents instead of euros. Rows that belong together, such as several visits of one
+person, can lead to it as well. The rows that a fit holds out, and those of `eval_set`, do not warn.
+
 ## Start from a fitted model
 
 ```python

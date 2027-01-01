@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from masamlp.utils.notices import warn
+from masamlp.utils.notices import validating, warn
 from masamlp.utils.validation import as_table, object_numbers
 
 # 2024-01-31, 31.1.2024, 1/31/2024 or 1/31/24, with or without a time.
@@ -514,6 +514,7 @@ class TabularPreprocessor:
     held_: dict[int, str] = {}
     # Before 0.25, a column of numbers that arrives blank was not noticed.
     blank_share_: dict[int, float] = {}
+    ranges_: dict[int, tuple[float, float, int, str]] = {}
     steps_: list[list[tuple[np.ndarray, np.ndarray]]] = []
     # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
     # of two known ones.
@@ -610,7 +611,7 @@ class TabularPreprocessor:
             finite = col[np.isfinite(col)]
             self.medians_[j] = np.median(finite) if finite.size else 0.0
             if finite.size and j < len(self.numeric_idx_):
-                self.blank_share_[self.numeric_idx_[j]] = 1 - finite.size / len(col)
+                self._record_range(df, self.numeric_idx_[j], finite)
         num = self._impute(num)
         self.common_idx_ = [
             j for j, i in enumerate(self.numeric_idx_)
@@ -658,10 +659,12 @@ class TabularPreprocessor:
         n_num, n_cat = self.transform_width()
         x_num = np.empty((len(df), n_num), dtype=np.float32)
         x_cat = np.empty((len(df), n_cat), dtype=np.int64)
+        counts = self._range_counts(len(df))
         # Some rows at a time: a step needs several float64 copies of what it works on.
         for start in range(0, len(df), _ROWS_AT_ONCE):
             rows = slice(start, start + _ROWS_AT_ONCE)
-            x_num[rows], x_cat[rows] = self._transform(df.iloc[rows])
+            x_num[rows], x_cat[rows] = self._transform(df.iloc[rows], counts, len(df))
+        self._warn_range(counts, len(df))
         return x_num, x_cat
 
     def _set_steps(self) -> None:
@@ -673,8 +676,24 @@ class TabularPreprocessor:
             exact = not self.same_values_ or j >= len(self.numeric_idx_) or j in self.common_idx_
             self.steps_.append([(x, ranks) if exact else _flat_steps(x, ranks) for x in sides])
 
-    def _transform(self, df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    def _transform(
+        self, df: pd.DataFrame, counts: np.ndarray | None, rows: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
         num = self._matrix(df)
+        if counts is not None:
+            # Count in memory order first. In a single block these upper bounds often
+            # rule out every column without having to read a wide array column by column.
+            numbers = num[:, :len(self.numeric_idx_)]
+            if len(df) == rows:
+                bounds = [self.ranges_.get(i, (-np.inf, np.inf))[:2] for i in self.numeric_idx_]
+                low, high = np.asarray(bounds).T
+                below = (numbers < low).sum(axis=0, dtype=np.int32)
+                above = (numbers > high).sum(axis=0, dtype=np.int32)
+                columns = np.flatnonzero(np.maximum(below, above) >= max(10, 0.05 * len(df)))
+            else:
+                columns = range(len(self.numeric_idx_))
+            for j in columns:
+                self._count_range(counts, self.numeric_idx_[j], numbers[:, j])
         missing = np.where(np.isfinite(num[:, self.missing_pos_]), -1.0, 1.0)
         num = self._impute(num)
         common = num[:, self.common_idx_] if self.common_idx_ else None
@@ -838,7 +857,7 @@ class TabularPreprocessor:
         self.categorical_idx_ = sorted(cat_idx)
         self.numeric_idx_ = [i for i in range(df.shape[1]) if i not in cat_idx]
         dtypes = list(df.dtypes)
-        self.dates_, self.held_ = [], {}
+        self.dates_, self.held_, self.ranges_ = [], {}, {}
         for i in self.numeric_idx_:
             dtype = dtypes[i]
             if dtype.kind == "O":
@@ -863,6 +882,82 @@ class TabularPreprocessor:
             self.decimal_categories_ = meta["decimal_categories"]
             self.held_ = {int(i): held for i, held in meta.get("held", {}).items()}
         self.blank_share_ = {int(i): v for i, v in meta.get("blank_share", {}).items()}
+        self.ranges_ = {int(i): v for i, v in meta.get("ranges", {}).items()}
+
+    def _record_range(self, df: pd.DataFrame, i: int, finite: np.ndarray) -> None:
+        kind = _typed(df.iloc[:, i]).dtype.kind if i in self.dates_ else "f"
+        self.blank_share_[i] = 1 - finite.size / len(df)
+        self.ranges_[i] = (float(finite.min()), float(finite.max()), finite.size, kind)
+
+    def _range_counts(self, rows: int) -> np.ndarray | None:
+        if rows < 10 or not self.ranges_ or validating.get():
+            return None
+        return np.zeros((self.n_features_in_, 3), dtype=np.int64)
+
+    def _count_range(self, counts: np.ndarray, i: int, values: np.ndarray) -> None:
+        if i not in self.ranges_:
+            return
+        low, high, _, _ = self.ranges_[i]
+        finite = np.isfinite(values)
+        counts[i, 2] += np.count_nonzero(finite)
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            for side, end, beyond in ((0, low, np.less), (1, high, np.greater)):
+                rounded = np.float32(end)
+                gap = abs(float(np.spacing(rounded)))
+                limit = end + gap if side else end - gap
+                outside = beyond(values, limit) & finite
+                if outside.any():
+                    counts[i, side] += np.count_nonzero(
+                        beyond(values[outside].astype(np.float32), rounded)
+                    )
+
+    def _warn_range(self, counts: np.ndarray | None, rows: int) -> None:
+        if counts is None:
+            return
+        hits = []
+        for i, (low, high, n, kind) in self.ranges_.items():
+            below, above, m = map(int, counts[i])
+            k = max(below, above)
+            if k < 10 or k < 0.05 * rows:
+                continue
+            # If shuffled together, the k most extreme rows would all be prediction
+            # rows with at most this probability, allowing for both ends of every column.
+            if 2 * len(self.numeric_idx_) * (m / (m + n)) ** k >= 1e-6:
+                continue
+            end = high if above > below else low
+            if kind == "M":
+                value = str(np.datetime64(round(end), "s")).removesuffix("T00:00:00")
+            elif kind == "m":
+                try:
+                    value = str(pd.to_timedelta(end, unit="s"))
+                except OverflowError:
+                    value = f"{end / 86400:g} days"
+            else:
+                value = str(end).removesuffix(".0") if end.is_integer() else f"{end:.6g}"
+            share = f"{100 * k / rows:.1f}".removesuffix(".0") + "%"
+            hits.append((k, self.feature_names_in_[i], share, "above" if above > below else "below",
+                         value))
+        if not hits:
+            return
+        hits.sort(key=lambda hit: -hit[0])
+        _, name, share, side, value = hits[0]
+        which = "largest" if side == "above" else "smallest"
+        message = (
+            f"in {share} of the {rows} rows, column {name!r} is {side} its {which} value "
+            f"in `fit` ({value})."
+        )
+        if len(hits) > 1:
+            message += " Also " + " and ".join(
+                f"{name!r} ({share}, {side} {value})" for _, name, share, side, value in hits[1:3]
+            )
+            if len(hits) > 3:
+                message += f", and {len(hits) - 3} more column" + ("s" if len(hits) > 4 else "")
+            message += "."
+        warn(
+            message + " Models know little about such rows: expect a larger loss than in "
+            "validation. If this is a surprise, check the unit of the column",
+            topic="numbers beyond the range of fit",
+        )
 
     def _transform_frame(self, X: Any) -> pd.DataFrame:
         if self.same_values_ or self.fitted_dataframe_:
@@ -1143,6 +1238,7 @@ class TabularPreprocessor:
             "decimal_categories": self.decimal_categories_,
             "held": self.held_,
             "blank_share": self.blank_share_,
+            "ranges": self.ranges_,
             "onehot_ranked": self.onehot_ranked_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,

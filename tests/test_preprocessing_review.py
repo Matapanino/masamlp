@@ -278,7 +278,8 @@ def test_narrow_types_are_fitted_as_they_are():
     assert out[0] < out[1] < out[2]
     # A number that float16 cannot hold is no missing one.
     pre = TabularPreprocessor("standard").fit(x.astype("float16"))
-    assert pre.transform(x.astype(float) * 1e6)[0].max() > 1e5
+    with pytest.warns(UserWarning, match="100% .*column 'v' is above"):
+        assert pre.transform(x.astype(float) * 1e6)[0].max() > 1e5
 
 
 def test_tokenizer_keeps_neighbours():
