@@ -54,6 +54,7 @@ from masamlp.utils.notices import once, warn
 from masamlp.utils.validation import (
     as_sample_weight,
     as_table,
+    check_index_order,
     check_pairs,
     check_rows,
     count_rows,
@@ -119,6 +120,7 @@ class CompetingRisks(BaseEstimator):
         if isinstance(callbacks, dict) and (other := [c for c in callbacks if c not in causes]):
             raise ValueError(f"callbacks has the causes {other}, which are not in {causes}")
         check_rows(X)
+        check_index_order(X, y, sample_weight, survival=True)
         X = as_table(X, same_values=init_model is None or
                      init_model.estimators_[0].preprocessor_.same_values_)
         y, weight = _read(y, sample_weight, causes)
@@ -138,7 +140,10 @@ class CompetingRisks(BaseEstimator):
             X, y, weight, eval_set = estimator._hold_out(X, y, weight)
             estimator = clone(estimator).set_params(validation_fraction=None)
         check_pairs(eval_set, survival=True)
-        sets = [(X_other, as_survival_target(other, causes)) for X_other, other in eval_set or []]
+        sets = []
+        for i, (X_other, other) in enumerate(eval_set or []):
+            check_index_order(X_other, other, valid=i, survival=True)
+            sets.append((X_other, as_survival_target(other, causes)))
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
         _warn_of_rows(y, weight, causes)
@@ -196,6 +201,7 @@ class CompetingRisks(BaseEstimator):
         check_is_fitted(self, "estimators_")
         causes = self.causes_
         self._check_init_model(init_model, causes)
+        check_index_order(X, y, sample_weight, survival=True)
         y, weight = _read(y, sample_weight, causes)
         settings, estimators, said = self.estimator.get_params(deep=False), [], set()
         fitted, given = _what_chose(self.estimators_[0]), _what_chose(self.estimator)

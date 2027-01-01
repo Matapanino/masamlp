@@ -43,7 +43,7 @@ from masamlp.sklearn import (
     _stratified_draw,
     _uneven,
 )
-from masamlp.survival import GAPS
+from masamlp.survival import GAPS, MasaSurvival
 from masamlp.treemix import _TreeMix
 from masamlp.utils.notices import once, warn
 from masamlp.utils.random import as_seed
@@ -51,6 +51,7 @@ from masamlp.utils.validation import (
     as_sample_weight,
     as_table,
     check_consistent_length,
+    check_index_order,
     check_mask,
     check_rows,
 )
@@ -231,6 +232,9 @@ def cross_fit(
     if start is not None:
         estimator._check_init_model(start)
     check_rows(X)
+    check_index_order(
+        X, y, sample_weight, groups=groups, survival=isinstance(estimator, MasaSurvival)
+    )
     X = as_table(X, same_values=start is None or start.preprocessor_.same_values_)
     given, (y, missing) = (y, groups), _read_target(estimator, y)
     X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)

@@ -10,6 +10,55 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
 
+from masamlp.utils.notices import warn
+
+
+def check_index_order(
+    X: Any, y: Any, sample_weight: Any = None, *, valid: int | None = None,
+    survival: bool = False, groups: Any = None,
+) -> None:
+    """Check the original pandas inputs before conversion or splitting loses their labels."""
+    if not isinstance(X, pd.DataFrame | pd.Series):
+        return
+    suffix = "" if valid is None else "_valid"
+    prefix = "" if valid is None else f"eval_set[{valid}]: "
+    x = "X" + suffix
+
+    def check(value: Any, name: str) -> None:
+        if not isinstance(value, pd.DataFrame | pd.Series):
+            return
+        left, right = X.index, value.index
+        try:
+            if len(left) != len(right) or left.equals(right):
+                return
+            if not left.is_unique or not right.is_unique:
+                return
+            order = right.get_indexer(left)
+            # Unused categories can differ even when the labels are in the same order.
+            if (order < 0).any() or np.array_equal(order, np.arange(len(order))):
+                return
+            # Lookup can be asymmetric, e.g. strings in a DatetimeIndex or points in intervals.
+            if (left.get_indexer(right) < 0).any():
+                return
+        except Exception:
+            # Index labels can be unhashable or incomparable. This is only a hint.
+            return
+        name += suffix
+        warn(
+            f"{prefix}{x} and {name} have the same index labels in another order. "
+            f"Rows are matched by position. If the order is wrong, use "
+            f"{name} = {name}.loc[{x}.index]. If it is right, use "
+            f"{name} = {name}.set_axis({x}.index) so the indexes agree."
+        )
+
+    if survival and isinstance(y, tuple) and len(y) in (2, 3):
+        for part, name in zip(y, ("start", "time", "event")[-len(y):], strict=True):
+            check(part, name)
+    else:
+        check(y, "y")
+    check(sample_weight, "sample_weight")
+    check(groups, "groups")
+
 
 def as_list(value: Any) -> Any:
     """``value`` as JSON returns it: arrays and tuples as lists. A set becomes a list in

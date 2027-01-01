@@ -142,6 +142,7 @@ from masamlp.utils.validation import (
     as_table,
     as_target,
     check_consistent_length,
+    check_index_order,
     check_pairs,
     check_rows,
     eval_target,
@@ -720,7 +721,8 @@ class BaseMasaModel(BaseEstimator):
             cycle_ends(self.lr_scheduler, self.n_epochs)
         if not is_solved(self.model):  # which has no epochs, as the error below says
             resolve_snapshots(self.snapshots, self.lr_scheduler, self.n_epochs)
-        check_pairs(eval_set, survival=not (is_classifier(self) or is_regressor(self)))
+        survival = not (is_classifier(self) or is_regressor(self))
+        check_pairs(eval_set, survival=survival)
         k = self._fold_count(eval_set, checkpoint_dir)
         if self.snapshots is not None and self.epoch_selection == "ensemble" and self.n_ens > 1:
             raise ValueError("snapshots gives every member epochs of its own; it needs "
@@ -735,6 +737,7 @@ class BaseMasaModel(BaseEstimator):
                 raise ValueError("ple_bins cannot be given with init_model, which has its own")
         seed_everything(self.random_state)
         check_rows(X)
+        check_index_order(X, y, sample_weight, survival=survival)
         X = as_table(X, same_values=init_model is None or init_model.preprocessor_.same_values_)
         y_arr = self._read_target(y)
         # Only this call to fit repeats a mixture. A later fit chooses its own.
@@ -891,6 +894,7 @@ class BaseMasaModel(BaseEstimator):
             if len(pair) not in (2, 3):
                 raise ValueError(f"eval_set[{i}] must be (X, y) or (X, y, sample_weight)")
             check_rows(pair[0])
+            check_index_order(*pair, valid=i, survival=survival)
             xe_num, xe_cat = transform(pair[0])
             ye, we = eval_target(pair, self._read_target(pair[1]), i)
             check_consistent_length(xe_num.shape[0], ye)

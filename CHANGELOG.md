@@ -17,6 +17,9 @@ New:
 - `eval_set=[(X_valid, y_valid, w_valid)]` gives [weights to the validation rows](docs/parameters.md#weights-of-validation-rows).
   They count in the metrics, the best epoch, early stopping, `snapshots` and RealPack.
 - `TreeMixClassifier` and `TreeMixRegressor` take `sample_weight`.
+- A warning when `X` and `y`, or `X` and the weights or groups, have the same index labels in another order, as after
+  sorting only one of them. Rows are still matched by position. See "The order of rows" in
+  [the guide](docs/parameters.md#preprocessing-and-numeric-embeddings).
 
 Guide:
 

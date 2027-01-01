@@ -624,8 +624,11 @@ column in `categorical_features`. As a category, 1.50 is 1.5 in every kind of ta
 their digits. Text finds a number that is written in the same way, `"1.5"`, and after a `fit` on
 `decimal.Decimal` also `"1.50"`.
 
-**The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. The index
-of a Series is not compared with that of the table, so sort both alike first: `y = y.loc[X.index]`.
+**The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. If `X` was sorted or
+shuffled and `y` was not, the model learns noise. `fit`, `refit` and `cross_fit` warn when two pandas objects have the
+same index labels in another order. They do not reorder anything. If the order is wrong, use `y = y.loc[X.index]`. If it
+is right, as when you shuffled a whole table and built `y` anew, `y = y.set_axis(X.index)` ends the warning. It needs
+an index without duplicates on both sides, so it cannot see every mistake.
 
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a

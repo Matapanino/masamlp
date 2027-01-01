@@ -43,6 +43,7 @@ from masamlp.utils.validation import (
     as_table,
     as_target,
     check_consistent_length,
+    check_index_order,
     check_rows,
     regression_target,
     row_weights,
@@ -219,6 +220,7 @@ class _TreeMix(BaseEstimator):
         holds out rows with their weights for selection and refitting.
         """
         check_rows(X)
+        check_index_order(X, y, sample_weight)
         target = as_target if self._task == "classification" else regression_target
         X, y = as_table(X), target(y)
         if self._task == "classification" and (
@@ -251,6 +253,7 @@ class _TreeMix(BaseEstimator):
                 w, wv = w[train], w[held]
         else:
             valid, yv, wv = _one_pair(eval_set)
+            check_index_order(valid, yv, wv, valid=0)
             valid, yv = as_table(valid), target(yv)
             if (w is None) != (wv is None):
                 raise ValueError(
