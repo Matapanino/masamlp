@@ -27,6 +27,8 @@ Documentation:
   categories with many levels](docs/parameters.md#with-catboost-for-categories-with-many-levels).
 - How to return a [list of labels that holds the true one](docs/parameters.md#a-list-of-labels-that-holds-the-true-one)
   for 90% of the new rows of every class, instead of a single label.
+- Events that are only known to lie between two visits: why the middle of the two is a better time than the day of the
+  finding, and [what it costs](docs/survival.md#limits).
 
 ## 0.24 (unreleased)
 

@@ -148,8 +148,13 @@ with `snapshots`, two of them were 0.7% better than one and four were 1.0% bette
   them early on, if rows enter late: `fit` warns [if that can matter](#rows-that-enter-late).
 - Censoring must not tell anything about the event beyond what the columns do. The weights of
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
-- Events that a row can have several times are not supported, nor are times that are only
-  known to lie between two visits.
+- Events that a row can have several times are not supported.
+- An event may only be known to lie between two visits, such as a failure found at an inspection.
+  Give the middle of the two as its time, not the day on which it was found, and the last visit as
+  the time of a row without an event. On 24 made-up problems with 2,000 rows, the squared error of
+  the survival curves with the day of the finding was 1.5 times that with the middle when the gaps
+  between visits were a quarter of the median time, and 2.3 times when they were as long as it.
+  The middle costs something too: its error was 1.2 and 1.6 times that with the exact times.
 - The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the
   `RealPack` estimators.
 
