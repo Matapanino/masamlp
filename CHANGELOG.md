@@ -90,6 +90,8 @@ Guide:
 - [A range for each prediction](docs/parameters.md#a-range-for-each-prediction) of a regressor that holds about 90% of
   new rows, in a few lines and with any model: 90.6% on average on 25 public tables. Two more networks can make the
   ranges wider where the target varies more, and shorter elsewhere.
+- [The mean of several fits](docs/parameters.md#the-mean-of-several-fits) of `TreeMixClassifier`: what two, four and
+  eight gain, and how to tell where it is worth the time. Four had 2.1% less log loss on average on 37 public tables.
 - When to mark [missing numbers](docs/parameters.md#preprocessing-and-numeric-embeddings) for a network: if they are
   missing because of what they would have been.
 - [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).

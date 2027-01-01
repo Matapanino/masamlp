@@ -2093,6 +2093,34 @@ estimator predicts the same as that code with the same `random_state`, and with 
 - **Not in it:** soft labels and several target columns. A `class_weight` in `network_params` or `tree_params` weights only that model,
   and the shares are still chosen by the loss without it.
 
+### The mean of several fits
+
+If you have four times the time, for training and for predictions, fit the classifier four times. Each seed draws
+validation rows of its own:
+
+```python
+import numpy as np
+from masamlp import TreeMixClassifier
+
+fits = [TreeMixClassifier(validation_fraction=0.25, random_state=seed).fit(X, y) for seed in range(4)]
+proba = np.mean([mix.predict_proba(X_test) for mix in fits], axis=0)
+labels = fits[0].classes_[proba.argmax(axis=1)]
+```
+
+On 37 public tables with up to 1,600 rows for `fit`, the log loss of this mean was 2.1% lower than that of one fit on
+average (1.1% in the median), and lower on every table. Two fits gained 1.4%, eight 2.4%.
+
+It pays most where the classes are easy to tell apart. To find out, compare the validation loss of the first fit with
+the log loss of a model that only knows the share of each class:
+
+```python
+share = np.unique(y, return_counts=True)[1] / len(y)
+easy = list(fits[0].validation_scores_.values())[-1] < -0.5 * (share * np.log(share)).sum()
+```
+
+Where `easy` was true (12 tables), four fits gained 4.7% on average (2.8% in the median), elsewhere 0.9% (0.8%). Eight
+in place of four gained another 0.7% and 0.1%. We have not measured this with more rows, or for numbers.
+
 ## Reference-implementation options
 
 Each switch below reproduces one choice of a model's reference implementation.
