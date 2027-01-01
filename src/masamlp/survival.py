@@ -1,4 +1,4 @@
-"""MasaSurvival: right-censored survival times."""
+"""MasaSurvival: right- or interval-censored survival times."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from masamlp.core.objectives import (
     BaseObjective,
     CoxPartialLikelihood,
     GroupedHazard,
+    IntervalHazard,
     transform_members,
 )
 from masamlp.core.survival import (
@@ -61,8 +62,39 @@ _ROWS_OF_A_LEVEL = 30_000
 _BY_HEART = 0.95
 
 
+def interval_times(lower: Any, upper: Any) -> np.ndarray:
+    """The ``y`` of :class:`MasaSurvival` for events that are only known to lie between two times.
+
+    ``lower`` is the last time at which a row had not had its event, and ``upper`` the first at
+    which it had: two visits, say, or 0 and the first visit. Infinity or a missing value in
+    ``upper`` stands for an event that was not seen, and two equal times for one that is known
+    exactly. Times count from 0. Returns a structured array with these two fields, one entry
+    per row, which can be indexed and split like any other."""
+    columns = []
+    for name, values in (("lower", lower), ("upper", upper)):
+        check_mask(values)
+        x = _numbers(values, name)
+        if x.ndim != 1 and not (x.ndim == 2 and x.shape[1] == 1):
+            raise ValueError(f"{name} must be one column")
+        if (x < 0).any():
+            raise ValueError(f"{name} times must not be negative")
+        columns.append(x.reshape(-1))
+    lower, upper = columns
+    if len(lower) != len(upper):
+        raise ValueError("lower and upper must have the same length")
+    if not len(lower):
+        raise ValueError("expected at least one row")
+    if not np.isfinite(lower).all():
+        raise ValueError("lower must contain finite times")
+    if (lower > upper).any():
+        raise ValueError("lower must not be later than upper")
+    y = np.empty(len(lower), dtype=[("lower", "f8"), ("upper", "f8")])
+    y["lower"], y["upper"] = lower, np.where(np.isnan(upper), np.inf, upper)
+    return y
+
+
 class MasaSurvival(BaseMasaModel):
-    """Tabular deep learning for times until an event, some of them right-censored.
+    """Tabular deep learning for right- or interval-censored times.
 
     ``y`` is a tuple ``(time, event)``, an array or DataFrame with these two columns, or a
     structured array with a boolean and a numeric field, as scikit-survival uses. The event
@@ -70,6 +102,13 @@ class MasaSurvival(BaseMasaModel):
     scikit-learn's cross-validation cannot split a tuple; it needs one of the other forms.
     If rows were not watched from time 0 on, give the start of their observation before the
     time: ``(start, time, event)``. All times count from the same 0.
+
+    If an event is only known to lie between two visits, give :func:`interval_times`, with
+    ``objective="hazard"``. The steps of the curves are then at times of visits, a row counts as
+    under observation until the visit that found its event, and the metrics are
+    ``"survival_nll"`` and ``"c_index"``, over the pairs in which one event was surely first.
+    A metric of your own gets the middle of the interval (or the last visit), the event, and
+    both ends, as four columns.
 
     ``objective``:
 
@@ -260,7 +299,10 @@ class MasaSurvival(BaseMasaModel):
     # Fitting
     # ------------------------------------------------------------------ #
     def _read_target(self, y: Any) -> np.ndarray:
-        return as_survival_target(y)
+        target = as_survival_target(y)
+        if target.shape[1] == 4 and self.objective == "cox":
+            raise ValueError('interval_times needs objective="hazard"')
+        return target
 
     def _setup_target(
         self,
@@ -295,7 +337,12 @@ class MasaSurvival(BaseMasaModel):
         for name in ("brier_coefficient", "mixture_alpha"):
             if any((params or {}).get(name) for params in (self.model_params, *members)):
                 raise ValueError(f"{name} is for classes, not for MasaSurvival")
+        self._intervals = y.shape[1] == 4
+        if self._intervals:
+            self._check_interval_metrics()
         if init_model is not None:
+            if self._intervals or getattr(init_model, "_intervals", False):
+                raise ValueError("init_model cannot be used with interval_times")
             if init_model.objective != self.objective:
                 raise ValueError("init_model was fitted with other values of ['objective']")
             learned = self.objective != "cox"  # one output per interval
@@ -316,6 +363,10 @@ class MasaSurvival(BaseMasaModel):
             # rows at high risk leave first. "cox" has no factors to learn, only a grid.
             fewest, most = (5, 30) if self.objective == "cox" else (2, 6)
             self._n_intervals = n_intervals or max(fewest, min(most, events // 10))
+            if self._intervals:
+                self._curve = PopulationCurve.from_intervals(y[seen], rows[2], self._n_intervals)
+                # All rows enter at zero, so follow-up can only decrease: no gaps.
+                return IntervalHazard(self._curve.hazard), self._curve.pack(y)
             self._curve = PopulationCurve.fit(*rows, self._n_intervals, entry=late)
         else:  # its outputs are factors in these intervals
             self._n_intervals, cuts = init_model._n_intervals, init_model._curve.cuts
@@ -423,6 +474,8 @@ class MasaSurvival(BaseMasaModel):
         return X, y, weight, [(X_held, self._as_given(held))]
 
     def _as_given(self, y: np.ndarray) -> np.ndarray:
+        if y.shape[1] == 4:
+            return interval_times(*y[:, 2:].T)
         return y[:, [2, 0, 1]] if y.shape[1] == 3 else y  # the start comes first outside
 
     def _apart(self, sides: Iterable[tuple[np.ndarray, np.ndarray]]) -> str | None:
@@ -432,7 +485,7 @@ class MasaSurvival(BaseMasaModel):
         late = held_late = ended = 0
         follow, chance = np.zeros((2, 2)), 0.0  # of all rows and of those held out, by the gap
         for train, held in sides:
-            if train.shape[1] < 3 or not (held[:, 2:] > 0).any():
+            if train.shape[1] != 3 or not (held[:, 2:] > 0).any():
                 continue
             rows = np.concatenate([train, held])
             steps = np.diff(np.unique(rows[:, [0, 2]]))
@@ -511,7 +564,17 @@ class MasaSurvival(BaseMasaModel):
         return y[:, 1]
 
     def _encode_eval_target(self, y: np.ndarray) -> np.ndarray:
+        if y.shape[1] == 4:
+            self._check_interval_metrics()
         return y
+
+    def _check_interval_metrics(self) -> None:
+        spec = self.eval_metric
+        for item in spec if isinstance(spec, list | tuple) else [spec]:
+            if isinstance(item, IntegratedBrier) or isinstance(item, str) and item in (
+                "ibs", "ipa", "auc"
+            ):
+                raise ValueError("ibs, ipa and auc need rows with (time, event)")
 
     def _default_metric_name(self) -> str:
         return "survival_nll"
@@ -832,12 +895,12 @@ class MasaSurvival(BaseMasaModel):
 
     def score(self, X: Any, y: Any) -> float:
         """Harrell's concordance index of :meth:`predict`."""
-        return self._c_index(X, as_survival_target(y))
+        return self._c_index(X, self._read_target(y))
 
     def _c_index(self, X: Any, y: np.ndarray) -> float:
         self._warn_of_times(count_rows(X), None)
         risk = mean_log_odds(self._cumulative_hazard(X))
-        return concordance_index(y[:, 0], y[:, 1], risk, entries(y))
+        return ConcordanceIndex()(y, risk)
 
     def evaluate(
         self, X: Any, y: Any, metric: str = "survival_nll", times: Any = None
@@ -870,7 +933,9 @@ class MasaSurvival(BaseMasaModel):
             if metric not in ("ibs", "ipa"):
                 raise ValueError('times is for "ibs", "ipa" and "auc" only')
             times = check_rising(np.atleast_1d(times))
-        y = as_survival_target(y)
+        y = self._read_target(y)
+        if y.shape[1] == 4 and metric in ("ibs", "ipa", "auc"):
+            raise ValueError(f"{metric} needs rows with (time, event)")
         if count_rows(X) != len(y):
             raise ValueError(f"X has {len(X)} rows and y has {len(y)}")
         if metric == "c_index":
@@ -919,6 +984,8 @@ class MasaSurvival(BaseMasaModel):
         self, y: np.ndarray, output: np.ndarray, *, warn_late: bool
     ) -> np.ndarray:
         """Log likelihood per row and inner member, before conditioning on entry."""
+        if y.shape[1] == 4:
+            return self._curve.interval_log_likelihood(y, output)
         time, event = y.T[:2]
         first = np.searchsorted(self._curve.times, time)
         died = (event > 0) & (first < len(self._curve.times))  # after the last, nothing is known
@@ -952,10 +1019,13 @@ class MasaSurvival(BaseMasaModel):
         arrays = {**vars(self._curve), "n_intervals": self._n_intervals}
         if self._log_base is not None:
             arrays["log_base"] = self._log_base
+        if getattr(self, "_intervals", False):
+            arrays["intervals"] = True
         np.savez(folder / _CURVES, **arrays)
 
     def _load_files(self, folder: Path) -> None:
         with np.load(folder / _CURVES) as stored:
+            self._intervals = "intervals" in stored
             names = ("times", "total", "cuts", "ends", "watched")
             self._curve = PopulationCurve(*map(stored.get, names), int(stored["few"]))
             self._log_base = stored["log_base"] if "log_base" in stored else None
@@ -1059,11 +1129,16 @@ def _numbers(values: Any, what: str) -> np.ndarray:
         raise ValueError(f"{what} must be numbers: {err}") from err
 
 
-def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
-    """Any accepted form of right-censored times as a float64 ``(n, 2)`` array of the time
+def as_survival_target(y: Any, causes: Sequence[float] | None = None) -> np.ndarray:
+    """Right-censored times as a float64 ``(n, 2)`` array of the time
     and the event (0 or one of ``causes``). If a row came under observation after time 0, a
-    third column holds when each did: last, so that nothing takes it for the time."""
+    third column holds when each did. For interval censoring the first two columns
+    describe follow-up; columns three and four are the original bounds."""
     if isinstance(y, tuple) and len(y) in (2, 3):
+        if any(
+            isinstance(x, np.ndarray) and x.dtype.names == ("lower", "upper") for x in y
+        ):
+            raise ValueError("interval_times cannot be combined with a start of observation")
         *start, time, event = y
     elif isinstance(y, pd.DataFrame) and y.shape[1] in (2, 3):
         *start, time, event = (y.iloc[:, i] for i in range(y.shape[1]))
@@ -1072,6 +1147,16 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
         y = np.asarray(y)
         if y.dtype.names is not None:
             flags = [name for name in y.dtype.names if y.dtype[name].kind == "b"]
+            if not flags and {"lower", "upper", "start"}.issubset(y.dtype.names):
+                raise ValueError("interval_times cannot be combined with a start of observation")
+            if not flags and y.dtype.names == ("lower", "upper"):
+                if causes is not None:
+                    raise ValueError("CompetingRisks needs (time, event), not interval_times")
+                times = interval_times(y["lower"], y["upper"])
+                lower, upper = times["lower"], times["upper"]
+                seen = np.isfinite(upper)
+                middle = lower + (np.where(seen, upper, lower) - lower) / 2
+                return np.column_stack([middle, seen, lower, upper])
             if len(y.dtype.names) not in (2, 3) or len(flags) != 1:
                 raise ValueError(
                     "a structured y needs one boolean field (the event) and one numeric field "
@@ -1095,6 +1180,7 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
         raise ValueError("y has 0 rows, expected at least one row")
     if not (np.isfinite(time) & (time >= 0)).all():
         raise ValueError(f"times must be finite and not negative, and {order} in y")
+    causes = (1,) if causes is None else causes
     known = "1" if tuple(causes) == (1,) else f"one of causes={list(causes)}"
     try:
         event = np.asarray(event, dtype=np.float64).reshape(-1)
@@ -1104,7 +1190,8 @@ def as_survival_target(y: Any, causes: Sequence[float] = (1,)) -> np.ndarray:
         raise ValueError(
             f"events must be 0 (censored) or {known}, and {order} in y; got {others[0]:g}. If "
             "that is another way in which a row can end, do not make it 0: name all of them in "
-            "the causes of CompetingRisks"
+            "the causes of CompetingRisks. If it is the later of two times between which the event "
+            "lies, give y=interval_times(earlier, later)"
         )
     if len(time) != len(event):
         raise ValueError(f"y has {len(time)} times and {len(event)} events")

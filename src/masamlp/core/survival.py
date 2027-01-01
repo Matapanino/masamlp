@@ -1,4 +1,4 @@
-"""Right-censored survival times: the curves of the training rows, and the metrics.
+"""Censored survival times: the curves of the training rows, and the metrics.
 
 A target is an ``(n, 2)`` array: the time, and 1 if the event happened then or 0 if the row
 was only observed until then (censored). At a common time events come before censoring, so a
@@ -81,6 +81,66 @@ def censoring_curve(
     return times[at], np.cumprod(later[at] / (later[at] + censored[at]))
 
 
+def interval_bounds(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Open left ends, including for an exact event at zero."""
+    lower, upper = y[:, 2:].T
+    return np.where(lower == upper, np.nextafter(lower, -np.inf), lower), upper
+
+
+def _turnbull(
+    lower: np.ndarray, upper: np.ndarray, weight: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The times of the steps of Turnbull's curve, and how much weight of events each gets.
+
+    Only where the left end of a row is followed directly by the right end of a row does the
+    largest likelihood have a step. Each round of the EM algorithm gives the weight of a row to
+    the steps within its interval, as the last round shared them out, and every two rounds
+    show where the next ones lead (SQUAREM, Varadhan and Roland 2008). It stops where the log
+    likelihood per row is less than 1e-6 from its largest value, or after a number of rounds
+    that keeps the time to seconds: long before that, what is left is less than the error that
+    the curve has because its rows are a sample."""
+    left, right = np.unique(lower), np.unique(upper)
+    before = left[np.maximum(left.searchsorted(right) - 1, 0)]  # the last left end
+    inner = (before < right) & np.diff(before, prepend=-np.inf).astype(bool)
+    left, right = before[inner], right[inner]
+    m, event = len(right), np.isfinite(upper)
+    first, end = left.searchsorted(lower), right.searchsorted(upper, "right")
+    size = np.bincount(first[event], weight[event], m)
+    if not (end[event] == first[event] + 1).all():
+        # Rows with the same steps are one.
+        rows, at = np.unique(first * (m + 1) + end, return_inverse=True)
+        total, died = np.bincount(at, weight), np.bincount(at, weight * event)
+        first, end = rows // (m + 1), rows % (m + 1)
+
+        def share(p: np.ndarray, size: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            until = np.r_[0.0, np.cumsum(p)]
+            inside = np.maximum(until[end] - until[first], 1e-100)
+            ratio = size / inside
+            ratio = np.bincount(first, ratio, m + 1) - np.bincount(end, ratio, m + 1)
+            return np.maximum(np.cumsum(ratio[:-1]), 0.0), inside
+
+        total /= total.sum()
+        p = np.full(m, 1.0 / m)
+        for _ in range(int(np.clip(1.5e8 / len(lower), 500, 10_000))):
+            ratio, inside = share(p, total)
+            if ratio.max() < 1.0 + 1e-6:  # which bounds what the likelihood can still gain
+                break
+            once = p * ratio
+            twice = once * share(once, total)[0]
+            step, bend = once - p, twice - 2.0 * once + p
+            p_old, p = p, twice / twice.sum()
+            if (far := np.linalg.norm(step)) > (turn := np.linalg.norm(bend)) > 0.0:
+                far /= turn
+                there = np.maximum(p_old + 2.0 * far * step + far**2 * bend, 0.0)
+                ratio, reached = share(there / there.sum(), total)
+                if total @ np.log(reached) >= total @ np.log(inside):
+                    there = there * ratio
+                    p = there / there.sum()
+        size = p * share(p, died)[0]
+    some = size > 1e-6 * weight.sum() / m
+    return right[some], size[some]
+
+
 @dataclass(frozen=True)
 class PopulationCurve:
     """The Kaplan-Meier curve of all training rows together, as a cumulative hazard H0: it
@@ -105,6 +165,8 @@ class PopulationCurve:
         n_intervals: int,
         cuts: np.ndarray | None = None,
         entry: np.ndarray | None = None,
+        *,
+        observed: tuple[np.ndarray, float] | None = None,
     ) -> PopulationCurve:
         """Every interval gets the same share of the events, as far as equal times allow,
         because an interval says as much about the hazard as it has events. Or the intervals
@@ -117,6 +179,8 @@ class PopulationCurve:
         at = events > 0
         times, events, outlived = times[at], events[at], (censored + later)[at]
         one = 1.0 if weight is None else float(np.mean(weight, dtype=np.float64))  # row
+        if observed is not None:  # of the rows themselves, where an event is shared out
+            time, one = observed
         if entry is not None:
             order = np.argsort(entry)
             size = np.ones(len(entry)) if weight is None else weight[order].astype(np.float64)
@@ -145,6 +209,60 @@ class PopulationCurve:
         ends = np.searchsorted(times, cuts, side="right")
         few = min(10, -(-len(time) // 2))
         return cls(times, np.cumsum(sizes), cuts, ends, watched, few)
+
+    @classmethod
+    def from_intervals(
+        cls, y: np.ndarray, weight: np.ndarray | None, n_intervals: int
+    ) -> PopulationCurve:
+        """Turnbull's curve for :func:`interval_times`: that of Kaplan and Meier, with the weight
+        of an event shared out over the steps within its interval. A row was under observation
+        until the visit that found its event."""
+        lower, upper = interval_bounds(y)
+        w = np.ones(len(y)) if weight is None else weight.astype(np.float64)
+        t, counts = _turnbull(lower, upper, w)
+        left = ~np.isfinite(upper)
+        return cls.fit(
+            np.r_[t, lower[left]],
+            np.r_[np.ones(len(t)), np.zeros(left.sum())],
+            np.r_[counts, w[left]],
+            n_intervals,
+            observed=(np.where(left, lower, upper), float(w.mean())),
+        )
+
+    def bounds(self, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Steps outlived and reached. As for exact events, use the next step if
+        the validation interval falls entirely between steps."""
+        lower, upper = interval_bounds(y)
+        left = self.times.searchsorted(lower, "right")
+        right = self.times.searchsorted(upper, "right")
+        # A row without follow-up contributes nothing even with events at zero.
+        left = np.where((lower == 0) & np.isinf(upper), 0, left)
+        right = np.minimum(len(self.times), np.maximum(left + 1, right))
+        return left, np.where(np.isfinite(upper), right, left)
+
+    def interval_log_likelihood(self, y: np.ndarray, factors: np.ndarray) -> np.ndarray:
+        """Per member, keeping the interval increment separate from earlier exposure."""
+        left, right = self.bounds(y)
+        total = np.r_[0., self.total]
+        before = self.within(total[left])
+        inside = self.within(total[right]) - before
+        size = total[right] - total[left]
+        jump = (factors @ inside[:, :, None])[:, :, 0]
+        share = -np.expm1(-jump) / np.where(size > 0, size, 1.)[:, None]
+        log = np.log(np.maximum(share, _TINY))
+        lived = (factors @ before[:, :, None])[:, :, 0]
+        return np.where(size[:, None] > 0, log, 0.) - lived
+
+    def pack(self, y: np.ndarray) -> np.ndarray:
+        """Only the first and last intervals may be covered in part."""
+        left, right = self.bounds(y)
+        first = np.minimum(self.ends.searchsorted(left, "right"), len(self.ends) - 1)
+        last = np.maximum(first, self.ends.searchsorted(right))
+        total, starts = np.r_[0., self.total], self._starts
+        lived = total[left] - starts[first]
+        head = total[np.minimum(right, self.ends[first])] - total[left]
+        tail = total[right] - starts[last]
+        return np.column_stack([first, lived, head, last, tail])
 
     @property
     def seen(self) -> float:
@@ -443,6 +561,11 @@ class SurvivalNLL(BaseMetric):
             if not event.any():
                 raise UndefinedMetricError("the partial likelihood needs an event")
             return float(np.mean(event * (_log_at_risk(time, y_pred, None) - y_pred)))
+        if y_true.shape[1] == 4:
+            increments = np.diff(y_pred, axis=1, prepend=0.)
+            base = self.curve.hazard
+            factor = np.divide(increments, base, out=np.zeros_like(increments), where=base > 0)
+            return -float(self.curve.interval_log_likelihood(y_true, factor[:, None]).mean())
         interval, lived, step = self.curve.locate(time, event).T
         lived, factor = self._lived(y_pred, interval, lived)
         died = step > 0
@@ -482,6 +605,20 @@ class ConcordanceIndex(BaseMetric):
 
     def __call__(self, y_true: np.ndarray, y_pred: np.ndarray) -> float:
         risk = y_pred if y_pred.ndim == 1 else mean_log_odds(y_pred.astype(np.float64))
+        if y_true.shape[1] == 4:
+            lower, upper = interval_bounds(y_true)
+            event = np.isfinite(upper)
+            # Pair event ends with left ends only. Remove event-event pairs
+            # counted by the ordinary sweep, including its risk tie correction.
+            t, r = upper[event], risk[event]
+            flags = np.ones(len(t))
+            pairs, won = _ordered_pairs(
+                np.r_[t, lower], np.r_[flags, np.zeros(len(lower))], np.r_[r, risk]
+            )
+            extra, wins = _ordered_pairs(t, flags, r) if len(t) else (0, 0.)
+            if pairs == extra:
+                raise UndefinedMetricError("the concordance index needs a surely earlier event")
+            return float((won - wins) / (pairs - extra))
         return concordance_index(y_true[:, 0], y_true[:, 1], risk, entries(y_true))
 
 

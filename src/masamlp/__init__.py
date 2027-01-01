@@ -33,7 +33,7 @@ from masamlp.presets import (
 )
 from masamlp.realpack import RealPackClassifier, RealPackRegressor, realpack_search_space
 from masamlp.regressor import MasaRegressor
-from masamlp.survival import MasaSurvival
+from masamlp.survival import MasaSurvival, interval_times
 from masamlp.treemix import TreeMixClassifier, TreeMixRegressor
 
 __version__ = "0.25.0.dev0"
@@ -42,6 +42,7 @@ __all__ = [
     "MasaRegressor",
     "MasaClassifier",
     "MasaSurvival",
+    "interval_times",
     "CompetingRisks",
     "RealPackClassifier",
     "RealPackRegressor",

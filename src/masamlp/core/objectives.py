@@ -330,6 +330,30 @@ class GroupedHazard(BaseObjective):
         return probability.mean(dim=1) if probability.ndim == 3 else probability
 
 
+class IntervalHazard(GroupedHazard):
+    """One event can span several factors. Divide its probability by the
+    population hazard in that span, as for a single step in GroupedHazard."""
+
+    def per_sample_loss(self, y_true: Tensor, raw_pred: Tensor) -> Tensor:
+        first, lived, head, last, tail = y_true.split(1, dim=1)
+        base = torch.from_numpy(self.base_hazard).to(raw_pred.device)
+        k = torch.arange(len(base), device=raw_pred.device)
+        exposure = torch.where(k < first, base, (k == first) * lived)
+        inside = torch.where(k < last, base, (k == last) * tail)
+        inside = torch.where(k <= first, (k == first) * head, inside)
+        above = F.relu(raw_pred - _MAX_LOG)
+        raw = torch.where(above > 0, _MAX_LOG, raw_pred)
+        factor = raw.exp()
+        cost = (exposure * factor * (1 + above)).sum(1)
+        # A censored row needs a finite logsumexp too, for its gradient.
+        event = inside.sum(1) > 0
+        mass = torch.where(event[:, None], inside, 1.0)
+        share = mass / mass.sum(1, keepdim=True)
+        mean = torch.logsumexp(raw + share.log(), 1)
+        jump = (inside * factor).sum(1)
+        return cost - torch.where(event, mean + _log_share(jump), 0.0)
+
+
 class CoxPartialLikelihood(BaseObjective):
     """Cox partial likelihood within the batch, ties after Breslow. ``y`` holds the time, as a
     rank that float32 can tell from the others, the event (0 or 1) and the row's weight,
@@ -453,7 +477,7 @@ _OBJECTIVE_REGISTRY: dict[str, type[BaseObjective]] = {
 
 # These score every row on its own, so the rows of several ensemble members can share
 # a call. A custom objective, or a subclass of these, may compare the rows of a batch.
-ROWWISE_OBJECTIVES = frozenset([*_OBJECTIVE_REGISTRY.values(), GroupedHazard])
+ROWWISE_OBJECTIVES = frozenset([*_OBJECTIVE_REGISTRY.values(), GroupedHazard, IntervalHazard])
 
 
 def get_objective(name: str, **kwargs: object) -> BaseObjective:
