@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -72,62 +73,85 @@ def check_index_order(
         )
 
 
+def _equal(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two vectors agree, floats of two sizes in the smaller one."""
+    if a.dtype != b.dtype:
+        floats = a.dtype.kind == b.dtype.kind == "f"
+        # As objects, because a common type would round integers above 2**53.
+        kind = min(a.dtype, b.dtype, key=lambda t: t.itemsize) if floats else object
+        a, b = a.astype(kind), b.astype(kind)
+    return np.array_equal(a, b)
+
+
 def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
     """Check the original training rows, never just a fold or a refit's joined table."""
     if in_group():
         return
-    try:
-        # Before regression_target rounds Decimals or NumPy turns mixed labels into text.
-        y = np.asarray(y, dtype=object if isinstance(y, list | tuple) else None)
-        if y.ndim == 2 and y.shape[1] == 1:
-            y = y[:, 0]
-        if y.ndim != 1 or len(y) < 30 or len(X) != len(y) or (y == y[0]).all():
-            return
-        frame = isinstance(X, pd.DataFrame)
-        listed = isinstance(X, list | tuple)
-        width = len(X[0]) if listed else X.shape[1]
-        first = y[:30] == y[0] if classifier else y[:30]
-    except Exception:
-        return
-
+    listed = isinstance(X, list | tuple)
     labels = None
     found = []
-    for i in range(width):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # old NumPy, when text meets numbers
         try:
+            # Before regression_target rounds Decimals or NumPy turns mixed labels into text.
+            y = np.asarray(y, dtype=object if isinstance(y, list | tuple) else None)
+            if y.ndim == 2 and y.shape[1] == 1:
+                y = y[:, 0]
+            if y.ndim != 1 or len(y) < 30 or len(X) != len(y):
+                return
+            other = np.flatnonzero(y != y[0])
+            if not len(other):
+                return
+            # A few rows of both sides of y rule out nearly every column, also in a table
+            # that is sorted by y or has a target of many zeros.
+            rows = np.unique(np.r_[:15, other[:15]])
             if listed:
-                sample = np.asarray([row[i] for row in X[:30]], dtype=object)
+                head = [X[row] for row in rows]
             else:
-                col = X.iloc[:, i].array if frame else X[:, i]
-                sample = np.asarray(col[:30])
-            # A renaming must preserve which rows belong to the first class.
-            if not np.array_equal(sample == sample[0] if classifier else sample, first):
-                continue
-            if listed:
-                col = np.asarray([row[i] for row in X], dtype=object)
-            if pd.isna(col).any():
-                continue
-            if classifier and labels is None:
-                labels = pd.factorize(y)[0]
-            # First-occurrence codes agree exactly for a bijection. With unique
-            # labels any ID would qualify, so require literal equality then.
-            if classifier and labels.max() + 1 < len(y):
-                match = np.array_equal(pd.factorize(col)[0], labels)
-            else:
-                # NumPy promotes integers beside floats, losing units above 2**53.
-                values = np.asarray(col)
-                if values.dtype != y.dtype:
-                    match = np.array_equal(values.astype(object), y.astype(object))
-                else:
-                    match = np.array_equal(values, y)
-            if match:
-                found.append(repr(X.columns[i]) if frame else f"X[:, {i}]")
+                head = X.iloc[rows] if isinstance(X, pd.DataFrame) else X[rows]
+            width = len(head[0]) if listed else head.shape[1]
         except Exception:
-            # Unhashable or incomparable cells must not prevent a fit.
-            continue
+            return
+
+        def column(table, i):
+            if listed:
+                return np.asarray([row[i] for row in table], dtype=object)
+            return np.asarray(table.iloc[:, i].array if hasattr(table, "iloc") else table[:, i])
+
+        for i in range(width):
+            try:
+                few = column(head, i)
+                # Another name for each class keeps the rows of the first class together.
+                alike = (
+                    np.array_equal(few == few[0], y[rows] == y[0])
+                    if classifier
+                    else _equal(few, y[rows])
+                )
+                if not alike:
+                    continue
+                if classifier and labels is None:
+                    labels = pd.factorize(y)[0]
+                    if len(y) - np.bincount(labels).max() < 3:
+                        return  # any sparse column can hit one or two rows
+                col = column(X, i)
+                # First-occurrence codes agree exactly for a bijection. With unique
+                # labels any ID would qualify, so require literal equality then.
+                if classifier and labels.max() + 1 < len(y):
+                    match = np.array_equal(pd.factorize(col)[0], labels)
+                else:
+                    match = _equal(col, y)
+                if match:
+                    found.append(i)
+            except Exception:
+                # Unhashable or incomparable cells must not prevent a fit.
+                continue
     if found:
-        what = "matches y one to one" if classifier else "equals y"
+        names = [repr(X.columns[[i]].tolist()[0]) if hasattr(X, "columns") else f"X[:, {i}]"
+                 for i in found[:5]]
+        more = f" and {len(found) - 5} more" if len(found) > 5 else ""
+        what = "one to one with y" if classifier else "equal to y"
         warn(
-            f"Possible target in X: {', '.join(found)} {what} in every row. "
+            f"Possible target in X: {', '.join(names)}{more}, {what} in every row. "
             "Remove the target from X before fitting. If this is intentional and the value "
             "is available at prediction time, ignore this warning."
         )

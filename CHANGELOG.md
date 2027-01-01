@@ -11,6 +11,7 @@ Before you upgrade:
   that came from rows drawn by their target (8%). Drawn by another column, the average was the same, and the worst
   table had 15% more. To score without weights, split the table yourself and pass `eval_set=[(X_valid, y_valid)]`.
   In `cross_fit`, a metric of your own without a `sample_weight` argument does the same.
+- Three new warnings (below) can appear. If you turn warnings into errors, try this version first.
 
 New:
 
@@ -21,8 +22,8 @@ New:
   one of them, also if the table was split since. Rows are still matched by position. See "The order of rows" in
   [the guide](docs/parameters.md#preprocessing-and-numeric-embeddings).
 - A warning when a column of `X` holds the target itself, or the same classes under other names.
-- A warning when TreeMix predicts the rows of its `eval_set`. It trains on them in the end, so a score on them is too
-  good.
+- A warning when TreeMix predicts the whole table of its `eval_set`. It trains on these rows in the end, so a score on
+  them is too good.
 
 Guide:
 

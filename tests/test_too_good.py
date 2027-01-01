@@ -1,5 +1,6 @@
 """Warnings about judging a model on answers it has seen."""
 
+import json
 import pickle
 import warnings
 from decimal import Decimal
@@ -151,6 +152,7 @@ def test_decimal_target_before_conversion_to_float():
     y = [Decimal(i) / 10 for i in range(60)]
     x = pd.DataFrame({"amount": y})
     assert "amount" in notices(lambda: mlp.MasaRegressor(**SMALL).fit(x, y))[0]
+    assert "amount" in notices(lambda: mix(False, validation_fraction=0.25).fit(x, y))[0]
 
 
 def test_one_integer_lost_in_float_conversion():
@@ -160,3 +162,102 @@ def test_one_integer_lost_in_float_conversion():
     x = y.astype(np.int64).reshape(-1, 1)
     y[-1], x[-1, 0] = 2**53, 2**53 + 1
     assert not notices(lambda: check_target_column(x, y, classifier=False))
+
+
+def target_notices(x, y, classifier):
+    from masamlp.utils.validation import check_target_column
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        check_target_column(x, y, classifier=classifier)
+    assert all("target in X" in str(w.message) for w in caught), [str(w.message) for w in caught]
+    return [str(w.message) for w in caught]
+
+
+@pytest.mark.parametrize("kinds", [("float32", "float64"), ("float64", "float32")])
+def test_a_copy_in_another_precision(kinds):
+    y = np.arange(90) / 7
+    x = np.column_stack([np.arange(90) ** 2, y])
+    assert len(target_notices(x.astype(kinds[0]), y.astype(kinds[1]), False)) == 1
+    x[40, 1] += 0.01
+    assert not target_notices(x.astype(kinds[0]), y.astype(kinds[1]), False)
+
+
+@pytest.mark.parametrize("classifier", [False, True])
+def test_columns_that_start_alike_are_not_read_whole(classifier, monkeypatch):
+    y = np.where(np.arange(3000) < 1500, 0.0, 1.0 + np.arange(3000) % 2)
+    x = np.zeros((3000, 50), dtype="float32")
+    x[2000:, 1:] = 1
+    sizes = []
+    for owner, name in ((np, "array_equal"), (pd, "factorize")):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda a, *args, real=real, **kw: (
+            sizes.append(len(a)), real(a, *args, **kw))[1])
+    assert not target_notices(x, y, classifier)
+    assert max(sizes) <= 30
+
+
+def test_two_rows_of_a_rare_class_match_by_chance():
+    y = (np.arange(60) % 30 == 7).astype(int)
+    x = np.column_stack([y, np.arange(60)])
+    assert not target_notices(x, y, True)
+    y[20] = x[20, 0] = 1
+    assert len(target_notices(x, y, True)) == 1
+
+
+def test_names_in_the_message():
+    y = np.arange(40) % 2
+    x = pd.DataFrame(np.column_stack([y] * 8), columns=np.arange(8))
+    message, = target_notices(x, y, True)
+    assert "0, 1, 2, 3, 4 and 3 more" in message
+
+
+def test_targets_and_tables_of_other_kinds():
+    y = pd.Series(np.arange(60) % 3)
+    x = pd.DataFrame(dict(a=y, b=np.arange(60)))
+    assert len(target_notices(x, y.to_frame(), True)) == 1
+    holes = x.assign(hole=pd.Series(["u", pd.NA] * 30, dtype=object),
+                     day=pd.Timestamp("2026-01-01"))
+    assert len(target_notices(holes, y, True)) == 1
+    assert len(target_notices([[1, 0.5 * i] for i in range(60)], [0.5 * i for i in range(60)],
+                              False)) == 1
+    words = np.array([["a", "1"], ["b", "2"]] * 30)
+    assert not target_notices(words, np.arange(60) / 7, False)
+    ids = np.arange(60)
+    assert not target_notices(pd.DataFrame({"id": ids}), ids * 2, True)  # all labels differ
+    assert not target_notices(x, np.column_stack([y, y]), True)
+
+
+def test_refit_rows_with_text_and_dates(tmp_path):
+    rng = np.random.default_rng(5)
+    x = pd.DataFrame(dict(
+        number=rng.normal(size=120), count=rng.integers(9, size=120),
+        text=rng.choice(["u", "v"], 120), group=pd.Categorical(rng.choice(["p", "q"], 120)),
+        day=pd.Timestamp("2026-01-01") + pd.to_timedelta(np.arange(120), unit="D"),
+    ))
+    y = x.number.to_numpy()
+    model = mix(False).fit(x[:80], y[:80] + 1, eval_set=[(x[80:], y[80:] + 1)])
+    assert len(notices(lambda: model.predict(x[80:]))) == 1
+    for name, value in (("text", "v"), ("group", "q"), ("number", 0.0)):
+        other = x[80:].copy()
+        other.iloc[3, other.columns.get_loc(name)] = value
+        if not other.equals(x[80:]):
+            assert not notices(lambda table=other: model.predict(table))
+    model.save_model(tmp_path / "mix")
+    file = next((tmp_path / "mix").glob("*.json"))
+    stored = json.loads(file.read_text())
+    del stored["validation_mark"]  # as 0.24 saved it
+    file.write_text(json.dumps(stored))
+    old = type(model).load_model(tmp_path / "mix")
+    assert not notices(lambda: old.predict(x[80:]))
+
+
+@pytest.mark.parametrize("change", [lambda x: x.to_numpy(), lambda x: x.astype("float32")])
+def test_refit_rows_in_other_types(change):
+    rng = np.random.default_rng(6)
+    x = pd.DataFrame(dict(a=rng.normal(size=120), b=rng.integers(9, size=120), c=1e300))
+    model = mix(False).fit(x[:80], x.a[:80] * 2, eval_set=[(x[80:], x.a[80:] * 2)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        other = change(x[80:])
+    assert len(notices(lambda: model.predict(other))) == 1

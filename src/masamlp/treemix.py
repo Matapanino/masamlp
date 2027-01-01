@@ -131,9 +131,11 @@ def _fingerprint(X):
             columns = (col for _, col in df.items())
         for col in columns:
             values = col.to_numpy(copy=False)
-            if values.dtype.kind not in "biuf":
+            if values.dtype.kind in "biuf":  # the same for a float32 copy or df.to_numpy()
+                with np.errstate(all="ignore"):
+                    values = values.astype(np.float32)
+            else:
                 values = pd.util.hash_pandas_object(col, index=False).to_numpy()
-            digest.update(values.dtype.str.encode())
             digest.update(np.ascontiguousarray(values))
         return [len(X), digest.hexdigest()]
     except Exception:
@@ -526,9 +528,9 @@ class _TreeMix(BaseEstimator):
         mark = getattr(self, "_validation_mark", None)
         if mark and len(X) == mark[0] and _fingerprint(X) == mark:
             warn(
-                "These are the eval_set rows. TreeMix trained on them in the refits, so a "
-                "score here can be too good. Judge on other rows. validation_scores_ gives "
-                "the losses of the first fits and their mixture before refitting."
+                "X equals the X of the eval_set. If these are the same rows, TreeMix trained on "
+                "them in the refits, and a score here can be too good: judge on other rows. "
+                "validation_scores_ has the losses on them before the refits."
             )
         return total
 
