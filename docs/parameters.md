@@ -1179,9 +1179,44 @@ with four groups on average (1.9% in the median), and at most 3.7% higher.
 - The rows kept away do not train. Each group needs at least 19 of them for 90%, and had 41 or more here.
 - The 90% are an average over rows like those kept away. If rows belong together or are in time order, keep whole
   groups or the latest rows away.
-- Two more fits, for the ends themselves (`objective="quantile"` with `alpha` 0.05 and 0.95), still need the kept rows:
-  without them their ranges held 88% on average and 83% on the worst table. Corrected by these rows, they had a lower
-  score than the four groups on 15 of the 25 tables (1.4% in the median), but 2.8 times as high a score on one.
+
+**A width for each row.** Two more networks, fitted to the ends of the range, tell where the target varies more. Used
+only for the width, they make the ranges shorter at the same share of rows inside. These lines follow the ones above:
+
+```python
+from masamlp import MasaRegressor, realmlp_td_params
+
+edges = [
+    MasaRegressor(
+        **realmlp_td_params("regression"), snapshots="cycle", early_stopping_rounds="cycle",
+        objective="quantile", objective_params={"alpha": a}, validation_fraction=0.25,
+    ).fit(X_fit, y_fit)
+    for a in (0.05, 0.95)
+]
+
+def gap(X):
+    return np.abs(edges[1].predict(X) - edges[0].predict(X))
+
+usual = np.median(gap(X_keep))
+
+def scale(X):                                         # 1 for a usual row, at least 1/2 and at most 2
+    return np.sqrt(np.clip(gap(X) / usual, 0.25, 4)) if usual else 1.0
+
+errors = (np.asarray(y_keep) - model.predict(X_keep)) / scale(X_keep)
+shift = np.array([ends(errors[group == g]) for g in range(4)])
+low, high = pred + scale(X_test) * shift[np.searchsorted(cuts, pred, side="right")].T
+```
+
+On other rows of the same 25 tables, the interval score was 2.9% lower than with the four groups alone (1.9% in the
+median), lower on 23 tables and at most 0.8% higher. Both held 90.4% of new rows on average. In the quarter of the rows
+with the largest `gap`, the four groups alone held 86% and these ranges 89%. The two networks added two thirds to the
+training time.
+
+- Do not take the two networks for the ends themselves. Without the kept rows such ranges held 88% on average and 83%
+  on the worst table. Moved by a shift from these rows, they had 2.8 times the score of the four groups on one table.
+- Two `TreeMixRegressor` with the same objective for network and trees, in place of the two networks, gained 3.2%
+  instead of 2.9% and took twice as long. Two LightGBM fits cost almost nothing and gained 1.8%, but one table got 7.8%
+  worse.
 
 ### MasaSurvival only
 
