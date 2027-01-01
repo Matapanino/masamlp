@@ -354,3 +354,61 @@ def regression_target(values: Any) -> np.ndarray:
         if not np.isfinite(y).all():
             raise ValueError("y contains NaN or infinite values")
     return y
+
+
+def warn_target_scale(
+    y: np.ndarray,
+    valid: np.ndarray,
+    weight: np.ndarray | None = None,
+    scoring: np.ndarray | None = None,
+    *,
+    survival: bool = False,
+) -> None:
+    """Warn if the targets of the first ``eval_set`` cannot be on the scale of training.
+
+    The distribution functions of the two, or those of the distance from the median of
+    training, are at least 0.8 apart. With 20 rows chance does not do that, whatever the
+    distribution. A comparison of quantiles fails on many zeros beside a few large values.
+    """
+    if min(len(y), len(valid)) < 20:
+        return
+    if weight is not None:
+        y = y[weight > 0]
+    if scoring is not None:
+        valid = valid[scoring > 0]
+    if survival:
+        y, valid = y[:, 0], valid[:, 0]
+    if y.ndim == 1:
+        y, valid = y[:, None], valid[:, None]
+
+    def sorted_values(column):
+        values = np.asarray(column, dtype=np.float64)
+        return np.sort(values[np.isfinite(values)])
+
+    def apart(a, b):
+        at = np.concatenate([a, b])
+        gap = a.searchsorted(at, "right") * len(b) - b.searchsorted(at, "right") * len(a)
+        return 10 * int(np.abs(gap).max()) >= 8 * len(a) * len(b)
+
+    for i in range(y.shape[1]):
+        a, b = sorted_values(y[:, i]), sorted_values(valid[:, i])
+        if min(len(a), len(b)) < 20:
+            continue
+        low, middle, high = np.percentile(a, [10, 50, 90])
+        lo, mid, hi = np.percentile(b, [10, 50, 90])
+        if apart(a, b):
+            detail = f"median {mid:.3g} versus {middle:.3g} in training"
+        elif apart(np.sort(np.abs(a - middle)), np.sort(np.abs(b - middle))):
+            detail = (
+                f"10th to 90th percentiles {lo:.3g} to {hi:.3g} versus "
+                f"{low:.3g} to {high:.3g} in training"
+            )
+        else:
+            continue
+        name = "observed times" if survival else "targets"
+        column = f" column {i}" if y.shape[1] > 1 else ""
+        warn(
+            f"The {name} in eval_set[0]{column} differ greatly from training ({detail}). "
+            "Check that both use the same unit and the same transform",
+            topic=f"target scale{column}",
+        )

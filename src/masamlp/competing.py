@@ -58,6 +58,7 @@ from masamlp.utils.validation import (
     check_pairs,
     check_rows,
     count_rows,
+    warn_target_scale,
 )
 
 _VALUES_AT_ONCE = 5_000_000  # of rows x causes (or members) x event times, as float64
@@ -129,6 +130,7 @@ class CompetingRisks(BaseEstimator):
                 "no row is censored, which is the event 0. If another number stands for it, "
                 "change that to 0, and leave it out of causes",
             )
+        given = bool(eval_set)
         fraction = estimator.validation_fraction
         chooses = estimator._selects_epoch()
         if chooses and not eval_set and isinstance(fraction, Real) and 0 < fraction < 1:
@@ -146,6 +148,8 @@ class CompetingRisks(BaseEstimator):
             sets.append((X_other, as_survival_target(other, causes)))
         targets = [other for _, other in sets]
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
+        if given:
+            warn_target_scale(y, targets[0], weight, survival=True)
         _warn_of_rows(y, weight, causes)
         shared, estimators, said = not isinstance(callbacks, dict), [], set()
         # The epochs of all members, the most of the causes before: of all of these causes, and

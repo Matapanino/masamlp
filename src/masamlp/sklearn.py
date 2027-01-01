@@ -134,7 +134,7 @@ from masamlp.models import (
 )
 from masamlp.models.realmlp import RealMLPNet
 from masamlp.models.retrieval import move_corpus
-from masamlp.utils.notices import unrepeated, validation_rows, warn
+from masamlp.utils.notices import in_group, unrepeated, validation_rows, warn
 from masamlp.utils.random import preserve_rng, seed_everything
 from masamlp.utils.validation import (
     as_list,
@@ -147,6 +147,7 @@ from masamlp.utils.validation import (
     check_rows,
     check_target_column,
     eval_target,
+    warn_target_scale,
 )
 
 #: Settings that change how a fit runs but not what it learns: a checkpoint
@@ -746,6 +747,7 @@ class BaseMasaModel(BaseEstimator):
         # Only this call to fit repeats a mixture. A later fit chooses its own.
         refit_weights = vars(self).pop("_refit_weights", None)
         selects_epoch = refit_weights is None and self._selects_epoch()
+        check_scale = bool(eval_set) and not is_classifier(self) and not in_group()
         if selects_epoch and not eval_set and self.validation_fraction is not None:
             if checkpoint_dir is not None and self.random_state is None:
                 raise ValueError(
@@ -918,6 +920,8 @@ class BaseMasaModel(BaseEstimator):
                     weight=we,
                 )
             )
+            if i == 0 and check_scale:
+                warn_target_scale(y_arr, ye, weight, we, survival=survival)
             # Compared after the transform: X[:800] is a new object each time.
             if i == 0 or (watched is None and not selects_epoch):
                 valid = (xe_num, xe_cat, ye)

@@ -1218,3 +1218,23 @@ def test_only_trees_find_decimal_categories_without_a_warning(monkeypatch, tmp_p
         warnings.filterwarnings("error", message=".*no row of column.*")
         got = model.predict_proba(x.assign(c=texts))
         np.testing.assert_array_equal(got, model.predict_proba(x))
+
+
+def test_target_scale_once_before_trees(monkeypatch):
+    X = np.random.default_rng(8).normal(size=(80, 3))
+    y = np.arange(100, 140)
+    fit = lgb.LGBMRegressor.fit
+
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+
+        def count():
+            return sum("same unit" in str(item.message) for item in seen)
+
+        def record(*args, **kwargs):
+            assert count() == 1
+            return fit(*args, **kwargs)
+
+        monkeypatch.setattr(lgb.LGBMRegressor, "fit", record)
+        _model(False, xrfm=False).fit(X[:40], y, eval_set=[(X[40:], y * 100)])
+        assert count() == 1

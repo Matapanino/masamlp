@@ -49,6 +49,7 @@ from masamlp.utils.validation import (
     check_target_column,
     regression_target,
     row_weights,
+    warn_target_scale,
 )
 
 # LightGBM would follow the names of the first two instead of the number that TreeMix sets for
@@ -360,6 +361,8 @@ class _TreeMix(BaseEstimator):
         else:
             if y.ndim != 1 or yv.ndim != 1:
                 raise ValueError("TreeMixRegressor supports only one output")
+            if given:
+                warn_target_scale(y, yv, w, wv)
             yt, target = y, (yv := net._encode_eval_target(yv))
 
         def loss(p):
