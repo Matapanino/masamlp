@@ -1141,7 +1141,7 @@ labels = model.classes_[(proba.cumsum(axis=1) >= 0.5).argmax(axis=1)]
 ```
 
 With `TreeMixClassifier` on 24 public tables whose target was cut into five ordered classes, this had a mean absolute
-error 1.8% below that of the most probable class on average (median 1.2%), and at worst 0.6% above. It gave up 0.16
+error 1.8% below that of the most probable class on average (median 1.2%), and at worst 0.6% above. It gave up 0.17
 points of accuracy on average, and 2.8 at worst. Nothing else is needed for the order: a loss that knows it, four
 yes-or-no models ("above the first class?" and so on), and the average with a regression on the class numbers did not
 reliably give better probabilities.
