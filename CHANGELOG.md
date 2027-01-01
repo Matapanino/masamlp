@@ -92,6 +92,8 @@ Guide:
   ranges wider where the target varies more, and shorter elsewhere.
 - [The mean of several fits](docs/parameters.md#the-mean-of-several-fits) of `TreeMixClassifier`: what two, four and
   eight gain, and how to tell where it is worth the time. Four had 2.1% less log loss on average on 37 public tables.
+- [New groups](docs/validation.md#new-groups): how much too good a score can be if the rows to predict belong to shops or
+  regions that are not in the table, and how to measure it.
 - When to mark [missing numbers](docs/parameters.md#preprocessing-and-numeric-embeddings) for a network: if they are
   missing because of what they would have been.
 - [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).

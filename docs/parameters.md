@@ -2060,10 +2060,11 @@ estimator predicts the same as that code with the same `random_state`, and with 
 
 - **To search over settings**, give whole dictionaries: `{"tree_params": [{"num_leaves": 15}, {"num_leaves": 63}]}`,
   not `tree_params__num_leaves`.
-- **Validation rows are needed**, and are trained on in the end. Rows that belong together, or are in time
-  order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table:
+- **Validation rows are needed**, and are trained on in the end. Judge the mixture on rows that are in neither table:
   on the rows of the `eval_set` its score is too good. `predict`, `predict_proba` and `score` warn if they get this
-  whole table in the same order, but not for a part of it or with other rows beside it.
+  whole table in the same order, but not for a part of it or with other rows beside it. If you will predict
+  [new groups](validation.md#new-groups) or [later days](validation.md#folds-in-time-order), do not draw the rows to
+  judge it at random.
 - **With `validation_fraction=0.25`**, `fit(X, y)` draws them by itself. Tools that give no `eval_set` need
   this, such as `cross_val_score`, or `cross_val_predict` for predictions on rows that did not train. On 62
   public tables, with up to 8,000 rows for `fit`, neither fewer nor more did better: with 0.125 the test loss was

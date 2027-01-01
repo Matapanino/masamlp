@@ -125,7 +125,8 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   To train the four together in one fit, set `n_ens=4, validation_folds=4, restore_best=True,
   ens_mode="vectorized"`. They [share preprocessing](parameters.md#a-validation-fold-per-member)
   and choose their epochs on the rows they predict in `oof_prediction_`.
-- **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side.
+- **Rows that belong together.** `groups=` keeps all rows of a person or a device on one side. What that
+  changes is told [below](#new-groups).
 - **Rows in time order.** Folds from a number, or by `groups=`, also learn from later rows. Take
   [`time_folds`](#folds-in-time-order), which shows as well what to do if you will predict people
   that are not in the table.
@@ -135,6 +136,34 @@ here with a `MasaSurvival` (see [survival.md](survival.md#one-fit-per-fold)).
   its `refit` repeats the settings that it chose. Give either one what `cross_fit`
   got for the fit, such as `sample_weight`, `ple_bins` and `init_model`; `refit` takes no
   `callbacks`.
+
+## New groups
+
+Will you predict shops, regions or people that are not in the table? Then a score on rows drawn at random can be far too
+good, because the model knows other rows of the same groups. Compare it with folds of whole groups:
+
+```python
+import numpy as np
+
+person = np.arange(len(X)) % 25                 # made up: whose row it is
+estimator = MasaClassifier(**params, restore_best=True)
+known = cross_fit(estimator, X, y, cv=5).oof_score_
+new = cross_fit(estimator, X, y, cv=5, groups=person).oof_score_
+```
+
+We trained `TreeMixClassifier` or `TreeMixRegressor` on a part of the groups of 10 public tables, such as states,
+weather stations or kinds of products, with up to 3,000 rows, and predicted the others. On four tables the loss for new
+groups was 15% to 100% higher than for other rows of the known ones. On the other six it was at most 2% higher.
+
+- **The score.** On these four tables the validation loss of random rows was 10% to 50% lower than the loss for new
+  groups. Over all ten it was off by 16% on average, and that of whole groups still by 13%: one draw of a few groups is
+  a matter of luck. So hold out every group once, as above. `cross_fit` does not take a `TreeMixClassifier`. Use
+  `cross_val_score(TreeMixClassifier(validation_fraction=0.25), X, y, groups=person, cv=GroupKFold(5),
+  scoring="neg_log_loss")`, both names from `sklearn.model_selection`.
+- **The fit.** Whole groups as validation rows of the fit itself did not make it better: for new groups the loss was
+  0.5% higher in the median than with random rows, and lower on two tables, on one of them by 10%.
+- **The column that names the group** may stay. Without it the loss for new groups was lower on seven tables, by 4% at
+  most, and 5% higher on one. For known groups it was 3% higher on average, on one table 26%.
 
 ## Folds in time order
 
