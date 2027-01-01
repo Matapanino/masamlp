@@ -34,6 +34,7 @@ Guide:
   `class_weight="balanced"` gave 0.729 and 0.633.
 - [Labels when one error costs more than another](docs/parameters.md#labels-when-one-error-costs-more-than-another),
   from the same probabilities and a table of costs.
+- [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).
 
 ## 0.24 (unreleased)
 

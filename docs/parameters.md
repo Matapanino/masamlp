@@ -161,7 +161,7 @@ Built-in objectives (string values; regression unless noted):
 | Value | Loss |
 |---|---|
 | `"squared_error"` (aliases `"l2"`, `"mse"`) | Squared error — regressor default. |
-| `"mae"` (alias `"l1"`) | Absolute error. |
+| `"mae"` (alias `"l1"`) | Absolute error. Set `eval_metric="mae"` too: epochs are chosen by the RMSE otherwise. Against the default loss, both together lowered the mean absolute error of a RealMLP on 20 of 25 public tables (median 2.5%) and raised it by up to 12%. |
 | `"huber"` | Huber loss with `delta=1.0`; `objective_params={"delta": 2.0}` or an instance, `masamlp.core.objectives.Huber(delta=2.0)`, sets another one. `delta` is on the scale of the training target, standard deviations with `target_standardize=True`. |
 | `"quantile"` | Pinball loss for the median; `objective_params={"alpha": 0.9}` or `masamlp.core.objectives.Quantile(alpha=0.9)` predicts another quantile. The same loss on the original target scale is the default metric of such a fit, `"pinball"` in `evals_result_`. |
 | `"poisson"` | Poisson deviance with log link (predictions come out through `exp`; target standardization is skipped). |
@@ -1973,6 +1973,14 @@ estimator predicts the same as that code with the same `random_state`, and with 
   `eval_set` it needs `eval_set=[(X_valid, y_valid, w_valid)]` on the same scale, because the refits train on
   both tables. The weights count in every fit, in the epochs, the number of trees and the shares.
   An `objective` of your own in `tree_params` gets them only as a third argument, `(y_true, y_pred, weight)`.
+- **If the mean absolute error counts:** the regressor is built for the squared error. You can train two of its models
+  for the absolute one, with `network_params=dict(objective="mae", eval_metric="mae")` and
+  `tree_params=dict(objective="mae")`; the `xrfm` and the shares stay with the squared error. On 25 public tables
+  with up to 5,000 rows for `fit` this lowered the mean absolute error on 21 (median 0.7%, average 2.5%). It was 3.4%
+  higher on a table where 3% of the rows have a target far from all others: such a fit can give up a small group.
+  Compare both on rows of your own.
+- **If the RMSLE counts**, fit on `np.log1p(y)` and take `np.expm1` of the predictions: the RMSLE is the RMSE of these
+  logarithms.
 - **Not in it:** soft labels and several target columns. A `class_weight` in `network_params` or `tree_params` weights only that model,
   and the shares are still chosen by the loss without it.
 
