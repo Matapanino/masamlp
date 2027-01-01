@@ -636,7 +636,9 @@ people leave out when they are high. We blanked 40% of the numbers above the med
 the same on average and lower on three. With 20% of all numbers blanked at random it was higher on 13 of 20 (0.9% in
 the median; one table made the average 1.3% lower). The trees of TreeMix see missing numbers by themselves, so marks
 for its network (`network_params={"numeric_missing": "indicator"}`) gave less there: 1.2% on average in the first case
-(0.2% in the median), nothing on the nine tables, and 15% more loss on one table with random blanks.
+(0.2% in the median), nothing on the nine tables, and 15% more loss on one table with random blanks. An `xrfm` is
+alike: on 20 other tables the marks made its loss 5.4% lower on average in the first case (2.6% in the median), and
+changed nothing on average with random blanks, where one table got 11% worse.
 
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. If `X` was sorted or
 shuffled and `y` was not, the model learns noise. `fit`, `refit` and `cross_fit` warn when the pandas objects among
