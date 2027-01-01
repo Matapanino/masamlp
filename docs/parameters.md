@@ -1131,6 +1131,46 @@ was 20% less, and three tables cost up to 0.3% more.
 | `target_standardize` | `True` | Standardize the target for training; predictions are transformed back, and metrics are computed on the original scale. Skipped for log-link objectives (`"poisson"`). |
 | `clip_predictions` | `False` | Clip predictions to the observed target range (RealMLP-style). |
 
+#### A range for each prediction
+
+To say "between 210 and 290" instead of "250", keep some rows away from every fit and look at the errors there. This
+gives ranges that hold about 90% of new rows, with a width of their own for small and for large predictions:
+
+```python
+import numpy as np
+from sklearn.model_selection import train_test_split
+from masamlp import TreeMixRegressor
+
+X_fit, X_keep, y_fit, y_keep = train_test_split(X, y, test_size=0.2, random_state=0)
+model = TreeMixRegressor(validation_fraction=0.25).fit(X_fit, y_fit)
+
+def ends(errors, outside=0.1):
+    errors, n = np.sort(errors), len(errors)
+    k = max(int((n + 1) * outside / 2), 1)
+    return errors[k - 1], errors[n - k]
+
+pred = model.predict(X_keep)
+cuts = np.quantile(pred, [0.25, 0.5, 0.75])            # four groups, from small to large predictions
+group = np.searchsorted(cuts, pred, side="right")
+errors = np.asarray(y_keep) - pred
+shift = np.array([ends(errors[group == g]) for g in range(4)])
+
+pred = model.predict(X_test)
+low, high = pred + shift[np.searchsorted(cuts, pred, side="right")].T
+```
+
+It works with any regressor. On 25 public tables, with 165 to 1,000 rows kept away, the ranges held 90.6% of new rows
+on average, and 89% to 94% on each table. Ranges of one width for all rows held 90.2%, but only 88% in the quarter with
+the largest predictions. The interval score, which adds a penalty for the rows outside to the width, was 3.2% lower
+with four groups on average (1.9% in the median), and at most 3.7% higher.
+
+- The rows kept away do not train. Each group needs at least 19 of them for 90%, and had 41 or more here.
+- The 90% are an average over rows like those kept away. If rows belong together or are in time order, keep whole
+  groups or the latest rows away.
+- Two more fits, for the ends themselves (`objective="quantile"` with `alpha` 0.05 and 0.95), still need the kept rows:
+  without them their ranges held 88% on average and 83% on the worst table. Corrected by these rows, they had a lower
+  score than the four groups on 15 of the 25 tables (1.4% in the median), but 2.8 times as high a score on one.
+
 ### MasaSurvival only
 
 | Parameter | Default | Meaning |
