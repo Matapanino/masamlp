@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
 
-from masamlp.utils.notices import warn
+from masamlp.utils.notices import in_group, warn
 
 
 def _order_differs(left: pd.Index, right: pd.Index) -> str:
@@ -69,6 +69,67 @@ def check_index_order(
             f"{prefix}{x} and {name} have {what}. Rows are matched by position. If only one of "
             f"them was sorted or shuffled, {repair}. If {name} was made anew from rows in the "
             f"order of {x}, it is right, and {name} = {name}.set_axis({x}.index) ends this warning."
+        )
+
+
+def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
+    """Check the original training rows, never just a fold or a refit's joined table."""
+    if in_group():
+        return
+    try:
+        # Before regression_target rounds Decimals or NumPy turns mixed labels into text.
+        y = np.asarray(y, dtype=object if isinstance(y, list | tuple) else None)
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y[:, 0]
+        if y.ndim != 1 or len(y) < 30 or len(X) != len(y) or (y == y[0]).all():
+            return
+        frame = isinstance(X, pd.DataFrame)
+        listed = isinstance(X, list | tuple)
+        width = len(X[0]) if listed else X.shape[1]
+        first = y[:30] == y[0] if classifier else y[:30]
+    except Exception:
+        return
+
+    labels = None
+    found = []
+    for i in range(width):
+        try:
+            if listed:
+                sample = np.asarray([row[i] for row in X[:30]], dtype=object)
+            else:
+                col = X.iloc[:, i].array if frame else X[:, i]
+                sample = np.asarray(col[:30])
+            # A renaming must preserve which rows belong to the first class.
+            if not np.array_equal(sample == sample[0] if classifier else sample, first):
+                continue
+            if listed:
+                col = np.asarray([row[i] for row in X], dtype=object)
+            if pd.isna(col).any():
+                continue
+            if classifier and labels is None:
+                labels = pd.factorize(y)[0]
+            # First-occurrence codes agree exactly for a bijection. With unique
+            # labels any ID would qualify, so require literal equality then.
+            if classifier and labels.max() + 1 < len(y):
+                match = np.array_equal(pd.factorize(col)[0], labels)
+            else:
+                # NumPy promotes integers beside floats, losing units above 2**53.
+                values = np.asarray(col)
+                if values.dtype != y.dtype:
+                    match = np.array_equal(values.astype(object), y.astype(object))
+                else:
+                    match = np.array_equal(values, y)
+            if match:
+                found.append(repr(X.columns[i]) if frame else f"X[:, {i}]")
+        except Exception:
+            # Unhashable or incomparable cells must not prevent a fit.
+            continue
+    if found:
+        what = "matches y one to one" if classifier else "equals y"
+        warn(
+            f"Possible target in X: {', '.join(found)} {what} in every row. "
+            "Remove the target from X before fitting. If this is intentional and the value "
+            "is available at prediction time, ignore this warning."
         )
 
 

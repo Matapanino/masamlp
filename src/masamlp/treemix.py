@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import warnings
@@ -45,6 +46,7 @@ from masamlp.utils.validation import (
     check_consistent_length,
     check_index_order,
     check_rows,
+    check_target_column,
     regression_target,
     row_weights,
 )
@@ -116,6 +118,26 @@ def _one_pair(eval_set):
     if not is_pair(pair) or (all(map(is_pair, pair)) and getattr(pair[0][0], "ndim", 0) == 2):
         raise ValueError("eval_set needs exactly one (X_valid, y_valid) pair")
     return (*pair, None) if len(pair) == 2 else pair
+
+
+def _fingerprint(X):
+    """Ordered values without the index or column names, one column at a time."""
+    try:
+        digest = hashlib.blake2b(digest_size=8)
+        if isinstance(X, list | tuple):
+            columns = (pd.Series(col, dtype=object) for col in zip(*X, strict=True))
+        else:
+            df = X if isinstance(X, pd.DataFrame) else pd.DataFrame(X, copy=False)
+            columns = (col for _, col in df.items())
+        for col in columns:
+            values = col.to_numpy(copy=False)
+            if values.dtype.kind not in "biuf":
+                values = pd.util.hash_pandas_object(col, index=False).to_numpy()
+            digest.update(values.dtype.str.encode())
+            digest.update(np.ascontiguousarray(values))
+        return [len(X), digest.hexdigest()]
+    except Exception:
+        return None  # e.g. unhashable cells
 
 
 def _take(X, rows):
@@ -222,7 +244,8 @@ class _TreeMix(BaseEstimator):
         check_rows(X)
         check_index_order(X, y, sample_weight)
         target = as_target if self._task == "classification" else regression_target
-        X, y = as_table(X), target(y)
+        X, original = as_table(X), y
+        y = target(y)
         if self._task == "classification" and (
             y.ndim != 1 or (np.issubdtype(y.dtype, np.floating) and np.any(y != np.floor(y)))
         ):
@@ -230,6 +253,8 @@ class _TreeMix(BaseEstimator):
                 "TreeMixClassifier needs a vector of hard class labels. For a target of "
                 "numbers use TreeMixRegressor"
             )
+        check_target_column(X, original, classifier=self._task == "classification")
+        mark = None
         w = None if sample_weight is None else row_weights(sample_weight, len(y), "training")
         given = eval_set is not None
         if eval_set is None:
@@ -255,6 +280,7 @@ class _TreeMix(BaseEstimator):
             valid, yv, wv = _one_pair(eval_set)
             check_index_order(valid, yv, wv, valid=0)
             valid, yv = as_table(valid), target(yv)
+            mark = _fingerprint(valid)
             if (w is None) != (wv is None):
                 raise ValueError(
                     "For the refit, give both sample_weight and eval_set=[(X_valid, y_valid, "
@@ -275,7 +301,9 @@ class _TreeMix(BaseEstimator):
             raise ValueError("xrfm must be 'auto', True or False")
         with unrepeated(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="The argument 'eval_set' is deprecated")
-            return self._fit(X, y, valid, yv, w, wv, given)
+            self._fit(X, y, valid, yv, w, wv, given)
+        self._validation_mark = mark
+        return self
 
     def _fit(self, X, y, valid, yv, w, wv, given):
         lgb = _lightgbm()
@@ -495,6 +523,13 @@ class _TreeMix(BaseEstimator):
                     total += (weight / (1 - k) * pair).astype(np.float64)
             if k:
                 total = (1 - k) * total + k * predict("xrfm_refit")
+        mark = getattr(self, "_validation_mark", None)
+        if mark and len(X) == mark[0] and _fingerprint(X) == mark:
+            warn(
+                "These are the eval_set rows. TreeMix trained on them in the refits, so a "
+                "score here can be too good. Judge on other rows. validation_scores_ gives "
+                "the losses of the first fits and their mixture before refitting."
+            )
         return total
 
     def predict(self, X: Any) -> np.ndarray:
@@ -523,7 +558,7 @@ class _TreeMix(BaseEstimator):
                           params=params, weights=self.weights_, scores=self.validation_scores_,
                           names=self.feature_names_in_.tolist(), categorical=self._categorical,
                           dataframe=self._dataframe, dates=self._dates, decimals=self._decimals,
-                          levels={})
+                          validation_mark=getattr(self, "_validation_mark", None), levels={})
             if hasattr(self, "classes_"):
                 dtype = self.classes_.dtype
                 stored.update(classes=self.classes_.tolist(),
@@ -553,6 +588,7 @@ class _TreeMix(BaseEstimator):
             mix.weights_, mix.validation_scores_ = stored["weights"], stored["scores"]
             mix.feature_names_in_ = np.asarray(stored["names"], dtype=object)
             mix.n_features_in_ = len(mix.feature_names_in_)
+            mix._validation_mark = stored.get("validation_mark")
             mix._dates = stored["dates"]
             mix._decimals = stored["decimals"]
             mix._categorical, mix._dataframe = stored["categorical"], stored["dataframe"]

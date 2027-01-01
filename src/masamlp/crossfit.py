@@ -54,6 +54,7 @@ from masamlp.utils.validation import (
     check_index_order,
     check_mask,
     check_rows,
+    check_target_column,
 )
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
@@ -239,6 +240,8 @@ def cross_fit(
     given, (y, missing) = (y, groups), _read_target(estimator, y)
     X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)
     check_consistent_length(len(X), y)
+    if not isinstance(estimator, MasaSurvival) and not len(missing):
+        check_target_column(X, given[0], classifier=is_classifier(estimator))
     weight = as_sample_weight(sample_weight, len(y))
     classes = None
     if is_classifier(estimator):

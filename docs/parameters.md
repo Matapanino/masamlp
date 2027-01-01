@@ -639,6 +639,9 @@ them have the same index labels in another order, or many of them, as after a sp
 No warning does not mean that the order is right. An index with duplicates, one that was numbered anew, and NumPy
 arrays tell nothing about it.
 
+**The target in `X`.** `fit` and `cross_fit` also warn if a column of `X` equals the target in every row, or names the
+same classes in other words, such as `alive` beside `survived`. It sees only an exact copy.
+
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a
 column, and one of `datetime.date` objects, with `pd.to_datetime` first, and periods with
@@ -1969,7 +1972,8 @@ estimator predicts the same as that code with the same `random_state`, and with 
 - **To search over settings**, give whole dictionaries: `{"tree_params": [{"num_leaves": 15}, {"num_leaves": 63}]}`,
   not `tree_params__num_leaves`.
 - **Validation rows are needed**, and are trained on in the end. Rows that belong together, or are in time
-  order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table.
+  order, need [other splits](validation.md) than a random one. Judge the mixture on rows that are in neither table:
+  on the rows of the `eval_set` its score is too good, and `predict`, `predict_proba` and `score` warn if they get them.
 - **With `validation_fraction=0.25`**, `fit(X, y)` draws them by itself. Tools that give no `eval_set` need
   this, such as `cross_val_score`, or `cross_val_predict` for predictions on rows that did not train. On 62
   public tables, with up to 8,000 rows for `fit`, neither fewer nor more did better: with 0.125 the test loss was

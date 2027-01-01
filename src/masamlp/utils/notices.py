@@ -32,10 +32,19 @@ def unrepeated() -> AbstractContextManager[None]:
     return nullcontext() if _said.get() is not None else once(set(), "")
 
 
+def in_group() -> bool:
+    """Whether an outer call is collecting notices from several steps or fits."""
+    return _said.get() is not None
+
+
 def _outside(frame: FrameType) -> tuple[FrameType, int]:
     """The first caller of ``frame`` outside this package, and how many calls lead there."""
     level = 1
-    while frame.f_back and os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE):
+    while frame.f_back and (
+        os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE)
+        # ClassifierMixin and RegressorMixin delegate score to our predict.
+        or (frame.f_code.co_name == "score" and frame.f_globals.get("__name__") == "sklearn.base")
+    ):
         frame, level = frame.f_back, level + 1
     return frame, level
 

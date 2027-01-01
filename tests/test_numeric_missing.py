@@ -91,7 +91,7 @@ def test_wide_onehot_inputs_warn(monkeypatch):
 
 def test_many_numbers_are_no_reason_to_warn():
     df = pd.DataFrame(np.zeros((40, 2100), dtype=np.float32)).add_prefix("x")
-    df["flag"] = ["yes", "no"] * 20
+    df["flag"] = ["yes", "yes", "no", "no"] * 10
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         MasaClassifier(model="grn", model_params={"d": 4, "n_blocks": 1}, n_epochs=0,
