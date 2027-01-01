@@ -62,7 +62,7 @@ template = MasaClassifier(**{
     "n_epochs": 64, "batch_size": 1024, "eval_metric": "auc", "ens_mode": "vectorized",
 })
 pack = RealPackClassifier(
-    template, n_members=16, top_k=4, selection="greedy",
+    template, n_members=16, top_k=4,
     search_space={
         "learning_rate": loguniform(0.005, 0.05),
         "weight_decay": [0.0, 0.01, 0.03],
@@ -112,9 +112,8 @@ final = pack.refit(X, y)
 ```
 
 The validation rows set the weights of the epochs for each member. The pack averages
-the selected members' mixtures. `selection="top-k"` still ranks members by the score
-of their best epoch. `selection="greedy"` tries each mixture in the average.
-`selection_records_` gives the best epoch and its score in both cases.
+the selected members' mixtures, but still ranks the members by the score of their best
+epoch. `selection_records_` gives that epoch and its score.
 
 ## Refit
 

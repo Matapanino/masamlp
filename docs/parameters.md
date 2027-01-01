@@ -295,28 +295,14 @@ from dataclasses import replace
 import torch
 from masamlp import MasaClassifier
 
-def mixup(batch):
-    other = torch.randperm(len(batch), device=batch.x_num.device)
-    share = torch.rand((), device=batch.x_num.device)
-    x_num = share * batch.x_num + (1 - share) * batch.x_num[other]
-    weight = batch.weight
-    if weight is None:
-        weight = torch.ones(x_num.shape[:-1], device=x_num.device)
-    # Each mixed row appears twice: once per label, weighted by its share.
-    return replace(
-        batch,
-        x_num=torch.cat([x_num, x_num]),
-        x_cat=torch.cat([batch.x_cat, batch.x_cat]),
-        y=torch.cat([batch.y, batch.y[other]]),
-        weight=torch.cat([share * weight, (1 - share) * weight[other]]),
-    )
+def noise(batch):
+    return replace(batch, x_num=batch.x_num + 0.05 * torch.randn_like(batch.x_num))
 
-MasaClassifier(batch_transform=mixup)
+MasaClassifier(batch_transform=noise)
 ```
 
-Neither is a safe default. With `realmlp` on 25 public classification tables, this mixup
-raised the test log loss on 18 (by 7% on average, 0.6% in the median), and noise on the
-inputs made no difference.
+This shows the form, it is not a recommendation: with `realmlp` on 25 public classification tables,
+noise on the inputs made no difference, and [mixup](#mixup) made most of them worse.
 
 Random numbers that `torch` draws on the device of the batch follow `random_state`,
 and a resumed fit draws the same ones. Draw all of them there: with several GPUs, the
@@ -1039,8 +1025,9 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 
 With `label_smoothing=s` the training loss is lowest at `(1 - s) * p + s / n_classes`, not at the
 true probability `p`. This puts a floor on the log loss where the classes are easy to tell apart.
-Both RealMLP presets leave smoothing off for classification. Pass `label_smoothing=0.1` to use
-the paper's setting. The TD preset sets it for you with `pytabkit_fidelity=True`.
+Both RealMLP presets leave smoothing off for classification, and so should you. The paper has 0.1: set
+it only to compare with the paper, or let `realmlp_td_params("classification", pytabkit_fidelity=True)`
+do it.
 
 On 15 public tables with up to 10,000 training rows, we trained one RealMLP per seed with
 `realmlp_td_params("classification")` for 256 epochs (four seeds, best epoch on validation rows).
@@ -2015,7 +2002,7 @@ estimators, not `model=` values.
 | `estimator` | `None` | `MasaClassifier` / `MasaRegressor` template whose settings all members share. `None` is `realmlp_td_params()` with 32 epochs and `ens_mode="vectorized"`. |
 | `n_members` | `8` | Configurations to train. |
 | `top_k` | `4` | Members kept for prediction and `refit`. |
-| `selection` | `"top-k"` | `"top-k"` ranks members by their own score; `"greedy"` repeatedly adds the member that helps the averaged prediction most. |
+| `selection` | `"top-k"` | `"top-k"` ranks members by their own score; `"greedy"` repeatedly adds the member that helps the averaged prediction most; with `snapshots` it tries the mixture of each. |
 | `search_space` | `None` | Setting name to a list of choices or a scipy distribution. `None` is `realpack_search_space()` (RealMLP only). |
 | `member_params` | `None` | The configurations themselves (see `member_params` above), instead of a search space. |
 | `random_state` | `42` | Seeds the sampling; member `j` starts from seed `random_state + j`. |
@@ -2186,3 +2173,34 @@ trajectory relative to one-logit BCE. Requires hard binary labels and
 `objective=None`; rejects soft targets, multiclass targets and custom objectives.
 Binary AUC/logloss accept the two probability columns; prediction, member
 probabilities and serialization retain the ordinary classifier contract.
+
+## Mixup
+
+Mixup trains on weighted means of two rows. We keep it as an example of a
+[batch transform](#batch-transforms) that changes the number of rows and their weights. Do not start with it:
+with `realmlp` on 25 public classification tables it raised the test log loss on 18 (by 7% on average,
+0.6% in the median).
+
+```python
+from dataclasses import replace
+import torch
+from masamlp import MasaClassifier
+
+def mixup(batch):
+    other = torch.randperm(len(batch), device=batch.x_num.device)
+    share = torch.rand((), device=batch.x_num.device)
+    x_num = share * batch.x_num + (1 - share) * batch.x_num[other]
+    weight = batch.weight
+    if weight is None:
+        weight = torch.ones(x_num.shape[:-1], device=x_num.device)
+    # Each mixed row appears twice: once per label, weighted by its share.
+    return replace(
+        batch,
+        x_num=torch.cat([x_num, x_num]),
+        x_cat=torch.cat([batch.x_cat, batch.x_cat]),
+        y=torch.cat([batch.y, batch.y[other]]),
+        weight=torch.cat([share * weight, (1 - share) * weight[other]]),
+    )
+
+MasaClassifier(batch_transform=mixup)
+```
