@@ -1088,6 +1088,21 @@ Each time it was better than the most probable class on all 15 tables. Balanced 
 gives them, came close in the balanced accuracy only: better on 4 and 2 of the 15 tables, by at most 0.013. They also
 spoil the probabilities: the log loss of TreeMix was 0.57 with them and 0.37 without.
 
+#### Labels when one error costs more than another
+
+If you know what each error costs, choose the label with the lowest expected cost. Train without weights here too:
+
+```python
+cost = np.array([[0, 1],     # a row of classes_[0]: cost of each label
+                 [5, 0]])    # a row of classes_[1]: to miss it costs 5 times as much as a false alarm
+labels = model.classes_[(model.predict_proba(X_test) @ cost).argmin(axis=1)]
+```
+
+It works for any number of classes, with one row and one column for each, in the order of `classes_`. If an error on a
+row of the rarer class cost 5 times as much as the other one, the labels of TreeMix on 29 public tables of two classes,
+with up to 8,000 rows to train and validate, cost 40% less on average than those of `predict` (median 38%). They cost
+less on 27 tables and at most 0.3% more on the other two.
+
 ### MasaRegressor only
 
 | Parameter | Default | Meaning |

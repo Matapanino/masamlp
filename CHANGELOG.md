@@ -29,6 +29,8 @@ Guide:
   balanced accuracy and macro F1, choose them from the probabilities of a fit without weights. On 15 public tables
   the balanced accuracy of TreeMix rose from 0.641 to 0.737 and macro F1 from 0.661 to 0.690, without a new fit.
   `class_weight="balanced"` gave 0.729 and 0.633.
+- [Labels when one error costs more than another](docs/parameters.md#labels-when-one-error-costs-more-than-another),
+  from the same probabilities and a table of costs.
 
 ## 0.24 (unreleased)
 
