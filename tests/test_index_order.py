@@ -6,6 +6,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.model_selection import cross_val_predict, train_test_split
 
 import masamlp as mlp
 
@@ -17,7 +18,7 @@ def notices(call):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         call()
-    found = [w for w in caught if "same index labels" in str(w.message)]
+    found = [w for w in caught if "matched by position" in str(w.message)]
     assert all(w.filename == __file__ and w.category is UserWarning for w in found)
     return [str(w.message) for w in found]
 
@@ -121,3 +122,58 @@ def test_survival_tuple():
     model = mlp.MasaSurvival(**{**SMALL, "restore_best": False})
     messages = notices(lambda: model.fit(X, (time, event)))
     assert len(messages) == 1 and "time" in messages[0]
+
+
+def regressor():
+    return mlp.MasaRegressor(**{**SMALL, "restore_best": False})
+
+
+def shuffled(n=300):
+    X = pd.DataFrame({"a": np.arange(n) / n})
+    return X.sample(frac=1, random_state=0), pd.Series(np.arange(n) / n)
+
+
+@pytest.mark.parametrize("test_size", [0.25, 0.5])
+def test_a_table_that_was_split_after_only_one_was_shuffled(test_size):
+    X, y = shuffled()
+    X, _, y, _ = train_test_split(X, y, test_size=test_size, random_state=1)
+    (message,) = notices(lambda: regressor().fit(X, y))
+    assert "before you split" in message and ".loc" not in message
+
+
+def test_folds_of_scikit_learn_after_only_one_was_shuffled():
+    X, y = shuffled()
+    with pytest.warns(UserWarning, match="before you split"):  # raised inside scikit-learn
+        cross_val_predict(regressor(), X, y, cv=3)
+
+
+@pytest.mark.parametrize("dates", [False, True])
+def test_the_next_row_as_target_is_no_mistake(dates):
+    X = pd.DataFrame({"a": range(60)})
+    if dates:
+        X.index = pd.date_range("2024", periods=60)
+    for lag in (1, 7):
+        assert not notices(lambda lag=lag: regressor().fit(X[:-lag], X.a[lag:]))
+        assert not notices(lambda lag=lag: regressor().fit(X[lag:], X.a[:-lag]))
+
+
+def test_a_new_index_for_one_part_of_a_table_is_no_mistake():
+    X, _ = shuffled()
+    y = X.a
+    X, _, y, _ = train_test_split(X, y, random_state=1)
+    assert not notices(lambda: regressor().fit(X, y))
+    assert not notices(lambda: regressor().fit(X, y.reset_index(drop=True)))
+    assert not notices(lambda: regressor().fit(X.reset_index(drop=True), y))
+    other = y.set_axis(y.index[::-1] + 250)  # few labels in common
+    assert not notices(lambda: regressor().fit(X, other))
+
+
+def test_without_an_index_of_x_the_others_are_compared():
+    X = np.arange(80.0)[:, None]
+    y = pd.Series(np.arange(80) % 2)
+    (message,) = notices(lambda: regressor().fit(X, y, (y + 1)[::-1]))
+    assert message.startswith("y and sample_weight")
+    assert "sample_weight = sample_weight.loc[y.index]" in message
+    model = mlp.MasaSurvival(**{**SMALL, "restore_best": False})
+    (message,) = notices(lambda: model.fit(X, ((y + 1)[::-1], y)))
+    assert message.startswith("time and event")

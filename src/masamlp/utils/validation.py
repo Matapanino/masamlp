@@ -13,51 +13,63 @@ from scipy.sparse import issparse
 from masamlp.utils.notices import warn
 
 
+def _order_differs(left: pd.Index, right: pd.Index) -> str:
+    """How two indexes of matched rows disagree: "all" if they hold the same labels in another
+    order, "some" if that is true of at least a third of the rows, else "". """
+    n = len(left)
+    try:
+        if n != len(right) or left.equals(right):
+            return ""
+        if not left.is_unique or not right.is_unique:
+            return ""
+        order = right.get_indexer(left)
+        shared = order[order >= 0]
+        # A target of the next row shifts the labels and keeps their order. Lookup can be
+        # asymmetric, e.g. strings in a DatetimeIndex or points in intervals.
+        if (np.diff(shared) > 0).all() or (left.get_indexer(right) >= 0).sum() != len(shared):
+            return ""
+        if len(shared) == n:
+            return "all"
+        # One part of a split table, beside values that were numbered anew
+        anew = pd.RangeIndex(n)
+        if 3 * len(shared) < n or left.equals(anew) or right.equals(anew):
+            return ""
+        return "some"
+    except Exception:
+        # Index labels can be unhashable or incomparable. This is only a hint.
+        return ""
+
+
 def check_index_order(
     X: Any, y: Any, sample_weight: Any = None, *, valid: int | None = None,
     survival: bool = False, groups: Any = None,
 ) -> None:
-    """Check the original pandas inputs before conversion or splitting loses their labels."""
-    if not isinstance(X, pd.DataFrame | pd.Series):
-        return
+    """Warn if inputs of pandas were put in another order than the first of them that has an
+    index. Call it on the original inputs, before conversion or splitting loses their labels."""
+    parts = [(X, "X")]
+    if survival and isinstance(y, tuple) and len(y) in (2, 3):
+        parts += zip(y, ("start", "time", "event")[-len(y):], strict=True)
+    else:
+        parts.append((y, "y"))
+    parts += [(sample_weight, "sample_weight"), (groups, "groups")]
     suffix = "" if valid is None else "_valid"
     prefix = "" if valid is None else f"eval_set[{valid}]: "
-    x = "X" + suffix
-
-    def check(value: Any, name: str) -> None:
-        if not isinstance(value, pd.DataFrame | pd.Series):
-            return
-        left, right = X.index, value.index
-        try:
-            if len(left) != len(right) or left.equals(right):
-                return
-            if not left.is_unique or not right.is_unique:
-                return
-            order = right.get_indexer(left)
-            # Unused categories can differ even when the labels are in the same order.
-            if (order < 0).any() or np.array_equal(order, np.arange(len(order))):
-                return
-            # Lookup can be asymmetric, e.g. strings in a DatetimeIndex or points in intervals.
-            if (left.get_indexer(right) < 0).any():
-                return
-        except Exception:
-            # Index labels can be unhashable or incomparable. This is only a hint.
-            return
-        name += suffix
+    parts = [(v.index, k + suffix) for v, k in parts if isinstance(v, pd.DataFrame | pd.Series)]
+    for index, name in parts[1:]:
+        first, x = parts[0]
+        if not (rows := _order_differs(first, index)):
+            continue
+        if rows == "all":
+            what = "the same index labels in another order"
+            repair = f"use {name} = {name}.loc[{x}.index]"
+        else:
+            what = "many index labels in common, but in another order"
+            repair = "put them in the same order before you split them"
         warn(
-            f"{prefix}{x} and {name} have the same index labels in another order. "
-            f"Rows are matched by position. If the order is wrong, use "
-            f"{name} = {name}.loc[{x}.index]. If it is right, use "
-            f"{name} = {name}.set_axis({x}.index) so the indexes agree."
+            f"{prefix}{x} and {name} have {what}. Rows are matched by position. If only one of "
+            f"them was sorted or shuffled, {repair}. If {name} was made anew from rows in the "
+            f"order of {x}, it is right, and {name} = {name}.set_axis({x}.index) ends this warning."
         )
-
-    if survival and isinstance(y, tuple) and len(y) in (2, 3):
-        for part, name in zip(y, ("start", "time", "event")[-len(y):], strict=True):
-            check(part, name)
-    else:
-        check(y, "y")
-    check(sample_weight, "sample_weight")
-    check(groups, "groups")
 
 
 def as_list(value: Any) -> Any:

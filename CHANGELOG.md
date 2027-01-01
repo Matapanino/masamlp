@@ -17,8 +17,8 @@ New:
 - `eval_set=[(X_valid, y_valid, w_valid)]` gives [weights to the validation rows](docs/parameters.md#weights-of-validation-rows).
   They count in the metrics, the best epoch, early stopping, `snapshots` and RealPack.
 - `TreeMixClassifier` and `TreeMixRegressor` take `sample_weight`.
-- A warning when `X` and `y`, or `X` and the weights or groups, have the same index labels in another order, as after
-  sorting only one of them. Rows are still matched by position. See "The order of rows" in
+- A warning when `X`, `y`, the weights or the groups have the same index labels in another order, as after sorting only
+  one of them, also if the table was split since. Rows are still matched by position. See "The order of rows" in
   [the guide](docs/parameters.md#preprocessing-and-numeric-embeddings).
 
 Guide:
@@ -31,7 +31,7 @@ Guide:
 - [Labels when rare classes count as much](docs/parameters.md#labels-when-rare-classes-count-as-much): for the
   balanced accuracy and macro F1, choose them from the probabilities of a fit without weights. On 15 public tables
   the balanced accuracy of TreeMix rose from 0.641 to 0.737 and macro F1 from 0.661 to 0.690, without a new fit.
-  `class_weight="balanced"` gave 0.729 and 0.633.
+  Training with balanced weights gave 0.729 and 0.633.
 - [Labels when one error costs more than another](docs/parameters.md#labels-when-one-error-costs-more-than-another),
   from the same probabilities and a table of costs.
 - [What to do if the mean absolute error or the RMSLE counts](docs/parameters.md#treemixclassifier--treemixregressor).

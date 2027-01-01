@@ -130,10 +130,14 @@ On 25 public datasets (8,000 rows before some were left out), the test loss of T
 | One in five | 2.8% lower | 1.2% lower | 20 of 25 | 1.1% higher |
 | One in ten | 5.7% lower | 1.7% lower | 19 of 25 | 1.2% higher |
 
-One RealMLP gained less: 1.9% on average with one row in five and 1.6% with one in ten, where the worst dataset had
-5.9% more. With one in two it gained nothing, and the worst had 5.3% more. If you do not know the shares that you
+One RealMLP gained less: 1.9% on average with one row in five (median 0.4%) and 1.6% with one in ten (median 0.6%),
+where the worst dataset had 5.9% more. With one in two it gained nothing, and the worst had 5.3% more. If you do not know the shares that you
 kept, but the shares of the classes among the rows to predict, multiply by these and divide by the shares in your
 table instead. That did as well.
+
+Leave out validation rows in the same way: TreeMix trains on them too in the end, and `kept` has to hold for all of its
+rows. To choose labels for [rare classes](#labels-when-rare-classes-count-as-much) or by
+[the cost of an error](#labels-when-one-error-costs-more-than-another), start from the divided `p`.
 
 `tabr`, `modernnca` and `gnn` keep the training rows and answer from them. A training row
 leaves itself out during training, but `predict` does not know which rows it was trained on.
@@ -161,7 +165,7 @@ Built-in objectives (string values; regression unless noted):
 | Value | Loss |
 |---|---|
 | `"squared_error"` (aliases `"l2"`, `"mse"`) | Squared error — regressor default. |
-| `"mae"` (alias `"l1"`) | Absolute error. Set `eval_metric="mae"` too: epochs are chosen by the RMSE otherwise. Against the default loss, both together lowered the mean absolute error of a RealMLP on 20 of 25 public tables (median 2.5%) and raised it by up to 12%. |
+| `"mae"` (alias `"l1"`) | Absolute error. Set `eval_metric="mae"` too: epochs are chosen by the RMSE otherwise. Against the default loss, both together lowered the mean absolute error of a RealMLP on 20 of 25 public tables (median 2.5%) and raised it by up to 11%. |
 | `"huber"` | Huber loss with `delta=1.0`; `objective_params={"delta": 2.0}` or an instance, `masamlp.core.objectives.Huber(delta=2.0)`, sets another one. `delta` is on the scale of the training target, standard deviations with `target_standardize=True`. |
 | `"quantile"` | Pinball loss for the median; `objective_params={"alpha": 0.9}` or `masamlp.core.objectives.Quantile(alpha=0.9)` predicts another quantile. The same loss on the original target scale is the default metric of such a fit, `"pinball"` in `evals_result_`. |
 | `"poisson"` | Poisson deviance with log link (predictions come out through `exp`; target standardization is skipped). |
@@ -625,10 +629,15 @@ their digits. Text finds a number that is written in the same way, `"1.5"`, and 
 `decimal.Decimal` also `"1.50"`.
 
 **The order of rows.** `X`, `y` and `sample_weight` are matched by position, as in scikit-learn. If `X` was sorted or
-shuffled and `y` was not, the model learns noise. `fit`, `refit` and `cross_fit` warn when two pandas objects have the
-same index labels in another order. They do not reorder anything. If the order is wrong, use `y = y.loc[X.index]`. If it
-is right, as when you shuffled a whole table and built `y` anew, `y = y.set_axis(X.index)` ends the warning. It needs
-an index without duplicates on both sides, so it cannot see every mistake.
+shuffled and `y` was not, the model learns noise. `fit`, `refit` and `cross_fit` warn when the pandas objects among
+them have the same index labels in another order, or many of them, as after a split. They do not reorder anything.
+
+- If the order is wrong, use `y = y.loc[X.index]`, and do it before you split the rows.
+- If it is right, `y = y.set_axis(X.index)` ends the warning. This is so if you shuffled a whole table and then built
+  `y` or the weights anew from its rows, for example with `pd.Series(compute_sample_weight("balanced", y))`.
+
+No warning does not mean that the order is right. An index with duplicates, one that was numbered anew, and NumPy
+arrays tell nothing about it.
 
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a
@@ -1046,8 +1055,9 @@ shares = np.array([np.mean(np.asarray(y_train) == label) for label in model.clas
 proba = 0.999 * model.predict_proba(X_test) + 0.001 * shares
 ```
 
-On 37 public tables (up to 3,750 training rows) it lowered the test log loss of one RealMLP by 0.4% on average and 0.03%
-in the median, and raised it by at most 0.3%. A temperature did more, even one fitted on the `eval_set` rows that
+It is a guard, not a gain: on 37 public tables with up to 1,200 training rows it lowered the test log loss of one RealMLP
+by 0.4% on average but by 0.03% in the median, and raised it by at most 0.2%. On the 25 of them with 3,750 training rows
+it was 0.1% lower on average and up to 0.7% higher. A temperature did more, even one fitted on the `eval_set` rows that
 had chosen the epochs: 1.0% on average and 0.6% in the median, but 2.0% higher on the worst table.
 
 The mean of several members (`n_ens`) needs it less. scikit-learn's `log_loss` can warn that these
@@ -1076,7 +1086,9 @@ choices = [(proba / shares**b).argmax(axis=1) for b in np.arange(0, 1.51, 0.05)]
 labels = model.classes_[max(choices, key=expected_f1)]
 ```
 
-No label of `X_test` is needed, and no validation row. For macro F1, predict many rows at once. For the F1 of one class,
+No label of `X_test` is needed, and no validation row. `y_train` holds labels here, not a probability for each class. If
+you left out rows of the common classes, [divide by the shares that you kept](#weights-of-validation-rows) first.
+For macro F1, predict many rows at once. For the F1 of one class,
 take its term in place of the mean. The mean test score of 15 public tables, whose rarest class has 0.1% to 29% of the
 rows, with up to 8,000 rows to train and validate:
 
@@ -1087,8 +1099,9 @@ rows, with up to 8,000 rows to train and validate:
 | Macro F1, TreeMix | 0.661 | **0.690** | 0.633 |
 | Macro F1, one RealMLP | 0.630 | **0.658** | 0.607 |
 
-Each time it was better than the most probable class on all 15 tables. Balanced weights, as `class_weight="balanced"`
-gives them, came close in the balanced accuracy only: better on 4 and 2 of the 15 tables, by at most 0.013. They also
+Each time it was better than the most probable class on all 15 tables. Where the classes are about equally common there
+is little to gain, and macro F1 can get a little worse. Balanced weights (`compute_sample_weight("balanced", y)`, for
+the validation rows too) came close in the balanced accuracy only: better on 4 and 2 of the 15 tables, by at most 0.013. They also
 spoil the probabilities: the log loss of TreeMix was 0.57 with them and 0.37 without.
 
 #### Labels when one error costs more than another
@@ -1104,7 +1117,8 @@ labels = model.classes_[(model.predict_proba(X_test) @ cost).argmin(axis=1)]
 It works for any number of classes, with one row and one column for each, in the order of `classes_`. If an error on a
 row of the rarer class cost 5 times as much as the other one, the labels of TreeMix on 29 public tables of two classes,
 with up to 8,000 rows to train and validate, cost 40% less on average than those of `predict` (median 38%). They cost
-less on 27 tables and at most 0.3% more on the other two.
+less on 27 tables and at most 0.3% more on the other two. Against one label for every row, the cheaper one, the median
+was 20% less, and three tables cost up to 0.3% more.
 
 ### MasaRegressor only
 
@@ -1979,8 +1993,9 @@ estimator predicts the same as that code with the same `random_state`, and with 
   with up to 5,000 rows for `fit` this lowered the mean absolute error on 21 (median 0.7%, average 2.5%). It was 3.4%
   higher on a table where 3% of the rows have a target far from all others: such a fit can give up a small group.
   Compare both on rows of your own.
-- **If the RMSLE counts**, fit on `np.log1p(y)` and take `np.expm1` of the predictions: the RMSLE is the RMSE of these
-  logarithms.
+- **If the RMSLE counts**, fit on `np.log1p(y)`, with `np.log1p(y_valid)` in the `eval_set`, and predict
+  `np.expm1(mix.predict(X_test)).clip(0)`: the RMSLE is the RMSE of these logarithms. Without `clip`, a prediction can
+  be a little below 0.
 - **Not in it:** soft labels and several target columns. A `class_weight` in `network_params` or `tree_params` weights only that model,
   and the shares are still chosen by the loss without it.
 
