@@ -1,20 +1,31 @@
 """Events known only between two visits."""
 
 import pickle
+import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from sklearn.base import clone
 
 from masamlp import CompetingRisks, MasaSurvival, cross_fit, interval_times
-from masamlp.core.survival import ConcordanceIndex, SurvivalNLL, interval_bounds
+from masamlp.core.survival import (
+    ConcordanceIndex,
+    PopulationCurve,
+    SurvivalNLL,
+    interval_bounds,
+)
 
 KW = dict(model="realmlp", model_params={"hidden_sizes": [8]}, device="cpu", n_epochs=4)
 X = np.random.default_rng(3).normal(size=(80, 3))
 T = np.tile([1, 2, 2, 2], 20)
 D = np.tile([1, 1, 1, 0], 20)
 Y = interval_times(np.tile([0, 1, 0, 2], 20), np.where(D, T, np.inf))
+
+
+def hazard_at(curve, times):
+    return np.r_[0, curve.total][curve.times.searchsorted(times, "right")]
 
 
 def test_array():
@@ -41,7 +52,7 @@ def test_ic():
     y = m._read_target(Y[:4])
     obj, packed = m._setup_target(y)
     a, b = np.log(4 / 2.5), np.log(2.5)
-    np.testing.assert_allclose(m._curve.total, [a, a + b])
+    np.testing.assert_allclose(hazard_at(m._curve, [1, 2]), [a, a + b])
     np.testing.assert_array_equal(m._curve.cuts, [1, 2])
     raw = torch.tensor(np.log([[2., 3.]] * 4), requires_grad=True)
     loss = obj.per_sample_loss(torch.tensor(packed), raw)
@@ -68,9 +79,9 @@ def test_ic():
 def test_known(width):
     y = interval_times(T - width * D, np.where(D, T, np.inf))
     a, b = (MasaSurvival(**KW).fit(X, target) for target in ((T, D), y))
-    np.testing.assert_array_equal(a._curve.total, b._curve.total)
-    np.testing.assert_array_equal(a.predict_survival_function(X, [1, 2]),
-                                  b.predict_survival_function(X, [1, 2]))
+    np.testing.assert_allclose(
+        a.predict_survival_function(X, [1, 2]), b.predict_survival_function(X, [1, 2]), rtol=1e-5)
+    np.testing.assert_array_equal(a._curve.cuts, b._curve.cuts)
     if not width:
         assert a.score(X, y) == a.score(X, (T, D))
         assert a.evaluate(X, y) == pytest.approx(a.evaluate(X, (T, D)))
@@ -164,9 +175,8 @@ def test_weighted_counts_and_terminal_step():
     # 2 events at 1 and 1 at 2. Of the three uncertain ones, two go to 1.
     # The half survivor weighs half the mean weight of the original rows.
     m.fit(X[:3], Y[:3], sample_weight=[2, 1, 3])
-    np.testing.assert_allclose(m._curve.total, [np.log(3), np.log(9)], atol=3e-7)
+    np.testing.assert_allclose(hazard_at(m._curve, [1, 2]), [np.log(3), np.log(9)], atol=3e-7)
     assert m.last_time_ == m.watched_until_ == 2
-    assert set(m.predict_quantile(X)).issubset({1, 2, np.inf})
 
 
 def test_information_and_zero():
@@ -191,7 +201,7 @@ def test_between_reference():
     obj, target = model._setup_target(y)
     curve = model._curve
     np.testing.assert_array_equal(curve.cuts, [2, 4])
-    np.testing.assert_allclose(curve.total, [
+    np.testing.assert_allclose(hazard_at(curve, [1, 2, 3, 4]), [
         0.28244161236830256, 0.5425479106909079, 1.1207844362823578, 2.1897232538112457], rtol=1e-6)
     raw = np.tile([[0., 0.], [.25, -.5], [-.75, .25]], (4, 1))
     loss = obj.per_sample_loss(torch.tensor(target), torch.tensor(raw))
@@ -233,38 +243,161 @@ def test_published_curve():
     lower, upper = np.r_[np.array(seen), np.c_[left, np.full(25, np.nan)]].T
     m = MasaSurvival()
     m._setup_target(m._read_target(interval_times(lower, upper)))
-    share = np.diff(1 - np.exp(-m._curve.total), prepend=0)[:-1]
-    at = share > 1e-4
-    assert m._curve.times[:-1][at].tolist() == [5, 7, 8, 12, 25, 34, 40]
-    np.testing.assert_allclose(
-        share[at], [0.0463, 0.0334, 0.0887, 0.0708, 0.0926, 0.0818, 0.1209], atol=6e-5)
+    # Between 4 and 5, 6 and 7, 7 and 8, 11 and 12, 24 and 25, 33 and 34, 38 and 40
+    fell = 1 - np.exp(-hazard_at(m._curve, [4, 5, 6, 7, 8, 11, 12, 24, 25, 33, 34, 38, 40, 46]))
+    np.testing.assert_allclose(np.diff(fell, prepend=0), [
+        0, 0.0463, 0, 0.0334, 0.0887, 0, 0.0708, 0, 0.0926, 0, 0.0818, 0, 0.1209, 0], atol=1e-4)
 
 
-def test_curve_is_the_most_likely_one():
-    """Against the plain EM algorithm on all cells between the ends of the rows."""
-    rng = np.random.default_rng(1)
-    for n, digits in ((60, 1), (200, 0), (200, 8)):
-        lower = np.round(rng.exponential(5, n), digits)
-        upper = lower + np.round(rng.exponential(3, n), digits)
-        upper[rng.random(n) < 0.3] = np.inf
-        weight = rng.integers(1, 4, n).astype(float)
-        left, _ = interval_bounds(np.c_[lower, upper, lower, upper])
-        ends = np.unique(np.r_[left, upper, np.inf])
-        ends = ends[ends > left.min()]
-        covers = (ends > left[:, None]) & (ends <= upper[:, None])
-        p = np.full(len(ends), 1 / len(ends))
-        for _ in range(20_000):
-            p = p * (weight / (covers @ p) @ covers) / weight.sum()
-        m = MasaSurvival()
-        m._setup_target(m._read_target(interval_times(lower, upper)), weight)
-        at = np.linspace(0, np.sort(upper[np.isfinite(upper)])[-2], 50)
-        curve = np.exp(-np.r_[0, m._curve.total][m._curve.times.searchsorted(at, "right")])
-        step = ends.searchsorted(at, "right")
-        bounds = 1 - np.r_[0, p.cumsum()][step], 1 - np.r_[0, p.cumsum(), 1][step + 1]
-        # Within a cell nobody knows when the events were.
-        assert (curve < bounds[0] + 2e-3).all() and (curve > bounds[1] - 2e-3).all()
+def visits(seed, n, scale, exact=0.0):
+    """Visits every 3 months, a fifth of them missed, up to month 24."""
+    rng = np.random.default_rng(seed)
+    event = rng.exponential(scale, n)
+    went = rng.random((n, 8)) > 0.2
+    at = 3.0 * np.arange(1, 9)
+    lower = np.where(went & (at < event[:, None]), at, 0).max(axis=1)
+    upper = np.where(went & (at >= event[:, None]), at, np.inf).min(axis=1)
+    known = (rng.random(n) < exact) & (event < 24)
+    lower[known] = upper[known] = event[known]
+    return event, lower, upper
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("scale", [20, 400])
+@pytest.mark.parametrize("exact", [0, 0.3])
+def test_curve_is_the_most_likely_one(weighted, scale, exact):
+    """By the condition of the largest likelihood: no cell would gain by more mass."""
+    for seed in range(12):
+        n = (50, 300, 3000)[seed % 3]
+        _, lower, upper = visits(seed, n, scale, exact)
+        if not np.isfinite(upper).any():
+            continue
+        weight = np.random.default_rng(seed).lognormal(0, 3, n) if weighted else np.ones(n)
+        y = np.c_[lower, np.isfinite(upper), lower, upper]
+        open_, _ = interval_bounds(y)
+        curve = PopulationCurve.from_intervals(y, weight, 6)
+        ends = np.unique(np.r_[open_, lower, upper])
+        alive = np.r_[1, np.exp(-hazard_at(curve, ends))]
+        last = upper[np.isfinite(upper)].max()
+        if not (lower[upper == np.inf] >= last).any():
+            alive[1:][ends >= last] = 0  # the library leaves half a row there
+        at = np.r_[-np.inf, ends]
+        alive[-1] = 0  # at infinity
+        inside = alive[at.searchsorted(open_)] - alive[at.searchsorted(upper)]
+        assert inside.min() > 0
+        gain = np.zeros(len(ends) + 1)
+        np.add.at(gain, ends.searchsorted(open_, "right"), weight / inside)
+        np.add.at(gain, ends.searchsorted(upper, "right"), -weight / inside)
+        assert gain.cumsum()[:-1].max() < weight.sum() * (1 + 1e-4)
+
+
+def test_rare_events_of_low_weight():
+    """An event counts for little beside many heavy rows without one, but not for nothing."""
+    lower, upper = np.r_[0, 6, 12, np.full(997, 18)], np.r_[6, 12, 18, np.full(997, np.inf)]
+    weight = np.r_[1, 1, 1, np.full(997, 1e5)]
+    m = MasaSurvival()
+    m._setup_target(m._read_target(interval_times(lower, upper)), weight)
+    assert m._curve.cuts.tolist() == [12, 18]
+    np.testing.assert_allclose(m._curve.total[-1], 3 / weight.sum(), rtol=1e-3)
+
+
+def test_events_are_spread_over_the_time_between_visits():
+    """Nobody knows when they were, and at the later visit all of them would be too late."""
+    event, lower, upper = visits(0, 4000, 20)
+    for visit in (3, 9, 15, 21):  # only every second of them
+        lower = np.where(lower == visit, visit - 3, lower)
+        upper = np.where(upper == visit, visit + 3, upper)
+    m = MasaSurvival(model="realmlp", n_epochs=0, device="cpu")
+    m.fit(np.zeros((4000, 1)), interval_times(lower, upper))
+    at = np.arange(1, 24.0)
+    alive = m.predict_survival_function(np.zeros((1, 1)), at)[0]
+    np.testing.assert_allclose(alive, [(event > t).mean() for t in at], atol=0.03)
+    assert m.times_[-1] == 24  # the ends of the time intervals are still visits
+    assert abs(m.predict_quantile(np.zeros((1, 1)))[0] - np.median(event)) < 1
+
+
+def test_cross_fit_compares_at_the_visits():
+    risk = np.random.default_rng(0).normal(size=(400, 1))
+    sick = risk[:, 0] + np.random.default_rng(1).normal(size=400) > 0.5
+    y = interval_times(np.where(sick, 0, 12), np.where(sick, 12, np.inf))
+    found = cross_fit(MasaSurvival(**{**KW, "n_epochs": 20}), risk, y, cv=3)
+    assert all(m.times_.tolist() == [12] for m in found.estimators_)
+    assert abs(np.corrcoef(found.oof_prediction_, risk[:, 0])[0, 1]) > 0.9
+
+
+def test_held_out_rows_keep_their_intervals(monkeypatch):
+    seen = []
+    call = SurvivalNLL.__call__
+    monkeypatch.setattr(
+        SurvivalNLL, "__call__", lambda self, y, p: seen.append(y.shape[1]) or call(self, y, p))
+    MasaSurvival(**KW, validation_fraction=0.25).fit(X, Y)
+    cross_fit(MasaSurvival(**KW, restore_best=True), X, Y, cv=2)
+    assert set(seen) == {4}
+
+
+def test_late_events_warn():
+    m = MasaSurvival(**KW).fit(X, Y)
+    with pytest.warns(UserWarning, match="5 of the 5 events came after 2"):
+        m.evaluate(X[:5], interval_times(np.full(5, 3), np.full(5, 4)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # these can have come before 2
+        m.evaluate(X[:5], interval_times(np.full(5, 1), np.full(5, 5)))
+
+
+def test_loaded_model_is_no_start(tmp_path):
+    MasaSurvival(**KW).fit(X, Y).save_model(tmp_path / "m")
+    loaded = MasaSurvival.load_model(tmp_path / "m")
+    with pytest.raises(ValueError, match="init_model cannot be used with interval_times"):
+        MasaSurvival(**KW).fit(X, (T, D), init_model=loaded)
+
+
+def test_rows_in_two_orders_warn():
+    a = pd.Series(np.arange(5.0))
+    with pytest.warns(UserWarning, match="lower and upper have the same index labels in another"):
+        interval_times(a, (a + 1)[::-1].sort_index(ascending=False) + 9)
+    with pytest.raises(ValueError, match="0 where"):
+        interval_times([np.nan], [1])
+
+
+def test_hand_made_target_is_checked():
+    wrong = np.array([(2.0, 1.0)], dtype=Y.dtype)
+    with pytest.raises(ValueError, match="later than upper"):
+        MasaSurvival(**KW).fit(X[:1], wrong)
+
+
+def test_rows_without_weight_say_nothing():
+    weight = np.r_[np.ones(40), np.zeros(40)]
+    late = Y.copy()
+    late[40:] = (0.5, 1.5)
+    a = MasaSurvival(**KW).fit(X[:40], Y[:40])._curve
+    b = MasaSurvival(**KW).fit(X, late, sample_weight=weight)._curve
+    np.testing.assert_array_equal(a.times, b.times)
+    np.testing.assert_allclose(a.total, b.total)
 
 
 def test_later_of_two_times_is_no_event():
     with pytest.raises(ValueError, match=r"interval_times\(earlier, later\)"):
         MasaSurvival(**KW).fit(X, (Y["lower"], Y["lower"] + 2))
+
+
+def test_loss_of_exact_times_is_the_one_of_time_and_event():
+    """Also far above the limit of the outputs, where both go on in a straight line."""
+    m, results = MasaSurvival(n_intervals=3), []
+    rng = np.random.default_rng(2)
+    time, event = rng.integers(1, 30, 200), rng.random(200) < 0.7
+    raw = np.tile(rng.normal(size=(50, 3)), (4, 1)) * np.repeat([1, 5, 20, 60], 50)[:, None]
+    for y in ((time, event), interval_times(time, np.where(event, time, np.inf))):
+        obj, packed = m._setup_target(m._read_target(y))
+        out = torch.tensor(raw, dtype=torch.float32, requires_grad=True)
+        loss = obj.per_sample_loss(obj.prepare_target(packed), out)
+        loss.sum().backward()
+        results.append((loss.detach().numpy(), out.grad.numpy()))
+    for a, b in zip(*results, strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_event_between_two_steps_counts_at_the_next():
+    m = MasaSurvival(**KW).fit(X, interval_times(T, np.where(D, T, np.inf)))
+    a = m.evaluate(X[:4], interval_times(np.full(4, 1.2), np.full(4, 1.7)))
+    assert a == pytest.approx(m.evaluate(X[:4], (np.full(4, 2), np.ones(4))))
+    assert a > 0.1

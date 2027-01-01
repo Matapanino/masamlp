@@ -43,15 +43,15 @@ def _order_differs(left: pd.Index, right: pd.Index) -> str:
 
 def check_index_order(
     X: Any, y: Any, sample_weight: Any = None, *, valid: int | None = None,
-    survival: bool = False, groups: Any = None,
+    survival: bool = False, groups: Any = None, names: tuple[str, str] = ("X", "y"),
 ) -> None:
     """Warn if inputs of pandas were put in another order than the first of them that has an
     index. Call it on the original inputs, before conversion or splitting loses their labels."""
-    parts = [(X, "X")]
+    parts = [(X, names[0])]
     if survival and isinstance(y, tuple) and len(y) in (2, 3):
         parts += zip(y, ("start", "time", "event")[-len(y):], strict=True)
     else:
-        parts.append((y, "y"))
+        parts.append((y, names[1]))
     parts += [(sample_weight, "sample_weight"), (groups, "groups")]
     suffix = "" if valid is None else "_valid"
     prefix = "" if valid is None else f"eval_set[{valid}]: "

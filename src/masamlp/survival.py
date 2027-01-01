@@ -44,6 +44,7 @@ from masamlp.sklearn import BaseMasaModel, _as_the_preprocessing_reads
 from masamlp.utils.notices import warn
 from masamlp.utils.validation import (
     as_table,
+    check_index_order,
     check_mask,
     check_missing_labels,
     check_rows,
@@ -69,7 +70,12 @@ def interval_times(lower: Any, upper: Any) -> np.ndarray:
     which it had: two visits, say, or 0 and the first visit. Infinity or a missing value in
     ``upper`` stands for an event that was not seen, and two equal times for one that is known
     exactly. Times count from 0. Returns a structured array with these two fields, one entry
-    per row, which can be indexed and split like any other."""
+    per row, which can be indexed and split like any other. Rows are matched to those of ``X``
+    by position.
+
+    Between two visits the predicted curves fall evenly, because nothing says when the events
+    were; but if other rows have exact times there, they fall at these."""
+    check_index_order(lower, upper, names=("lower", "upper"))
     columns = []
     for name, values in (("lower", lower), ("upper", upper)):
         check_mask(values)
@@ -85,7 +91,7 @@ def interval_times(lower: Any, upper: Any) -> np.ndarray:
     if not len(lower):
         raise ValueError("expected at least one row")
     if not np.isfinite(lower).all():
-        raise ValueError("lower must contain finite times")
+        raise ValueError("lower must be finite: give 0 where nothing is known before upper")
     if (lower > upper).any():
         raise ValueError("lower must not be later than upper")
     y = np.empty(len(lower), dtype=[("lower", "f8"), ("upper", "f8")])
@@ -104,9 +110,9 @@ class MasaSurvival(BaseMasaModel):
     time: ``(start, time, event)``. All times count from the same 0.
 
     If an event is only known to lie between two visits, give :func:`interval_times`, with
-    ``objective="hazard"``. The steps of the curves are then at times of visits, a row counts as
-    under observation until the visit that found its event, and the metrics are
-    ``"survival_nll"`` and ``"c_index"``, over the pairs in which one event was surely first.
+    ``objective="hazard"``. A row then counts as under observation until the visit that found
+    its event, and the metrics are ``"survival_nll"`` and ``"c_index"``, over the pairs in which
+    one event was surely first.
     A metric of your own gets the middle of the interval (or the last visit), the event, and
     both ends, as four columns.
 
@@ -529,6 +535,8 @@ class MasaSurvival(BaseMasaModel):
     ) -> np.ndarray:
         if self.times is not None:
             return check_rising(self.times)
+        if y.shape[1] == 4:  # the visits, where the curves are known best
+            y = np.column_stack([np.where(y[:, 1] > 0, y[:, 3], y[:, 2]), y[:, 1]])
         counts = np.ones(len(y), dtype=bool) if weight is None else weight > 0
         events = np.sort(y[counts & (y[:, 1] > 0), 0])
         known = np.ones(len(events), dtype=bool)  # by the rows on both sides of every fold
@@ -984,10 +992,9 @@ class MasaSurvival(BaseMasaModel):
         self, y: np.ndarray, output: np.ndarray, *, warn_late: bool
     ) -> np.ndarray:
         """Log likelihood per row and inner member, before conditioning on entry."""
-        if y.shape[1] == 4:
-            return self._curve.interval_log_likelihood(y, output)
         time, event = y.T[:2]
-        first = np.searchsorted(self._curve.times, time)
+        within = y.shape[1] == 4
+        first = self._curve.bounds(y)[0] if within else np.searchsorted(self._curve.times, time)
         died = (event > 0) & (first < len(self._curve.times))  # after the last, nothing is known
         if warn_late and (late := int((event > 0).sum() - died.sum())) > max(2, 0.1 * event.sum()):
             warn(
@@ -995,6 +1002,8 @@ class MasaSurvival(BaseMasaModel):
                 "the last one of the training rows, and count as censored: these rows cost nothing",
                 each=True,
             )
+        if within:
+            return self._curve.interval_log_likelihood(y, output)
         before = np.where(died, first, np.searchsorted(self._curve.times, time, side="right"))
         steps = np.column_stack([before, before + died])
         hazard = self._hazard(output, steps)
