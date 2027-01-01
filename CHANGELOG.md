@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25 (unreleased)
+
+New:
+
+- A prediction now warns when a column of numbers arrives without any number, as after a join that found nothing. A
+  network reads the training median in every such row, so the predictions looked normal and were far worse. The
+  warning appears from 20 rows on, if that many blanks in a row cannot be chance, and for validation rows too. Models
+  saved before do not have it until you fit them again.
+
 ## 0.24 (unreleased)
 
 Before you upgrade:

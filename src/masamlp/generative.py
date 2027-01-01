@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from copy import copy
 from typing import Any
 
 import numpy as np
@@ -43,6 +44,8 @@ def _given_codes(pre: FieldTokenizer, given: pd.DataFrame) -> tuple[np.ndarray, 
     if wrong:
         raise ValueError(f"given has columns that are unknown or repeated in fit: {wrong}")
     frame = given.reindex(columns=names)
+    pre = copy(pre)
+    pre.blank_share_ = {}  # a blank column is one to draw, not one that was lost
     numbers, codes = pre.transform(frame)
     missing = [
         len(part) + 1 if spec["missing"] and part and name in given else 0

@@ -71,12 +71,15 @@ class FieldTokenizer(TabularPreprocessor):
         df = self._fit_frame(X)
         self.dtypes_ = [str(dtype) for dtype in df.dtypes]
         categorical = set(self.categorical_idx_)
-        self.columns_ = [
-            self._fit_categorical(df.iloc[:, i])
-            if i in categorical
-            else self._fit_numeric(self._numeric(df, i))
-            for i in range(df.shape[1])
-        ]
+        self.columns_, self.blank_share_ = [], {}
+        for i in range(df.shape[1]):
+            if i in categorical:
+                self.columns_.append(self._fit_categorical(df.iloc[:, i]))
+                continue
+            values = self._numeric(df, i)
+            self.columns_.append(self._fit_numeric(values))
+            if (share := 1 - np.isfinite(values).mean()) < 1:
+                self.blank_share_[i] = float(share)
         for i in self.numeric_idx_:
             # Digits hold at most four decimals of a second.
             if self.dtypes_[i] == "timedelta64[ns]" and self.columns_[i]["kind"] != "digits":
@@ -293,6 +296,7 @@ class FieldTokenizer(TabularPreprocessor):
             "same_values": self.same_values_,
             "dates": self.dates_,
             "decimal_categories": self.decimal_categories_,
+            "blank_share": self.blank_share_,
             "columns": self.columns_,
             "dtypes": self.dtypes_,
             "categorical_idx": self.categorical_idx_,

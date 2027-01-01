@@ -512,6 +512,8 @@ class TabularPreprocessor:
     dates_: list[int] = []
     decimal_categories_: list[int] = []
     held_: dict[int, str] = {}
+    # Before 0.25, a column of numbers that arrives blank was not noticed.
+    blank_share_: dict[int, float] = {}
     steps_: list[list[tuple[np.ndarray, np.ndarray]]] = []
     # And the scaler "quantile" ranked one-hot columns too: an unknown category (0) was next to one
     # of two known ones.
@@ -602,10 +604,13 @@ class TabularPreprocessor:
             self.missing_pos_ = np.flatnonzero(~np.isfinite(raw).all(axis=0)).tolist()
 
         self.medians_ = np.zeros(num.shape[1], dtype=np.float64)
+        self.blank_share_ = {}
         for j in range(num.shape[1]):
             col = num[:, j]
             finite = col[np.isfinite(col)]
             self.medians_[j] = np.median(finite) if finite.size else 0.0
+            if finite.size and j < len(self.numeric_idx_):
+                self.blank_share_[self.numeric_idx_[j]] = 1 - finite.size / len(col)
         num = self._impute(num)
         self.common_idx_ = [
             j for j, i in enumerate(self.numeric_idx_)
@@ -857,6 +862,7 @@ class TabularPreprocessor:
             self.dates_ = meta["dates"]
             self.decimal_categories_ = meta["decimal_categories"]
             self.held_ = {int(i): held for i, held in meta.get("held", {}).items()}
+        self.blank_share_ = {int(i): v for i, v in meta.get("blank_share", {}).items()}
 
     def _transform_frame(self, X: Any) -> pd.DataFrame:
         if self.same_values_ or self.fitted_dataframe_:
@@ -904,6 +910,22 @@ class TabularPreprocessor:
             for pos, (i, keys) in enumerate(self._categories()):
                 keys = keys + self.rare_keys_.get(pos, [])
                 self._check_categories(df.iloc[:, i], i, keys)
+            if self.blank_share_:
+                # Almost every column has a number in the first row, which is fast to read.
+                first = self._numbers(df.iloc[:1])[0]
+                for j in np.flatnonzero(~np.isfinite(first)):
+                    self._check_blank(df, self.numeric_idx_[j])
+
+    def _check_blank(self, df: pd.DataFrame, i: int) -> None:
+        """A column of numbers can arrive without any, such as after a join that found nothing."""
+        share = self.blank_share_.get(i, 1.0)
+        if share ** len(df) < 1e-6 and not np.isfinite(_numeric_column(df.iloc[:, i])).any():
+            warn(
+                f"column {self.feature_names_in_[i]!r} is blank in all {len(df)} rows, so it tells "
+                f"the model nothing. In `fit`, {100 * (1 - share):.3g}% of the rows had a number. "
+                "Check the file or the join that it comes from",
+                topic=f"blank column {self.feature_names_in_[i]!r}",
+            )
 
     def _categories(self) -> Iterator[tuple[int, list[str]]]:
         """The position and the categories of each categorical column."""
@@ -1120,6 +1142,7 @@ class TabularPreprocessor:
             "dates": self.dates_,
             "decimal_categories": self.decimal_categories_,
             "held": self.held_,
+            "blank_share": self.blank_share_,
             "onehot_ranked": self.onehot_ranked_,
             "n_features_in": self.n_features_in_,
             "numeric_idx": self.numeric_idx_,

@@ -615,6 +615,9 @@ their digits. Text finds a number that is written in the same way, `"1.5"`, and 
 `decimal.Decimal` also `"1.50"`.
 
 **Missing numbers.** A network gets the training median for a missing number, and does not learn that it was missing.
+If a whole column arrives blank for a prediction, and had numbers in `fit`, the model warns: the rows then all read the
+same number.
+
 Set `numeric_missing="indicator"` if a number is missing because of what it would have been, such as incomes that
 people leave out when they are high. We blanked 40% of the numbers above the median on 20 public tables with up to
 1,600 training rows: with the marks the test loss of a RealMLP was 8% lower on average (4% in the median) and lower on

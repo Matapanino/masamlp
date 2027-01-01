@@ -469,6 +469,7 @@ class _TreeMix(BaseEstimator):
         self.feature_names_in_, self.n_features_in_ = net.feature_names_in_, net.n_features_in_
         self._categorical = cats
         self._dates, self._decimals = pre.dates_, decimals
+        self._blank_share = net.preprocessor_.blank_share_
         self._dataframe = isinstance(X, pd.DataFrame)
         if classifier:
             self.classes_ = net.classes_
@@ -497,6 +498,8 @@ class _TreeMix(BaseEstimator):
             pre.feature_names_in_ = list(self.feature_names_in_)
             pre.categorical_idx_, pre.rare_keys_ = self._categorical, {}
             pre.categories_ = self.models_["trees_refit"].pandas_categorical
+            pre.blank_share_ = getattr(self, "_blank_share", {})
+            pre.numeric_idx_ = [i for i in range(pre.n_features_in_) if i not in self._categorical]
             df = pre._as_frame(X)
             if "network" not in self.models_:
                 pre._check_columns(X, df)
@@ -560,7 +563,8 @@ class _TreeMix(BaseEstimator):
                           params=params, weights=self.weights_, scores=self.validation_scores_,
                           names=self.feature_names_in_.tolist(), categorical=self._categorical,
                           dataframe=self._dataframe, dates=self._dates, decimals=self._decimals,
-                          validation_mark=getattr(self, "_validation_mark", None), levels={})
+                          validation_mark=getattr(self, "_validation_mark", None), levels={},
+                          blank_share=getattr(self, "_blank_share", {}))
             if hasattr(self, "classes_"):
                 dtype = self.classes_.dtype
                 stored.update(classes=self.classes_.tolist(),
@@ -593,6 +597,7 @@ class _TreeMix(BaseEstimator):
             mix._validation_mark = stored.get("validation_mark")
             mix._dates = stored["dates"]
             mix._decimals = stored["decimals"]
+            mix._blank_share = {int(i): v for i, v in stored.get("blank_share", {}).items()}
             mix._categorical, mix._dataframe = stored["categorical"], stored["dataframe"]
             if "classes" in stored:
                 mix.classes_ = np.asarray(stored["classes"], dtype=stored["classes_dtype"])
