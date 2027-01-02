@@ -1138,6 +1138,32 @@ were about as many labels for validation as for training. On four new splits of 
 - The rows were drawn from the same table at random. Take rows that come from where the rows to predict come from.
 - Fitting this network took 2.5 times as long as the taught one without them, in the median.
 
+**For classes, made-up rows help where every row has a label.** Make twice as many as you have for training. Each is a
+training row in which every value has a chance of 0.2 to be replaced by that of another row. The teachers label them:
+put `made` in the place of `X_more` above.
+
+```python
+rng, n = np.random.default_rng(0), len(X_train)
+made = X_train.iloc[rng.integers(n, size=2 * n)].reset_index(drop=True)
+for column in made:
+    swap = rng.random(2 * n) < 0.2
+    made.loc[swap, column] = X_train[column].iloc[rng.integers(n, size=swap.sum())].array
+```
+
+We measured this on four more splits of the 12 tables with classes, with the labels of all 4,600 to 10,000 training
+rows. The test loss was 2.6% lower on average than that of the taught network without these rows (1.8% in the median),
+and lower on all 12 (0.5% to 6.0%). It was 7.2% lower than that of the plain network and 3.6% higher than that of
+CatBoost.
+
+- It is not the longer training: with each row three times and none made up, the loss was 2.4% higher than with these
+  rows.
+- Real rows without a label are better. With a third of the labels, as in the table above, they lowered the loss by 3.1%
+  and made-up ones by 2.2%.
+- For a target of numbers we do not recommend it. On the 5 tables, with a third of the labels, the loss was 0.9% lower
+  on average and 3.7% higher on one of them.
+- Fitting this network took 2.9 times as long as the taught one without them, in the median, and everything together 9
+  times as long as the plain network.
+
 ### Hardware and execution
 
 | Parameter | Default | Meaning |

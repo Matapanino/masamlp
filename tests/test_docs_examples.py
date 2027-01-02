@@ -146,6 +146,17 @@ def test_the_guide_teaches_with_rows_that_a_teacher_did_not_see(monkeypatch, tmp
     assert X["c"].tolist() == [*names["X_train"]["c"], *names["X_more"]["c"]]
 
 
+@pytest.mark.parametrize("kind", ["two", "three"])
+def test_the_made_up_rows_of_the_guide(kind, monkeypatch, tmp_path):
+    names = _run(TAUGHT, kind, monkeypatch, tmp_path)
+    X, made = names["X_train"], names["made"]
+    assert len(made) == 600 and made.dtypes.equals(X.dtypes)
+    own = {row: i for i, row in enumerate(X["a"])}  # a and b have no value twice
+    others = np.mean(made["b"].map({b: i for i, b in enumerate(X["b"])}) != made["a"].map(own))
+    assert 0.3 < others < 0.42 and made["a"].isin(X["a"]).all()  # 1 - 0.8**2 = 0.36
+    exec(PARAMETERS[TAUGHT][3], names | dict(X_more=made))
+
+
 def test_the_guide_teaches_numbers_with_rows_that_a_teacher_did_not_see(monkeypatch, tmp_path):
     fits = []
     fit = MasaRegressor.fit
