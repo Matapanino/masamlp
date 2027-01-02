@@ -49,6 +49,7 @@ from masamlp.survival import (
     few_cases,
     time_of_auc,
     warn_of_gaps,
+    warn_of_last_events,
 )
 from masamlp.utils.notices import once, unrepeated, warn
 from masamlp.utils.validation import (
@@ -150,8 +151,9 @@ class CompetingRisks(BaseEstimator):
         self._check_eval_sets(estimator, y, weight, targets, causes, init_model)
         if given:
             warn_target_scale(y, targets[0], weight, survival=True)
-        _warn_of_rows(y, weight, causes)
         shared, estimators, said = not isinstance(callbacks, dict), [], set()
+        with once(said, ""):
+            _warn_of_rows(y, weight, causes)
         # The epochs of all members, the most of the causes before: of all of these causes, and
         # of those that no callback stopped.
         most = freely = 0
@@ -217,7 +219,8 @@ class CompetingRisks(BaseEstimator):
                     f"the best epochs were chosen with {name}={was!r}, not {given[name]!r}: "
                     "fit again, or set it back for the refit"
                 )
-        _warn_of_rows(y, weight, causes)
+        with once(said, ""):
+            _warn_of_rows(y, weight, causes)
         for k, (cause, est) in enumerate(zip(causes, self.estimators_, strict=True)):
             before = est.batch_size, est.n_intervals
             est = copy.copy(est).set_params(**settings)
@@ -555,6 +558,7 @@ def _warn_of_rows(y: np.ndarray, weight: np.ndarray | None, causes: list[int]) -
     y = y if weight is None else y[weight > 0]
     curve = PopulationCurve.fit(*y.T[:2], None, 1, entry=entries(y))
     warn_of_gaps(curve.gaps, curve.few)
+    warn_of_last_events(y)
     counts = {cause: int((y[:, 1] == cause).sum()) for cause in causes}
     if few := [f"{cause} ({n})" for cause, n in counts.items() if n < FEW_EVENTS]:
         warn(

@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
+from scipy.special import betaln
 
 from masamlp.core.device import module_device, resolve_predict_amp
 from masamlp.core.metrics import BaseMetric, UndefinedMetricError, evaluate_metric
@@ -373,6 +374,7 @@ class MasaSurvival(BaseMasaModel):
         events = int(rows[1].sum())
         if events == 0:
             raise ValueError("there is no event among the training rows, only censored times")
+        warn_of_last_events(y[seen])
         if init_model is None or self.objective == "cox":
             # One factor for all times would pull the hazard ratios of rows towards 1, because
             # rows at high risk leave first. "cox" has no factors to learn, only a grid.
@@ -1076,6 +1078,39 @@ def warn_of_gaps(gaps: np.ndarray, few: int) -> None:
         "nobody was there, as if nothing could happen. This error stays in them at all later "
         "times. Only predictions that begin after such a time, by their alive_at, or that ask "
         "about times before it are free of it. n_at_risk(times) counts the rows",
+    )
+
+
+def warn_of_last_events(y: np.ndarray) -> None:
+    """Where rows with an event were followed for longer than the others. The last of ``y`` all
+    have one then, which takes the curves to nearly 0.
+
+    The others can also have ended early, such as the few that were lost where the rest was
+    watched until its event. So it counts how many of the rows before had none: with their share
+    of events unknown, and every one as likely, chance must hardly ever give so many in a row."""
+    end, event = y[:, 0], y[:, 1] > 0
+    if y.shape[1] == 4:
+        end = np.where(event, y[:, 3], y[:, 2])
+    if event.all():
+        return
+    last = end[~event].max()
+    late = int((end > last).sum())
+    order = np.lexsort((event, end))[: len(y) - late]
+    before = event[order][-max(50, late) :]
+    had, had_not = before.sum() + 1, (~before).sum() + 1
+    if betaln(had + late, had_not) - betaln(had, had_not) >= np.log(1e-6):
+        return
+    curve = PopulationCurve.fit(end, event, None, 1, entry=entries(y))
+    alive = np.exp(-curve.total[curve.times <= last][-1:].sum())
+    if alive <= 0.05:
+        return
+    warn(
+        f"all {late} rows that were watched beyond {last:.6g} end with an event, but "
+        f"{(~before).sum()} of the {len(before)} rows that ended just before do not. If rows with "
+        "an event were followed for longer, as by a register or by a visit after the end of the "
+        f"study, the curves fall from {alive:.2g} to nearly 0 there, for all rows. End every row "
+        "by a rule that does not look at its event, see docs/survival.md",
+        topic="last events",
     )
 
 

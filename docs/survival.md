@@ -290,7 +290,9 @@ likely for the first of these reasons:
   give that and `numpy.inf`. Otherwise the last stretch of time holds only rows with an event, and the curves
   fall far too fast there. In a made-up study with yearly visits that closed after 6.6 years, 36 such events
   among 2,862 events took the curve of all rows from 0.27 to 0.005 at the end. The c-index does not show it.
-  In the table that was worse, visits after the end of the study counted for events alone.
+  In the table that was worse, visits after the end of the study counted for events alone. `fit` warns if
+  all of the last rows end with an event and that can hardly be chance. It cannot see the fault if some rows
+  without an event were watched as long, or if only a few events came so late: below 10 it never found it.
 - **Who leaves the study has no planned visits any more.** Count an event on a known day only until the visit
   that would have come next, also if a register names later ones. We made up a study of a disease, found at
   visits, or death, known to the day, that 10% of the rows left each year. At 6 years the curve was 0.25 with

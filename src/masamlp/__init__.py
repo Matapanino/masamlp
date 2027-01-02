@@ -36,7 +36,7 @@ from masamlp.regressor import MasaRegressor
 from masamlp.survival import MasaSurvival, interval_times
 from masamlp.treemix import TreeMixClassifier, TreeMixRegressor
 
-__version__ = "0.25.0.dev0"
+__version__ = "0.26.0.dev0"
 
 __all__ = [
     "MasaRegressor",
