@@ -5,9 +5,10 @@
 New:
 
 - `MasaSurvival.fit` and `CompetingRisks.fit` now warn when all of the last rows end with an event and that can hardly
-  be chance. Rows with an event were followed for longer than the others then, as by a register or by a visit after
-  the end of the study, and the curves fall to nearly 0 at the end for all rows. We made this fault in 52 public
-  tables: with 20 to 49 such events it was named in 91% of the cases, with 50 or more always, with less than 10
+  be chance. Either these rows would have been watched as long without it, such as a group that was followed until
+  its event, and the table is right. Or rows were watched longer because of their event, as by a register or by a
+  visit after the end of the study, and the curves fall to nearly 0 at the end for all rows. We made this fault in 52
+  public tables: with 20 to 49 such events it was named in 91% of the cases, with 50 or more always, with less than 10
   never. As they are, one of the tables is named, and none when all rows end by the same rule. See [Events between two
   visits](docs/survival.md#events-between-two-visits).
 
