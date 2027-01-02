@@ -33,6 +33,11 @@ def test_array():
     assert y.tolist() == [(1, 1), (2, np.inf)]
     for none in ([3, None], pd.Series([3, pd.NA], dtype=object), np.ma.array([3, 9], mask=[0, 1])):
         assert interval_times([1, 2], none).tolist() == [(1, 3), (2, np.inf)]
+        with pytest.raises(ValueError, match="lower must be finite"):
+            interval_times(none, [4, 10])
+    turned = Y[["upper", "lower"]]  # its fields have names
+    model = MasaSurvival(**KW)
+    np.testing.assert_array_equal(model._read_target(turned), model._read_target(Y))
 
 
 @pytest.mark.parametrize("a,b,why", [
@@ -312,7 +317,81 @@ def test_no_reason_for_a_sudden_fall(case):
     curve = PopulationCurve.from_intervals(y, None, 4)
     days = np.array([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000])
     np.testing.assert_allclose(np.exp(-hazard_at(curve, days)), np.exp(-days / 900), atol=0.03)
-    assert len(curve.times) < 700
+    assert len(curve.times) < 2500
+
+
+@pytest.mark.parametrize("unit", [1, 7, 24, 365.25, 1e-9])
+@pytest.mark.parametrize("n", [4, 8, 30])
+def test_unit_of_time_does_not_matter(unit, n):
+    """A visit keeps its place, also if one of the bins nearly ends there."""
+    event = np.random.default_rng(0).exponential(n, 1000)
+    lower, upper = np.minimum(np.floor(event), n), np.where(event < n, np.ceil(event), np.inf)
+    curve = PopulationCurve.from_intervals(
+        np.c_[lower, np.isfinite(upper), lower / unit, upper / unit], None, 4
+    )
+    # The quarters of the events, at the closest visit.
+    ends = {4: [1, 2, 3, 4], 8: [2, 3, 5, 8], 30: [6, 12, 20, 30]}[n]
+    np.testing.assert_allclose(curve.cuts * unit, ends)
+    at = np.arange(1, n + 1)
+    alive = np.exp(-hazard_at(curve, at / unit))
+    np.testing.assert_allclose(alive, [(event > t).mean() for t in at], atol=1e-6)
+
+
+def test_even_between_visits_that_get_rarer():
+    event = np.exp(np.random.default_rng(0).normal(np.log(20), 1.5, 2000))
+    at = np.array([0, 1, 7, 30, 90, 365, 3650.0])
+    lower = at[at.searchsorted(event) - 1]
+    upper = np.r_[at, np.inf][at.searchsorted(event)]
+    curve = PopulationCurve.from_intervals(np.c_[lower, upper < np.inf, lower, upper], None, 6)
+    days = np.r_[0.5, 2:7, 8:30, 40:90:10, 100:365:50, 500:3650:500]
+    expected = np.interp(days, at, [(event > t).mean() for t in at])
+    np.testing.assert_allclose(np.exp(-hazard_at(curve, days)), expected, atol=0.006)
+
+
+@pytest.mark.parametrize("far", [1e3, 1e8])
+def test_one_late_event_leaves_the_rest(far):
+    _, lower, upper = visits(3, 2000, 20)
+    y = np.c_[lower, np.isfinite(upper), lower, upper]
+    late = np.array([[far / 2, 1, far / 2, far]])
+    a, b = (PopulationCurve.from_intervals(rows, None, 6) for rows in (y, np.r_[y, late]))
+    at = np.arange(1, 25)
+    chances = np.exp(-hazard_at(a, at)), np.exp(-hazard_at(b, at))
+    np.testing.assert_allclose(*chances, atol=0.01)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_rows_that_were_asked_once(seed):
+    """Most events are early, and the questions come at any time up to 100."""
+    rng = np.random.default_rng(seed)
+    event, asked = rng.exponential(5, 5000), rng.uniform(0, 100, 5000)
+    lower, upper = np.where(event > asked, asked, 0), np.where(event > asked, np.inf, asked)
+    curve = PopulationCurve.from_intervals(np.c_[asked, event <= asked, lower, upper], None, 6)
+    at = np.arange(1, 90)
+    assert np.abs(np.exp(-hazard_at(curve, at)) - np.exp(-at / 5)).mean() < 0.012
+
+
+def test_long_tail_of_times():
+    rng = np.random.default_rng(0)
+    event = np.exp(rng.normal(0, 2.5, 5000))
+    at = np.cumsum(rng.exponential(np.geomspace(0.05, 50, 12), (5000, 12)), axis=1)
+    lower = np.where(at < event[:, None], at, 0).max(axis=1)
+    upper = np.where(at >= event[:, None], at, np.inf).min(axis=1)
+    y = np.c_[lower, np.isfinite(upper), lower, upper]
+    curve, times = PopulationCurve.from_intervals(y, None, 6), np.geomspace(0.05, 100, 50)
+    expected = [(event > t).mean() for t in times]
+    assert np.abs(np.exp(-hazard_at(curve, times)) - expected).mean() < 0.01
+
+
+def test_rows_known_by_heart():
+    """The middle of the time up to one question says little of the order of the events."""
+    rng = np.random.default_rng(0)
+    noise = rng.normal(size=(200, 20))
+    event, asked = rng.exponential(12, 200), rng.uniform(1, 24, 200)
+    y = interval_times(np.where(event > asked, asked, 0), np.where(event > asked, np.inf, asked))
+    model = MasaSurvival(**{**KW, "n_epochs": 100}, learning_rate=0.01, random_state=0)
+    model.set_params(model_params={"hidden_sizes": [128]})
+    with pytest.warns(UserWarning, match="by heart"):
+        model.fit(noise, y)
 
 
 def test_size_of_weights_does_not_matter():

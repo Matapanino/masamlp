@@ -96,18 +96,22 @@ def _when(
     Turnbull's curve has the largest likelihood, but between visits the likelihood hardly tells
     one curve from another, and that one puts the events of a year on the few days on which visits
     of some rows happen to overlap. So here the chance of an event is the same all over at first,
-    and even within each of up to 300 bins: 200 equal ones, divided at ``marks`` as well. Each
-    round of the EM algorithm shares a row out over the bins in its interval by their chances.
+    and even within each bin. These are 1/1000 of the last time wide, or 1/100 of the time that
+    they stand for if that is less, and end at each of the ``marks`` as well. Each round of the
+    EM algorithm shares a row out over the bins in its interval by their chances.
     The rounds end when one adds less than 0.3 to the log likelihood of all rows, as what
     is left would say little about when the events were."""
     seen = np.isfinite(upper)
     last = marks[-1]
-    edges = np.unique(np.r_[np.linspace(0.0, last, 201), marks])
-    edges = edges[np.r_[np.diff(edges) > 1e-9 * last, True]]
-    edges[0] = 0.0
+    start = max(marks[marks > 0.0][0], 1e-12 * last)
+    fine = np.geomspace(start, last, int(100.0 * np.log(last / start)) + 2)
+    grid = np.r_[np.linspace(0.0, start, 101), np.linspace(0.0, last, 1001), fine]
+    edges = np.union1d(grid[grid < last], marks)
+    near = np.r_[False, np.diff(edges) <= 1e-9 * edges[1:], False]
+    edges = edges[np.isin(edges, marks) | ~(near[1:] | near[:-1])]  # a mark keeps its place
     width = np.diff(edges)
     m = len(width)
-    exact = upper - lower <= 1e-9 * last
+    exact = seen & (lower >= (1.0 - 1e-9) * np.where(seen, upper, 0.0))
 
     def place(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         at = np.clip(edges.searchsorted(x, "right") - 1, 0, m - 1)
@@ -228,8 +232,9 @@ class PopulationCurve:
         if (lower < upper)[~cens].any():
             ends = np.sort(np.r_[lower[~cens], t])
             marks = np.unique(ends)
-            if len(marks) > 101:
-                marks = np.unique(ends[np.linspace(0, len(ends) - 1, 101).astype(int)])
+            if len(marks) > 501:
+                marks = np.unique(ends[np.linspace(0, len(ends) - 1, 501).astype(int)])
+            marks = marks[np.r_[np.diff(marks) > 1e-9 * marks[1:], True]]
             t, counts = _when(lower, upper, w, marks)
         # If no row outlives the last event, half a row does, as in ``fit``. There it only meets the
         # last step, which is small here.

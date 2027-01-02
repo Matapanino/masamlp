@@ -28,7 +28,6 @@ from masamlp.core.survival import (
     PopulationCurve,
     SurvivalNLL,
     common_level,
-    concordance_index,
     cox_baseline,
     cox_hazard,
     entries,
@@ -74,15 +73,19 @@ def interval_times(lower: Any, upper: Any) -> np.ndarray:
     warn if the rows of ``X`` are in another order.
 
     Between two visits the predicted curves fall evenly, as far as no other rows, with other
-    visits or exact times, say when the events were. So trust them most at the visits."""
+    visits or exact times, say when the events were. So trust them most at the visits.
+
+    The event must not be the reason for the visit. A row that is seen soon after its event because
+    of it, such as a patient who comes with the complaint, needs the time of that visit as both
+    ends. A ``sample_weight`` says how much a row counts, not for how many rows it stands: if
+    one line stands for 200 persons, repeat it."""
     check_index_order(lower, upper, names=("lower", "upper"))
     columns = []
     for name, values in (("lower", lower), ("upper", upper)):
-        if name == "upper" and isinstance(values, np.ma.MaskedArray):
+        if isinstance(values, np.ma.MaskedArray):
             values = np.ma.filled(values.astype(np.float64), np.nan)
-        elif name == "upper" and np.asarray(values).dtype == object:
+        elif np.asarray(values).dtype == object:
             values = np.where(pd.isna(values), np.nan, values)
-        check_mask(values)
         x = _numbers(values, name)
         if x.ndim != 1 and not (x.ndim == 2 and x.shape[1] == 1):
             raise ValueError(f"{name} must be one column")
@@ -463,7 +466,7 @@ class MasaSurvival(BaseMasaModel):
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
         risk = mean_log_odds(self._cumulative_hazard(take[rows], self._curve.times))
         try:
-            score = concordance_index(*y[rows, :2].T, risk, entries(y[rows]))
+            score = ConcordanceIndex()(y[rows], risk)
         except UndefinedMetricError:
             return
         if score > _BY_HEART:
@@ -1164,7 +1167,7 @@ def as_survival_target(y: Any, causes: Sequence[float] | None = None) -> np.ndar
             flags = [name for name in y.dtype.names if y.dtype[name].kind == "b"]
             if not flags and {"lower", "upper", "start"}.issubset(y.dtype.names):
                 raise ValueError("interval_times cannot be combined with a start of observation")
-            if not flags and y.dtype.names == ("lower", "upper"):
+            if not flags and set(y.dtype.names) == {"lower", "upper"}:
                 if causes is not None:
                     raise ValueError("CompetingRisks needs (time, event), not interval_times")
                 times = interval_times(y["lower"], y["upper"])
