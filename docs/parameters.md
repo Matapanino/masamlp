@@ -1027,21 +1027,23 @@ params = dict(learning_rate=0.05, cat_features=text, verbose=0)
 trees = CatBoostClassifier(iterations=5000, **params)
 trees.fit(plain(X_train), numbers, eval_set=(plain(X_valid), numbers_valid), early_stopping_rounds=200)
 
-taught = np.empty((len(X_train), len(classes)))
+teachers, taught = [], np.empty((len(X_train), len(classes)))
 for others, part in StratifiedKFold(4, shuffle=True, random_state=0).split(X_train, numbers):
     teacher = CatBoostClassifier(iterations=trees.tree_count_, **params)
-    teacher.fit(plain(X_train.iloc[others]), numbers[others])
+    teachers.append(teacher.fit(plain(X_train.iloc[others]), numbers[others]))
     taught[part] = teacher.predict_proba(plain(X_train.iloc[part]))
+half = (np.eye(len(classes))[numbers] + taught) / 2
 
 net = MasaClassifier(**realmlp_td_params("classification"),
                      snapshots="cycle", early_stopping_rounds="cycle")
-net.fit(X_train, (np.eye(len(classes))[numbers] + taught) / 2, eval_set=[(X_valid, numbers_valid)])
+net.fit(X_train, half, eval_set=[(X_valid, numbers_valid)])
 proba = net.predict_proba(X_test)     # its columns are in the order of classes
 labels = classes[proba.argmax(axis=1)]                         # net.predict gives the numbers 0, 1, ...
 ```
 
 CatBoost refuses dates: turn them into numbers in all tables first, such as
-`(X["day"] - pd.Timestamp("2020-01-01")).dt.days`. Every class needs at least two training rows. For numbers, take `CatBoostRegressor`, `KFold`, `predict`, the labels `(y_train + taught) / 2`, `MasaRegressor` and
+`(X["day"] - pd.Timestamp("2020-01-01")).dt.days`. Every class needs at least two training rows. For numbers, take
+`CatBoostRegressor`, `KFold`, `predict`, the labels `(y_train + taught) / 2`, `MasaRegressor` and
 `realmlp_td_params("regression")`. Rows that belong together must be in the same fold: take `GroupKFold`.
 
 We measured this on 17 public tables with 4,200 to 10,000 training rows, on which a tree model had been at least 3%
@@ -1051,7 +1053,7 @@ median), and lower on all 17 tables (0.1% to 10.5%).
 
 - **Only where trees are clearly better.** First compare the validation loss of `trees` with that of a network with the
   true labels. We have not measured tables on which the network is as good.
-- **If trees can run there too, let them.** On none of these tables did the network reach CatBoost itself, which had a
+- **If trees can run there too, let them.** On none of these tables did this network reach CatBoost itself, which had a
   loss 10.3% below that of the plain network. A [mixture](#trees-as-the-second-model) of the plain network with LightGBM
   was better as well: the loss of the taught network was 4.0% higher on average. In place of the plain network in that
   mixture, the taught one gained only 0.5%.
@@ -1061,6 +1063,31 @@ median), and lower on all 17 tables (0.1% to 10.5%).
   loss was 2.3% higher than with the true labels.
 - **The time.** On one CPU core all of this took 4 times as long as the plain network in the median. With three classes
   or more, CatBoost alone can take 20 times as long. The network predicts as fast as any other.
+
+**Rows without a label help here.** If you have more rows than labels, such as customers whose outcome is not known yet,
+let the four teachers label them, and train on both:
+
+```python
+import pandas as pd
+
+from_trees = np.mean([t.predict_proba(plain(X_more)) for t in teachers], axis=0)     # X_more: rows without a label
+net.fit(pd.concat([X_train, X_more], ignore_index=True), np.concatenate([half, from_trees]),
+        eval_set=[(X_valid, numbers_valid)])
+```
+
+We hid the labels of two thirds of the training rows of the same 17 tables, which left 1,400 to 3,300 rows with a label
+and twice as many without. The validation rows, up to 4,000, kept theirs. On four new splits of each table:
+
+| Test loss, on average | 12 tables with classes | 5 with numbers |
+|---|---|---|
+| Against the taught network without these rows | 3.1% lower, on all 12 (0.5% to 7.7%) | 5.3% lower, on all 5 (0.9% to 12.5%) |
+| Against the plain network | 7.9% lower | 6.0% lower |
+| Against CatBoost with the same labels | 1.6% higher, lower on 2 | 0.3% lower, lower on 4 |
+| Against the plain network with the true labels of all rows | 0.3% higher | 3.3% higher |
+
+- It is not the longer training: with the labelled rows three times each instead, the loss was 2.9% higher.
+- The rows were drawn from the same table at random. Take rows that come from where the rows to predict come from.
+- Fitting this network took 2.5 times as long as the taught one without them, in the median.
 
 ### Hardware and execution
 

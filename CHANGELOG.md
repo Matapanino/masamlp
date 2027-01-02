@@ -43,7 +43,8 @@ Documentation:
 - How a single network can [learn from trees](docs/parameters.md#one-network-that-learned-from-trees), for those who can
   only run a network where they predict. With labels that are half the true label and half the out-of-fold prediction of
   CatBoost, the test loss was 3.8% lower on average and lower on all 17 public tables on which trees are better than the
-  network. A mixture with trees is still better.
+  network. A mixture with trees is still better. Rows without a label lower the loss further, by 3.7% on average with
+  twice as many of them as labelled rows, and bring the network about level with CatBoost.
 - How to return a [list of labels that holds the true one](docs/parameters.md#a-list-of-labels-that-holds-the-true-one)
   for 90% of the new rows of every class, instead of a single label.
 - For survival times with `"cox"`, a start of observation or `CompetingRisks`: why the middle of two visits is a better

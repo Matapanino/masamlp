@@ -43,7 +43,8 @@ def _names(kind, dates):
          "two": pd.Series(np.where(score > 0.3, "yes", "no")),
          "three": pd.cut(score, 3, labels=["bad", "fair", "good"]).astype(str)}[kind]
     parts = dict(train=slice(0, 300), valid=slice(300, 420), calib=slice(420, 500),
-                 test=slice(500, 600), new=slice(500, 600), all=slice(0, 420))
+                 test=slice(500, 600), new=slice(500, 600), more=slice(500, 600),
+                 all=slice(0, 420))
     names = dict(X=X, y=y, np=np, pd=pd, n=300) | {k: getattr(masamlp, k) for k in masamlp.__all__}
     for name, rows in parts.items():
         names |= {f"X_{name}": X[rows], f"y_{name}": y[rows], f"w_{name}": np.ones(600)[rows]}
@@ -70,9 +71,9 @@ def test_the_examples_of_the_parameters_run(monkeypatch, tmp_path):
                 try:
                     exec(compile(block, section.split("\n")[0], "exec"), names)
                 except ModuleNotFoundError:  # CatBoost, or a part of scikit-learn that is new
-                    continue
+                    sessions = [other for other in sessions if other is not names]
                 except Exception as err:
                     errors.append(f"{section[:50].splitlines()[0]}: {type(err).__name__}: {err}")
-            if len(errors) == len(sessions):
+            if errors and len(errors) == len(sessions):
                 failed += errors
     assert not failed, "\n".join(failed)
