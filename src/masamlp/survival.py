@@ -70,14 +70,18 @@ def interval_times(lower: Any, upper: Any) -> np.ndarray:
     which it had: two visits, say, or 0 and the first visit. Infinity or a missing value in
     ``upper`` stands for an event that was not seen, and two equal times for one that is known
     exactly. Times count from 0. Returns a structured array with these two fields, one entry
-    per row, which can be indexed and split like any other. Rows are matched to those of ``X``
-    by position.
+    per row, which can be indexed and split like any other. It has no index, so ``fit`` cannot
+    warn if the rows of ``X`` are in another order.
 
-    Between two visits the predicted curves fall evenly, because nothing says when the events
-    were; but if other rows have exact times there, they fall at these."""
+    Between two visits the predicted curves fall evenly, as far as no other rows, with other
+    visits or exact times, say when the events were. So trust them most at the visits."""
     check_index_order(lower, upper, names=("lower", "upper"))
     columns = []
     for name, values in (("lower", lower), ("upper", upper)):
+        if name == "upper" and isinstance(values, np.ma.MaskedArray):
+            values = np.ma.filled(values.astype(np.float64), np.nan)
+        elif name == "upper" and np.asarray(values).dtype == object:
+            values = np.where(pd.isna(values), np.nan, values)
         check_mask(values)
         x = _numbers(values, name)
         if x.ndim != 1 and not (x.ndim == 2 and x.shape[1] == 1):
@@ -110,9 +114,10 @@ class MasaSurvival(BaseMasaModel):
     time: ``(start, time, event)``. All times count from the same 0.
 
     If an event is only known to lie between two visits, give :func:`interval_times`, with
-    ``objective="hazard"``. A row then counts as under observation until the visit that found
-    its event, and the metrics are ``"survival_nll"`` and ``"c_index"``, over the pairs in which
-    one event was surely first.
+    ``objective="hazard"``. The curves then also fall between visits, the time intervals end at
+    visits, and a row counts as under observation until the visit that found its event. The
+    metrics are ``"survival_nll"`` and ``"c_index"``, over the pairs in which one event was
+    surely first.
     A metric of your own gets the middle of the interval (or the last visit), the event, and
     both ends, as four columns.
 
@@ -830,8 +835,9 @@ class MasaSurvival(BaseMasaModel):
 
     def predict_quantile(self, X: Any, q: float = 0.5, *, alive_at: Any = 0.0) -> np.ndarray:
         """The time by which the event has happened with probability ``q``, ``(n,)``: the
-        median by default. It is one of the event times of the training rows, or ``inf`` where
-        the curve does not come that far by the last of them. ``alive_at`` as in
+        median by default. It is one of the event times of the training rows (after
+        :func:`interval_times` also a time between two visits), or ``inf`` where the curve does
+        not come that far by the last of them. ``alive_at`` as in
         :meth:`predict_survival_function`; the time counts from 0 all the same."""
         if not isinstance(q, Real) or not 0.0 < q < 1.0:
             raise ValueError(f"q must be a number between 0 and 1, got {q!r}")

@@ -14,7 +14,6 @@ from masamlp.core.survival import (
     ConcordanceIndex,
     PopulationCurve,
     SurvivalNLL,
-    interval_bounds,
 )
 
 KW = dict(model="realmlp", model_params={"hidden_sizes": [8]}, device="cpu", n_epochs=4)
@@ -32,6 +31,8 @@ def test_array():
     y = interval_times([[1], [2]], [1, np.nan])
     assert y.dtype == np.dtype([("lower", "f8"), ("upper", "f8")])
     assert y.tolist() == [(1, 1), (2, np.inf)]
+    for none in ([3, None], pd.Series([3, pd.NA], dtype=object), np.ma.array([3, 9], mask=[0, 1])):
+        assert interval_times([1, 2], none).tolist() == [(1, 3), (2, np.inf)]
 
 
 @pytest.mark.parametrize("a,b,why", [
@@ -172,10 +173,11 @@ def test_custom_metric():
 
 def test_weighted_counts_and_terminal_step():
     m = MasaSurvival(**KW)
-    # 2 events at 1 and 1 at 2. Of the three uncertain ones, two go to 1.
-    # The half survivor weighs half the mean weight of the original rows.
+    # 2 events at 1 and 1 at 2, and 3 at either. Half a row with the mean weight outlives all.
     m.fit(X[:3], Y[:3], sample_weight=[2, 1, 3])
-    np.testing.assert_allclose(hazard_at(m._curve, [1, 2]), [np.log(3), np.log(9)], atol=3e-7)
+    alive = np.exp(-hazard_at(m._curve, [1, 2]))
+    assert 7 * alive[0] - 1 == pytest.approx(2.2, abs=0.3)  # between an even share and the most
+    assert 7 * alive[1] == pytest.approx(1)  # likely one, which gives two of the three to 1
     assert m.last_time_ == m.watched_until_ == 2
 
 
@@ -192,22 +194,31 @@ def test_information_and_zero():
     assert torch.isfinite(raw.grad).all()
 
 
-def test_between_reference():
-    # Frozen from BETWEEN's turnbull, population, pack and Interval.nll.
-    lower = [0, 0, 1, 1, 2, 2, 3, 4, 0, 0, 3, 2]
-    upper = [1, 2, 2, 3, 3, 4, 4, np.inf, 1, 3, np.inf, 4]
-    model = MasaSurvival()
-    y = model._read_target(interval_times(lower, upper))
-    obj, target = model._setup_target(y)
-    curve = model._curve
-    np.testing.assert_array_equal(curve.cuts, [2, 4])
-    np.testing.assert_allclose(hazard_at(curve, [1, 2, 3, 4]), [
-        0.28244161236830256, 0.5425479106909079, 1.1207844362823578, 2.1897232538112457], rtol=1e-6)
-    raw = np.tile([[0., 0.], [.25, -.5], [-.75, .25]], (4, 1))
-    loss = obj.per_sample_loss(torch.tensor(target), torch.tensor(raw))
-    assert loss.mean().item() == pytest.approx(0.8869325182829314, abs=1e-6)
-    hazard = np.cumsum(curve.hazard * np.exp(raw), axis=1)
-    assert SurvivalNLL(curve)(y, hazard) == pytest.approx(0.8869325182829314, abs=1e-6)
+@pytest.mark.parametrize("seed", range(5))
+def test_loss_is_the_chance_of_the_interval(seed):
+    """By the definition, from the curve of all rows and the factors of its time intervals."""
+    _, lower, upper = visits(seed, 200, 20, 0.2)
+    y = interval_times(lower, upper)
+    model = MasaSurvival(n_intervals=4)
+    obj, target = model._setup_target(model._read_target(y))
+    curve, raw = model._curve, np.random.default_rng(seed).normal(size=(200, 4))
+    starts = np.r_[0, hazard_at(curve, curve.cuts)]
+
+    def hazard(times):  # of each row at its own time
+        gained = np.clip(hazard_at(curve, times)[:, None] - starts[:-1], 0, np.diff(starts))
+        return (gained * np.exp(raw)).sum(1)
+
+    known, seen = lower == upper, np.isfinite(upper)
+    before = np.where(known, np.nextafter(lower, -1), lower)
+    first, last = hazard(before), hazard(np.where(seen, upper, lower))
+    size = hazard_at(curve, np.where(seen, upper, lower)) - hazard_at(curve, before)
+    some = ~seen | (size > 0)  # else the next step counts
+    assert some.mean() > 0.95
+    expected = first + np.where(seen, -np.log(-np.expm1(first - last) / size), 0)
+    loss = obj.per_sample_loss(torch.tensor(target), torch.tensor(raw)).numpy()
+    np.testing.assert_allclose(loss[some], expected[some], rtol=1e-6, atol=1e-6)
+    total = np.cumsum(curve.hazard * np.exp(raw), axis=1)
+    assert SurvivalNLL(curve)(model._read_target(y), total) == pytest.approx(loss.mean())
 
 
 def test_many_intervals():
@@ -233,8 +244,8 @@ def test_score_uses_bounds():
 
 
 def test_published_curve():
-    """Breast retraction after radiotherapy (Finkelstein and Wolfe 1985). The steps are those in
-    the literature, up to the last one, after which some rows had no event."""
+    """Breast retraction after radiotherapy (Finkelstein and Wolfe 1985), and Turnbull's curve
+    of it in the literature."""
     seen = [(6, 10), (0, 7), (7, 16), (7, 14), (37, 44), (0, 8), (4, 11), (11, 15), (25, 37),
             (26, 40), (27, 34), (36, 44), (36, 48), (17, 25), (11, 18), (5, 12), (0, 5), (5, 11),
             (19, 35), (17, 25), (19, 26)]
@@ -243,10 +254,10 @@ def test_published_curve():
     lower, upper = np.r_[np.array(seen), np.c_[left, np.full(25, np.nan)]].T
     m = MasaSurvival()
     m._setup_target(m._read_target(interval_times(lower, upper)))
-    # Between 4 and 5, 6 and 7, 7 and 8, 11 and 12, 24 and 25, 33 and 34, 38 and 40
-    fell = 1 - np.exp(-hazard_at(m._curve, [4, 5, 6, 7, 8, 11, 12, 24, 25, 33, 34, 38, 40, 46]))
-    np.testing.assert_allclose(np.diff(fell, prepend=0), [
-        0, 0.0463, 0, 0.0334, 0.0887, 0, 0.0708, 0, 0.0926, 0, 0.0818, 0, 0.1209, 0], atol=1e-4)
+    at = [5, 7, 8, 12, 25, 34, 40, 46]
+    published = 1 - np.cumsum([0.0463, 0.0334, 0.0887, 0.0708, 0.0926, 0.0818, 0.1209, 0])
+    # Its standard errors are about 0.07.
+    np.testing.assert_allclose(np.exp(-hazard_at(m._curve, at)), published, atol=0.05)
 
 
 def visits(seed, n, scale, exact=0.0):
@@ -265,30 +276,52 @@ def visits(seed, n, scale, exact=0.0):
 @pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("scale", [20, 400])
 @pytest.mark.parametrize("exact", [0, 0.3])
-def test_curve_is_the_most_likely_one(weighted, scale, exact):
-    """By the condition of the largest likelihood: no cell would gain by more mass."""
+def test_curve_at_the_visits(weighted, scale, exact):
+    """Within its standard error, as if all times were known, in tables of three sizes."""
+    at, off = 3.0 * np.arange(1, 9), []
     for seed in range(12):
-        n = (50, 300, 3000)[seed % 3]
+        n = (100, 1000, 10000)[seed % 3]
         _, lower, upper = visits(seed, n, scale, exact)
-        if not np.isfinite(upper).any():
-            continue
-        weight = np.random.default_rng(seed).lognormal(0, 3, n) if weighted else np.ones(n)
+        weight = np.random.default_rng(seed).lognormal(0, 1, n) if weighted else np.ones(n)
         y = np.c_[lower, np.isfinite(upper), lower, upper]
-        open_, _ = interval_bounds(y)
-        curve = PopulationCurve.from_intervals(y, weight, 6)
-        ends = np.unique(np.r_[open_, lower, upper])
-        alive = np.r_[1, np.exp(-hazard_at(curve, ends))]
-        last = upper[np.isfinite(upper)].max()
-        if not (lower[upper == np.inf] >= last).any():
-            alive[1:][ends >= last] = 0  # the library leaves half a row there
-        at = np.r_[-np.inf, ends]
-        alive[-1] = 0  # at infinity
-        inside = alive[at.searchsorted(open_)] - alive[at.searchsorted(upper)]
-        assert inside.min() > 0
-        gain = np.zeros(len(ends) + 1)
-        np.add.at(gain, ends.searchsorted(open_, "right"), weight / inside)
-        np.add.at(gain, ends.searchsorted(upper, "right"), -weight / inside)
-        assert gain.cumsum()[:-1].max() < weight.sum() * (1 + 1e-4)
+        alive = np.exp(-hazard_at(PopulationCurve.from_intervals(y, weight, 6), at))
+        truth = np.exp(-at / scale)
+        rows = weight.sum() ** 2 / (weight**2).sum()
+        off.append((alive - truth) / np.sqrt(truth * (1 - truth) / rows))
+    assert np.sqrt(np.mean(np.square(off))) < 1.5
+
+
+@pytest.mark.parametrize("case", ["scatter", "one late", "exact at first", "one exact"])
+def test_no_reason_for_a_sudden_fall(case):
+    """A visit some days late or one exact time says little of when the others had their event.
+    The curve with the largest likelihood puts all events of the second year there."""
+    rng = np.random.default_rng(1)
+    event = rng.exponential(900, 10_000)
+    at = np.tile([365.0, 730, 1095], (10_000, 1))
+    if case == "scatter":
+        at += np.round(rng.normal(0, 14, at.shape))
+    if case == "one late":
+        at[np.flatnonzero(event < 370)[0], 0] = 372
+    lower = np.where(at < event[:, None], at, 0).max(axis=1)
+    upper = np.where(at >= event[:, None], at, np.inf).min(axis=1)
+    one = np.arange(10_000) == (event < 100).argmax()
+    known = {"exact at first": event < 365, "one exact": one}
+    if case in known:
+        lower[known[case]] = upper[known[case]] = np.ceil(event[known[case]])
+    y = np.c_[lower, np.isfinite(upper), lower, upper]
+    curve = PopulationCurve.from_intervals(y, None, 4)
+    days = np.array([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000])
+    np.testing.assert_allclose(np.exp(-hazard_at(curve, days)), np.exp(-days / 900), atol=0.03)
+    assert len(curve.times) < 700
+
+
+def test_size_of_weights_does_not_matter():
+    _, lower, upper = visits(5, 300, 20, 0.1)
+    y = np.c_[lower, np.isfinite(upper), lower, upper]
+    weight = np.random.default_rng(5).lognormal(0, 1, 300)
+    a, b = (PopulationCurve.from_intervals(y, weight * size, 6) for size in (1, 1e6))
+    np.testing.assert_allclose(a.total, b.total)
+    np.testing.assert_array_equal(a.cuts, b.cuts)
 
 
 def test_rare_events_of_low_weight():
@@ -297,7 +330,7 @@ def test_rare_events_of_low_weight():
     weight = np.r_[1, 1, 1, np.full(997, 1e5)]
     m = MasaSurvival()
     m._setup_target(m._read_target(interval_times(lower, upper)), weight)
-    assert m._curve.cuts.tolist() == [12, 18]
+    assert m._curve.cuts[-1] == 18 and len(m._curve.cuts) == 2
     np.testing.assert_allclose(m._curve.total[-1], 3 / weight.sum(), rtol=1e-3)
 
 
@@ -368,7 +401,7 @@ def test_hand_made_target_is_checked():
 def test_rows_without_weight_say_nothing():
     weight = np.r_[np.ones(40), np.zeros(40)]
     late = Y.copy()
-    late[40:] = (0.5, 1.5)
+    late[40:] = (1 / 3, 5 / 3)
     a = MasaSurvival(**KW).fit(X[:40], Y[:40])._curve
     b = MasaSurvival(**KW).fit(X, late, sample_weight=weight)._curve
     np.testing.assert_array_equal(a.times, b.times)

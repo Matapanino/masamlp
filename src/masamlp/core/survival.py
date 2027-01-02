@@ -7,7 +7,7 @@ row censored at the time of an event was still at risk of it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -87,62 +87,60 @@ def interval_bounds(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.where(lower == upper, np.nextafter(lower, -np.inf), lower), upper
 
 
-def _turnbull(
-    lower: np.ndarray, upper: np.ndarray, weight: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Between which times Turnbull's curve falls, and how much weight of events falls there.
+def _when(
+    lower: np.ndarray, upper: np.ndarray, weight: np.ndarray, marks: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Times, and how much weight of the events that are known only to lie between two times
+    fell at each. ``upper`` is infinite for a row without event.
 
-    Only where the left end of a row is followed directly by the right end of a row does the
-    curve with the largest likelihood fall, and nothing says where in between. Each round of the
-    EM algorithm gives the weight of a row to the steps within its interval, as the last round
-    shared them out, and every two rounds show where the next ones lead (SQUAREM, Varadhan and
-    Roland 2008). It stops where the log likelihood per row is less than 1e-6 from its largest
-    value, or after a number of rounds that keeps the time to seconds: long before that, what is
-    left is less than the error that the curve has because its rows are a sample."""
-    left, right = np.unique(lower), np.unique(upper)
-    before = left[np.maximum(left.searchsorted(right) - 1, 0)]  # the last left end
-    inner = (before < right) & np.diff(before, prepend=-np.inf).astype(bool)
-    left, right = before[inner], right[inner]
-    m, event = len(right), np.isfinite(upper)
-    first, end = left.searchsorted(lower), right.searchsorted(upper, "right")
-    if (end[event] == first[event] + 1).all():
-        size = np.bincount(first[event], weight[event], m)
-    else:
-        # Rows with the same steps are one.
-        rows, at = np.unique(first * (m + 1) + end, return_inverse=True)
-        total, died = np.bincount(at, weight), np.bincount(at, weight * event)
-        first, end = rows // (m + 1), rows % (m + 1)
+    Turnbull's curve has the largest likelihood, but between visits the likelihood hardly tells
+    one curve from another, and that one puts the events of a year on the few days on which visits
+    of some rows happen to overlap. So here the chance of an event is the same all over at first,
+    and even within each of up to 300 bins: 200 equal ones, divided at ``marks`` as well. Each
+    round of the EM algorithm shares a row out over the bins in its interval by their chances.
+    The rounds end when one adds less than 0.3 to the log likelihood of all rows, as what
+    is left would say little about when the events were."""
+    seen = np.isfinite(upper)
+    last = marks[-1]
+    edges = np.unique(np.r_[np.linspace(0.0, last, 201), marks])
+    edges = edges[np.r_[np.diff(edges) > 1e-9 * last, True]]
+    edges[0] = 0.0
+    width = np.diff(edges)
+    m = len(width)
+    exact = upper - lower <= 1e-9 * last
 
-        def share(p: np.ndarray, size: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            until = np.r_[0.0, np.cumsum(p)]
-            inside = np.maximum(until[end] - until[first], 1e-100)
-            ratio = size / inside
-            ratio = np.bincount(first, ratio, m + 1) - np.bincount(end, ratio, m + 1)
-            return np.maximum(np.cumsum(ratio[:-1]), 0.0), inside
+    def place(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        at = np.clip(edges.searchsorted(x, "right") - 1, 0, m - 1)
+        return at, np.clip((x - edges[at]) / width[at], 0.0, 1.0)
 
-        total = np.maximum(total / total.sum(), 1e-12)  # less would be lost in rounding
-        total /= total.sum()
-        p = np.full(m, 1.0 / m)
-        for _ in range(int(np.clip(1.5e8 / len(lower), 500, 10_000))):
-            ratio, inside = share(p, total)
-            if ratio.max() < 1.0 + 1e-6:  # which bounds what the likelihood can still gain
-                break
-            once = p * ratio
-            twice = once * share(once, total)[0]
-            step, bend = once - p, twice - 2.0 * once + p
-            p_old, p = p, twice / twice.sum()
-            if (far := np.linalg.norm(step)) > (turn := np.linalg.norm(bend)) > 0.0:
-                far /= turn
-                # Not 0: a step that is gone would never come back.
-                there = np.maximum(p_old + 2.0 * far * step + far**2 * bend, 0.01 * twice)
-                ratio, reached = share(there / there.sum(), total)
-                if total @ np.log(reached) >= total @ np.log(inside):
-                    there = there * ratio
-                    p = there / there.sum()
-        size = p * share(p, died)[0]
-        size[size < 1e-9 * size.sum() / m] = 0.0
-    some = size > 0
-    return left[some], right[some], size[some]
+    (first, skipped), (end, part) = place(lower), place(np.where(seen, upper, last))
+    # An exact time says as much as its whole bin.
+    first[exact] = end[exact] = np.maximum(edges.searchsorted(upper[exact]) - 1, 0)
+    skipped[exact], part[exact] = 0.0, 1.0
+
+    def share(p: np.ndarray, size: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """What each bin and the time after them get for a chance of 1, and that of the rows."""
+        until = np.r_[0.0, np.cumsum(p)]
+        chance = until[end] + part * p[end] - until[first] - skipped * p[first]
+        chance = np.maximum(np.where(seen, chance, chance + p[-1]), 1e-300)
+        ratio = size / chance
+        whole = np.bincount(end, ratio, m) - np.bincount(first, ratio, m)
+        parts = np.bincount(end, ratio * part, m) - np.bincount(first, ratio * skipped, m)
+        bins = whole[::-1].cumsum()[::-1] - whole + parts
+        return np.r_[np.maximum(bins, 0.0), ratio[~seen].sum()], chance
+
+    shares, rows = weight / weight.sum(), weight.sum() ** 2 / (weight**2).sum()
+    p = np.r_[width / last, 1.0] / 2.0
+    before = -np.inf
+    for _ in range(1000):
+        ratio, chance = share(p, shares)
+        fit = rows * (shares @ np.log(chance))
+        if fit - before < 0.3:
+            break
+        before, p = fit, p * ratio
+    size = (p * share(p, weight * (seen & ~exact))[0])[:-1]
+    some = size > 1e-9 * size.sum() / m
+    return np.r_[edges[1:][some], upper[exact]], np.r_[size[some], weight[exact]]
 
 
 @dataclass(frozen=True)
@@ -218,33 +216,37 @@ class PopulationCurve:
     def from_intervals(
         cls, y: np.ndarray, weight: np.ndarray | None, n_intervals: int
     ) -> PopulationCurve:
-        """Turnbull's curve for :func:`interval_times`: that of Kaplan and Meier, with the weight
-        of an event shared out over the steps within its interval. A row was under observation
-        until the visit that found its event.
+        """The curve of Kaplan and Meier for :func:`interval_times`, with the weight of an event
+        shared out over the time within its interval, see :func:`_when`. A row was under
+        observation until the visit that found its event.
 
-        Where the curve falls between two visits, it does so in up to 20 equal parts: at the later
-        visit all events would be too late. With many such places they are short anyway."""
-        lower, upper = interval_bounds(y)
+        The time intervals end at visits or exact times, where the data say most of the curve."""
+        lower, upper = y[:, 2:].T
         w = np.ones(len(y)) if weight is None else weight.astype(np.float64)
-        left, t, counts = _turnbull(lower, upper, w)
         cens = ~np.isfinite(upper)
-        curve = cls.fit(
-            np.r_[t, lower[cens]],
-            np.r_[np.ones(len(t)), np.zeros(cens.sum())],
-            np.r_[counts, w[cens]],
+        t, counts, marks = upper[~cens], w[~cens], None
+        if (lower < upper)[~cens].any():
+            ends = np.sort(np.r_[lower[~cens], t])
+            marks = np.unique(ends)
+            if len(marks) > 101:
+                marks = np.unique(ends[np.linspace(0, len(ends) - 1, 101).astype(int)])
+            t, counts = _when(lower, upper, w, marks)
+        # If no row outlives the last event, half a row does, as in ``fit``. There it only meets the
+        # last step, which is small here.
+        half = 0.0 if marks is None or (lower[cens] >= t.max()).any() else 0.5 * w.mean()
+        rows = (
+            np.r_[t, lower[cens], t.max()],
+            np.r_[np.ones(len(t)), np.zeros(cens.sum() + 1)],
+            np.r_[counts, w[cens], half],
             n_intervals,
-            observed=(np.where(cens, lower, upper), float(w.mean())),
         )
-        most = min(20, -(-200 // len(t)))
-        parts = np.where(left == np.nextafter(t, -np.inf), 1, most)
-        last = np.cumsum(parts)
-        at = np.repeat(np.arange(len(t)), parts)
-        to_come = (last[at] - 1 - np.arange(last[-1])) / parts[at]
-        alive = np.exp(-np.r_[0.0, curve.total])
-        alive = alive[at + 1] + (alive[at] - alive[at + 1]) * to_come
-        total = np.where(to_come > 0, -np.log(alive), curve.total[at])
-        ends = last[curve.ends - 1]
-        return replace(curve, times=t[at] - (t - left)[at] * to_come, total=total, ends=ends)
+        observed = np.where(cens, lower, upper), float(w.mean())
+        curve = cls.fit(*rows, observed=observed)
+        if marks is None:
+            return curve
+        marks = np.union1d(marks[np.isin(marks, curve.times)], curve.cuts[-1])
+        cuts = np.unique(marks[np.abs(marks - curve.cuts[:, None]).argmin(axis=1)])
+        return cls.fit(*rows, cuts, observed=observed)
 
     def bounds(self, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Steps outlived and reached. As for exact events, use the next step if
