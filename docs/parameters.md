@@ -802,7 +802,8 @@ had chosen this network (now with new splits), and on 13 of 22 others. On one CP
 #### Trees as the second model
 
 [`TreeMixClassifier` and `TreeMixRegressor`](#treemixclassifier--treemixregressor) do all of this section in one
-`fit`. Here are the steps and what we measured of them, for a mixture of your own.
+`fit`. Here are the steps and what we measured of them, for a mixture of your own. If no trees can run where you
+predict, see [one network that learned from trees](#one-network-that-learned-from-trees).
 
 A second network with another seed makes much the same mistakes as the first. Boosted trees make
 others, and on a CPU they take a small part of the time. [LightGBM](https://lightgbm.readthedocs.io)
@@ -1003,6 +1004,60 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
   3,000 to 10,000 training rows the mixture was as good on average without them. With fewer rows its
   loss was 1.2% higher on average, and 10% on the worst table. On the 14 [large tables](#large-tables) it
   was 0.8% higher on average and 0.1% in the median, and 8.9% and 3.1% on the two worst.
+
+#### One network that learned from trees
+
+If only a network can run where you predict, it can still learn from trees. Train
+[CatBoost](https://catboost.ai) as well, and give the network labels that are half the true label and half what CatBoost
+says of the row without having seen its label:
+
+```python
+import numpy as np
+from catboost import CatBoostClassifier     # pip install catboost
+from masamlp import MasaClassifier, realmlp_td_params
+from sklearn.model_selection import StratifiedKFold
+
+text = list(X_train.select_dtypes(exclude="number"))
+plain = lambda X: X.assign(**{c: X[c].astype(object).where(X[c].notna(), "<NA>").astype(str) for c in text})
+classes, numbers = np.unique(y_train, return_inverse=True)     # soft labels need the classes 0, 1, ...
+numbers_valid = np.searchsorted(classes, y_valid)
+
+params = dict(learning_rate=0.05, cat_features=text, verbose=0)
+trees = CatBoostClassifier(iterations=5000, **params)
+trees.fit(plain(X_train), numbers, eval_set=(plain(X_valid), numbers_valid), early_stopping_rounds=200)
+
+taught = np.empty((len(X_train), len(classes)))
+for others, part in StratifiedKFold(4, shuffle=True, random_state=0).split(X_train, numbers):
+    teacher = CatBoostClassifier(iterations=trees.tree_count_, **params)
+    teacher.fit(plain(X_train.iloc[others]), numbers[others])
+    taught[part] = teacher.predict_proba(plain(X_train.iloc[part]))
+
+net = MasaClassifier(**realmlp_td_params("classification"),
+                     snapshots="cycle", early_stopping_rounds="cycle")
+net.fit(X_train, (np.eye(len(classes))[numbers] + taught) / 2, eval_set=[(X_valid, numbers_valid)])
+proba = net.predict_proba(X_test)     # its columns are in the order of classes
+```
+
+For numbers, take `CatBoostRegressor`, `KFold`, `predict`, the labels `(y_train + taught) / 2`, `MasaRegressor` and
+`realmlp_td_params("regression")`. Rows that belong together must be in the same fold: take `GroupKFold`.
+
+We measured this on 17 public tables with 4,200 to 10,000 training rows, on which a tree model had been at least 3%
+better than the network. We chose among four such labels on two splits of each table. On two new ones the network that
+learned from CatBoost had a test loss 3.8% lower on average than the same network with the true labels (2% in the
+median), and lower on all 17 tables (0.1% to 10.5%).
+
+- **Only where trees are clearly better.** First compare the validation loss of `trees` with that of a network with the
+  true labels. We have not measured tables on which the network is as good.
+- **If trees can run there too, let them.** On none of these tables did the network reach CatBoost itself, which had a
+  loss 10.3% below that of the plain network. A [mixture](#trees-as-the-second-model) of the plain network with LightGBM
+  was better as well: the loss of the taught network was 4.0% higher on average. In place of the plain network in that
+  mixture, the taught one gained only 0.5%.
+- **CatBoost, not LightGBM.** With LightGBM as the teacher the loss was 2.2% lower on average, but 13% higher on the
+  worst table. With only one tenth of the true label it was 1.4% higher on average.
+- **It is not the softness of the labels.** With the predictions of LightGBM exchanged among the rows of one class, the
+  loss was 2.3% higher than with the true labels.
+- **The time.** On one CPU core all of this took 4 times as long as the plain network in the median. With three classes
+  or more, CatBoost alone can take 20 times as long. The network predicts as fast as any other.
 
 ### Hardware and execution
 
