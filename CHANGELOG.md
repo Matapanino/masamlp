@@ -27,6 +27,10 @@ Documentation:
 - For tables with two or more category columns of 100 levels or more, the guide shows how to average `TreeMix` with
   CatBoost. That lowered the log loss on all five such public tables, by 1.6% on average. See [With CatBoost, for
   categories with many levels](docs/parameters.md#with-catboost-for-categories-with-many-levels).
+- How a single network can [learn from trees](docs/parameters.md#one-network-that-learned-from-trees), for those who can
+  only run a network where they predict. With labels that are half the true label and half the out-of-fold prediction of
+  CatBoost, the test loss was 3.8% lower on average and lower on all 17 public tables on which trees are better than the
+  network. A mixture with trees is still better.
 - How to return a [list of labels that holds the true one](docs/parameters.md#a-list-of-labels-that-holds-the-true-one)
   for 90% of the new rows of every class, instead of a single label.
 - Events that are only known to lie between two visits: why the middle of the two is a better time than the day of the
