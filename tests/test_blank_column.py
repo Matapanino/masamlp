@@ -126,4 +126,4 @@ def test_infinite_values_are_not_called_blank():
     X = np.random.default_rng(0).normal(size=(100, 2))
     model = MasaRegressor(model="realmlp", n_epochs=0, device="cpu").fit(X, X[:, 0])
     with pytest.warns(UserWarning, match="has no finite number in any of its 30 rows"):
-        model.predict(np.column_stack([np.full(30, np.inf), X[:30, 1]]))
+        model.predict(np.column_stack([np.r_[np.full(29, np.nan), np.inf], X[:30, 1]]))

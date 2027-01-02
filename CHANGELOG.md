@@ -24,14 +24,15 @@ New:
   `MasaSurvival` and `CompetingRisks` compare the observed times, such as days against months. It needs 20 rows in each
   table, two sets of absolute values that hardly overlap, and a typical one three times as large: on 26 public tables
   no ordinary pair was named. So it does not see a change of unit that is small beside the spread of the targets, nor
-  `log1p` of a target between 0 and 1. Later rows of a target that grows slowly stay silent. Another season or a much
-  larger shop can differ as much as another unit, and the message says so.
+  `log1p` of a target between 0 and 1, nor days beside years if one table has exact times and the other visits, the
+  first of which found a quarter of the events. Later rows of a target that grows slowly stay silent. Another season
+  or a much larger shop can differ as much as another unit, and the message says so.
 
 Repaired:
 
 - `MasaSurvival.fit` without validation rows needed more memory the more different event times there were, in a check
   after the training: 1.4 GB for the whole process at 40,000 rows, and far more than that at 200,000. It now takes
-  0.6 GB for both, of which 0.3 GB are there before the fit.
+  0.6 GB for both with one network, of which 0.3 GB are there before the fit.
 - What a prediction of `CompetingRisks`, its `score` or its `evaluate` has to say of a table, it says once, no longer
   once per cause.
 

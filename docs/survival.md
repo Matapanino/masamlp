@@ -156,8 +156,8 @@ with `snapshots`, two of them were 0.7% better than one and four were 1.0% bette
   24 made-up problems with 2,000 rows, the squared error of the survival curves with the day of the
   finding was 1.5 times that with the middle when the gaps between visits were a quarter of the median
   time, and 2.3 times when they were as long as it. If the day of another cause is known, such as a
-  death, count it only up to the last planned visit of the row: [every row must end by the same
-  rule](#events-between-two-visits).
+  death, count it only up to the last planned visit of the row, or up to the visit that would have come
+  next if the row left earlier: [every row must end by the same rule](#events-between-two-visits).
 - The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the
   `RealPack` estimators.
 
@@ -253,8 +253,10 @@ day = np.cumsum(rng.uniform(0.2, 0.6, (1000, 6)), axis=1)     # made up: six vis
 log = pd.DataFrame({"row": np.repeat(np.arange(1000), 6), "day": day.ravel()})
 log["found"] = log["day"] >= failure[log["row"]]              # what you have: one line per visit
 
+log = log[log["found"].notna()]                               # a visit without a result says nothing
+assert log["found"].isin([True, False]).all()
 log = log[log["day"] <= 1.5]                                  # the study ends here, for every row
-after = log[log["found"]].groupby("row")["day"].min()         # the first visit with the event
+after = log[log["found"].astype(bool)].groupby("row")["day"].min()     # the first visit with the event
 without = log[log["day"] < log["row"].map(after).fillna(np.inf)]
 before = without.groupby("row")["day"].max()                  # and the last one before it
 rows = range(1000)                                            # in the order of X
@@ -267,7 +269,9 @@ model.evaluate(X[800:], y[800:], "survival_nll")                 # or "c_index"
 ```
 
 Two equal times stand for an event that is known exactly, and 0 as the first one for a row that had its
-event before its first visit. All three kinds of rows can be in one table.
+event before its first visit. All three kinds of rows can be in one table. A row without any visit gets 0 and
+`numpy.inf` here, and teaches nothing: if there are many, compare the names of the rows in both tables. Leave
+out rows that had the event at the start, such as at a first visit on day 0.
 
 On 52 public tables (46 after counting related ones as one) we made up visits for the training rows and
 measured the `"ibs"` on rows with the true times, against the middle of the two visits as the time:
@@ -285,12 +289,18 @@ likely for the first of these reasons:
   complaint or a failure on a known day after that visit. Such a row had no event until its last visit, so
   give that and `numpy.inf`. Otherwise the last stretch of time holds only rows with an event, and the curves
   fall far too fast there. In a made-up study with yearly visits that closed after 6.6 years, 36 such events
-  among 2,862 took the curve of all rows from 0.27 to 0.005 at the end. The c-index does not show it. In the
-  table that was worse, visits after the end of the study counted for events alone.
+  among 2,862 events took the curve of all rows from 0.27 to 0.005 at the end. The c-index does not show it.
+  In the table that was worse, visits after the end of the study counted for events alone.
+- **Who leaves the study has no planned visits any more.** Count an event on a known day only until the visit
+  that would have come next, also if a register names later ones. We made up a study of a disease, found at
+  visits, or death, known to the day, that 10% of the rows left each year. At 6 years the curve was 0.25 with
+  this rule and 0.20 with all deaths until the last visit of the plan; the truth was 0.27. If a register names
+  every event, also of those who left, and you ask for nothing else, you need no visits: give `(time, event)`,
+  with the day of the register for the rows without one.
 - **The event must be the reason neither for a visit nor for a missed one.** A patient who comes because of
-  the complaint had it shortly before: give that day twice, as an exact time. If rows with the event stay away,
-  or die before the next visit, many events are never found, and the curves are too high. No form of `y`
-  repairs that.
+  the complaint had it shortly before: give that day twice, as an exact time, if it counts by the two rules
+  above. If rows with the event stay away, or die before the next visit, many events are never found, and the
+  curves are too high. No form of `y` repairs that.
 - **Trust the curves most at the visits.** In between they fall evenly, as far as no other row, with other
   visits or an exact time, says when the events were.
 - A weight says how much a row counts, not for how many rows it stands. If one line of your table stands

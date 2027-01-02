@@ -77,8 +77,9 @@ def interval_times(lower: Any, upper: Any) -> np.ndarray:
 
     The event must not be the reason for the visit. A row that is seen soon after its event because
     of it, such as a patient who comes with the complaint, needs the time of that visit as both
-    ends. A ``sample_weight`` says how much a row counts, not for how many rows it stands: if
-    one line stands for 200 persons, repeat it."""
+    ends. No event may count after the last visit that was planned for its row, however it became
+    known: the rows without one end there. A ``sample_weight`` says how much a row counts, not for
+    how many rows it stands: if one line stands for 200 persons, repeat it."""
     check_index_order(lower, upper, names=("lower", "upper"))
     columns = []
     for name, values in (("lower", lower), ("upper", upper)):
@@ -464,9 +465,12 @@ class MasaSurvival(BaseMasaModel):
         rows = np.r_[tuple(part[:: len(part) // 1000 or 1] for part in (died, others))]
         X = as_table(X, same_values=self.preprocessor_.same_values_)
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
+        output, log_weights = self._outputs(take[rows])
+        times = self._curve.times
         # All rows at all times at once would need gigabytes in a large table.
-        parts = np.array_split(rows, -(-len(rows) * len(self._curve.times) // _VALUES_AT_ONCE))
-        curves = (self._cumulative_hazard(take[part], self._curve.times) for part in parts)
+        size = max(_VALUES_AT_ONCE // (output.shape[1] * len(times)), 1)
+        parts = np.split(output.astype(np.float64), range(size, len(rows), size))
+        curves = (self._hazard_since(part, log_weights, times, 0.0) for part in parts)
         risk = np.concatenate([mean_log_odds(hazard) for hazard in curves])
         try:
             score = ConcordanceIndex()(y[rows], risk)

@@ -432,6 +432,8 @@ The nine tables with fewer than 1,000 validation rows are where the refit alone 
 The mean of two fits that hold out different rows is as good as the mean of a fit and its refit:
 
 ```python
+from masamlp import MasaClassifier
+
 fits = [MasaClassifier(**params, snapshots="cycle", validation_fraction=0.25, random_state=seed)
         .fit(X, y) for seed in (0, 1)]
 ```
@@ -1009,18 +1011,33 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 
 If only a network can run where you predict, it can still learn from trees. Train
 [CatBoost](https://catboost.ai) as well, and give the network labels that are half the true label and half what CatBoost
-says of the row without having seen its label:
+says of the row without having seen its label. CatBoost takes categories as text, and refuses dates: turn these into
+numbers in all tables first, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`.
 
 ```python
 import numpy as np
+import pandas as pd
+
+text = list(X_train.select_dtypes(exclude=["number", "datetime", "datetimetz", "timedelta"]))
+
+def word(v):     # 12 and 12.0 are one category, and so are True and 1
+    if pd.isna(v):
+        return "<NA>"
+    whole = isinstance(v, (bool, np.bool_, int, float, np.number)) and float(v).is_integer()
+    return str(int(v)) if whole else str(v)
+
+plain = lambda X: X.assign(**{c: X[c].astype(object).map(word) for c in text})
+```
+
+For classes, each with at least two training rows:
+
+```python
 from catboost import CatBoostClassifier     # pip install catboost
 from masamlp import MasaClassifier, realmlp_td_params
 from sklearn.model_selection import StratifiedKFold
 
-text = list(X_train.select_dtypes(exclude=["number", "datetime", "datetimetz", "timedelta"]))
-plain = lambda X: X.assign(**{c: X[c].astype(object).where(X[c].notna(), "<NA>").astype(str) for c in text})
+assert pd.notna(y_train).all() and np.isin(y_valid, np.unique(y_train)).all()
 classes, numbers = np.unique(y_train, return_inverse=True)     # soft labels need the classes 0, 1, ...
-assert np.isin(y_valid, classes).all()
 numbers_valid = np.searchsorted(classes, y_valid)
 
 params = dict(learning_rate=0.05, cat_features=text, verbose=0)
@@ -1041,10 +1058,31 @@ proba = net.predict_proba(X_test)     # its columns are in the order of classes
 labels = classes[proba.argmax(axis=1)]                         # net.predict gives the numbers 0, 1, ...
 ```
 
-CatBoost refuses dates: turn them into numbers in all tables first, such as
-`(X["day"] - pd.Timestamp("2020-01-01")).dt.days`. Every class needs at least two training rows. For numbers, take
-`CatBoostRegressor`, `KFold`, `predict`, the labels `(y_train + taught) / 2`, `MasaRegressor` and
-`realmlp_td_params("regression")`. Rows that belong together must be in the same fold: take `GroupKFold`.
+For a target of numbers:
+
+```python
+from catboost import CatBoostRegressor
+from masamlp import MasaRegressor, realmlp_td_params
+from sklearn.model_selection import KFold
+
+y = np.asarray(y_train, dtype=float)     # by position from here on, whatever the index of the table
+params = dict(learning_rate=0.05, cat_features=text, verbose=0)
+trees = CatBoostRegressor(iterations=5000, **params)
+trees.fit(plain(X_train), y, eval_set=(plain(X_valid), y_valid), early_stopping_rounds=200)
+
+teachers, taught = [], np.empty(len(y))
+for others, part in KFold(4, shuffle=True, random_state=0).split(y):
+    teacher = CatBoostRegressor(iterations=trees.tree_count_, **params)
+    teachers.append(teacher.fit(plain(X_train.iloc[others]), y[others]))
+    taught[part] = teacher.predict(plain(X_train.iloc[part]))
+half = (y + taught) / 2
+
+net = MasaRegressor(**realmlp_td_params("regression"), snapshots="cycle", early_stopping_rounds="cycle")
+net.fit(X_train, half, eval_set=[(X_valid, y_valid)])
+values = net.predict(X_test)
+```
+
+Rows that belong together must be in the same fold: take `GroupKFold`.
 
 We measured this on 17 public tables with 4,200 to 10,000 training rows, on which a tree model had been at least 3%
 better than the network. We chose among four such labels on two splits of each table. On two new ones the network that
@@ -1065,18 +1103,23 @@ median), and lower on all 17 tables (0.1% to 10.5%).
   or more, CatBoost alone can take 20 times as long. The network predicts as fast as any other.
 
 **Rows without a label help here.** If you have more rows than labels, such as customers whose outcome is not known yet,
-let the four teachers label them, and train on both:
+let the four teachers label them, and train on both. The rows that you want to predict may be among them.
 
 ```python
-import pandas as pd
-
 from_trees = np.mean([t.predict_proba(plain(X_more)) for t in teachers], axis=0)     # X_more: rows without a label
-net.fit(pd.concat([X_train, X_more], ignore_index=True), np.concatenate([half, from_trees]),
-        eval_set=[(X_valid, numbers_valid)])
+both = pd.concat([X_train, X_more], ignore_index=True)
+both = both.astype({c: "category" for c in text})     # or pandas makes numbers of categories such as 12
+net.fit(both, np.concatenate([half, from_trees]), eval_set=[(X_valid, numbers_valid)])
+proba = net.predict_proba(X_test)
+labels = classes[proba.argmax(axis=1)]
 ```
 
+For a target of numbers, `t.predict`, `y_valid` and `net.predict` take the places of `t.predict_proba`, `numbers_valid`
+and `net.predict_proba`.
+
 We hid the labels of two thirds of the training rows of the same 17 tables, which left 1,400 to 3,300 rows with a label
-and twice as many without. The validation rows, up to 4,000, kept theirs. On four new splits of each table:
+and twice as many without, from the same table. The 1,400 to 4,000 validation rows kept theirs: there
+were about as many labels for validation as for training. On four new splits of each table:
 
 | Test loss, on average | 12 tables with classes | 5 with numbers |
 |---|---|---|
@@ -1085,7 +1128,8 @@ and twice as many without. The validation rows, up to 4,000, kept theirs. On fou
 | Against CatBoost with the same labels | 1.6% higher, lower on 2 | 0.3% lower, lower on 4 |
 | Against the plain network with the true labels of all rows | 0.3% higher | 3.3% higher |
 
-- It is not the longer training: with the labelled rows three times each instead, the loss was 2.9% higher.
+- It is not the longer training: with each labelled row three times and none without a label, the loss was 2.9% higher
+  than with these rows.
 - The rows were drawn from the same table at random. Take rows that come from where the rows to predict come from.
 - Fitting this network took 2.5 times as long as the taught one without them, in the median.
 
@@ -1220,7 +1264,8 @@ the sum of the probabilities reaches one half. It is the best answer for the mea
 probabilities are right.
 
 ```python
-order = ["bad", "fair", "good"]     # your classes, the lowest first. If they are numbers, model.classes_
+order = ["bad", "fair", "good"]     # all your classes, the lowest first
+assert sorted(order) == sorted(model.classes_)
 proba = model.predict_proba(X_test)[:, [list(model.classes_).index(c) for c in order]]
 labels = np.array(order)[(proba.cumsum(axis=1) >= 0.5).argmax(axis=1)]
 ```
@@ -1266,8 +1311,10 @@ It works with any classifier. On 9 public tables with 3 to 7 classes, with 94 to
 - **A person should look at the rows with several labels, and at those with none.** In an empty list no class reached
   its limit, so the model is unsure there too. Under 1% of the rows of these tables had one.
 - **With a good model, ask for more than 90%.** Where 97% of its labels are right, the lists can only leave out the true
-  label in 10% of the rows if many are empty, and hardly any has two labels. Then set `outside` below the share of labels
-  that the model gets wrong, such as 0.02.
+  label in 10% of the rows if many are empty, and hardly any has two labels. If the classes are about equally frequent,
+  set `outside` below the share of labels that the model gets wrong, such as 0.02. Stay at 0.1 if one class is rare, or
+  keep more rows away: in a made-up table with a class of 3%, 0.02 put several labels into every list with 400 such rows,
+  and into 24% of them with 2,000.
 - A class with fewer than `1 / outside - 1` kept rows is in every list: that is 9 for 0.1, and 49 for 0.02. Two such
   classes made the lists of one table 4.9 labels long.
 - The 90% are an average over rows like those kept away. If rows belong together or are in time order, keep whole
@@ -2237,10 +2284,19 @@ If two or more of your columns are categories with 100 levels or more, such as s
 
 ```python
 import numpy as np
+import pandas as pd
 from catboost import CatBoostClassifier     # pip install catboost
+from masamlp import TreeMixClassifier
 
 text = list(X_train.select_dtypes(exclude=["number", "datetime", "datetimetz", "timedelta"]))
-plain = lambda X: X.assign(**{c: X[c].astype(object).where(X[c].notna(), "<NA>").astype(str) for c in text})
+
+def word(v):     # 12 and 12.0 are one category, and so are True and 1
+    if pd.isna(v):
+        return "<NA>"
+    whole = isinstance(v, (bool, np.bool_, int, float, np.number)) and float(v).is_integer()
+    return str(int(v)) if whole else str(v)
+
+plain = lambda X: X.assign(**{c: X[c].astype(object).map(word) for c in text})
 
 mix = TreeMixClassifier(random_state=0).fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
 number = lambda y: np.searchsorted(mix.classes_, y)            # the same order of the classes in both

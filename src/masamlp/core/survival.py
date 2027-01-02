@@ -98,7 +98,8 @@ def _when(
     of some rows happen to overlap. So here the chance of an event is the same all over at first,
     and even within each bin. These are 1/1000 of the last time wide, or 1/100 of the time that
     they stand for if that is less, and end at each of the ``marks`` as well. Each round of the
-    EM algorithm shares a row out over the bins in its interval by their chances.
+    EM algorithm shares a row out over the bins in its interval by their chances. An event at 0,
+    such as at a first visit on that day, is in no interval, and says nothing of the later ones.
     The rounds end when one adds less than 0.3 to the log likelihood of all rows, as what
     is left would say little about when the events were."""
     seen = np.isfinite(upper)
@@ -133,7 +134,8 @@ def _when(
         bins = whole[::-1].cumsum()[::-1] - whole + parts
         return np.r_[np.maximum(bins, 0.0), ratio[~seen].sum()], chance
 
-    shares, rows = weight / weight.sum(), weight.sum() ** 2 / (weight**2).sum()
+    later = np.where(upper > 0.0, weight, 0.0)
+    shares, rows = later / later.sum(), later.sum() ** 2 / (later**2).sum()
     p = np.r_[width / last, 1.0] / 2.0
     before = -np.inf
     for _ in range(1000):

@@ -17,6 +17,7 @@ from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV, GroupKFold, cross_val_score
 
+import masamlp.survival as survival_module
 from masamlp import (
     CompetingRisks,
     MasaClassifier,
@@ -2914,12 +2915,39 @@ def test_a_list_of_times_as_long_as_the_table_is_pointed_out():
     assert not _texts(lambda: model.predict_survival_function(X, age), "[:, None]")
 
 
-def test_the_check_of_a_finished_fit_needs_little_memory():
+@pytest.mark.parametrize("members", [1, 6])
+def test_the_check_of_a_finished_fit_needs_little_memory(members):
     """It asked for the curves of 2,000 rows at all event times in one table."""
     rng = np.random.default_rng(0)
     X, time = rng.normal(size=(12_000, 1)), rng.exponential(size=12_000)
     tracemalloc.start()
-    MasaSurvival(**{**UNTRAINED, "n_epochs": 1}).fit(X, (time, rng.random(12_000) < 0.8))
+    model = MasaSurvival(**{**UNTRAINED, "n_epochs": 1, "n_ens": members})
+    model.fit(X, (time, rng.random(12_000) < 0.8))
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
-    assert peak < 200e6
+    assert peak < 300e6
+
+
+def test_the_check_of_a_finished_fit_looks_at_one_table():
+    """In parts of it, a column that was measured from some year on would be blank."""
+    rng = np.random.default_rng(0)
+    X, time = rng.normal(size=(12_000, 2)), rng.exponential(size=12_000)
+    X[:6_000, 1] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MasaSurvival(**{**UNTRAINED, "n_epochs": 1}).fit(X, (time, rng.random(12_000) < 0.8))
+
+
+@pytest.mark.parametrize("objective", ["hazard", "cox"])
+def test_the_check_of_a_finished_fit_is_the_same_in_parts(monkeypatch, objective):
+    seen = []
+    index = survival_module.ConcordanceIndex.__call__
+    monkeypatch.setattr(survival_module.ConcordanceIndex, "__call__",
+                        lambda self, y, risk, *a: seen.append(risk) or index(self, y, risk, *a))
+    X, time, event, _ = table(300)
+    for size in (survival_module._VALUES_AT_ONCE, 1000):
+        monkeypatch.setattr(survival_module, "_VALUES_AT_ONCE", size)
+        model = MasaSurvival(**{**UNTRAINED, "n_epochs": 2, "n_ens": 2}, objective=objective)
+        model.fit(X, (time, event))
+    np.testing.assert_allclose(seen[0], seen[-1], rtol=1e-9)
+    assert len(seen[0]) == len(seen[-1]) == 300

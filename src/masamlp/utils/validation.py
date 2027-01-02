@@ -418,7 +418,8 @@ def warn_target_scale(
             early, late = (_far_apart(a, b, weight, scoring) for a, b in ends)
             if None in (early, late) or (early[0] < early[1]) != (late[0] < late[1]):
                 return
-        y, valid = y[:, 0], valid[:, 0]
+        # Of a row that no visit reached, nothing is known.
+        y, valid = (np.where(np.isnan(_ends(t)[0]), np.nan, t[:, 0]) for t in (y, valid))
     if y.ndim == 1:
         y, valid = y[:, None], valid[:, None]
     sides = (_far_apart(y[:, i], valid[:, i], weight, scoring) for i in range(y.shape[1]))

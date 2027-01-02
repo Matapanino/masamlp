@@ -194,3 +194,36 @@ def test_rows_that_no_visit_reached_have_no_size():
     upper = np.where(np.arange(600) % 10, np.inf, 1.0)
     unknown = as_survival_target(interval_times(np.zeros(600), upper))
     assert scale(unknown, as_survival_target((time, np.ones(600))), survival=True) == []
+
+
+@pytest.mark.parametrize("unit, said", [(1, 0), (365, 1)])
+@pytest.mark.parametrize("both", [False, True])
+def test_rows_without_a_visit_beside_others(unit, said, both):
+    """Most rows left before their first visit, and the others were seen each quarter."""
+    rng = np.random.default_rng(0)
+    time = rng.exponential(1.5, 1000)
+    lower, upper = np.floor(4 * time) / 4, np.ceil(4 * time) / 4
+    left = rng.random(1000) < 0.85
+    lower[left], upper[left] = 0, np.inf
+    valid = np.floor(4 * time[:300]) / 4, np.ceil(4 * time[:300]) / 4
+    train = as_survival_target(interval_times(unit * lower, unit * upper))
+    valid = interval_times(*valid) if both else (time[:300], np.ones(300))
+    assert len(scale(train, as_survival_target(valid), survival=True)) == said
+
+
+def test_visits_beside_true_times_with_weights_and_few_events():
+    """Rows of weight 0 do not count, and a row that is still watched has its last visit."""
+    time = np.random.default_rng(0).exponential(1.5, 400)
+    true = as_survival_target((time, np.ones(400)))
+    years = as_survival_target(interval_times(np.floor(4 * time) / 4, np.ceil(4 * time) / 4))
+    mixed = np.r_[true, as_survival_target((365 * time, np.ones(400)))]
+    for days, said in ([0, 0], [1, 1]):
+        weight = np.repeat([1 - days, days], 400)
+        assert len(scale(years, mixed, None, weight, survival=True)) == said
+        assert len(scale(mixed, years, weight, None, survival=True)) == said
+    last = np.random.default_rng(1).uniform(3, 4, 400)
+    watched = as_survival_target(interval_times(last, np.where(np.arange(400) % 40, np.inf, last)))
+    for unit, said in ([1, 0], [365, 1]):
+        other = as_survival_target((unit * last, np.arange(400) % 40 == 0))
+        assert len(scale(watched, other, survival=True)) == said
+        assert len(scale(other, watched, survival=True)) == said

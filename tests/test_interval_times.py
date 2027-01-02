@@ -529,3 +529,14 @@ def test_exact_times_say_nothing_of_the_time_after_them():
                                            None, 2)
     alive = np.exp(-hazard_at(curve, [0.99, 1.0, 1.25]))
     np.testing.assert_allclose(alive, [1, 0.1, 0.05], atol=0.02)
+
+
+def test_events_at_zero_leave_the_rest():
+    """A first visit on day 0 finds them. An event of the first year was still not then."""
+    _, lower, upper = visits(3, 2000, 20)
+    y = np.c_[lower, np.isfinite(upper), lower, upper]
+    zero = np.tile([0.0, 1, 0, 0], (200, 1))
+    a, b = (PopulationCurve.from_intervals(rows, None, 6) for rows in (y, np.r_[y, zero]))
+    at = np.r_[0.01, 0.5, np.arange(1, 25)]
+    alive, others = np.exp(-hazard_at(b, at)), np.exp(-hazard_at(a, at))
+    np.testing.assert_allclose(alive, 2000 / 2200 * others, atol=0.003)
