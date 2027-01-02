@@ -42,6 +42,7 @@ from masamlp.core.survival import (
 from masamlp.survival import (
     FEW_EVENTS,
     GAPS,
+    LAST_EVENTS,
     MasaSurvival,
     as_survival_target,
     brier_score,
@@ -591,6 +592,7 @@ def _one_of_several(cause: int, folder: Path | None, said: set[str]) -> Iterator
     with once(said, f"for the cause {cause}"), warnings.catch_warnings():
         warnings.filterwarnings("ignore", "valid_0 has (no|only) ")
         warnings.filterwarnings("ignore", GAPS)
+        warnings.filterwarnings("ignore", LAST_EVENTS)  # other causes count as no event here
         try:
             yield
         except NonFiniteError as err:

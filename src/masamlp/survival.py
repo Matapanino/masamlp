@@ -1065,6 +1065,7 @@ class MasaSurvival(BaseMasaModel):
 
 
 GAPS = "fewer than .* training rows were under observation from"
+LAST_EVENTS = "all .* rows that were watched beyond .* end with an event"
 
 
 def warn_of_gaps(gaps: np.ndarray, few: int) -> None:
@@ -1087,8 +1088,10 @@ def warn_of_last_events(y: np.ndarray) -> None:
     have one then, which takes the curves to nearly 0.
 
     The others can also have ended early, such as the few that were lost where the rest was
-    watched until its event. So it counts how many of the rows before had none: with their share
-    of events unknown, and every one as likely, chance must hardly ever give so many in a row."""
+    watched until its event. So it counts how many of the 50 rows before had none: with their
+    share of events unknown, and every one as likely, chance must hardly ever give so many in a
+    row. More rows than that reach back to early losses, which say nothing of the end. A group
+    that was meant to be watched until its event looks the same, so the text leaves it open."""
     end, event = y[:, 0], y[:, 1] > 0
     if y.shape[1] == 4:
         end = np.where(event, y[:, 3], y[:, 2])
@@ -1096,8 +1099,8 @@ def warn_of_last_events(y: np.ndarray) -> None:
         return
     last = end[~event].max()
     late = int((end > last).sum())
-    order = np.lexsort((event, end))[: len(y) - late]
-    before = event[order][-max(50, late) :]
+    first = np.sort(end[end <= last])[-50:][0]
+    before = event[(first <= end) & (end <= last)]  # with all that ended at the same time
     had, had_not = before.sum() + 1, (~before).sum() + 1
     if betaln(had + late, had_not) - betaln(had, had_not) >= np.log(1e-6):
         return
@@ -1107,10 +1110,11 @@ def warn_of_last_events(y: np.ndarray) -> None:
         return
     warn(
         f"all {late} rows that were watched beyond {last:.6g} end with an event, but "
-        f"{(~before).sum()} of the {len(before)} rows that ended just before do not. If rows with "
-        "an event were followed for longer, as by a register or by a visit after the end of the "
-        f"study, the curves fall from {alive:.2g} to nearly 0 there, for all rows. End every row "
-        "by a rule that does not look at its event, see docs/survival.md",
+        f"{(~before).sum()} of the {len(before)} rows that ended just before do not. That is right "
+        "if they would have been watched as long without it, such as a group that was followed until "
+        "its event. But if they were watched longer because of it, as by a register or by a visit "
+        f"after the end of the study, the curves fall from {alive:.2g} to nearly 0 there, for all "
+        "rows: then end every row by a rule that does not look at its event, see docs/survival.md",
         topic="last events",
     )
 

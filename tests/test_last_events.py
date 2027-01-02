@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from masamlp import CompetingRisks, MasaSurvival, cross_fit, interval_times
-from masamlp.survival import warn_of_last_events
+from masamlp.survival import as_survival_target, warn_of_last_events
 
 SMALL = dict(model="realmlp", model_params={"hidden_sizes": [8]}, n_epochs=1, device="cpu")
 
@@ -76,6 +76,23 @@ def test_nothing_to_say_where_the_curve_is_low_already(end, told):
     assert len(said(warn_of_last_events, y)) == told
 
 
+def test_losses_long_before_the_last_events_do_not_count():
+    told = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        event = rng.exponential(5, 1000)
+        end = np.where(rng.random(1000) < 0.1, rng.exponential(1, 1000), np.inf)  # soon or never
+        told += len(said(warn_of_last_events, np.c_[np.minimum(event, end), event <= end]))
+    assert told <= 2
+
+
+def test_the_upper_end_of_an_interval_counts():
+    lower = np.r_[np.arange(300) % 5, np.full(300, 5.0), np.full(300, 4.9)]
+    upper = np.r_[np.arange(300) % 5 + 1, np.full(300, np.inf), np.full(300, 5.05)]
+    found = said(warn_of_last_events, as_survival_target(interval_times(lower, upper)))
+    assert len(found) == 1 and "all 300 rows that were watched beyond 5 " in found[0]
+
+
 def test_rows_of_weight_0_and_late_entries():
     X, event, visits = study()
     known = event <= 7
@@ -92,4 +109,19 @@ def test_said_once():
     time = np.where(kind > 0, event, visits[:, -1])
     risks = CompetingRisks(MasaSurvival(**SMALL), causes=[1, 2])
     assert len(said(risks.fit, X, (time, kind))) == 1
+    risks.estimator.set_params(restore_best=True)
+    assert len(said(risks.fit, X, (time, kind), None, [(X, (time, kind))])) == 1
+    assert len(said(risks.refit, X, (time, kind))) == 1
     assert len(said(cross_fit, MasaSurvival(**SMALL), X, (time, kind > 0))) == 1
+
+
+def test_causes_that_come_early_and_late():
+    X, event, visits = study()
+    risks = CompetingRisks(MasaSurvival(**SMALL), causes=[1, 2])
+    early = np.arange(1000) % 3 == 0
+    time = np.where(early, 0.2 * event / event.max(), 1 + event)
+    assert not said(risks.fit, X, (time, 1 + ~early))  # nobody without an event
+    late = event <= 7
+    time = np.where(late, event, visits[:, -1])
+    found = said(risks.fit, X, (time, np.where(late, 1 + (event > 5), 0)))
+    assert len(found) == 1 and "for the cause" not in found[0]
