@@ -473,8 +473,11 @@ class MasaSurvival(BaseMasaModel):
         # than the training.
         times = self._curve.times
         few = np.linspace(0, len(times) - 1, min(_TIMES_TO_RANK, len(times))).astype(int)
-        curves = self._hazard_since(output.astype(np.float64), log_weights, times[few], 0.0)
-        risk = mean_log_odds(curves)
+        size = max(_VALUES_AT_ONCE // (output.shape[1] * len(few)), 1)
+        risk = np.concatenate([
+            mean_log_odds(self._hazard_since(part, log_weights, times[few], 0.0))
+            for part in np.split(output.astype(np.float64), range(size, len(rows), size))
+        ])
         try:
             score = ConcordanceIndex()(y[rows], risk)
         except UndefinedMetricError:
