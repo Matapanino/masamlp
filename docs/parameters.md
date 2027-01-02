@@ -1013,10 +1013,10 @@ If only a network can run where you predict, it can still learn from trees. Trai
 [CatBoost](https://catboost.ai) as well, and give the network labels that are half the true label and half what CatBoost
 says of the row without having seen its label.
 
-CatBoost takes categories as text, and `text` names these columns. In all tables, first turn into numbers what is not a
-category: dates, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`, and with `.astype(float)` columns of
-`Decimal`, as prices from a database often are. Numbers that are codes, such as a shop number, are categories:
-`.astype("category")`.
+CatBoost takes categories as text, and `text` names these columns. In all tables, first turn into numbers what is not
+a category: dates, such as `(pd.to_datetime(X["day"]) - pd.Timestamp("2020-01-01")).dt.days`, and with
+`.astype(float)` columns of `Decimal`, as prices from a database often are. Numbers that are codes, such as a shop
+number, are categories: `.astype("category")`.
 
 ```python
 import numpy as np
@@ -2311,12 +2311,12 @@ proba = (mix.predict_proba(X_test) + cat.predict_proba(plain(X_test))) / 2
 labels = mix.classes_[proba.argmax(axis=1)]
 ```
 
-Numbers that are codes, such as a shop number, are categories too: convert them with `.astype("category")` in all tables
-first, and `text` names them. Do not turn them into text, which makes two categories of 12 and 12.0. Turn into numbers
-what is not a category: dates, which CatBoost refuses, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`, and
-with `.astype(float)` columns of `Decimal`, as prices from a database often are. As text, every day and every price
-would be a category of its own, and the average can be much worse than `TreeMix` alone. Compare the two on rows that no
-fit has seen: `TreeMix` has learned from `X_valid` in the end.
+Numbers that are codes, such as a shop number, are categories too: convert them with `.astype("category")` in all
+tables first, and `text` names them. Do not turn them into text, which makes two categories of 12 and 12.0. Turn into
+numbers what is not a category: dates, which CatBoost refuses, such as `(pd.to_datetime(X["day"]) -
+pd.Timestamp("2020-01-01")).dt.days`, and with `.astype(float)` columns of `Decimal`, as prices from a database often
+are. As text, every day and every price would be a category of its own, and the average can be much worse than
+`TreeMix` alone. Compare the two on rows that no fit has seen: `TreeMix` has learned from `X_valid` in the end.
 
 | Public tables, 300 to 10,000 training rows | Log loss or RMSE against `TreeMix` alone | Better on |
 | --- | --- | --- |

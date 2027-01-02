@@ -2953,3 +2953,12 @@ def test_the_check_of_a_finished_fit_looks_at_few_times(monkeypatch, objective):
     everywhere, few = seen[0], seen[-1]
     assert len(everywhere) == len(few) == 300 and (everywhere != few).any()
     assert np.corrcoef(rankdata(everywhere), rankdata(few))[0, 1] > 0.999
+
+    sizes = []  # many members need the rows in parts, which changes nothing
+    hazard = MasaSurvival._hazard_since
+    monkeypatch.setattr(MasaSurvival, "_hazard_since",
+                        lambda self, out, *a: sizes.append(len(out)) or hazard(self, out, *a))
+    monkeypatch.setattr(survival_module, "_VALUES_AT_ONCE", 70 * 2 * 50)
+    model.fit(X, (time, event))
+    assert sizes == [70, 70, 70, 70, 20]
+    np.testing.assert_array_equal(seen[-1], few)
