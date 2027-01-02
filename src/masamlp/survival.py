@@ -57,6 +57,7 @@ _CURVES = "survival.npz"
 #: An epoch that so few validation events chose, or fewer, is chosen by chance.
 FEW_EVENTS = 10
 _VALUES_AT_ONCE = 5_000_000  # of rows x members x event times, as float64
+_TIMES_TO_RANK = 200
 _ROWS_OF_A_LEVEL = 30_000
 #: The c_index on its own training rows from which on a network may know them by heart.
 _BY_HEART = 0.95
@@ -466,12 +467,12 @@ class MasaSurvival(BaseMasaModel):
         X = as_table(X, same_values=self.preprocessor_.same_values_)
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
         output, log_weights = self._outputs(take[rows])
+        # These rank the rows like all the times, which in a large table take gigabytes and longer
+        # than the training.
         times = self._curve.times
-        # All rows at all times at once would need gigabytes in a large table.
-        size = max(_VALUES_AT_ONCE // (output.shape[1] * len(times)), 1)
-        parts = np.split(output.astype(np.float64), range(size, len(rows), size))
-        curves = (self._hazard_since(part, log_weights, times, 0.0) for part in parts)
-        risk = np.concatenate([mean_log_odds(hazard) for hazard in curves])
+        few = np.linspace(0, len(times) - 1, min(_TIMES_TO_RANK, len(times))).astype(int)
+        curves = self._hazard_since(output.astype(np.float64), log_weights, times[few], 0.0)
+        risk = mean_log_odds(curves)
         try:
             score = ConcordanceIndex()(y[rows], risk)
         except UndefinedMetricError:

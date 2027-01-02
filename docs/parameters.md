@@ -1011,8 +1011,12 @@ With the `xrfm` the loss was lower on 39 of 40, 21 of 22 and 21 of 22 tables.
 
 If only a network can run where you predict, it can still learn from trees. Train
 [CatBoost](https://catboost.ai) as well, and give the network labels that are half the true label and half what CatBoost
-says of the row without having seen its label. CatBoost takes categories as text, and refuses dates: turn these into
-numbers in all tables first, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`.
+says of the row without having seen its label.
+
+CatBoost takes categories as text, and `text` names these columns. In all tables, first turn into numbers what is not a
+category: dates, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`, and with `.astype(float)` columns of
+`Decimal`, as prices from a database often are. Numbers that are codes, such as a shop number, are categories:
+`.astype("category")`.
 
 ```python
 import numpy as np
@@ -1036,9 +1040,10 @@ from catboost import CatBoostClassifier     # pip install catboost
 from masamlp import MasaClassifier, realmlp_td_params
 from sklearn.model_selection import StratifiedKFold
 
-assert pd.notna(y_train).all() and np.isin(y_valid, np.unique(y_train)).all()
-classes, numbers = np.unique(y_train, return_inverse=True)     # soft labels need the classes 0, 1, ...
-numbers_valid = np.searchsorted(classes, y_valid)
+true = np.ravel(y_train)
+assert pd.notna(true).all() and np.isin(y_valid, np.unique(true)).all()     # none missing, none only in y_valid
+classes, numbers = np.unique(true, return_inverse=True)     # soft labels need the classes 0, 1, ...
+numbers_valid = np.searchsorted(classes, np.ravel(y_valid))
 
 params = dict(learning_rate=0.05, cat_features=text, verbose=0)
 trees = CatBoostClassifier(iterations=5000, **params)
@@ -1065,24 +1070,24 @@ from catboost import CatBoostRegressor
 from masamlp import MasaRegressor, realmlp_td_params
 from sklearn.model_selection import KFold
 
-y = np.asarray(y_train, dtype=float)     # by position from here on, whatever the index of the table
+true = np.ravel(y_train).astype(float)     # by position from here on, whatever the index of the table
 params = dict(learning_rate=0.05, cat_features=text, verbose=0)
 trees = CatBoostRegressor(iterations=5000, **params)
-trees.fit(plain(X_train), y, eval_set=(plain(X_valid), y_valid), early_stopping_rounds=200)
+trees.fit(plain(X_train), true, eval_set=(plain(X_valid), y_valid), early_stopping_rounds=200)
 
-teachers, taught = [], np.empty(len(y))
-for others, part in KFold(4, shuffle=True, random_state=0).split(y):
+teachers, taught = [], np.empty(len(true))
+for others, part in KFold(4, shuffle=True, random_state=0).split(true):
     teacher = CatBoostRegressor(iterations=trees.tree_count_, **params)
-    teachers.append(teacher.fit(plain(X_train.iloc[others]), y[others]))
+    teachers.append(teacher.fit(plain(X_train.iloc[others]), true[others]))
     taught[part] = teacher.predict(plain(X_train.iloc[part]))
-half = (y + taught) / 2
+half = (true + taught) / 2
 
 net = MasaRegressor(**realmlp_td_params("regression"), snapshots="cycle", early_stopping_rounds="cycle")
 net.fit(X_train, half, eval_set=[(X_valid, y_valid)])
 values = net.predict(X_test)
 ```
 
-Rows that belong together must be in the same fold: take `GroupKFold`.
+Rows that belong together must be in the same fold: take `StratifiedGroupKFold` for classes and `GroupKFold` for numbers.
 
 We measured this on 17 public tables with 4,200 to 10,000 training rows, on which a tree model had been at least 3%
 better than the network. We chose among four such labels on two splits of each table. On two new ones the network that
@@ -2306,10 +2311,12 @@ proba = (mix.predict_proba(X_test) + cat.predict_proba(plain(X_test))) / 2
 labels = mix.classes_[proba.argmax(axis=1)]
 ```
 
-Put a column of numbers that are codes, such as a shop number, into `text` too, and store it as text. CatBoost refuses
-dates: turn them into numbers in all tables first, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`. As text,
-every day would be a category of its own, and the average can be much worse than `TreeMix` alone. Compare the two on rows
-that no fit has seen: `TreeMix` has learned from `X_valid` in the end.
+Numbers that are codes, such as a shop number, are categories too: convert them with `.astype("category")` in all tables
+first, and `text` names them. Do not turn them into text, which makes two categories of 12 and 12.0. Turn into numbers
+what is not a category: dates, which CatBoost refuses, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`, and
+with `.astype(float)` columns of `Decimal`, as prices from a database often are. As text, every day and every price
+would be a category of its own, and the average can be much worse than `TreeMix` alone. Compare the two on rows that no
+fit has seen: `TreeMix` has learned from `X_valid` in the end.
 
 | Public tables, 300 to 10,000 training rows | Log loss or RMSE against `TreeMix` alone | Better on |
 | --- | --- | --- |

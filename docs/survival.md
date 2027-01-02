@@ -271,7 +271,7 @@ model.evaluate(X[800:], y[800:], "survival_nll")                 # or "c_index"
 Two equal times stand for an event that is known exactly, and 0 as the first one for a row that had its
 event before its first visit. All three kinds of rows can be in one table. A row without any visit gets 0 and
 `numpy.inf` here, and teaches nothing: if there are many, compare the names of the rows in both tables. Leave
-out rows that had the event at the start, such as at a first visit on day 0.
+out rows that had the event at the start, such as at a first visit on day 0: `y["upper"]` is 0 there.
 
 On 52 public tables (46 after counting related ones as one) we made up visits for the training rows and
 measured the `"ibs"` on rows with the true times, against the middle of the two visits as the time:
@@ -302,7 +302,10 @@ likely for the first of these reasons:
   above. If rows with the event stay away, or die before the next visit, many events are never found, and the
   curves are too high. No form of `y` repairs that.
 - **Trust the curves most at the visits.** In between they fall evenly, as far as no other row, with other
-  visits or an exact time, says when the events were.
+  visits or an exact time, says when the events were. Many exact times close together draw the events that the
+  next visit found to them. In a made-up study with a visit every half year, 4% of the rows died in the first
+  month, on known days: after five weeks the curve of all rows was at 0.87, the truth was 0.93. At the first
+  visit they were at 0.84 and 0.83.
 - A weight says how much a row counts, not for how many rows it stands. If one line of your table stands
   for 200 persons, repeat it.
 

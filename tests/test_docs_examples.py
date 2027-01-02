@@ -39,6 +39,7 @@ PARAMETERS = {  # the examples of each section that has some
 TAUGHT = "One network that learned from trees"
 ORDER = "Labels when the classes have an order"
 LISTS = "A list of labels that holds the true one"
+CATBOOST = "With CatBoost, for categories with many levels"
 # The targets that an example is for, if not two classes as well as three.
 KINDS = {
     ("Weights of validation rows", 1): ["two"],
@@ -76,15 +77,16 @@ def _names(kind, section):
     others = names["X_more"]["c"].cat.set_categories([99, 30, 12, 7])  # from a file of its own
     names["X_more"] = names["X_more"].assign(c=others)
     estimator = MasaRegressor if kind == "numbers" else MasaClassifier
-    names["model"] = estimator(model="realmlp", n_epochs=2, device="cpu").fit(X[:300], y[:300])
+    names["model"] = estimator(model="realmlp", n_epochs=2, stop_epoch=2, device="cpu")
+    names["model"].fit(X[:300], y[:300])
     return names | {"final": names["model"],
                     "params": masamlp.realmlp_td_params("classification")}
 
 
-def _run(section, kind, monkeypatch, tmp_path):
+def _run(section, kind, monkeypatch, tmp_path, epochs=2):
     """The names after all examples of the section that are for this kind of target."""
     for estimator in (MasaClassifier, MasaRegressor, MasaSurvival):
-        monkeypatch.setitem(estimator.__init__.__kwdefaults__, "stop_epoch", 2)
+        monkeypatch.setitem(estimator.__init__.__kwdefaults__, "stop_epoch", epochs)
     monkeypatch.chdir(tmp_path)
     warnings.simplefilter("ignore")
     blocks = PARAMETERS[section]
@@ -111,11 +113,20 @@ def test_examples_of_the_parameters_are_listed():
     assert all(at < len(PARAMETERS[section]) for section, at in KINDS)
 
 
+def _knows(names, classes):
+    """Probabilities and labels for X_test that are better than the shares of the classes."""
+    y = np.asarray(names["y_test"])
+    shares = np.array([np.mean(np.asarray(names["y_train"]) == c) for c in classes])
+    at = np.searchsorted(classes, y)
+    assert -np.log(names["proba"][np.arange(len(y)), at]).mean() < -0.9 * np.log(shares[at]).mean()
+    assert np.mean(names["labels"] == y) > shares.max() + 0.05
+
+
 def test_the_guide_teaches_with_rows_that_a_teacher_did_not_see(monkeypatch, tmp_path):
     fits = []
     fit = MasaClassifier.fit
     monkeypatch.setattr(MasaClassifier, "fit", lambda self, X, y, *args, **given: (
-        fits.append((X, y)), fit(self, X, y, *args, **given))[1])
+        fits.append((X, y, given)), fit(self, X, y, *args, **given))[1])
     names = _run(TAUGHT, "three", monkeypatch, tmp_path)
     plain, rows, numbers = names["plain"], np.arange(300), names["numbers"]
     for teacher in names["teachers"]:
@@ -124,7 +135,10 @@ def test_the_guide_teaches_with_rows_that_a_teacher_did_not_see(monkeypatch, tmp
         assert its.sum() == 75
         right = says[rows, numbers]
         assert right[its].mean() < right[~its].mean() - 0.01
-    X, y = fits[-1]
+    for _, _, given in fits[-2:]:
+        [(X, y)] = given["eval_set"]
+        assert X is names["X_valid"] and (names["classes"][y] == names["y_valid"]).all()
+    X, y, _ = fits[-1]
     np.testing.assert_allclose(y[rows, numbers], (1 + names["taught"][rows, numbers]) / 2)
     says = [teacher.predict_proba(plain(X)) for teacher in names["teachers"]]
     np.testing.assert_allclose(y[300:], np.mean(says, axis=0)[300:])
@@ -145,6 +159,29 @@ def test_the_guide_teaches_numbers_with_rows_that_a_teacher_did_not_see(monkeypa
         assert its.sum() == 75
         assert np.abs(says - y)[its].mean() > 1.03 * np.abs(says - y)[~its].mean()
     np.testing.assert_allclose(fits[-1], (y + names["taught"]) / 2)
+
+
+@pytest.mark.parametrize("kind", ["numbers", "two", "three"])
+@pytest.mark.parametrize("more", [False, True])
+def test_the_taught_network_has_learned(kind, more, monkeypatch, tmp_path):
+    if not more:  # the last example has the same names as the one before
+        monkeypatch.setitem(PARAMETERS, TAUGHT, PARAMETERS[TAUGHT][:3])
+    elif kind == "numbers":
+        pytest.skip("the example is for classes")
+    names = _run(TAUGHT, kind, monkeypatch, tmp_path, epochs=32)
+    if kind == "numbers":
+        assert np.corrcoef(names["values"], names["y_test"])[0, 1] > 0.5
+    else:
+        _knows(names, names["classes"])
+
+
+@pytest.mark.parametrize("kind", ["two", "three"])
+def test_the_mean_with_catboost_has_learned(kind, monkeypatch, tmp_path):
+    names = _run(CATBOOST, kind, monkeypatch, tmp_path, epochs=32)
+    _knows(names, names["mix"].classes_)
+    for proba in (names["mix"].predict_proba(names["X_test"]),
+                  names["cat"].predict_proba(names["plain"](names["X_test"]))):
+        _knows(names | dict(proba=proba), names["mix"].classes_)
 
 
 def test_the_words_of_the_guide_for_catboost():
@@ -178,6 +215,9 @@ def test_labels_of_classes_with_an_order():
 
 def test_lists_hold_the_true_label(monkeypatch, tmp_path):
     names = _run(LISTS, "three", monkeypatch, tmp_path)
+    for j, c in enumerate(names["model"].classes_):  # the limits of the rows that were kept away
+        own = names["proba"][np.asarray(names["y_keep"]) == c, j]
+        assert np.sum(own < names["limits"][j]) == int((len(own) + 1) * 0.1) - 1
     holds = [label in some for label, some in zip(names["y_test"], names["labels"], strict=True)]
     assert np.mean(holds) > 0.8
     assert np.mean([len(some) for some in names["labels"]]) < 2.5

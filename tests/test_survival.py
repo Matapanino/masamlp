@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 import torch
 from scipy.optimize import minimize_scalar
+from scipy.stats import rankdata
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV, GroupKFold, cross_val_score
@@ -2939,15 +2940,16 @@ def test_the_check_of_a_finished_fit_looks_at_one_table():
 
 
 @pytest.mark.parametrize("objective", ["hazard", "cox"])
-def test_the_check_of_a_finished_fit_is_the_same_in_parts(monkeypatch, objective):
+def test_the_check_of_a_finished_fit_looks_at_few_times(monkeypatch, objective):
     seen = []
     index = survival_module.ConcordanceIndex.__call__
     monkeypatch.setattr(survival_module.ConcordanceIndex, "__call__",
                         lambda self, y, risk, *a: seen.append(risk) or index(self, y, risk, *a))
     X, time, event, _ = table(300)
-    for size in (survival_module._VALUES_AT_ONCE, 1000):
-        monkeypatch.setattr(survival_module, "_VALUES_AT_ONCE", size)
+    for size in (1000, 50):
+        monkeypatch.setattr(survival_module, "_TIMES_TO_RANK", size)
         model = MasaSurvival(**{**UNTRAINED, "n_epochs": 2, "n_ens": 2}, objective=objective)
         model.fit(X, (time, event))
-    np.testing.assert_allclose(seen[0], seen[-1], rtol=1e-9)
-    assert len(seen[0]) == len(seen[-1]) == 300
+    everywhere, few = seen[0], seen[-1]
+    assert len(everywhere) == len(few) == 300 and (everywhere != few).any()
+    assert np.corrcoef(rankdata(everywhere), rankdata(few))[0, 1] > 0.999

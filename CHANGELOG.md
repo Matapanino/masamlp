@@ -31,8 +31,9 @@ New:
 Repaired:
 
 - `MasaSurvival.fit` without validation rows needed more memory the more different event times there were, in a check
-  after the training: 1.4 GB for the whole process at 40,000 rows, and far more than that at 200,000. It now takes
-  0.6 GB for both with one network, of which 0.3 GB are there before the fit.
+  after the training: 1.4 GB for the whole process at 40,000 rows, and far more than that at 200,000. The check now
+  looks at 200 of the times. At 200,000 rows a fit of one epoch takes 0.5 GB, of which 0.3 GB are there before it, and
+  the check itself a moment.
 - What a prediction of `CompetingRisks`, its `score` or its `evaluate` has to say of a table, it says once, no longer
   once per cause.
 
