@@ -269,6 +269,23 @@ saw in a column of numbers or dates, and so many cannot be chance. It names the 
 look at the unit first, such as cents instead of euros. Rows that belong together, such as several visits of one
 person, can lead to it as well. During `fit`, the rows that it holds out and those of `eval_set` do not warn.
 
+## Columns that hold the answer
+
+A score that is too good often comes from a column that was filled in after the answer was known. `fit` looks for three
+forms of it in the training rows and names the column:
+
+- The target itself, or the same classes under other names.
+- One value, or a blank, in exactly the rows of one class or in exactly all others. An example is a cancellation date
+  that is blank for every customer who stayed and for no one else.
+- For a target of numbers, the same for its most common value, such as a refund that is 0 exactly where the cost is 0.
+
+It cannot know when a column was filled in. If you will have the value at prediction time, ignore the warning.
+
+`fit` does not see weaker forms: one customer without a cancellation date is enough to hide that column. Nor does it see
+the mean of the target per category when a row's own target is part of the mean, as in
+`y.groupby(X["city"]).transform("mean")`. Use `TargetEncoder(...).fit_transform(X, y)` of scikit-learn for the training
+rows, which takes each mean from other rows, and its `transform` for all others.
+
 ## Start from a fitted model
 
 ```python

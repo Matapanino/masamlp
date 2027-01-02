@@ -83,11 +83,71 @@ def _equal(a: np.ndarray, b: np.ndarray) -> bool:
     return np.array_equal(a, b)
 
 
+def _answer_rows(y, classifier):
+    if y.dtype.kind == "O":
+        y = pd.factorize(y, sort=not classifier)[0]
+    labels, counts = np.unique(y, return_counts=True)
+    if not classifier:
+        mode = counts.argmax()
+        if counts[mode] * 20 < len(y):
+            return None
+        y = y != labels[mode]
+        counts = np.array([counts[mode], len(y) - counts[mode]])
+    eligible = (counts >= 10) & (counts <= len(y) - 10)
+    if not classifier:
+        eligible[1] = False
+    if not eligible.any():
+        return None
+    # In class order each candidate is one interval. Two rows per interval
+    # usually rule out a column before we read it whole.
+    end = counts.cumsum()[eligible]
+    start = end - counts[eligible]
+    order = np.argsort(y, kind="stable")
+    edges = np.r_[0, start, end, len(y)]
+    sample = np.unique(np.r_[edges, edges - 1].clip(0, len(y) - 1))
+    return order, start, end, sample
+
+
+def _answer(values, start, end):
+    codes = pd.factorize(values)[0] + 1  # all missing values share code zero
+    counts = np.bincount(codes)
+    first = codes[start]
+    possible = (first == codes[end - 1]) & (counts[first] == end - start)
+    for i in np.flatnonzero(possible):
+        if (codes[start[i]:end[i]] == first[i]).all():
+            return start[i], start[i], ""
+    # A value covering the outside must occur at one of the two ends.
+    for j in (0, -1):
+        different = codes != codes[j]
+        size = len(codes) - counts[codes[j]]
+        if not size:
+            break
+        left = different.argmax()
+        i = np.searchsorted(start, left)
+        if i < len(start) and start[i] == left and end[i] - left == size:
+            if different[left:end[i]].all():
+                return j, left, "not "
+    return None
+
+
+def _brief(value):
+    if isinstance(value, np.generic) and value.dtype.kind in "biufUS":
+        value = value.item()
+    text = repr(value)
+    return text if len(text) <= 30 else text[:27] + "..."
+
+
 def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
     """Check the original training rows, never just a fold or a refit's joined table."""
     if in_group():
         return
     listed = isinstance(X, list | tuple)
+
+    def take(rows):
+        if listed:
+            return [X[row] for row in rows]
+        return X.iloc[rows] if isinstance(X, pd.DataFrame) else X[rows]
+
     labels = None
     found = []
     with warnings.catch_warnings():
@@ -97,7 +157,7 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
             y = np.asarray(y, dtype=object if isinstance(y, list | tuple) else None)
             if y.ndim == 2 and y.shape[1] == 1:
                 y = y[:, 0]
-            if y.ndim != 1 or len(y) < 30 or len(X) != len(y):
+            if y.ndim != 1 or len(y) < 20 or len(X) != len(y):
                 return
             other = np.flatnonzero(y != y[0])
             if not len(other):
@@ -105,10 +165,7 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
             # A few rows of both sides of y rule out nearly every column, also in a table
             # that is sorted by y or has a target of many zeros.
             rows = np.unique(np.r_[:15, other[:15]])
-            if listed:
-                head = [X[row] for row in rows]
-            else:
-                head = X.iloc[rows] if isinstance(X, pd.DataFrame) else X[rows]
+            head = take(rows)
             width = len(head[0]) if listed else head.shape[1]
         except Exception:
             return
@@ -116,11 +173,11 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
         def column(table, i):
             if listed:
                 return np.asarray([row[i] for row in table], dtype=object)
-            return np.asarray(table.iloc[:, i].array if hasattr(table, "iloc") else table[:, i])
+            return table.iloc[:, i].array if hasattr(table, "iloc") else table[:, i]
 
-        for i in range(width):
+        for i in range(width) if len(y) >= 30 else ():
             try:
-                few = column(head, i)
+                few = np.asarray(column(head, i))
                 # Another name for each class keeps the rows of the first class together.
                 alike = (
                     np.array_equal(few == few[0], y[rows] == y[0])
@@ -131,12 +188,16 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
                     continue
                 if classifier and labels is None:
                     labels = pd.factorize(y)[0]
+                    same = np.flatnonzero(labels == 0)
                     if len(y) - np.bincount(labels).max() < 3:
                         return  # any sparse column can hit one or two rows
-                col = column(X, i)
+                col = np.asarray(column(X, i))
                 # First-occurrence codes agree exactly for a bijection. With unique
                 # labels any ID would qualify, so require literal equality then.
                 if classifier and labels.max() + 1 < len(y):
+                    # With many classes the head may contain just one row of class zero.
+                    if col.dtype.kind in "iuf" and len(same) > 1 and col[0] != col[same[1]]:
+                        continue
                     match = np.array_equal(pd.factorize(col)[0], labels)
                 else:
                     match = _equal(col, y)
@@ -145,15 +206,58 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
             except Exception:
                 # Unhashable or incomparable cells must not prevent a fit.
                 continue
+
+        answers = []
+        try:
+            plan = _answer_rows(y, classifier)
+            if plan is not None:
+                order, start, end, sample = plan
+                small = take(order[sample])
+                left, right = sample.searchsorted(start), sample.searchsorted(end)
+        except Exception:
+            plan = None
+        if plan is not None:
+            for i in sorted(set(range(width)) - set(found)):
+                try:
+                    if _answer(column(small, i), left, right) is None:
+                        continue
+                    values = column(X, i)[order]
+                    hit = _answer(values, start, end)
+                    if hit is None:
+                        continue
+                    if not answers:
+                        j, k, side = hit
+                        value = "blank" if pd.isna(values[j]) else _brief(values[j])
+                        label = _brief(y[order[k]])
+                        detail = f"is {value} in exactly the rows where y is {side}{label}"
+                    answers.append(i)
+                except Exception:
+                    continue
+
+    def name(i):
+        try:
+            return repr(X.columns[[i]].tolist()[0])
+        except Exception:
+            return f"X[:, {i}]"
+
     if found:
-        names = [repr(X.columns[[i]].tolist()[0]) if hasattr(X, "columns") else f"X[:, {i}]"
-                 for i in found[:5]]
+        names = [name(i) for i in found[:5]]
         more = f" and {len(found) - 5} more" if len(found) > 5 else ""
         what = "one to one with y" if classifier else "equal to y"
         warn(
             f"Possible target in X: {', '.join(names)}{more}, {what} in every row. "
             "Remove the target from X before fitting. If this is intentional and the value "
             "is available at prediction time, ignore this warning."
+        )
+    if answers:
+        others = ", ".join(name(i) for i in answers[1:5])
+        if len(answers) > 5:
+            others += f" and {len(answers) - 5} more"
+        also = f" Also check {others}." if others else ""
+        warn(
+            f"Possible answer in X: {name(answers[0])} {detail}.{also} "
+            "If it was filled in after the answer was known, remove it before fitting. "
+            "If it is known at prediction time, ignore this warning."
         )
 
 

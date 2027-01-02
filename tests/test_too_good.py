@@ -261,3 +261,70 @@ def test_refit_rows_in_other_types(change):
         warnings.simplefilter("ignore")
         other = change(x[80:])
     assert len(notices(lambda: model.predict(other))) == 1
+
+
+def answers(x, y, classifier=True):
+    from masamlp.utils.validation import check_target_column
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        check_target_column(x, y, classifier=classifier)
+    return [str(w.message) for w in caught if "answer in X" in str(w.message)]
+
+
+def test_answer_in_x():
+    y = np.repeat(["yes", "no", "later"], 10)
+    x = pd.DataFrame(dict(cancelled_on=np.where(y == "no", np.nan, np.arange(30)), copy=y))
+    with pytest.warns(UserWarning, match="Possible answer in X") as caught:
+        mlp.MasaClassifier(**SMALL).fit(x.drop(columns="copy"), y)
+    assert sum("answer in X" in str(w.message) for w in caught) == 1
+    message, = answers(x.assign(**{c: y == "no" for c in "abcdef"}), y)
+    assert "'cancelled_on' is blank in exactly the rows where y is 'no'" in message
+    assert "'a', 'b', 'c', 'd' and 2 more" in message and "copy" not in message
+    rows = [[i if label == "yes" else "none"] for i, label in enumerate(y)]
+    message, = answers(rows, y)
+    assert "X[:, 0] is 'none' in exactly the rows where y is not 'yes'" in message
+
+
+def test_answer_for_a_common_amount():
+    y = np.arange(201, dtype=float)
+    y[:10] = 0
+    x = pd.DataFrame(dict(refund=y * 2))
+    assert not answers(x, y, False)
+    message, = answers(x[:200], y[:200], False)
+    assert "'refund' is 0.0 in exactly the rows where y is 0.0" in message
+    x.iloc[199, 0] = 0
+    assert not answers(x[:200], y[:200], False)
+
+
+@pytest.mark.parametrize("classifier", [True, False])
+def test_answer_matches_whole_columns(classifier):
+    rng = np.random.default_rng(13)
+    for _ in range(80):
+        y = rng.integers(rng.integers(2, 8), size=rng.integers(20, 90))
+        classes, counts = np.unique(y, return_counts=True)
+        x = rng.integers(1, 6, size=len(y)).astype(float)
+        mask = y == rng.choice(classes)
+        x[mask if rng.integers(2) else ~mask] = rng.choice([0, np.nan])
+        if rng.integers(2):
+            x[-1] = 1
+        codes = pd.factorize(x)[0]
+        expected = any(
+            np.array_equal(codes == code, side)
+            for c in (classes if classifier else [classes[counts.argmax()]])
+            if 10 <= (y == c).sum() <= len(y) - 10
+            for side in (y == c, y != c)
+            for code in np.unique(codes)
+        )
+        assert bool(answers(x[:, None], y, classifier)) == expected
+
+
+def test_answer_with_nullable_columns():
+    y = np.repeat(["a", "b", "c"], 10)
+    n = 2**53
+    x = pd.DataFrame(dict(bad=[[i] for i in y], value=pd.array(
+        [n] * 10 + [n + 1, None] * 10, dtype="Int64"
+    )))
+    x.columns = ["value", "value"]
+    message, = answers(x, y)
+    assert f"is {n} in exactly the rows where y is 'a'" in message
