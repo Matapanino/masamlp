@@ -53,6 +53,8 @@ Repaired:
   the check itself a moment. With many members it takes the rows in parts: 0.1 GB for 160 of them.
 - What a prediction of `CompetingRisks`, its `score` or its `evaluate` has to say of a table, it says once, no longer
   once per cause.
+- `CompetingRisks.fit` failed when the numbers of all causes were negative, and with some of them negative a warning
+  about times at which hardly any row was watched could be missing or wrong.
 
 Documentation:
 

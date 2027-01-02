@@ -562,7 +562,8 @@ def _read(
 def _warn_of_rows(y: np.ndarray, weight: np.ndarray | None, causes: list[int]) -> None:
     """What the training rows of all causes together cannot tell."""
     y = y if weight is None else y[weight > 0]
-    curve = PopulationCurve.fit(*y.T[:2], None, 1, entry=entries(y))
+    any_event = y[:, 1] != 0  # the number of a cause can be negative
+    curve = PopulationCurve.fit(y[:, 0], any_event, None, 1, entry=entries(y))
     warn_of_gaps(curve.gaps, curve.few)
     warn_of_last_events(y)
     counts = {cause: int((y[:, 1] == cause).sum()) for cause in causes}
