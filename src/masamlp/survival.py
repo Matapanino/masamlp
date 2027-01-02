@@ -1095,7 +1095,7 @@ def warn_of_last_events(y: np.ndarray) -> None:
     share of events unknown, and every one as likely, chance must hardly ever give so many in a
     row. More rows than that reach back to early losses, which say nothing of the end. A group
     that was meant to be watched until its event looks the same, so the text leaves it open."""
-    end, event = y[:, 0], y[:, 1] > 0
+    end, event = y[:, 0], y[:, 1] != 0
     if y.shape[1] == 4:
         end = np.where(event, y[:, 3], y[:, 2])
     if event.all():

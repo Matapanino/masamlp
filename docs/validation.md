@@ -279,6 +279,13 @@ forms of it in the training rows and names the column:
   that is blank for every customer who stayed and for no one else.
 - For a target of numbers, the same for its most common value, such as a refund that is 0 exactly where the cost is 0.
 
+For [survival times](survival.md) it looks for these two instead:
+
+- One value, or a blank, in exactly the rows with an event or in exactly those without, such as a cause of death. With
+  `CompetingRisks` an event is one of any cause.
+- Numbers or dates that never fall as the time in `y` grows, such as the months until the last visit. Your own rows
+  can have such a column for a good reason, for example the number of visits planned for each row.
+
 It cannot know when a column was filled in. If you will have the value at prediction time, ignore the warning.
 
 `fit` does not see weaker forms: one customer without a cancellation date is enough to hide that column. Nor does it see

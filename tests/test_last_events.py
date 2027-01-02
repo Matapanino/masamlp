@@ -113,6 +113,8 @@ def test_said_once():
     assert len(said(risks.fit, X, (time, kind), None, [(X, (time, kind))])) == 1
     assert len(said(risks.refit, X, (time, kind))) == 1
     assert len(said(cross_fit, MasaSurvival(**SMALL), X, (time, kind > 0))) == 1
+    risks = CompetingRisks(MasaSurvival(**SMALL), causes=[-1, -2])
+    assert len(said(risks.fit, X, (time, -kind))) == 1
 
 
 def test_causes_that_come_early_and_late():

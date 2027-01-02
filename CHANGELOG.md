@@ -16,6 +16,10 @@ New:
   column was often filled in after the answer was known. For a target of numbers, the rows with the most common value
   take the place of a class. It needs ten rows on each side. None of 102 public tables has such a column, nor has any
   of 2,790 random parts of them. See [Columns that hold the answer](docs/validation.md#columns-that-hold-the-answer).
+- `MasaSurvival.fit`, `CompetingRisks.fit` and `cross_fit` with a survival model do the same for the event, such as a
+  cause of death that is blank for exactly the rows without one. They also name a column of numbers or dates that
+  never falls as the time in `y` grows, such as the day of the last visit. That needs 30 rows and ten different values.
+  None of 52 public survival tables has either, nor has any of about 1,580 random parts of them.
 
 ## 0.25 (unreleased)
 
