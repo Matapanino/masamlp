@@ -45,7 +45,7 @@ def test_original_rows_only():
     y = interval_times(t, np.where(e, t + 1, np.inf))
     assert not said(model.fit, X.tolist(), y, (t > 1).astype(float))
     (event,) = said(model.fit, X.tolist(), y, (t < 40).astype(float))
-    assert "X[:, 0]" in event
+    assert "X[:, 0]" in event and "an event. Rows of weight 0 or without" in event
     other = X.copy()
     other[:, 1] = t[::-1]
     other[:, 0] = t % 2
@@ -54,8 +54,9 @@ def test_original_rows_only():
     event, time = said(model.fit, X, (t % 2 * 0.1, t, e))
     assert "X[:, 1]" in time and "X[:, 2]" not in time
     start = t // 3 * 3 - 1  # three rows per stretch: its start is known, its end is not
-    (time,) = said(model.fit, np.c_[start, t], (start.clip(0), t, t % 2))
-    assert "X[:, 1]" in time and "X[:, 0]" not in time
+    for kind in (int, "uint32"):  # the latter has no opposite
+        (time,) = said(model.fit, np.c_[start.clip(0), t].astype(kind), (start.clip(0), t, t % 2))
+        assert "X[:, 1]" in time and "X[:, 0]" not in time
 
 
 def test_kinds_and_limit():

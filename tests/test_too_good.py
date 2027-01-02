@@ -194,7 +194,7 @@ def test_columns_that_start_alike_are_not_read_whole(classifier, monkeypatch):
         monkeypatch.setattr(owner, name, lambda a, *args, real=real, **kw: (
             sizes.append(len(a)), real(a, *args, **kw))[1])
     assert not target_notices(x, y, classifier)
-    assert max(sizes) <= 30
+    assert max(sizes) <= 50  # a few rows, or the types of the columns
 
 
 def test_two_rows_of_a_rare_class_match_by_chance():
@@ -278,9 +278,11 @@ def test_answer_in_x():
     with pytest.warns(UserWarning, match="Possible answer in X") as caught:
         mlp.MasaClassifier(**SMALL).fit(x.drop(columns="copy"), y)
     assert sum("answer in X" in str(w.message) for w in caught) == 1
-    message, = answers(x.assign(**{c: y == "no" for c in "abcdef"}), y)
+    blank = np.where(y == "no", None, "x")
+    message, = answers(x.assign(**{c: blank for c in "abcdef"}, design=y == "no"), y)
     assert "'cancelled_on' is blank in exactly the rows where y is 'no'" in message
-    assert "'a', 'b', 'c', 'd' and 2 more" in message and "copy" not in message
+    assert "'a', 'b', 'c', 'd' and 2 more" in message
+    assert "copy" not in message and "design" not in message
     rows = [[i if label == "yes" else "none"] for i, label in enumerate(y)]
     assert not answers(rows, y)
     message, = answers(rows, np.where(y == "yes", "yes", "no"))
@@ -304,7 +306,7 @@ def test_answer_for_a_common_amount():
 @pytest.mark.parametrize("classifier", [True, False])
 def test_answer_matches_whole_columns(classifier):
     rng = np.random.default_rng(13)
-    for _ in range(80):
+    for _ in range(160):
         y = rng.integers(rng.choice([2, 3, 6]), size=rng.integers(20, 90))
         classes, counts = np.unique(y, return_counts=True)
         x = rng.integers(1, rng.choice([2, 6]), size=len(y)).astype(float)
@@ -312,6 +314,8 @@ def test_answer_matches_whole_columns(classifier):
         x[mask if rng.integers(2) else ~mask] = rng.choice([0, np.nan])
         if rng.integers(2):
             x[-1] = 1
+        if rng.integers(2):
+            x = x.astype("float32" if np.isnan(x).any() else rng.choice(["bool", "uint8"]))
         codes = pd.factorize(x)[0]
         expected = any(
             np.array_equal(codes == code, side)
@@ -319,31 +323,31 @@ def test_answer_matches_whole_columns(classifier):
             if 10 <= (y == c).sum() <= len(y) - 10
             for side in (y == c, y != c)
             for code in np.unique(codes)
-            if code == -1 or classifier and (len(classes) == 2 or len(np.unique(codes)) == 2)
+            if code == -1 or classifier and len(classes) == 2
         )
         if classifier and len(y) >= 30 and not np.isnan(x[0]) and np.array_equal(
             codes, pd.factorize(y)[0]
         ):
             expected = False  # named by the older warning
         table = np.tile(x[:, None], (1, len(y) + 1)) if rng.integers(2) else x[:, None]
+        if rng.integers(2):
+            table = pd.DataFrame(table).assign(text="a", half=0.5)
         assert bool(answers(table, y, classifier)) == expected
 
 
 def test_answer_with_nullable_columns():
-    y = np.repeat(["a", "b", "c"], 10)
+    y = np.repeat(["a", "b", "b"], 10)
     n = 2**53
     x = pd.DataFrame(dict(bad=[[i] for i in y], value=pd.array(
         [n] * 10 + [n + 1, None] * 10, dtype="Int64"
     )))
     x.columns = ["value", "value"]
-    assert not answers(x, y)
-    x.iloc[11::2, 1] = n + 1
     message, = answers(x, y)
     assert f"is {n} in exactly the rows where y is 'a'" in message
 
 
 def test_answer_edges_and_text():
-    y = np.repeat([0, 1, 2], [11, 5, 5])
+    y = np.repeat([0, 1], [11, 10])
     x = np.where(y[:, None] == 0, "x" * 60, "other")
     assert not answers(x[:-1], y[:-1])
     message, = answers(np.tile(x, (1, 6)), y)
@@ -362,5 +366,5 @@ def test_zero_weight_hides_a_blank():
     y = np.arange(60) % 2
     x = np.where(y, np.arange(60), np.nan)[:, None]
     x[0] = 1
-    with pytest.warns(UserWarning, match="is blank"):
+    with pytest.warns(UserWarning, match="is blank.* y is 0. Rows of weight 0 .* not counted. If"):
         mlp.MasaClassifier(**SMALL).fit(x, y, np.arange(60) > 0)

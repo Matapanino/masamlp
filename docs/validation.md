@@ -276,10 +276,11 @@ forms of it in the training rows and names the column:
 
 - The target itself, or the same classes under other names.
 - A blank in exactly the rows of one class or in exactly all others. An example is a cancellation date that is blank for
-  every customer who stayed and for no one else. With two classes, or in a column of only two values, any other value
-  counts like the blank, such as the reason "none".
+  every customer who stayed and for no one else. With two classes any other value counts like the blank, such as the
+  reason "none".
 - For a target of numbers, a blank in exactly the rows of its most common value or in exactly all others, such as the
-  date of a refund that is blank exactly where the cost is 0. At least 5% of the rows must have that value.
+  date of a refund that is blank exactly where the cost is 0. At least 5% of the rows must have that value. This can be
+  right, too: the size of the solar panels is blank where a house has none, and the power from them is 0.
 
 For [survival times](survival.md) it looks for these two instead:
 
@@ -287,10 +288,12 @@ For [survival times](survival.md) it looks for these two instead:
   `CompetingRisks` an event is one of any cause.
 - Numbers, dates or durations that never fall as the time in `y` grows, such as the months until the last visit. Your
   own rows can have such a column for a good reason, for example the number of visits planned for each row. `fit` does
-  not look for it where `y` comes from `interval_times`.
+  not look for it where `y` comes from `interval_times`. With a start in `y`, it leaves out a column that has one value
+  for each start and never falls as the start grows, such as the age at the start.
 
-Each form needs 20 rows, or 30 for the first and the last of these, with ten on either side of the blank or value. Rows
-of weight 0 do not count, and nothing is checked with several targets.
+A blank or value needs 20 rows, with ten on either side of it. A copy of the target needs 30 rows, and so do numbers
+that never fall, with ten different values and ten different times. Rows of weight 0 do not count, nor do rows without a
+target in `cross_fit`. Nothing is checked with several targets.
 
 It cannot know when a column was filled in. If you will have the value at prediction time, ignore the warning.
 
