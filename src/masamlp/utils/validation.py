@@ -373,6 +373,30 @@ def _sizes(values: Any, weight: np.ndarray | None) -> tuple[np.ndarray, np.ndarr
     return sizes[order], share / share[-1]
 
 
+def _ends(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The visits around each event, or its time twice. Without an event, the last time twice,
+    or nan if there was no visit."""
+    if y.shape[1] < 4:
+        return y[:, 0], y[:, 0]
+    lower, upper = y[:, 2:].T
+    lower = np.where((lower == 0) & np.isinf(upper), np.nan, lower)
+    return lower, np.where(np.isfinite(upper), upper, lower)
+
+
+def _far_apart(
+    y: np.ndarray, valid: np.ndarray, weight: np.ndarray | None, scoring: np.ndarray | None
+) -> tuple[float, float] | None:
+    """The median size of both, if one table can hardly be on the scale of the other."""
+    sides = _sizes(y, weight), _sizes(valid, scoring)
+    if None in sides:
+        return None
+    at = np.concatenate([sizes for sizes, _ in sides])
+    a, b = (np.r_[0, share][sizes.searchsorted(at, "right")] for sizes, share in sides)
+    ours, other = (sizes[share.searchsorted(0.5)] for sizes, share in sides)
+    far = np.abs(a - b).max() >= 0.8 - 1e-9 and max(ours, other) >= 3 * min(ours, other)
+    return (ours, other) if far else None
+
+
 def warn_target_scale(
     y: np.ndarray,
     valid: np.ndarray,
@@ -388,19 +412,17 @@ def warn_target_scale(
     The second keeps later rows of a growing target, and years or prices that move little, silent.
     """
     if survival:
+        if (y.shape[1] == 4) != (valid.shape[1] == 4):
+            # True times must be far, on the same side, from both visits around an event.
+            ends = zip(_ends(y), _ends(valid), strict=True)
+            early, late = (_far_apart(a, b, weight, scoring) for a, b in ends)
+            if None in (early, late) or (early[0] < early[1]) != (late[0] < late[1]):
+                return
         y, valid = y[:, 0], valid[:, 0]
     if y.ndim == 1:
         y, valid = y[:, None], valid[:, None]
-    found = []
-    for i in range(y.shape[1]):
-        sides = _sizes(y[:, i], weight), _sizes(valid[:, i], scoring)
-        if None in sides:
-            continue
-        at = np.concatenate([sizes for sizes, _ in sides])
-        a, b = (np.r_[0, share][sizes.searchsorted(at, "right")] for sizes, share in sides)
-        typical = [sizes[share.searchsorted(0.5)] for sizes, share in sides]
-        if np.abs(a - b).max() >= 0.8 - 1e-9 and max(typical) >= 3 * min(typical):
-            found.append((i, *typical))
+    sides = (_far_apart(y[:, i], valid[:, i], weight, scoring) for i in range(y.shape[1]))
+    found = [(i, *typical) for i, typical in enumerate(sides) if typical]
     if not found:
         return
     i, ours, other = found[0]

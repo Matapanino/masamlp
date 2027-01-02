@@ -1067,3 +1067,12 @@ def test_a_sparse_table_with_validation_fraction_says_what_to_change():
     y = np.column_stack([np.arange(40) + 1, np.arange(40) % 3])
     with pytest.raises(ValueError, match="sparse input is not supported"):
         model.fit(csr_matrix(np.eye(40)), y)
+
+
+def test_a_strange_table_is_named_once_for_all_causes():
+    X, time, cause = table()
+    model = CompetingRisks(MasaSurvival(**UNTRAINED), causes=[1, 2]).fit(X, (time, cause))
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        model.predict_cumulative_incidence(np.full((50, 3), np.nan), [1.0])
+    assert sum("is blank" in str(w.message) for w in said) == 3  # one for each column

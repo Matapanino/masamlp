@@ -27,6 +27,14 @@ New:
   `log1p` of a target between 0 and 1. Later rows of a target that grows slowly stay silent. Another season or a much
   larger shop can differ as much as another unit, and the message says so.
 
+Repaired:
+
+- `MasaSurvival.fit` without validation rows needed more memory the more different event times there were, in a check
+  after the training: 1.4 GB for the whole process at 40,000 rows, and far more than that at 200,000. It now takes
+  0.6 GB for both, of which 0.3 GB are there before the fit.
+- What a prediction of `CompetingRisks`, its `score` or its `evaluate` has to say of a table, it says once, no longer
+  once per cause.
+
 Documentation:
 
 - For tables with two or more category columns of 100 levels or more, the guide shows how to average `TreeMix` with

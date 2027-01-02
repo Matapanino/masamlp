@@ -1017,9 +1017,10 @@ from catboost import CatBoostClassifier     # pip install catboost
 from masamlp import MasaClassifier, realmlp_td_params
 from sklearn.model_selection import StratifiedKFold
 
-text = list(X_train.select_dtypes(exclude="number"))
+text = list(X_train.select_dtypes(exclude=["number", "datetime", "datetimetz", "timedelta"]))
 plain = lambda X: X.assign(**{c: X[c].astype(object).where(X[c].notna(), "<NA>").astype(str) for c in text})
 classes, numbers = np.unique(y_train, return_inverse=True)     # soft labels need the classes 0, 1, ...
+assert np.isin(y_valid, classes).all()
 numbers_valid = np.searchsorted(classes, y_valid)
 
 params = dict(learning_rate=0.05, cat_features=text, verbose=0)
@@ -1036,9 +1037,11 @@ net = MasaClassifier(**realmlp_td_params("classification"),
                      snapshots="cycle", early_stopping_rounds="cycle")
 net.fit(X_train, (np.eye(len(classes))[numbers] + taught) / 2, eval_set=[(X_valid, numbers_valid)])
 proba = net.predict_proba(X_test)     # its columns are in the order of classes
+labels = classes[proba.argmax(axis=1)]                         # net.predict gives the numbers 0, 1, ...
 ```
 
-For numbers, take `CatBoostRegressor`, `KFold`, `predict`, the labels `(y_train + taught) / 2`, `MasaRegressor` and
+CatBoost refuses dates: turn them into numbers in all tables first, such as
+`(X["day"] - pd.Timestamp("2020-01-01")).dt.days`. Every class needs at least two training rows. For numbers, take `CatBoostRegressor`, `KFold`, `predict`, the labels `(y_train + taught) / 2`, `MasaRegressor` and
 `realmlp_td_params("regression")`. Rows that belong together must be in the same fold: take `GroupKFold`.
 
 We measured this on 17 public tables with 4,200 to 10,000 training rows, on which a tree model had been at least 3%
@@ -1190,9 +1193,9 @@ the sum of the probabilities reaches one half. It is the best answer for the mea
 probabilities are right.
 
 ```python
-# model.classes_ must be in the order of the grades: numbers are sorted, and text is sorted by the alphabet
-proba = model.predict_proba(X_test)
-labels = model.classes_[(proba.cumsum(axis=1) >= 0.5).argmax(axis=1)]
+order = ["bad", "fair", "good"]     # your classes, the lowest first. If they are numbers, model.classes_
+proba = model.predict_proba(X_test)[:, [list(model.classes_).index(c) for c in order]]
+labels = np.array(order)[(proba.cumsum(axis=1) >= 0.5).argmax(axis=1)]
 ```
 
 With `TreeMixClassifier` on 24 public tables whose target was cut into five ordered classes, this had a mean absolute
@@ -1233,9 +1236,13 @@ It works with any classifier. On 9 public tables with 3 to 7 classes, with 94 to
 | One limit for all classes | 90% | 58% | 1.8 |
 | **A limit for each class** | 90% | 86% | 2.4 |
 
-- With two classes, a list with both labels marks the rows that a person should look at.
-- A class with fewer than 9 kept rows is in every list. Two such classes made the lists of one table 4.9 labels long.
-- An empty list means that no class reached its limit; under 1% of the rows had one. Take the most probable label there.
+- **A person should look at the rows with several labels, and at those with none.** In an empty list no class reached
+  its limit, so the model is unsure there too. Under 1% of the rows of these tables had one.
+- **With a good model, ask for more than 90%.** Where 97% of its labels are right, the lists can only leave out the true
+  label in 10% of the rows if many are empty, and hardly any has two labels. Then set `outside` below the share of labels
+  that the model gets wrong, such as 0.02.
+- A class with fewer than `1 / outside - 1` kept rows is in every list: that is 9 for 0.1, and 49 for 0.02. Two such
+  classes made the lists of one table 4.9 labels long.
 - The 90% are an average over rows like those kept away. If rows belong together or are in time order, keep whole
   groups or the latest rows away.
 
@@ -2202,19 +2209,24 @@ If two or more of your columns are categories with 100 levels or more, such as s
 [CatBoost](https://catboost.ai) as well and average the predictions. There is no share to choose:
 
 ```python
+import numpy as np
 from catboost import CatBoostClassifier     # pip install catboost
 
-text = list(X_train.select_dtypes(exclude="number"))
+text = list(X_train.select_dtypes(exclude=["number", "datetime", "datetimetz", "timedelta"]))
 plain = lambda X: X.assign(**{c: X[c].astype(object).where(X[c].notna(), "<NA>").astype(str) for c in text})
 
 mix = TreeMixClassifier(random_state=0).fit(X_train, y_train, eval_set=[(X_valid, y_valid)])
+number = lambda y: np.searchsorted(mix.classes_, y)            # the same order of the classes in both
 cat = CatBoostClassifier(iterations=5000, learning_rate=0.05, cat_features=text, verbose=0)
-cat.fit(plain(X_train), y_train, eval_set=(plain(X_valid), y_valid), early_stopping_rounds=200)
-assert list(cat.classes_) == list(mix.classes_)
+cat.fit(plain(X_train), number(y_train), eval_set=(plain(X_valid), number(y_valid)), early_stopping_rounds=200)
 proba = (mix.predict_proba(X_test) + cat.predict_proba(plain(X_test))) / 2
+labels = mix.classes_[proba.argmax(axis=1)]
 ```
 
-Put a column of numbers that are codes, such as a shop number, into `text` too, and store it as text.
+Put a column of numbers that are codes, such as a shop number, into `text` too, and store it as text. CatBoost refuses
+dates: turn them into numbers in all tables first, such as `(X["day"] - pd.Timestamp("2020-01-01")).dt.days`. As text,
+every day would be a category of its own, and the average can be much worse than `TreeMix` alone. Compare the two on rows
+that no fit has seen: `TreeMix` has learned from `X_valid` in the end.
 
 | Public tables, 300 to 10,000 training rows | Log loss or RMSE against `TreeMix` alone | Better on |
 | --- | --- | --- |

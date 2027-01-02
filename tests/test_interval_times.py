@@ -513,3 +513,19 @@ def test_event_between_two_steps_counts_at_the_next():
     a = m.evaluate(X[:4], interval_times(np.full(4, 1.2), np.full(4, 1.7)))
     assert a == pytest.approx(m.evaluate(X[:4], (np.full(4, 2), np.ones(4))))
     assert a > 0.1
+
+
+def test_ibs_says_what_to_do_instead():
+    with pytest.raises(ValueError, match="'survival_nll' or 'c_index'.*evaluate"):
+        MasaSurvival(**KW, eval_metric="ibs").fit(X, Y, eval_set=[(X, (T, D))])
+
+
+def test_exact_times_say_nothing_of_the_time_after_them():
+    """Most events are known to be at 1, so those between 0.5 and 1 were probably close to it.
+    Those between 1 and 1.5 can still be anywhere there."""
+    lower, upper = np.repeat([[1, 0.5, 1], [1, 1, 1.5]], [800, 100, 100], axis=1)
+    y = interval_times(lower, upper)
+    curve = PopulationCurve.from_intervals(np.c_[lower, np.ones(1000), y["lower"], y["upper"]],
+                                           None, 2)
+    alive = np.exp(-hazard_at(curve, [0.99, 1.0, 1.25]))
+    np.testing.assert_allclose(alive, [1, 0.1, 0.05], atol=0.02)

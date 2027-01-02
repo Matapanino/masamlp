@@ -1015,8 +1015,11 @@ class TabularPreprocessor:
         """A column of numbers can arrive without any, such as after a join that found nothing."""
         share = self.blank_share_.get(i, 1.0)
         if share ** len(df) < 1e-6 and not np.isfinite(_numeric_column(df.iloc[:, i])).any():
+            what = f"is blank in all {len(df)} rows"
+            if df.iloc[:, i].notna().any():
+                what = f"has no finite number in any of its {len(df)} rows"
             warn(
-                f"column {self.feature_names_in_[i]!r} is blank in all {len(df)} rows, so it tells "
+                f"column {self.feature_names_in_[i]!r} {what}, so it tells "
                 f"the model nothing. In `fit`, {100 * (1 - share):.3g}% of the rows had a number. "
                 "Check the file or the join that it comes from",
                 topic=f"blank column {self.feature_names_in_[i]!r}",

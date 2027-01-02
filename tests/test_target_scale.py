@@ -6,7 +6,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from masamlp import CompetingRisks, MasaClassifier, MasaRegressor, MasaSurvival, cross_fit
+from masamlp import (
+    CompetingRisks,
+    MasaClassifier,
+    MasaRegressor,
+    MasaSurvival,
+    cross_fit,
+    interval_times,
+)
+from masamlp.survival import as_survival_target
 from masamlp.utils.validation import warn_target_scale
 
 X = np.random.default_rng(42).normal(size=(100, 3))
@@ -163,3 +171,26 @@ def test_predictions_unchanged(monkeypatch):
     messages, after = predict()
     assert not messages
     assert before.tobytes() == after.tobytes()
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_true_times_next_to_wide_intervals_are_no_other_scale(swap):
+    """Most events are in the first weeks, and the visits are yearly: the middle is half a year."""
+    rng = np.random.default_rng(0)
+    time = rng.exponential(0.1, 600)
+    wide = as_survival_target(interval_times(np.floor(time), np.ceil(time)))
+    true = as_survival_target((time, np.ones(600)))
+    sides = (true, wide) if swap else (wide, true)
+    assert scale(*sides, survival=True) == []
+    wide = as_survival_target(interval_times(np.floor(20 * time), np.ceil(20 * time)))
+    days = as_survival_target((20 * time * 365, np.ones(600)))
+    for other in ((days, wide), (wide, days)):  # days, where the visits count years
+        assert len(scale(*other, survival=True)) == 1
+
+
+def test_rows_that_no_visit_reached_have_no_size():
+    """Most rows left before their first visit, so nothing is known of their times."""
+    time = np.random.default_rng(0).exponential(0.1, 600)
+    upper = np.where(np.arange(600) % 10, np.inf, 1.0)
+    unknown = as_survival_target(interval_times(np.zeros(600), upper))
+    assert scale(unknown, as_survival_target((time, np.ones(600))), survival=True) == []

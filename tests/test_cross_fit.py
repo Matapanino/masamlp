@@ -1271,3 +1271,14 @@ def test_an_old_init_model_reads_lists_as_it_did(monkeypatch):
         X) or fit(self, X, *args, **kwargs))
     cross_fit(est, rows, y, cv=2, init_model=start)
     assert [X.dtype for X in seen] == [np.float64] * 2
+
+
+@pytest.mark.parametrize("method", ["predict", "predict_proba"])
+def test_all_folds_name_a_strange_table_once(method):
+    X = np.random.default_rng(0).normal(size=(90, 2))
+    est = MasaClassifier(model="realmlp", n_epochs=0, device="cpu")
+    fitted = cross_fit(est, X, X[:, 0] > 0, cv=3)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        getattr(fitted, method)(np.column_stack([np.full(40, np.nan), X[:40, 1]]))
+    assert len(said) == 1

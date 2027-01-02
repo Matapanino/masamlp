@@ -155,7 +155,9 @@ with `snapshots`, two of them were 0.7% better than one and four were 1.0% bette
   the day on which the event was found, and the last visit as the time of a row without an event. On
   24 made-up problems with 2,000 rows, the squared error of the survival curves with the day of the
   finding was 1.5 times that with the middle when the gaps between visits were a quarter of the median
-  time, and 2.3 times when they were as long as it.
+  time, and 2.3 times when they were as long as it. If the day of another cause is known, such as a
+  death, count it only up to the last planned visit of the row: [every row must end by the same
+  rule](#events-between-two-visits).
 - The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the
   `RealPack` estimators.
 
@@ -244,12 +246,19 @@ An inspection finds a failure, or a yearly test turns positive: the event happen
 last visit without it. Give both times, and `numpy.inf` as the second one for a row without an event:
 
 ```python
+import pandas as pd
 from masamlp import interval_times
 
-visits = np.cumsum(rng.uniform(0.2, 0.6, (1000, 6)), axis=1)     # six visits to each row
-found = (visits < failure[:, None]).sum(axis=1)                  # the number of the visit that found it
-ends = np.column_stack([np.zeros(1000), visits, np.full(1000, np.inf)])
-y = interval_times(ends[np.arange(1000), found], ends[np.arange(1000), found + 1])
+day = np.cumsum(rng.uniform(0.2, 0.6, (1000, 6)), axis=1)     # made up: six visits to each row
+log = pd.DataFrame({"row": np.repeat(np.arange(1000), 6), "day": day.ravel()})
+log["found"] = log["day"] >= failure[log["row"]]              # what you have: one line per visit
+
+log = log[log["day"] <= 1.5]                                  # the study ends here, for every row
+after = log[log["found"]].groupby("row")["day"].min()         # the first visit with the event
+without = log[log["day"] < log["row"].map(after).fillna(np.inf)]
+before = without.groupby("row")["day"].max()                  # and the last one before it
+rows = range(1000)                                            # in the order of X
+y = interval_times(before.reindex(rows, fill_value=0), after.reindex(rows, fill_value=np.inf))
 
 model = MasaSurvival(model="realmlp", early_stopping_rounds=20, validation_fraction=0.2)
 model.fit(X[:800], y[:800])
@@ -261,7 +270,7 @@ Two equal times stand for an event that is known exactly, and 0 as the first one
 event before its first visit. All three kinds of rows can be in one table.
 
 On 52 public tables (46 after counting related ones as one) we made up visits for the training rows and
-measured the `"ibs"` on rows with the true times. Against the middle of the two visits as the time:
+measured the `"ibs"` on rows with the true times, against the middle of the two visits as the time:
 
 | Gap between visits | `interval_times` against the middle | Against the true times |
 |---|---|---|
@@ -271,13 +280,17 @@ measured the `"ibs"` on rows with the true times. Against the middle of the two 
 With fewer than 200 events the gain was half as large or less. One table was 5% worse at the longer gap, most
 likely for the first of these reasons:
 
-- **Stop all rows by the same rule.** If you planned to watch a row until some day, use only its visits up
-  to that day, whatever a later one showed. In the table that was worse, events that were found after the
-  end of the study counted, while the rows without one stopped at the end. Then the events look far more
-  frequent near the end than they are, and the curves fall too fast there. On made-up times the curve of
-  all rows ended up to 0.24 too low, and within 0.03 once the later visits were left out.
-- **The event must not be the reason for the visit.** A patient who comes because of the complaint had it
-  shortly before. Give the time of that visit twice, as an exact one.
+- **End every row by a rule that does not look at its event.** What counts for a row ends with its last
+  planned visit before the end of the study. Later news counts for no row: neither a later visit, nor a
+  complaint or a failure on a known day after that visit. Such a row had no event until its last visit, so
+  give that and `numpy.inf`. Otherwise the last stretch of time holds only rows with an event, and the curves
+  fall far too fast there. In a made-up study with yearly visits that closed after 6.6 years, 36 such events
+  among 2,862 took the curve of all rows from 0.27 to 0.005 at the end. The c-index does not show it. In the
+  table that was worse, visits after the end of the study counted for events alone.
+- **The event must be the reason neither for a visit nor for a missed one.** A patient who comes because of
+  the complaint had it shortly before: give that day twice, as an exact time. If rows with the event stay away,
+  or die before the next visit, many events are never found, and the curves are too high. No form of `y`
+  repairs that.
 - **Trust the curves most at the visits.** In between they fall evenly, as far as no other row, with other
   visits or an exact time, says when the events were.
 - A weight says how much a row counts, not for how many rows it stands. If one line of your table stands

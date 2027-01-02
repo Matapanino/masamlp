@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import pickle
+import tracemalloc
 import warnings
 
 import numpy as np
@@ -2911,3 +2912,14 @@ def test_a_list_of_times_as_long_as_the_table_is_pointed_out():
                       (np.sort(age) + 0.1, age)):  # that is a list for all rows
         assert not _texts(later(times, at), "[:, None]")
     assert not _texts(lambda: model.predict_survival_function(X, age), "[:, None]")
+
+
+def test_the_check_of_a_finished_fit_needs_little_memory():
+    """It asked for the curves of 2,000 rows at all event times in one table."""
+    rng = np.random.default_rng(0)
+    X, time = rng.normal(size=(12_000, 1)), rng.exponential(size=12_000)
+    tracemalloc.start()
+    MasaSurvival(**{**UNTRAINED, "n_epochs": 1}).fit(X, (time, rng.random(12_000) < 0.8))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 200e6

@@ -464,7 +464,10 @@ class MasaSurvival(BaseMasaModel):
         rows = np.r_[tuple(part[:: len(part) // 1000 or 1] for part in (died, others))]
         X = as_table(X, same_values=self.preprocessor_.same_values_)
         take = X.iloc if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, None)
-        risk = mean_log_odds(self._cumulative_hazard(take[rows], self._curve.times))
+        # All rows at all times at once would need gigabytes in a large table.
+        parts = np.array_split(rows, -(-len(rows) * len(self._curve.times) // _VALUES_AT_ONCE))
+        curves = (self._cumulative_hazard(take[part], self._curve.times) for part in parts)
+        risk = np.concatenate([mean_log_odds(hazard) for hazard in curves])
         try:
             score = ConcordanceIndex()(y[rows], risk)
         except UndefinedMetricError:
@@ -590,7 +593,11 @@ class MasaSurvival(BaseMasaModel):
             if isinstance(item, IntegratedBrier) or isinstance(item, str) and item in (
                 "ibs", "ipa", "auc"
             ):
-                raise ValueError("ibs, ipa and auc need rows with (time, event)")
+                raise ValueError(
+                    "ibs, ipa and auc compare with the times of the events. With interval_times "
+                    "the eval_metric can be 'survival_nll' or 'c_index'. For rows with (time, "
+                    'event), evaluate(X, y, "ibs") works after the fit'
+                )
 
     def _default_metric_name(self) -> str:
         return "survival_nll"

@@ -24,7 +24,7 @@ def _said(call, *args):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         call(*args)
-    return [str(w.message) for w in caught if "blank in all" in str(w.message)]
+    return [str(w.message) for w in caught if "tells the model nothing" in str(w.message)]
 
 
 @pytest.mark.parametrize("blank", [np.nan, None, pd.NA, np.inf])
@@ -120,3 +120,10 @@ def test_the_mixture_with_trees(monkeypatch, tmp_path, share):
     assert not _said(model.predict, X)
     model.save_model(tmp_path / "m")
     assert len(_said(TreeMixRegressor.load_model(tmp_path / "m").predict, blank)) == 1
+
+
+def test_infinite_values_are_not_called_blank():
+    X = np.random.default_rng(0).normal(size=(100, 2))
+    model = MasaRegressor(model="realmlp", n_epochs=0, device="cpu").fit(X, X[:, 0])
+    with pytest.warns(UserWarning, match="has no finite number in any of its 30 rows"):
+        model.predict(np.column_stack([np.full(30, np.inf), X[:30, 1]]))
