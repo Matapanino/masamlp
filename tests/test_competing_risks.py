@@ -78,6 +78,20 @@ def test_six_rows_by_hand():
         [[1 / 6, 1 / 3, 1 / 3, 1 / 3], [0, 1 / 6, 1 / 6, 1 / 6 + 1 / 4]], rtol=1e-6)
 
 
+def test_any_numbers_but_zero_can_stand_for_the_causes():
+    X, time, event = table()
+    at, found = [0.5, 1, 2], []
+    for codes in ([1, 2], [-1, -2], [-1, 0.5]):
+        y = time, np.array([0, *codes])[event]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model = CompetingRisks(MasaSurvival(**TRAINED), causes=codes).fit(X, y)
+        found.append((model.predict_cumulative_incidence(X, at), [str(w.message) for w in caught]))
+    for curves, said in found[1:]:
+        np.testing.assert_array_equal(curves, found[0][0])
+        assert said == found[0][1]
+
+
 @pytest.mark.parametrize("extra", [{}, {"n_ens": 2}, {"objective": "cox"}])
 def test_the_probabilities_of_a_trained_model(extra):
     X, time, event = table()
