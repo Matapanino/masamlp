@@ -1114,10 +1114,11 @@ def warn_of_last_events(y: np.ndarray) -> None:
     warn(
         f"all {late} rows that were watched beyond {last:.6g} end with an event, but "
         f"{(~before).sum()} of the {len(before)} rows that ended just before do not. That is right "
-        "if they would have been watched as long without it, such as a group that was followed until "
-        "its event. But if they were watched longer because of it, as by a register or by a visit "
-        f"after the end of the study, the curves fall from {alive:.2g} to nearly 0 there, for all "
-        "rows: then end every row by a rule that does not look at its event, see docs/survival.md",
+        "if they would have been watched as long without it, such as a group that was followed "
+        "until its event. But if they were watched longer because of it, as by a register or by a "
+        f"visit after the end of the study, the curves fall from {alive:.2g} to nearly 0 there, "
+        "for all rows: then end every row by a rule that does not look at its event, see "
+        "docs/survival.md",
         topic="last events",
     )
 
