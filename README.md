@@ -258,6 +258,7 @@ age = np.full(len(X_test), 40)                                  # without the ev
 surv.predict_survival_function(X_test, age[:, None] + 90, alive_at=age)  # for another 90 days?
 ```
 
+If you only know between which two visits an event happened, give `interval_times(before, after)` as `y`.
 If a row can end in one of several ways, such as a relapse or a death without one,
 `CompetingRisks` gives the probability of each: see [the guide](https://github.com/Matapanino/masamlp/blob/main/docs/survival.md).
 

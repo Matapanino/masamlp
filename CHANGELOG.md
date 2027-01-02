@@ -4,6 +4,11 @@
 
 New:
 
+- `MasaSurvival` learns from events that are only known to lie between two visits, such as a failure found at an
+  inspection: `y = interval_times(last_visit_before, first_visit_after)`. On 46 groups of public tables with made-up
+  visits, the error of the curves was 0.5% lower than with the middle of the two visits when the gaps were half the
+  median time, and 1.3% lower when they were as long as it. See [Events between two
+  visits](docs/survival.md#events-between-two-visits).
 - A prediction now warns when a column of numbers arrives without any number, as after a join that found nothing. A
   network reads the training median in every such row, so the predictions looked normal and were far worse. The
   warning appears from 20 rows on, if that many blanks in a row cannot be chance, and for validation rows too. Models
@@ -33,8 +38,8 @@ Documentation:
   network. A mixture with trees is still better.
 - How to return a [list of labels that holds the true one](docs/parameters.md#a-list-of-labels-that-holds-the-true-one)
   for 90% of the new rows of every class, instead of a single label.
-- Events that are only known to lie between two visits: why the middle of the two is a better time than the day of the
-  finding, and [what it costs](docs/survival.md#limits).
+- For survival times with `"cox"`, a start of observation or `CompetingRisks`: why the middle of two visits is a better
+  time for an event than the day on which it was found, and [what the latter costs](docs/survival.md#limits).
 
 ## 0.24 (unreleased)
 

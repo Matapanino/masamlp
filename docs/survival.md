@@ -41,6 +41,7 @@ learns from [one row per stretch](#rows-that-enter-late).
 |---|---|---|
 | Every row was watched from its time 0 on | `(time, event)`, event 1 if it happened at that time and 0 if the row was only watched until then | this page |
 | Some rows were under way when you began to watch, and those that had ended before are missing | `(start, time, event)` | [Rows that enter late](#rows-that-enter-late) |
+| You only know between which two visits an event happened, such as a failure found at an inspection | `interval_times(last_visit_before, first_visit_after)` | [Events between two visits](#events-between-two-visits) |
 | A row can end in another way too, such as by a death before the relapse that you ask about | `(time, cause)`. With the event 0 for the other ways, the probabilities come out too high | [`CompetingRisks`](#competing-events) |
 
 `y` is a tuple, or an array or DataFrame with these columns in this order, whatever they are
@@ -149,12 +150,12 @@ with `snapshots`, two of them were 0.7% better than one and four were 1.0% bette
 - Censoring must not tell anything about the event beyond what the columns do. The weights of
   `"ibs"`, `"ipa"` and `"auc"` assume more: that it does not depend on the columns either.
 - Events that a row can have several times are not supported.
-- An event may only be known to lie between two visits, such as a failure found at an inspection.
-  Give the middle of the two as its time, not the day on which it was found, and the last visit as
-  the time of a row without an event. On 24 made-up problems with 2,000 rows, the squared error of
-  the survival curves with the day of the finding was 1.5 times that with the middle when the gaps
-  between visits were a quarter of the median time, and 2.3 times when they were as long as it.
-  The middle costs something too: its error was 1.2 and 1.6 times that with the exact times.
+- For events that are [only known to lie between two visits](#events-between-two-visits), the objective
+  `"cox"`, rows with a start and `CompetingRisks` need one time. Give the middle of the two visits, not
+  the day on which the event was found, and the last visit as the time of a row without an event. On
+  24 made-up problems with 2,000 rows, the squared error of the survival curves with the day of the
+  finding was 1.5 times that with the middle when the gaps between visits were a quarter of the median
+  time, and 2.3 times when they were as long as it.
 - The models `tabr`, `modernnca`, `gnn`, `gpt` and `xrfm` are not supported, nor are the
   `RealPack` estimators.
 
@@ -236,6 +237,54 @@ and for a model of `cross_fit` that did not see it, it is one on the day of the 
   the `eval_set` yourself. `evaluate` gives the mean of the rows, not of the subjects.
 - `"cox"`, `"ibs"`, `"ipa"` and `"auc"` do not take such rows. To see how much the columns
   help, compare the `"survival_nll"` with that of a model whose only column is constant.
+
+## Events between two visits
+
+An inspection finds a failure, or a yearly test turns positive: the event happened at some time after the
+last visit without it. Give both times, and `numpy.inf` as the second one for a row without an event:
+
+```python
+from masamlp import interval_times
+
+visits = np.cumsum(rng.uniform(0.2, 0.6, (1000, 6)), axis=1)     # six visits to each row
+found = (visits < failure[:, None]).sum(axis=1)                  # the number of the visit that found it
+ends = np.column_stack([np.zeros(1000), visits, np.full(1000, np.inf)])
+y = interval_times(ends[np.arange(1000), found], ends[np.arange(1000), found + 1])
+
+model = MasaSurvival(model="realmlp", early_stopping_rounds=20, validation_fraction=0.2)
+model.fit(X[:800], y[:800])
+model.predict_survival_function(X[800:], [0.5, 1])
+model.evaluate(X[800:], y[800:], "survival_nll")                 # or "c_index"
+```
+
+Two equal times stand for an event that is known exactly, and 0 as the first one for a row that had its
+event before its first visit. All three kinds of rows can be in one table.
+
+On 52 public tables (46 after counting related ones as one) we made up visits for the training rows and
+measured the `"ibs"` on rows with the true times. Against the middle of the two visits as the time:
+
+| Gap between visits | `interval_times` against the middle | Against the true times |
+|---|---|---|
+| half the median time of the events | 0.5% lower, lower on 33 of 46 | 0.1% higher (the middle: 0.6%) |
+| as long as the median time | 1.3% lower, lower on 38 of 46 | 0.6% higher (the middle: 2.0%) |
+
+With fewer than 200 events the gain was half as large or less. One table was 5% worse at the longer gap, most
+likely for the first of these reasons:
+
+- **Stop all rows by the same rule.** If you planned to watch a row until some day, use only its visits up
+  to that day, whatever a later one showed. In the table that was worse, events that were found after the
+  end of the study counted, while the rows without one stopped at the end. Then the events look far more
+  frequent near the end than they are, and the curves fall too fast there. On made-up times the curve of
+  all rows ended up to 0.24 too low, and within 0.03 once the later visits were left out.
+- **The event must not be the reason for the visit.** A patient who comes because of the complaint had it
+  shortly before. Give the time of that visit twice, as an exact one.
+- **Trust the curves most at the visits.** In between they fall evenly, as far as no other row, with other
+  visits or an exact time, says when the events were.
+- A weight says how much a row counts, not for how many rows it stands. If one line of your table stands
+  for 200 persons, repeat it.
+
+This needs `objective="hazard"`, the default. `"ibs"`, `"ipa"` and `"auc"` compare with the times of the
+events, so they need rows with `(time, event)`. `init_model` cannot be used.
 
 ## Competing events
 
