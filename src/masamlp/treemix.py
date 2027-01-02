@@ -187,7 +187,11 @@ def _joined(train, valid, categorical, decimals):
                                   decimal=i in decimals)
             cells = np.where(found >= 0, values.reindex(found).to_numpy(), rest.to_numpy(object))
             # As a Series of objects, categories that are dates stay categories.
-            columns[i] = pd.Series(np.concatenate([a.to_numpy(object), cells]), dtype=object)
+            joined = pd.Series(np.concatenate([a.to_numpy(object), cells]), dtype=object)
+            if isinstance(train.dtypes.iloc[i], pd.CategoricalDtype):  # even if they are numbers
+                levels = pd.Index(joined.dropna().unique(), dtype=object)
+                joined = joined.astype(pd.CategoricalDtype(levels))
+            columns[i] = joined
     result = pd.DataFrame(columns)
     result.columns = train.columns
     return result

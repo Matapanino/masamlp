@@ -208,7 +208,9 @@ def test_rows_without_a_visit_beside_others(unit, said, both):
     valid = np.floor(4 * time[:300]) / 4, np.ceil(4 * time[:300]) / 4
     train = as_survival_target(interval_times(unit * lower, unit * upper))
     valid = interval_times(*valid) if both else (time[:300], np.ones(300))
-    assert len(scale(train, as_survival_target(valid), survival=True)) == said
+    valid = as_survival_target(valid)
+    assert len(scale(train, valid, survival=True)) == said
+    assert len(scale(valid, train, survival=True)) == said
 
 
 def test_visits_beside_true_times_with_weights_and_few_events():

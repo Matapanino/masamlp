@@ -1048,6 +1048,19 @@ def test_a_joined_table_keeps_the_precision_of_the_first_fit(types):
     assert _joined(x.astype("float16"), x * 1e6, [], {0: "float16"})["v"].max() == 4e6
 
 
+def test_categories_of_numbers_stay_categories_in_a_joined_table():
+    """Each table has the levels of its own rows, as after .astype("category") on both."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"shop": rng.integers(0, 90, 240), "v": rng.normal(size=240)})
+    train, valid = (X[rows].astype({"shop": "category"}) for rows in (slice(160), slice(160, 240)))
+    assert train["shop"].dtype != valid["shop"].dtype
+    y = (X["v"] + X["shop"] % 2 > 0.5).astype(int)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _model().fit(train, y[:160], eval_set=[(valid, y[160:])])
+    assert not [w for w in caught if "Python objects" in str(w.message)]
+
+
 def test_a_widened_table_and_real_decimals_are_joined():
     from masamlp.treemix import _joined
 
