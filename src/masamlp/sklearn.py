@@ -744,9 +744,9 @@ class BaseMasaModel(BaseEstimator):
         X = as_table(X, same_values=init_model is None or init_model.preprocessor_.same_values_)
         y_arr = self._read_target(y)
         if survival:
-            check_survival_answers(X, y_arr)
+            check_survival_answers(X, y_arr, sample_weight)
         else:
-            check_target_column(X, y, classifier=is_classifier(self))
+            check_target_column(X, y, sample_weight, classifier=is_classifier(self))
         # Only this call to fit repeats a mixture. A later fit chooses its own.
         refit_weights = vars(self).pop("_refit_weights", None)
         selects_epoch = refit_weights is None and self._selects_epoch()

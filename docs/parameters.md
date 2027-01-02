@@ -644,8 +644,8 @@ arrays tell nothing about it.
 
 **The target in `X`.** `fit` and `cross_fit` also warn if a column of `X` equals the target in every row, or names the
 same classes in other words, such as `alive` beside `survived`. They see only an exact copy, and do not look with fewer
-than 30 rows, fewer than 3 rows outside the largest class, several targets or a survival model, nor in `cross_fit` if
-some rows have no target. If the column is meant to be there, ignore the warning.
+than 30 rows, fewer than 3 rows outside the largest class or several targets. If the column is meant to be there, ignore
+the warning. Two weaker forms, also for survival models, are in [validation.md](validation.md#columns-that-hold-the-answer).
 
 **Dates and durations.** `pandas.read_csv` leaves dates as text, and a text column is a
 category per different value: a new date is then unknown, and `fit` warns of it. Convert such a

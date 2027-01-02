@@ -243,12 +243,16 @@ def cross_fit(
     X = as_table(X, same_values=start is None or start.preprocessor_.same_values_)
     given, (y, missing) = (y, groups), _read_target(estimator, y)
     if isinstance(estimator, MasaSurvival):
-        check_survival_answers(X, y)
+        check_survival_answers(X, y, sample_weight)
     X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)
     check_consistent_length(len(X), y)
-    if not isinstance(estimator, MasaSurvival) and not len(missing):
-        check_target_column(X, given[0], classifier=is_classifier(estimator))
     weight = as_sample_weight(sample_weight, len(y))
+    if not isinstance(estimator, MasaSurvival):
+        checked = weight
+        if len(missing):
+            checked = np.ones(len(y)) if weight is None else weight.copy()
+            checked[missing] = 0
+        check_target_column(X, given[0], checked, classifier=is_classifier(estimator))
     classes = None
     if is_classifier(estimator):
         if y.ndim != 1 or (np.issubdtype(y.dtype, np.floating) and np.any(y != np.floor(y))):

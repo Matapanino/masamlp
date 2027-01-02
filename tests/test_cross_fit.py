@@ -1282,3 +1282,14 @@ def test_all_folds_name_a_strange_table_once(method):
         warnings.simplefilter("always")
         getattr(fitted, method)(np.column_stack([np.full(40, np.nan), X[:40, 1]]))
     assert len(said) == 1
+
+
+def test_answer_on_rows_with_labels():
+    rows = np.arange(61)
+    y = (rows % 2).astype(float)
+    x = pd.DataFrame(dict(copy=y, paid=np.where(y, rows, np.nan)))
+    y[-1] = np.nan
+    with pytest.warns(UserWarning) as caught:
+        cross_fit(MasaClassifier(**KW), x, y, cv=KFold(2).split(rows[:-1]))
+    for name in ("copy", "paid"):
+        assert sum(f"'{name}'" in str(w.message) for w in caught) == 1

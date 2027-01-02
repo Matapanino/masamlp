@@ -33,7 +33,7 @@ def test_once_for_all_causes_members_and_folds():
     ):
         event, time = found
         assert "'reason' is blank in exactly the rows without an event" in event
-        assert "Also check 'status'." in event and "'first'" not in event
+        assert "Others of this kind: 'status'." in event and "'first'" not in event
         assert "'last' never falls" in time
 
 
@@ -43,14 +43,19 @@ def test_original_rows_only():
     X = np.c_[e, t, -t]
     model = MasaSurvival(**SMALL)
     y = interval_times(t, np.where(e, t + 1, np.inf))
-    (event,) = said(model.fit, X.tolist(), y, (t > 1).astype(float))
+    assert not said(model.fit, X.tolist(), y, (t > 1).astype(float))
+    (event,) = said(model.fit, X.tolist(), y, (t < 40).astype(float))
     assert "X[:, 0]" in event
     other = X.copy()
     other[:, 1] = t[::-1]
     other[:, 0] = t % 2
     assert not said(model.fit, other, (t, e), eval_set=[(X, (t, e))])
-    event, time = said(model.fit, X, (t * 0.1, t, e))
+    assert len(said(model.fit, X, (t * 0.1, t, e))) == 1
+    event, time = said(model.fit, X, (t % 2 * 0.1, t, e))
     assert "X[:, 1]" in time and "X[:, 2]" not in time
+    start = t // 3 * 3 - 1  # three rows per stretch: its start is known, its end is not
+    (time,) = said(model.fit, np.c_[start, t], (start.clip(0), t, t % 2))
+    assert "X[:, 1]" in time and "X[:, 0]" not in time
 
 
 def test_kinds_and_limit():
@@ -110,3 +115,23 @@ def test_against_whole_columns():
                 assert len(hits) == int(event or time)
                 if hits:
                     assert ("never falls" in hits[0]) == (not event)
+
+
+def test_time_types_and_boundaries():
+    check = validation.check_survival_answers
+    t = np.arange(40)
+    x = pd.DataFrame(dict(days=pd.to_timedelta(t, unit="D"), value=list(map(Decimal, t.tolist()))))
+    for table in (x, x.assign(text="a").to_numpy(), t[:, None].astype(object)):
+        message, = said(check, table, np.c_[t, t % 2])
+        assert "never falls" in message
+        if table is x:
+            assert "Others of this kind: 'value'" in message
+    for n in (9, 10):
+        assert len(said(check, t[:, None], np.c_[t * n // 40, t % 2])) == (n == 10)
+    flag = np.where(t[:20] % 2, pd.Timestamp("1900-01-01"), pd.Timestamp("2024-01-01"))
+    message, = said(check, pd.DataFrame(np.tile(flag[:, None], (1, 6))), np.c_[t[:20], t[:20] % 2])
+    assert "1900-01-01 00:00:00" in message and "and 1 more" in message
+    t = np.arange(600)
+    sampled = np.linspace(0, len(t) - 1, 200, dtype=int)
+    rows = [[None if i in sampled else i] for i in t]
+    assert said(check, rows, np.c_[t, np.ones(len(t))])

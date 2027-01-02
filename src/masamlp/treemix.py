@@ -260,7 +260,7 @@ class _TreeMix(BaseEstimator):
                 "TreeMixClassifier needs a vector of hard class labels. For a target of "
                 "numbers use TreeMixRegressor"
             )
-        check_target_column(X, original, classifier=self._task == "classification")
+        check_target_column(X, original, sample_weight, classifier=self._task == "classification")
         mark = None
         w = None if sample_weight is None else row_weights(sample_weight, len(y), "training")
         given = eval_set is not None

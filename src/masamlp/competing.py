@@ -128,7 +128,7 @@ class CompetingRisks(BaseEstimator):
         X = as_table(X, same_values=init_model is None or
                      init_model.estimators_[0].preprocessor_.same_values_)
         y, weight = _read(y, sample_weight, causes)
-        check_survival_answers(X, y)
+        check_survival_answers(X, y, weight)
         if not (y[:, 1] == 0).any():
             warn(
                 "no row is censored, which is the event 0. If another number stands for it, "
@@ -214,7 +214,7 @@ class CompetingRisks(BaseEstimator):
         y, weight = _read(y, sample_weight, causes)
         X = as_table(X, same_values=init_model is None or
                      init_model.estimators_[0].preprocessor_.same_values_)
-        check_survival_answers(X, y)
+        check_survival_answers(X, y, weight)
         settings, estimators, said = self.estimator.get_params(deep=False), [], set()
         fitted, given = _what_chose(self.estimators_[0]), _what_chose(self.estimator)
         if "eval_metric" in self.estimators_[0]._missing_params():  # it could not be saved
@@ -561,11 +561,12 @@ def _read(
 
 def _warn_of_rows(y: np.ndarray, weight: np.ndarray | None, causes: list[int]) -> None:
     """What the training rows of all causes together cannot tell."""
-    y = y if weight is None else y[weight > 0]
+    if weight is not None:
+        y, weight = y[weight > 0], weight[weight > 0]
     any_event = y[:, 1] != 0  # the number of a cause can be negative
     curve = PopulationCurve.fit(y[:, 0], any_event, None, 1, entry=entries(y))
     warn_of_gaps(curve.gaps, curve.few)
-    warn_of_last_events(y)
+    warn_of_last_events(y, weight)
     counts = {cause: int((y[:, 1] == cause).sum()) for cause in causes}
     if few := [f"{cause} ({n})" for cause, n in counts.items() if n < FEW_EVENTS]:
         warn(

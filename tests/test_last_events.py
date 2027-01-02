@@ -37,7 +37,7 @@ def test_a_register_beside_visits(objective):
         assert len(found) == told
     end = last[~known].max()
     late = (known & (event > end)).sum()
-    assert f"all {late} rows that were watched beyond {end:.6g} end" in found[0]
+    assert f"all {late} training rows that were watched beyond {end:.6g} end" in found[0]
 
 
 def test_visits_after_the_end_of_the_study():
@@ -90,7 +90,7 @@ def test_the_upper_end_of_an_interval_counts():
     lower = np.r_[np.arange(300) % 5, np.full(300, 5.0), np.full(300, 4.9)]
     upper = np.r_[np.arange(300) % 5 + 1, np.full(300, np.inf), np.full(300, 5.05)]
     found = said(warn_of_last_events, as_survival_target(interval_times(lower, upper)))
-    assert len(found) == 1 and "all 300 rows that were watched beyond 5 " in found[0]
+    assert len(found) == 1 and "all 300 training rows that were watched beyond 5 " in found[0]
 
 
 def test_rows_of_weight_0_and_late_entries():
@@ -127,3 +127,19 @@ def test_causes_that_come_early_and_late():
     time = np.where(late, event, visits[:, -1])
     found = said(risks.fit, X, (time, np.where(late, 1 + (event > 5), 0)))
     assert len(found) == 1 and "for the cause" not in found[0]
+
+
+def test_last_fifty_and_weighted_curve():
+    t = np.arange(1, 81)
+    y = np.c_[t, (t <= 30) | (t > 60)]
+    assert not said(warn_of_last_events, y[:-1])
+    message, = said(warn_of_last_events, y)
+    assert "30 of the 50 that ended from 11 to 60" in message
+    late = np.where(t > 30, 30, 0)
+    assert not said(warn_of_last_events, np.c_[y, late])
+    y[10:60, 0] = 60
+    for size, expected in ((39, 1), (60, 0)):
+        found = said(warn_of_last_events, y, np.where((t > 10) & (t <= 30), size, 1))
+        assert len(found) == expected
+        if found:
+            assert "from 0.06 to nearly" in found[0]

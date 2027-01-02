@@ -275,16 +275,22 @@ A score that is too good often comes from a column that was filled in after the 
 forms of it in the training rows and names the column:
 
 - The target itself, or the same classes under other names.
-- One value, or a blank, in exactly the rows of one class or in exactly all others. An example is a cancellation date
-  that is blank for every customer who stayed and for no one else.
-- For a target of numbers, the same for its most common value, such as a refund that is 0 exactly where the cost is 0.
+- A blank in exactly the rows of one class or in exactly all others. An example is a cancellation date that is blank for
+  every customer who stayed and for no one else. With two classes, or in a column of only two values, any other value
+  counts like the blank, such as the reason "none".
+- For a target of numbers, a blank in exactly the rows of its most common value or in exactly all others, such as the
+  date of a refund that is blank exactly where the cost is 0. At least 5% of the rows must have that value.
 
 For [survival times](survival.md) it looks for these two instead:
 
 - One value, or a blank, in exactly the rows with an event or in exactly those without, such as a cause of death. With
   `CompetingRisks` an event is one of any cause.
-- Numbers or dates that never fall as the time in `y` grows, such as the months until the last visit. Your own rows
-  can have such a column for a good reason, for example the number of visits planned for each row.
+- Numbers, dates or durations that never fall as the time in `y` grows, such as the months until the last visit. Your
+  own rows can have such a column for a good reason, for example the number of visits planned for each row. `fit` does
+  not look for it where `y` comes from `interval_times`.
+
+Each form needs 20 rows, or 30 for the first and the last of these, with ten on either side of the blank or value. Rows
+of weight 0 do not count, and nothing is checked with several targets.
 
 It cannot know when a column was filled in. If you will have the value at prediction time, ignore the warning.
 

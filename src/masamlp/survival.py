@@ -375,7 +375,7 @@ class MasaSurvival(BaseMasaModel):
         events = int(rows[1].sum())
         if events == 0:
             raise ValueError("there is no event among the training rows, only censored times")
-        warn_of_last_events(y[seen])
+        warn_of_last_events(y[seen], rows[2])
         if init_model is None or self.objective == "cox":
             # One factor for all times would pull the hazard ratios of rows towards 1, because
             # rows at high risk leave first. "cox" has no factors to learn, only a grid.
@@ -1086,7 +1086,7 @@ def warn_of_gaps(gaps: np.ndarray, few: int) -> None:
     )
 
 
-def warn_of_last_events(y: np.ndarray) -> None:
+def warn_of_last_events(y: np.ndarray, weight: np.ndarray | None = None) -> None:
     """Where rows with an event were followed for longer than the others. The last of ``y`` all
     have one then, which takes the curves to nearly 0.
 
@@ -1107,13 +1107,14 @@ def warn_of_last_events(y: np.ndarray) -> None:
     had, had_not = before.sum() + 1, (~before).sum() + 1
     if betaln(had + late, had_not) - betaln(had, had_not) >= np.log(1e-6):
         return
-    curve = PopulationCurve.fit(end, event, None, 1, entry=entries(y))
+    curve = PopulationCurve.fit(end, event, weight, 1, entry=entries(y))
     alive = np.exp(-curve.total[curve.times <= last][-1:].sum())
     if alive <= 0.05:
         return
     warn(
-        f"all {late} rows that were watched beyond {last:.6g} end with an event, but "
-        f"{(~before).sum()} of the {len(before)} rows that ended just before do not. That is right "
+        f"all {late} training rows that were watched beyond {last:.6g} end with an event, but "
+        f"{(~before).sum()} of the {len(before)} that ended from {first:.6g} to {last:.6g} "
+        "do not. That is right "
         "if they would have been watched as long without it, such as a group that was followed "
         "until its event. But if they were watched longer because of it, as by a register or by a "
         f"visit after the end of the study, the curves fall from {alive:.2g} to nearly 0 there, "

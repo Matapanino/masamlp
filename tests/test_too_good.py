@@ -282,8 +282,9 @@ def test_answer_in_x():
     assert "'cancelled_on' is blank in exactly the rows where y is 'no'" in message
     assert "'a', 'b', 'c', 'd' and 2 more" in message and "copy" not in message
     rows = [[i if label == "yes" else "none"] for i, label in enumerate(y)]
-    message, = answers(rows, y)
-    assert "X[:, 0] is 'none' in exactly the rows where y is not 'yes'" in message
+    assert not answers(rows, y)
+    message, = answers(rows, np.where(y == "yes", "yes", "no"))
+    assert "X[:, 0] is 'none' in exactly the rows where y is 'no'" in message
 
 
 def test_answer_for_a_common_amount():
@@ -291,9 +292,12 @@ def test_answer_for_a_common_amount():
     y[:10] = 0
     x = pd.DataFrame(dict(refund=y * 2))
     assert not answers(x, y, False)
+    assert not answers(x[:200], y[:200], False)
+    x.loc[:9, "refund"] = np.nan
+    assert not answers(x, y, False)
     message, = answers(x[:200], y[:200], False)
-    assert "'refund' is 0.0 in exactly the rows where y is 0.0" in message
-    x.iloc[199, 0] = 0
+    assert "'refund' is blank in exactly the rows where y is 0.0" in message
+    x.iloc[199, 0] = np.nan
     assert not answers(x[:200], y[:200], False)
 
 
@@ -301,9 +305,9 @@ def test_answer_for_a_common_amount():
 def test_answer_matches_whole_columns(classifier):
     rng = np.random.default_rng(13)
     for _ in range(80):
-        y = rng.integers(rng.integers(2, 8), size=rng.integers(20, 90))
+        y = rng.integers(rng.choice([2, 3, 6]), size=rng.integers(20, 90))
         classes, counts = np.unique(y, return_counts=True)
-        x = rng.integers(1, 6, size=len(y)).astype(float)
+        x = rng.integers(1, rng.choice([2, 6]), size=len(y)).astype(float)
         mask = y == rng.choice(classes)
         x[mask if rng.integers(2) else ~mask] = rng.choice([0, np.nan])
         if rng.integers(2):
@@ -315,8 +319,14 @@ def test_answer_matches_whole_columns(classifier):
             if 10 <= (y == c).sum() <= len(y) - 10
             for side in (y == c, y != c)
             for code in np.unique(codes)
+            if code == -1 or classifier and (len(classes) == 2 or len(np.unique(codes)) == 2)
         )
-        assert bool(answers(x[:, None], y, classifier)) == expected
+        if classifier and len(y) >= 30 and not np.isnan(x[0]) and np.array_equal(
+            codes, pd.factorize(y)[0]
+        ):
+            expected = False  # named by the older warning
+        table = np.tile(x[:, None], (1, len(y) + 1)) if rng.integers(2) else x[:, None]
+        assert bool(answers(table, y, classifier)) == expected
 
 
 def test_answer_with_nullable_columns():
@@ -326,5 +336,31 @@ def test_answer_with_nullable_columns():
         [n] * 10 + [n + 1, None] * 10, dtype="Int64"
     )))
     x.columns = ["value", "value"]
+    assert not answers(x, y)
+    x.iloc[11::2, 1] = n + 1
     message, = answers(x, y)
     assert f"is {n} in exactly the rows where y is 'a'" in message
+
+
+def test_answer_edges_and_text():
+    y = np.repeat([0, 1, 2], [11, 5, 5])
+    x = np.where(y[:, None] == 0, "x" * 60, "other")
+    assert not answers(x[:-1], y[:-1])
+    message, = answers(np.tile(x, (1, 6)), y)
+    assert "x" * 26 + "..." in message and "and 1 more" in message
+    y = np.repeat(np.arange(3), 20)
+    for mask in (y == 1, y != 1):
+        x = np.where(mask, np.nan, np.arange(60))
+        x[[50, 30]] = x[[30, 50]]
+        assert not answers(x[:, None], y)
+    y = np.where(y == 1, 10.9, np.arange(60)).astype("float32")
+    message, = answers(np.where(y[:, None] == 10.9, 1, np.nan), y, False)
+    assert "y is not 10.9." in message
+
+
+def test_zero_weight_hides_a_blank():
+    y = np.arange(60) % 2
+    x = np.where(y, np.arange(60), np.nan)[:, None]
+    x[0] = 1
+    with pytest.warns(UserWarning, match="is blank"):
+        mlp.MasaClassifier(**SMALL).fit(x, y, np.arange(60) > 0)

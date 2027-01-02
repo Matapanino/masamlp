@@ -105,23 +105,26 @@ def _answer_rows(y, classifier):
     order = np.argsort(y, kind="stable")
     edges = np.r_[0, start, end, len(y)]
     sample = np.unique(np.r_[edges, edges - 1].clip(0, len(y) - 1))
-    return order, start, end, sample
+    return order, start, end, sample, len(labels) == 2
 
 
-def _answer(values, start, end):
+def _answer(values, start, end, classifier, binary):
     codes = pd.factorize(values)[0] + 1  # all missing values share code zero
     counts = np.bincount(codes)
+    blank_only = not classifier or (not binary and np.count_nonzero(counts) > 2)
     first = codes[start]
     possible = (first == codes[end - 1]) & (counts[first] == end - start)
+    if blank_only:
+        possible &= first == 0
     for i in np.flatnonzero(possible):
         if (codes[start[i]:end[i]] == first[i]).all():
             return start[i], start[i], ""
     # A value covering the outside must occur at one of the two ends.
     for j in (0, -1):
+        if blank_only and codes[j] != 0:
+            continue
         different = codes != codes[j]
         size = len(codes) - counts[codes[j]]
-        if not size:
-            break
         left = different.argmax()
         i = np.searchsorted(start, left)
         if i < len(start) and start[i] == left and end[i] - left == size:
@@ -131,9 +134,7 @@ def _answer(values, start, end):
 
 
 def _brief(value):
-    if isinstance(value, np.generic) and value.dtype.kind in "biufUS":
-        value = value.item()
-    text = repr(value)
+    text = repr(str(value)) if isinstance(value, str) else str(value)
     return text if len(text) <= 30 else text[:27] + "..."
 
 
@@ -151,51 +152,74 @@ def _event_value(x, event):
     return None
 
 
-def _follows(x, time, *, sample):
-    if pd.api.types.is_datetime64_any_dtype(x.dtype):
+def _follows(x, time, *, sample, ties=1):
+    if x.dtype.kind in "Mm":
         v = ((x - x.min()) / pd.Timedelta(days=1)).to_numpy(float, na_value=np.nan)
-    elif not isinstance(x.dtype, pd.CategoricalDtype) and x.dtype.kind in "iuf":
+    elif x.dtype.kind in "iuf":
         v = (
             x.to_numpy()  # older pandas cannot fill whole numbers with nan
             if isinstance(x.dtype, np.dtype)
             else x.to_numpy(float, na_value=np.nan)
         )
+    elif x.dtype == object:
+        present = x.notna().to_numpy()
+        cells = x.to_numpy()[present]
+        if not object_numbers(cells):
+            return False
+        v, time = cells.astype(float), time[present]
     else:
         return False
-    keep = np.isfinite(v) & np.isfinite(time)
+    keep = np.isfinite(v)
     v, t = v[keep], time[keep]
     if not sample and (len(v) < 30 or len(pd.unique(t)) < 10 or len(pd.unique(v)) < 10):
         return False
-    ordered = v[np.lexsort((v, t))]
+    ordered = v[np.lexsort((ties * v, t))]
     return (ordered[1:] >= ordered[:-1]).all()
 
 
 def _not_ruled_out(head, event, time):
     """Without the columns of numbers that break both rules in a few rows, all at once: a table
     of genes has thousands."""
-    head = pd.DataFrame(head)
+    if not isinstance(head, pd.DataFrame):
+        head = pd.DataFrame(head)
     kinds = [isinstance(kind, np.dtype) and kind.kind in "iuf" for kind in head.dtypes]
-    v = head.loc[:, kinds].to_numpy(float)  # large whole numbers can only become equal
+    numbers = head if all(kinds) else head.loc[:, kinds]
+    v = numbers.to_numpy(float)  # large whole numbers can only become equal
     out = np.ones(v.shape[1], dtype=bool)
     for side in (v[event], v[~event]):
         if len(side):
             out &= ((side != side[0]) & ~(np.isnan(side) & np.isnan(side[0]))).any(axis=0)
     order = np.argsort(time)
-    v, later = np.where(np.isfinite(v), v, np.nan)[order], np.diff(time[order]) > 0
+    v, later = v[order], np.diff(time[order]) > 0
+    v[~np.isfinite(v)] = np.nan
     out &= ((v[1:] < v[:-1]) & later[:, None]).any(axis=0)
     left = np.ones(head.shape[1], dtype=bool)
     left[np.flatnonzero(kinds)[out]] = False
     return np.flatnonzero(left)
 
 
-def check_survival_answers(X: Any, y: np.ndarray) -> None:
-    """Check all causes together, before holding out rows or dropping zero weights."""
+def _weighted_rows(X, y, weight):
+    if weight is None:
+        return X, y
+    keep = np.asarray(weight, dtype=np.float32).reshape(-1) != 0
+    if keep.all():
+        return X, y
+    if isinstance(X, list | tuple):
+        X = [X[i] for i in np.flatnonzero(keep)]
+    else:
+        X = X.iloc[keep] if isinstance(X, pd.DataFrame) else X[keep]
+    return X, y[keep]
+
+
+def check_survival_answers(X: Any, y: np.ndarray, weight=None) -> None:
+    """Check all causes together, before holding out rows."""
     if in_group() or len(y) < 20:
         return
     events, times = [], []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
+            X, y = _weighted_rows(X, y, weight)
             if len(X) != len(y):
                 return
             time, event = y[:, 0], y[:, 1] != 0
@@ -207,7 +231,7 @@ def check_survival_answers(X: Any, y: np.ndarray) -> None:
             # Both rules must still hold on any subset containing both sides, apart
             # from the minimum counts. Spread the sample over even a sorted table.
             rows = np.concatenate([
-                s[np.linspace(0, len(s) - 1, min(16, len(s)), dtype=int)] for s in sides
+                s[np.linspace(0, len(s) - 1, min(200, len(s)), dtype=int)] for s in sides
             ])
             listed = isinstance(X, list | tuple)
             frame = isinstance(X, pd.DataFrame)
@@ -238,7 +262,11 @@ def check_survival_answers(X: Any, y: np.ndarray) -> None:
                     continue
                 if not (listed and few.isna().all()) and not _follows(few, time[rows], sample=True):
                     continue
-                if _follows(column(i, None), time, sample=False):
+                full = column(i, None)
+                if _follows(full, time, sample=False):
+                    # Known at the start of a stretch: also one value for each start.
+                    if y.shape[1] == 3 and _follows(full, y[:, 2], sample=True, ties=-1):
+                        continue
                     times.append((name, "never falls as the time in y grows"))
             except Exception:
                 continue  # e.g. cells that cannot be hashed
@@ -250,7 +278,7 @@ def check_survival_answers(X: Any, y: np.ndarray) -> None:
         others = ", ".join(label for label, _ in hits[1:5])
         if len(hits) > 5:
             others += f" and {len(hits) - 5} more"
-        also = f" Also check {others}." if others else ""
+        also = f" Others of this kind: {others}." if others else ""
         warn(
             f"Possible answer in X: {name} {detail}.{also} "
             f"If it was filled in {when}, remove it before fitting. "
@@ -258,7 +286,50 @@ def check_survival_answers(X: Any, y: np.ndarray) -> None:
         )
 
 
-def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
+def _numeric_head(table):
+    # Keep the original precision, also for signed and unsigned integers side by side.
+    if isinstance(table, pd.DataFrame):
+        if table.dtypes.nunique() != 1:
+            return None
+        table = table.to_numpy()
+    if isinstance(table, np.ndarray) and table.dtype.kind in "iuf":
+        return table
+    return None
+
+
+def _target_candidates(head, y, classifier, width):
+    v = _numeric_head(head)
+    if v is not None:
+        if classifier:
+            return np.flatnonzero(((v == v[0]) == (y == y[0])[:, None]).all(axis=0))
+        # _equal compares two float sizes in the smaller one.
+        if v.dtype.kind == y.dtype.kind == "f":
+            kind = min(v.dtype, y.dtype, key=lambda t: t.itemsize)
+            v, y = v.astype(kind, copy=False), y.astype(kind, copy=False)
+        if y.dtype.kind in "iuf":
+            return np.flatnonzero((v == y[:, None]).all(axis=0))
+    return range(width)
+
+
+def _answer_candidates(small, width, classifier, binary, split):
+    v = _numeric_head(small)
+    if v is None:
+        return range(width)
+    blank = np.isnan(v)
+    if not classifier:
+        return np.flatnonzero(blank.any(axis=0))
+    if binary:
+        # Either side must have a value that occurs nowhere on the other.
+        side = np.arange(len(v))[:, None] < split
+        first = (v == v[0]) | (blank & blank[0])
+        last = (v == v[-1]) | (blank & blank[-1])
+        return np.flatnonzero((first == side).all(axis=0) | (last != side).all(axis=0))
+    # In class order a two-valued flag can change at most twice.
+    changes = ((v[1:] != v[:-1]) & ~(blank[1:] & blank[:-1])).sum(axis=0)
+    return np.flatnonzero((changes > 0) & (blank.any(axis=0) | (changes <= 2)))
+
+
+def check_target_column(X: Any, y: Any, weight=None, *, classifier: bool) -> None:
     """Check the original training rows, never just a fold or a refit's joined table."""
     if in_group():
         return
@@ -278,6 +349,7 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
             y = np.asarray(y, dtype=object if isinstance(y, list | tuple) else None)
             if y.ndim == 2 and y.shape[1] == 1:
                 y = y[:, 0]
+            X, y = _weighted_rows(X, y, weight)
             if y.ndim != 1 or len(y) < 20 or len(X) != len(y):
                 return
             other = np.flatnonzero(y != y[0])
@@ -288,6 +360,9 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
             rows = np.unique(np.r_[:15, other[:15]])
             head = take(rows)
             width = len(head[0]) if listed else head.shape[1]
+            candidates = range(width)
+            if width > len(y):
+                candidates = _target_candidates(head, y[rows], classifier, width)
         except Exception:
             return
 
@@ -296,7 +371,7 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
                 return np.asarray([row[i] for row in table], dtype=object)
             return table.iloc[:, i].array if hasattr(table, "iloc") else table[:, i]
 
-        for i in range(width) if len(y) >= 30 else ():
+        for i in candidates if len(y) >= 30 else ():
             try:
                 few = np.asarray(column(head, i))
                 # Another name for each class keeps the rows of the first class together.
@@ -332,18 +407,22 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
         try:
             plan = _answer_rows(y, classifier)
             if plan is not None:
-                order, start, end, sample = plan
+                order, start, end, sample, binary = plan
                 small = take(order[sample])
                 left, right = sample.searchsorted(start), sample.searchsorted(end)
+                candidates = _answer_candidates(small, width, classifier, binary, right[0])
         except Exception:
             plan = None
         if plan is not None:
-            for i in sorted(set(range(width)) - set(found)):
+            skip = set(found)
+            for i in candidates:
+                if i in skip:
+                    continue
                 try:
-                    if _answer(column(small, i), left, right) is None:
+                    if _answer(column(small, i), left, right, classifier, binary) is None:
                         continue
                     values = column(X, i)[order]
-                    hit = _answer(values, start, end)
+                    hit = _answer(values, start, end, classifier, binary)
                     if hit is None:
                         continue
                     if not answers:
@@ -374,7 +453,7 @@ def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
         others = ", ".join(name(i) for i in answers[1:5])
         if len(answers) > 5:
             others += f" and {len(answers) - 5} more"
-        also = f" Also check {others}." if others else ""
+        also = f" Others of this kind: {others}." if others else ""
         warn(
             f"Possible answer in X: {name(answers[0])} {detail}.{also} "
             "If it was filled in after the answer was known, remove it before fitting. "
