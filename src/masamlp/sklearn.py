@@ -145,6 +145,7 @@ from masamlp.utils.validation import (
     check_index_order,
     check_pairs,
     check_rows,
+    check_survival_answers,
     check_target_column,
     eval_target,
     warn_target_scale,
@@ -742,7 +743,9 @@ class BaseMasaModel(BaseEstimator):
         check_index_order(X, y, sample_weight, survival=survival)
         X = as_table(X, same_values=init_model is None or init_model.preprocessor_.same_values_)
         y_arr = self._read_target(y)
-        if not survival:
+        if survival:
+            check_survival_answers(X, y_arr)
+        else:
             check_target_column(X, y, classifier=is_classifier(self))
         # Only this call to fit repeats a mixture. A later fit chooses its own.
         refit_weights = vars(self).pop("_refit_weights", None)

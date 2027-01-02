@@ -54,6 +54,7 @@ from masamlp.utils.validation import (
     check_index_order,
     check_mask,
     check_rows,
+    check_survival_answers,
     check_target_column,
 )
 
@@ -241,6 +242,8 @@ def cross_fit(
     )
     X = as_table(X, same_values=start is None or start.preprocessor_.same_values_)
     given, (y, missing) = (y, groups), _read_target(estimator, y)
+    if isinstance(estimator, MasaSurvival):
+        check_survival_answers(X, y)
     X = X if isinstance(X, pd.DataFrame) else _as_the_preprocessing_reads(X, start)
     check_consistent_length(len(X), y)
     if not isinstance(estimator, MasaSurvival) and not len(missing):

@@ -59,6 +59,7 @@ from masamlp.utils.validation import (
     check_index_order,
     check_pairs,
     check_rows,
+    check_survival_answers,
     count_rows,
     warn_target_scale,
 )
@@ -127,6 +128,7 @@ class CompetingRisks(BaseEstimator):
         X = as_table(X, same_values=init_model is None or
                      init_model.estimators_[0].preprocessor_.same_values_)
         y, weight = _read(y, sample_weight, causes)
+        check_survival_answers(X, y)
         if not (y[:, 1] == 0).any():
             warn(
                 "no row is censored, which is the event 0. If another number stands for it, "
@@ -210,6 +212,9 @@ class CompetingRisks(BaseEstimator):
         self._check_init_model(init_model, causes)
         check_index_order(X, y, sample_weight, survival=True)
         y, weight = _read(y, sample_weight, causes)
+        X = as_table(X, same_values=init_model is None or
+                     init_model.estimators_[0].preprocessor_.same_values_)
+        check_survival_answers(X, y)
         settings, estimators, said = self.estimator.get_params(deep=False), [], set()
         fitted, given = _what_chose(self.estimators_[0]), _what_chose(self.estimator)
         if "eval_metric" in self.estimators_[0]._missing_params():  # it could not be saved

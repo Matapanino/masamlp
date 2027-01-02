@@ -137,6 +137,127 @@ def _brief(value):
     return text if len(text) <= 30 else text[:27] + "..."
 
 
+def _event_value(x, event):
+    codes = pd.factorize(x)[0]
+    sides = (event, ~event)
+    if codes[(~event).argmax()] == -1:
+        sides = sides[::-1]  # name the blanks even when the other side is constant too
+    for side in sides:
+        i = side.argmax()
+        if np.array_equal(codes == codes[i], side):
+            value = "blank" if codes[i] == -1 else _brief(x.iloc[i])
+            which = "with" if event[i] else "without"
+            return f"is {value} in exactly the rows {which} an event"
+    return None
+
+
+def _follows(x, time, *, sample):
+    if pd.api.types.is_datetime64_any_dtype(x.dtype):
+        v = ((x - x.min()) / pd.Timedelta(days=1)).to_numpy(float, na_value=np.nan)
+    elif not isinstance(x.dtype, pd.CategoricalDtype) and x.dtype.kind in "iuf":
+        v = (
+            x.to_numpy()  # older pandas cannot fill whole numbers with nan
+            if isinstance(x.dtype, np.dtype)
+            else x.to_numpy(float, na_value=np.nan)
+        )
+    else:
+        return False
+    keep = np.isfinite(v) & np.isfinite(time)
+    v, t = v[keep], time[keep]
+    if not sample and (len(v) < 30 or len(pd.unique(t)) < 10 or len(pd.unique(v)) < 10):
+        return False
+    ordered = v[np.lexsort((v, t))]
+    return (ordered[1:] >= ordered[:-1]).all()
+
+
+def _not_ruled_out(head, event, time):
+    """Without the columns of numbers that break both rules in a few rows, all at once: a table
+    of genes has thousands."""
+    head = pd.DataFrame(head)
+    kinds = [isinstance(kind, np.dtype) and kind.kind in "iuf" for kind in head.dtypes]
+    v = head.loc[:, kinds].to_numpy(float)  # large whole numbers can only become equal
+    out = np.ones(v.shape[1], dtype=bool)
+    for side in (v[event], v[~event]):
+        if len(side):
+            out &= ((side != side[0]) & ~(np.isnan(side) & np.isnan(side[0]))).any(axis=0)
+    order = np.argsort(time)
+    v, later = np.where(np.isfinite(v), v, np.nan)[order], np.diff(time[order]) > 0
+    out &= ((v[1:] < v[:-1]) & later[:, None]).any(axis=0)
+    left = np.ones(head.shape[1], dtype=bool)
+    left[np.flatnonzero(kinds)[out]] = False
+    return np.flatnonzero(left)
+
+
+def check_survival_answers(X: Any, y: np.ndarray) -> None:
+    """Check all causes together, before holding out rows or dropping zero weights."""
+    if in_group() or len(y) < 20:
+        return
+    events, times = [], []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            if len(X) != len(y):
+                return
+            time, event = y[:, 0], y[:, 1] != 0
+            sides = [np.flatnonzero(side) for side in (event, ~event)]
+            check_event = min(map(len, sides)) >= 10
+            check_time = len(y) >= 30 and y.shape[1] != 4
+            if not (check_event or check_time):
+                return
+            # Both rules must still hold on any subset containing both sides, apart
+            # from the minimum counts. Spread the sample over even a sorted table.
+            rows = np.concatenate([
+                s[np.linspace(0, len(s) - 1, min(16, len(s)), dtype=int)] for s in sides
+            ])
+            listed = isinstance(X, list | tuple)
+            frame = isinstance(X, pd.DataFrame)
+            width = len(X[0]) if listed else X.shape[1]
+            left = range(width)
+            if not listed:
+                left = _not_ruled_out(X.iloc[rows] if frame else X[rows], event[rows], time[rows])
+        except Exception:
+            return
+
+        def column(i, at):
+            if listed:
+                return pd.Series([row[i] for row in X] if at is None else [X[j][i] for j in at])
+            if frame:
+                return X.iloc[:, i] if at is None else X.iloc[at, i]
+            return pd.Series(X[:, i] if at is None else X[at, i])
+
+        for i in left:
+            try:
+                few = column(i, rows)
+                name = repr(X.columns[[i]].tolist()[0]) if frame else f"X[:, {i}]"
+                if check_event and _event_value(few, event[rows]):
+                    if detail := _event_value(column(i, None), event):
+                        events.append((name, detail))
+                        continue
+                # An all-blank sample of a list cannot tell us the column type.
+                if not check_time:
+                    continue
+                if not (listed and few.isna().all()) and not _follows(few, time[rows], sample=True):
+                    continue
+                if _follows(column(i, None), time, sample=False):
+                    times.append((name, "never falls as the time in y grows"))
+            except Exception:
+                continue  # e.g. cells that cannot be hashed
+
+    for hits, when in ((events, "after the event was known"), (times, "when watching ended")):
+        if not hits:
+            continue
+        name, detail = hits[0]
+        others = ", ".join(label for label, _ in hits[1:5])
+        if len(hits) > 5:
+            others += f" and {len(hits) - 5} more"
+        also = f" Also check {others}." if others else ""
+        warn(
+            f"Possible answer in X: {name} {detail}.{also} "
+            f"If it was filled in {when}, remove it before fitting. "
+            "If it is known at prediction time, ignore this warning."
+        )
+
+
 def check_target_column(X: Any, y: Any, *, classifier: bool) -> None:
     """Check the original training rows, never just a fold or a refit's joined table."""
     if in_group():
